@@ -440,6 +440,21 @@ def resolve_model_config(
     """
     model_configs = config.get("models", {})
 
+    # 优先采用统一全局默认模型解析（支持启元AI平台模型与模型组）
+    if isinstance(config, dict):
+        try:
+            from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+            resolved = resolve_global_default_model_entry(config)
+            if isinstance(resolved, dict):
+                mcc = (resolved.get("model_client_config") or {}).copy()
+                mco = (resolved.get("model_config_obj") or {}).copy()
+                model_name = mcc.get("model_name", "")
+                if model_name:
+                    return mcc, mco, model_name
+        except Exception:  # noqa: BLE001
+            pass
+
     # 优先从 models.defaults 列表取 is_default=true 的条目
     defaults_list = model_configs.get("defaults")
     if isinstance(defaults_list, list) and defaults_list:

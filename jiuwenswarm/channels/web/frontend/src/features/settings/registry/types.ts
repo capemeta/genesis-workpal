@@ -25,12 +25,22 @@ export type SettingsAccessBinding = {
   capability: string;
   reasonKey?: I18nKey;
 };
+export type SettingHelpCardDefinition = {
+  titleKey: I18nKey;
+  badgeKey?: I18nKey;
+  summaryKey: I18nKey;
+  exampleTitleKey?: I18nKey;
+  exampleKey?: I18nKey;
+  ariaLabelKey?: I18nKey;
+};
 type SettingItemBase = {
   id: string;
   rowClassName?: string;
   replaceable?: boolean;
   /** Override the module source when a settings group contains multiple persistence services. */
   source?: SettingsSource;
+  /** Optional "?" hover help card rendered beside the row title. */
+  helpCard?: SettingHelpCardDefinition;
 };
 export type SettingSelectOption = {
   value: SettingValue;

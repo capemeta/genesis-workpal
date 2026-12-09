@@ -570,11 +570,18 @@ export function toModelCatalog(value: unknown): JiuwenMateModelCatalog {
     const model = record(item);
     const id = text(model.selection_key);
     if (!id) return [];
+    const genesisMeta =
+      model.genesis_meta && typeof model.genesis_meta === 'object' && !Array.isArray(model.genesis_meta)
+        ? (model.genesis_meta as JiuwenMateModelOption['genesisMeta'])
+        : undefined;
     return [{
       id,
       label: text(model.display_name) || text(model.model_name) || id,
       provider: text(model.provider),
       ...(text(model.vendor_key) ? { vendorKey: text(model.vendor_key) } : {}),
+      ...(text(model.model_id) ? { modelId: text(model.model_id) } : {}),
+      ...(text(model.source) ? { source: text(model.source) } : {}),
+      ...(genesisMeta ? { genesisMeta } : {}),
     }];
   });
   return {

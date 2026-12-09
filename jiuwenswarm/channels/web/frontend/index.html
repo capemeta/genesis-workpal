@@ -18,23 +18,445 @@
     <style>
       #workswarm-neutral { position: fixed; inset: 0; z-index: 2147483646; display: flex; flex-direction: column;
         align-items: center; justify-content: center; gap: 22px;
-        background: radial-gradient(circle at 50% 35%, #16254a 0%, #0b1222 72%); color: #f8fafc;
+        background: radial-gradient(circle at 50% 35%, #ffffff 0%, #f4f7fc 65%, #eaf2ff 100%); color: #0f172a;
         font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', Roboto, sans-serif;
         animation: workswarm-neutral-timeout 0s linear 20s forwards; }
       #workswarm-neutral img { width: 64px; height: 64px; border-radius: 16px; object-fit: contain;
-        box-shadow: 0 8px 28px rgba(37, 99, 235, 0.32); }
+        box-shadow: 0 10px 28px rgba(37, 99, 235, 0.16); }
       #workswarm-neutral .workswarm-neutral__brand { display: flex; align-items: center; gap: 8px; }
-      #workswarm-neutral .workswarm-neutral__name { font-size: 22px; font-weight: 700; letter-spacing: -0.2px; color: #f8fafc; }
+      #workswarm-neutral .workswarm-neutral__name { font-size: 22px; font-weight: 700; letter-spacing: -0.2px; color: #0f172a; }
       #workswarm-neutral .workswarm-neutral__badge { font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
-        padding: 3px 8px; border-radius: 9999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd;
-        border: 1px solid rgba(96, 165, 250, 0.35); }
+        padding: 3px 9px; border-radius: 9999px; background: #eaf2ff; color: #2563eb;
+        border: 1px solid rgba(37, 99, 235, 0.22); }
       #workswarm-neutral .workswarm-neutral__spinner { width: 32px; height: 32px; border-radius: 50%;
-        border: 3px solid rgba(148, 163, 184, 0.2); border-top-color: #3b82f6; animation: workswarm-neutral-spin 1.2s linear infinite; }
+        border: 3px solid rgba(37, 99, 235, 0.16); border-top-color: #2563eb; animation: workswarm-neutral-spin 1.2s linear infinite; }
+      :root[data-color-mode='dark'] #workswarm-neutral {
+        background: radial-gradient(circle at 50% 35%, #16254a 0%, #0b1222 72%); color: #f8fafc; }
+      :root[data-color-mode='dark'] #workswarm-neutral .workswarm-neutral__name { color: #f8fafc; }
+      :root[data-color-mode='dark'] #workswarm-neutral .workswarm-neutral__badge {
+        background: rgba(59, 130, 246, 0.22); color: #93c5fd; border-color: rgba(96, 165, 250, 0.35); }
+      :root[data-color-mode='dark'] #workswarm-neutral .workswarm-neutral__spinner {
+        border-color: rgba(148, 163, 184, 0.2); border-top-color: #3b82f6; }
       @keyframes workswarm-neutral-spin { to { transform: rotate(360deg); } }
       @keyframes workswarm-neutral-timeout { to { visibility: hidden; } }
+
+      /* Genesis 同构冷白呼吸幕布：无缝衔接 Electron 欢迎页与 React 首屏，纯 CSS GPU 合成零主线程开销 */
+      #genesis-boot-curtain {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: radial-gradient(ellipse 74% 68% at 50% 42%, #ffffff 0%, #f7fafe 58%, #eef4fc 100%);
+        color: #1e293b;
+        font-family: 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', -apple-system, BlinkMacSystemFont,
+          'Segoe UI', Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+        will-change: opacity, transform;
+        transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+        animation: g-boot-timeout 280ms ease 15s forwards;
+      }
+      #genesis-boot-curtain.is-leaving {
+        opacity: 0;
+        transform: scale(1.016);
+        pointer-events: none;
+        animation: none;
+      }
+      #genesis-boot-curtain .g-boot__dots {
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(circle, rgba(37, 99, 235, 0.08) 1.15px, transparent 1.15px);
+        background-size: 26px 26px;
+        pointer-events: none;
+        -webkit-mask-image: radial-gradient(ellipse 56% 52% at 50% 44%, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.22) 55%, transparent 86%);
+        mask-image: radial-gradient(ellipse 56% 52% at 50% 44%, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.22) 55%, transparent 86%);
+      }
+      #genesis-boot-curtain .g-boot__glow {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(circle 340px at 46% 36%, rgba(96, 165, 250, 0.11) 0%, transparent 72%),
+          radial-gradient(circle 280px at 56% 54%, rgba(56, 189, 248, 0.08) 0%, transparent 72%);
+      }
+      #genesis-boot-curtain .g-boot__root {
+        position: relative;
+        z-index: 2;
+        width: min(680px, calc(100% - 48px));
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+      #genesis-boot-curtain .g-boot__emblem {
+        position: relative;
+        width: 220px;
+        height: 220px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 14px;
+      }
+      #genesis-boot-curtain .g-boot__ripple {
+        position: absolute;
+        width: 106px;
+        height: 106px;
+        border-radius: 50%;
+        border: 1px solid rgba(59, 130, 246, 0.28);
+        background: radial-gradient(circle, rgba(147, 197, 253, 0.07) 0%, transparent 68%);
+        opacity: 0;
+        animation: g-boot-ripple 3.6s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+        pointer-events: none;
+      }
+      #genesis-boot-curtain .g-boot__ripple:nth-child(2) {
+        animation-delay: 1.8s;
+      }
+      #genesis-boot-curtain .g-boot__orbit {
+        position: absolute;
+        inset: 0;
+        width: 220px;
+        height: 220px;
+        overflow: visible;
+        pointer-events: none;
+      }
+      #genesis-boot-curtain .g-boot__orbit-arc {
+        transform-origin: 110px 110px;
+        animation: g-boot-spin 12s linear infinite;
+      }
+      #genesis-boot-curtain .g-boot__medallion {
+        position: relative;
+        width: 96px;
+        height: 96px;
+        border-radius: 50%;
+        padding: 6px;
+        background: linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, rgba(238, 246, 255, 0.92) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.95);
+        box-shadow: 0 18px 40px -6px rgba(37, 99, 235, 0.16), 0 6px 16px -4px rgba(15, 23, 42, 0.07),
+          inset 0 1px 1px #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        animation: g-boot-float 5.2s ease-in-out infinite;
+      }
+      #genesis-boot-curtain .g-boot__medallion::after {
+        content: '';
+        position: absolute;
+        inset: -25%;
+        background: linear-gradient(115deg, transparent 34%, rgba(255, 255, 255, 0.64) 48%, rgba(255, 255, 255, 0.08) 56%, transparent 66%);
+        transform: translateX(-115%) rotate(8deg);
+        animation: g-boot-sheen 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        pointer-events: none;
+      }
+      #genesis-boot-curtain .g-boot__logo {
+        width: 82px;
+        height: 82px;
+        display: block;
+      }
+      #genesis-boot-curtain .g-boot__brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 28px;
+      }
+      #genesis-boot-curtain .g-boot__brand-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      #genesis-boot-curtain .g-boot__name {
+        margin: 0;
+        font-size: 28px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: #0f172a;
+        line-height: 1.2;
+      }
+      #genesis-boot-curtain .g-boot__badge {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        padding: 3.5px 10px;
+        border-radius: 9999px;
+        background: #eaf2ff;
+        color: #2563eb;
+        border: 1px solid rgba(37, 99, 235, 0.16);
+        box-shadow: 0 1px 2px rgba(37, 99, 235, 0.06);
+      }
+      #genesis-boot-curtain .g-boot__subtitle {
+        margin: 0;
+        font-size: 13.5px;
+        font-weight: 450;
+        letter-spacing: 0.04em;
+        color: #64748b;
+      }
+      #genesis-boot-curtain .g-boot__progress {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 30px;
+      }
+      #genesis-boot-curtain .g-boot__rail {
+        position: relative;
+        width: 224px;
+        height: 4px;
+        border-radius: 9999px;
+        background: #e4edf9;
+        overflow: hidden;
+        box-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
+      }
+      #genesis-boot-curtain .g-boot__beam {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 44%;
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, rgba(37, 99, 235, 0.15) 0%, #2563eb 48%, #38bdf8 86%, rgba(56, 189, 248, 0.2) 100%);
+        animation: g-boot-beam 1.65s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+      }
+      #genesis-boot-curtain .g-boot__fill {
+        position: absolute;
+        inset: 0;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%);
+        transform-origin: left center;
+        transform: scaleX(0);
+        opacity: 0;
+        transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease;
+      }
+      #genesis-boot-curtain.is-completing .g-boot__beam {
+        opacity: 0;
+      }
+      #genesis-boot-curtain.is-completing .g-boot__fill {
+        transform: scaleX(1);
+        opacity: 1;
+      }
+      #genesis-boot-curtain .g-boot__status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        color: #64748b;
+        letter-spacing: 0.02em;
+      }
+      #genesis-boot-curtain .g-boot__dot {
+        position: relative;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #2563eb;
+      }
+      #genesis-boot-curtain .g-boot__dot::after {
+        content: '';
+        position: absolute;
+        inset: -4px;
+        border-radius: 50%;
+        background: rgba(37, 99, 235, 0.26);
+        animation: g-boot-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+      }
+      #genesis-boot-status {
+        transition: opacity 140ms ease, transform 140ms ease;
+      }
+      #genesis-boot-status.is-swapping {
+        opacity: 0;
+        transform: translateY(-2px);
+      }
+      #genesis-boot-curtain .g-boot__milestones {
+        min-height: 73px;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 8px;
+      }
+      #genesis-boot-curtain .g-boot__steps {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 16px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(226, 236, 248, 0.95);
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        font-size: 12px;
+        color: #64748b;
+      }
+      #genesis-boot-curtain .g-boot__step {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: #475569;
+        transition: color 200ms ease;
+      }
+      #genesis-boot-curtain .g-boot__step[data-state='ready'] {
+        color: #2563eb;
+      }
+      #genesis-boot-curtain .g-boot__step-mark {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(37, 99, 235, 0.1);
+        color: #2563eb;
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      #genesis-boot-curtain .g-boot__step-pulse {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #2563eb;
+        animation: g-boot-step-blink 1.4s ease-in-out infinite;
+      }
+      #genesis-boot-curtain .g-boot__step[data-state='ready'] .g-boot__step-pulse {
+        animation: none;
+        background: #0ea5e9;
+      }
+      #genesis-boot-curtain .g-boot__step-sep {
+        width: 18px;
+        height: 1px;
+        background: linear-gradient(90deg, rgba(37, 99, 235, 0.3), rgba(148, 163, 184, 0.35));
+      }
+      @keyframes g-boot-ripple {
+        0% { transform: scale(0.86); opacity: 0; }
+        18% { opacity: 0.62; }
+        100% { transform: scale(2.04); opacity: 0; }
+      }
+      @keyframes g-boot-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes g-boot-float {
+        0%, 100% { transform: translateY(0) scale(1); }
+        50% { transform: translateY(-3px) scale(1.016); }
+      }
+      @keyframes g-boot-sheen {
+        0%, 58% { transform: translateX(-120%) rotate(8deg); }
+        100% { transform: translateX(130%) rotate(8deg); }
+      }
+      @keyframes g-boot-beam {
+        0% { transform: translateX(-115%); }
+        100% { transform: translateX(255%); }
+      }
+      @keyframes g-boot-ping {
+        0% { transform: scale(0.65); opacity: 0.9; }
+        80%, 100% { transform: scale(2); opacity: 0; }
+      }
+      @keyframes g-boot-step-blink {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.82); }
+      }
+      @keyframes g-boot-timeout {
+        to { opacity: 0; visibility: hidden; pointer-events: none; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #genesis-boot-curtain .g-boot__ripple,
+        #genesis-boot-curtain .g-boot__orbit-arc,
+        #genesis-boot-curtain .g-boot__medallion,
+        #genesis-boot-curtain .g-boot__medallion::after,
+        #genesis-boot-curtain .g-boot__dot::after,
+        #genesis-boot-curtain .g-boot__step-pulse {
+          animation: none !important;
+        }
+        #genesis-boot-curtain .g-boot__beam {
+          animation-duration: 3.4s;
+        }
+      }
     </style>
   </head>
   <body>
+    <div id="genesis-boot-curtain" aria-hidden="true">
+      <div class="g-boot__dots"></div>
+      <div class="g-boot__glow"></div>
+      <div class="g-boot__root">
+        <div class="g-boot__emblem">
+          <span class="g-boot__ripple"></span>
+          <span class="g-boot__ripple"></span>
+          <svg class="g-boot__orbit" viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="gBootCometBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#2563EB" stop-opacity="0" />
+                <stop offset="68%" stop-color="#60A5FA" stop-opacity="0.5" />
+                <stop offset="100%" stop-color="#2563EB" stop-opacity="0.92" />
+              </linearGradient>
+            </defs>
+            <circle cx="110" cy="110" r="88" stroke="rgba(37,99,235,0.11)" stroke-width="1" />
+            <circle cx="110" cy="110" r="68" stroke="rgba(14,165,233,0.15)" stroke-width="1" stroke-dasharray="3 6" />
+            <g class="g-boot__orbit-arc">
+              <path d="M 110 22 A 88 88 0 0 1 186.2 66" stroke="url(#gBootCometBlue)" stroke-width="1.8" stroke-linecap="round" />
+              <circle cx="186.2" cy="66" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.8" />
+            </g>
+          </svg>
+          <div class="g-boot__medallion">
+            <svg class="g-boot__logo" viewBox="-64 -64 128 128" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="启元AI Logo">
+              <circle cx="0" cy="0" r="56" fill="#D8EEFF" />
+              <circle cx="0" cy="0" r="45.5" fill="#A8D0F8" />
+              <circle cx="0" cy="0" r="35" fill="#6AAEE8" />
+              <circle cx="0" cy="0" r="24.5" fill="#2E7DD8" />
+              <circle cx="0" cy="0" r="14" fill="#0A50B8" />
+              <circle cx="0" cy="0" r="5" fill="#082E80" />
+              <path d="M -39,-39 A 55,55 0 0,1 39,-39" fill="none" stroke="#F0F8FF" stroke-width="1.1" stroke-linecap="round" opacity="0.95" />
+              <text x="0" y="10" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="48" font-weight="400" fill="#FFFFFF">G</text>
+            </svg>
+          </div>
+        </div>
+        <div class="g-boot__brand">
+          <div class="g-boot__brand-row">
+            <div class="g-boot__name">启元AI</div>
+            <span class="g-boot__badge">WorkPal</span>
+          </div>
+          <p class="g-boot__subtitle">启元智能 AI Agent 协同工作台</p>
+        </div>
+        <div class="g-boot__progress">
+          <div class="g-boot__rail">
+            <div class="g-boot__beam"></div>
+            <div class="g-boot__fill"></div>
+          </div>
+          <div class="g-boot__status">
+            <span class="g-boot__dot"></span>
+            <span id="genesis-boot-status">正在装载工作台界面…</span>
+          </div>
+        </div>
+        <div class="g-boot__milestones">
+          <div class="g-boot__steps">
+            <span class="g-boot__step" data-state="ready">
+              <span class="g-boot__step-mark">✓</span>
+              <span>本地服务已就绪</span>
+            </span>
+            <span class="g-boot__step-sep"></span>
+            <span class="g-boot__step" id="genesis-boot-step-ui" data-state="active">
+              <span class="g-boot__step-pulse"></span>
+              <span>装载智能工作台</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search || '');
+          var isPresentation = params.get('application-presentation') === '1' && !!window.jiuwenPresentation;
+          var isShareRunner =
+            window.location.pathname === '/share-export-runner' &&
+            (params.get('client') === '1' || !!params.get('session_id') || !!params.get('job_id'));
+          if (isPresentation || isShareRunner) {
+            var curtain = document.getElementById('genesis-boot-curtain');
+            if (curtain) curtain.remove();
+          }
+        } catch (error) {
+          // Ignore query parse failures; main.tsx will dismiss the curtain cleanly.
+        }
+      })();
+    </script>
     <div id="workswarm-neutral" aria-hidden="true">
       <img src="/genesis/logo@128x128.png" alt="" />
       <div class="workswarm-neutral__brand">

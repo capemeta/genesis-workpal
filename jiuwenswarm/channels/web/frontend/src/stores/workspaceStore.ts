@@ -8,6 +8,7 @@ import { useChatStore } from './chatStore';
 import { useSessionStore } from './sessionStore';
 import { useCronStore } from './cronStore';
 import { parseChatRoute } from '../multi-session/routing/route';
+import { isExternalChannelSession } from '../genesis/channelSessions/catalog';
 
 export const PROJECT_SESSION_PAGE_SIZE = 10;
 const DEFAULT_PROJECT_ID = 'default';
@@ -649,10 +650,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   upsertSession: (session, options = {}) => {
     const state = get();
     const isCronSession = Boolean(session.cron_id?.trim());
+    const isExternalChannel = isExternalChannelSession(session);
     set((current) => {
-      // cron 会话由 cronStore 在对应定时任务节点展示。WebSocket / metadata
-      // 的增量更新不能把它临时插入项目普通会话列表，否则在下一次全量刷新前
-      // 会同时出现在两个位置。已置顶的会话沿用现有规则，展示在置顶区。
+      // cron 会话由 cronStore 展示，外部渠道会话由 GenesisChannelSessionsSection 展示。
+      // WebSocket / metadata 增量更新不能把它们临时插进项目/任务普通会话列表，
+      // 否则会同时出现在两个位置。已置顶的会话沿用现有规则，展示在置顶区。
+      if (isExternalChannel) {
+        return {
+          projectSessions: patchSessionLists(
+            current.projectSessions,
+            session.session_id,
+            {},
+            { removeFromProjectLists: true },
+          ),
+          pinnedSessions: session.pinned
+            ? upsertSessionByActivity(current.pinnedSessions, session)
+            : current.pinnedSessions.filter((item) => item.session_id !== session.session_id),
+        };
+      }
       if (isCronSession && !session.pinned) {
         return {
           projectSessions: patchSessionLists(
@@ -707,13 +722,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       pin_order: result.pin_order,
     };
     const projectId = findProjectIdForSession(get().projects, patch);
+    const isExternalChannel = isExternalChannelSession(patch);
     sessionState.updateSession(sessionId, patch);
     set((state) => ({
       projectSessions: patchSessionLists(
-        getProjectSessionListsAfterPin(state.projectSessions, projectId, patch, pinned),
+        isExternalChannel
+          ? state.projectSessions
+          : getProjectSessionListsAfterPin(state.projectSessions, projectId, patch, pinned),
         sessionId,
         patch,
-        { removeFromProjectLists: pinned },
+        { removeFromProjectLists: pinned || isExternalChannel },
       ),
       pinnedSessions: pinned
         ? state.pinnedSessions

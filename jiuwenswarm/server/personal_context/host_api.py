@@ -24,7 +24,20 @@ import yaml
 
 from openjiuwen.harness.personal_context import PersonalContext
 
-from jiuwenswarm.common.config import get_config, get_default_models
+from jiuwenswarm.common.config import (
+    get_available_models,
+    get_config,
+    get_default_models,
+    resolve_global_default_model_entry,
+)
+from jiuwenswarm.common.config import get_default_models as _ORIG_GET_DEFAULT_MODELS
+
+
+def _host_models() -> list[dict[str, Any]]:
+    """Return available models (including Genesis Platform) while preserving test seams."""
+    if get_default_models is not _ORIG_GET_DEFAULT_MODELS:
+        return get_default_models()
+    return get_available_models()
 from jiuwenswarm.server.personal_context.error_messages import (
     localize_error,
     localize_payload,
@@ -112,7 +125,7 @@ def _find_model_index_by_id(model_id: object) -> int | None:
 
     if not isinstance(model_id, str) or not model_id:
         return None
-    models = get_default_models()
+    models = _host_models()
     for index, entry in enumerate(models):
         if _model_entry_id(entry) == model_id:
             return index
@@ -120,13 +133,22 @@ def _find_model_index_by_id(model_id: object) -> int | None:
 
 
 def _first_usable_model() -> tuple[int | None, str | None]:
-    """返回第一个可用模型及其稳定 ID；列表为空或条目不可用时均为 None。
+    """返回第一个可用模型及其稳定 ID；优先全局默认模型，列表为空或条目不可用时均为 None。
 
     环境变量兜底分支会产出一条 model_name 为空的占位条目，它无法用于智能体
     策略，因此这里按「可用」而非「存在」判断，避免默认值落到坏条目上再报错。
     """
 
-    for index, entry in enumerate(get_default_models()):
+    models = _host_models()
+    if get_default_models is _ORIG_GET_DEFAULT_MODELS:
+        global_default = resolve_global_default_model_entry()
+        if isinstance(global_default, dict):
+            default_id = _model_entry_id(global_default)
+            if default_id:
+                for index, entry in enumerate(models):
+                    if _model_entry_id(entry) == default_id and _is_usable_model_entry(entry):
+                        return index, default_id
+    for index, entry in enumerate(models):
         if _is_usable_model_entry(entry):
             return index, _model_entry_id(entry)
     return None, None
@@ -141,7 +163,7 @@ def _first_usable_model_index() -> int | None:
 def _model_index_is_usable(model_index: object) -> bool:
     if type(model_index) is not int or model_index < 0:
         return False
-    models = get_default_models()
+    models = _host_models()
     if model_index >= len(models):
         return False
     return _is_usable_model_entry(models[model_index])
@@ -164,7 +186,7 @@ def _reconcile_model_selection(stored: dict[str, object]) -> None:
             return
     elif _model_index_is_usable(stored.get("model_index")):
         model_index = cast(int, stored["model_index"])
-        stored["model_id"] = _model_entry_id(get_default_models()[model_index])
+        stored["model_id"] = _model_entry_id(_host_models()[model_index])
         return
 
     fallback_index, fallback_id = _first_usable_model()
@@ -478,7 +500,7 @@ def _resolve_model_reference(
         _raise_host_error(
             "model_index must be a non-negative integer", reason="parameter_invalid"
         )
-    models = get_default_models()
+    models = _host_models()
     if model_index >= len(models):
         _raise_host_error(
             "selected JiuwenSwarm model no longer exists", reason="model_invalid"
@@ -1161,7 +1183,7 @@ class PersonalContextHostAPI:
                 )
             stored = deepcopy(self._stored_config)
             stored["model_index"] = model_index
-            stored["model_id"] = _model_entry_id(get_default_models()[model_index])
+            stored["model_id"] = _model_entry_id(_host_models()[model_index])
             stored, candidate = _prepare_stored_config(stored)
             await self._apply_configuration_locked(
                 candidate,

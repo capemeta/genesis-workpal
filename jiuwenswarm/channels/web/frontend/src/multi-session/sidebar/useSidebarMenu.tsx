@@ -27,6 +27,7 @@ import {
 import type { ProjectInfo, Session } from '../../types';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import { forgetCreatedConversation } from '../state/newConversationLifecycle';
+import { useChannelSessionsStore } from '../../genesis/channelSessions';
 import { DeleteDialog } from '../dialogs/Dialogs';
 import { ProjectArchiveDialog, resolveProjectArchiveSessionCount } from './ProjectArchiveDialog';
 import type { SidebarMenuItem } from './SidebarMenu.types';
@@ -125,6 +126,7 @@ export async function toggleSessionPin(session: Session, translate: Translate): 
     }
   } finally {
     refreshExpandedCronSessions();
+    void useChannelSessionsStore.getState().refresh({ silent: true });
   }
 }
 
@@ -350,6 +352,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
       useChatStore.getState().settleLifecycleStoppedSession(session.session_id);
       flushSync(() => {
         removeSessionLocally(session.session_id);
+        useChannelSessionsStore.getState().removeSessionLocal(session.session_id);
         openArchiveSuccessToast(t, {
           content: t('multiSession.project.conversationArchived'),
           onUndo: async () => {
@@ -365,6 +368,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
               throw error;
             }
             await useWorkspaceStore.getState().refreshWorkspaceAndCron();
+            void useChannelSessionsStore.getState().refresh({ silent: true });
           },
         });
       });
@@ -381,6 +385,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     await archivedTaskClient.deleteSession(session.session_id);
     purgeSessionRuntimes(session.session_id);
     removeSessionLocally(session.session_id);
+    useChannelSessionsStore.getState().removeSessionLocal(session.session_id);
     if (session.cron_id) {
       void loadCronSessions(session.project_id || 'default', session.cron_id);
     } else {
@@ -402,8 +407,13 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
     try {
       if (renameTarget.kind === 'project') {
         await renameProject(renameTarget.id, value);
+        void useChannelSessionsStore.getState().refresh({ silent: true });
       } else {
         await renameSession(renameTarget.id, value);
+        useChannelSessionsStore.getState().patchSessionLocal(renameTarget.id, {
+          title: value,
+          display_title: value,
+        });
         refreshExpandedCronSessions();
       }
       setRenameTarget(null);
@@ -428,6 +438,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
       const projectId = deleteProjectTarget.project_id;
       if (projectAction === 'delete') {
         const removed = await removeProject(projectId);
+        void useChannelSessionsStore.getState().refresh({ silent: true });
         if (options.type === 'project') options.onRemoved?.(projectId);
         // 项目下没有定时任务时只提示“项目已移除”；字段缺失（旧网关）沿用原文案。
         toast.open({

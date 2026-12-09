@@ -436,17 +436,27 @@ def _jiuwenswarm_llm_creds(full_config: Optional[Dict[str, Any]]) -> Dict[str, A
     """
     cfg = full_config if full_config is not None else _load_config()
     models_cfg = (cfg or {}).get("models", {}) if isinstance(cfg, dict) else {}
-    defaults = models_cfg.get("defaults") if isinstance(models_cfg, dict) else None
     default_model: Dict[str, Any] = {}
-    if isinstance(defaults, list):
-        for entry in defaults:
-            if isinstance(entry, dict) and entry.get("is_default"):
-                default_model = entry
-                break
-        if not default_model and defaults:
-            default_model = defaults[0] if isinstance(defaults[0], dict) else {}
-    elif isinstance(defaults, dict):
-        default_model = defaults
+    if isinstance(cfg, dict):
+        try:
+            from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+            resolved_default = resolve_global_default_model_entry(cfg)
+            if isinstance(resolved_default, dict):
+                default_model = resolved_default
+        except Exception:  # noqa: BLE001
+            pass
+    if not default_model:
+        defaults = models_cfg.get("defaults") if isinstance(models_cfg, dict) else None
+        if isinstance(defaults, list):
+            for entry in defaults:
+                if isinstance(entry, dict) and entry.get("is_default"):
+                    default_model = entry
+                    break
+            if not default_model and defaults:
+                default_model = defaults[0] if isinstance(defaults[0], dict) else {}
+        elif isinstance(defaults, dict):
+            default_model = defaults
 
     client_cfg = default_model.get("model_client_config", {}) if isinstance(default_model, dict) else {}
     api_base = client_cfg.get("api_base", "")

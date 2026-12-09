@@ -1,0 +1,786 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookmarkPlus,
+  Download,
+  ExternalLink,
+  Eye,
+  FolderPlus,
+  Globe,
+  LayoutGrid,
+  Lock,
+  Loader2,
+  PanelRightOpen,
+  PictureInPicture2,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react';
+import type { WorkbenchApp, WorkbenchOpenTab } from './types';
+import { resolveTabSessionBadge } from './ssoBadge';
+import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
+import { WorkbenchAiDrawer } from './WorkbenchAiDrawer';
+import { WorkbenchAppIcon } from './WorkbenchAppIcon';
+import { WorkbenchAppModal } from './WorkbenchAppModal';
+import {
+  isElectronWorkbenchAvailable,
+  resolveEffectiveIcon,
+  useWorkbenchStore,
+} from './useWorkbenchStore';
+
+interface WorkbenchEmbeddedViewProps {
+  isPageActive: boolean;
+  allAppsById: Map<string, WorkbenchApp>;
+}
+
+function WorkbenchAddressField({ tab }: { tab: WorkbenchOpenTab }) {
+  const { t } = useTranslation();
+  const navigateTab = useWorkbenchStore((state) => state.navigateTab);
+  const [address, setAddress] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  return (
+    <form
+      className="gwb-address-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (submitting || !(address ?? tab.url).trim()) return;
+        setSubmitting(true);
+        try {
+          if (await navigateTab(tab.tabId, address ?? tab.url)) setAddress(null);
+        } finally {
+          setSubmitting(false);
+        }
+      }}
+    >
+      <input
+        data-testid="workbench-address-input"
+        type="text"
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus={!tab.url}
+        aria-label={t('workbenchTabs.address')}
+        placeholder={t('workbenchTabs.address')}
+        value={address ?? tab.url}
+        disabled={submitting}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => setAddress(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            setAddress(null);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    </form>
+  );
+}
+
+/**
+ * Multi-tab embedded WebContentsView host.
+ * Synchronizes native Electron viewport bounds via ResizeObserver and swaps to a captured
+ * static frame whenever a React overlay/modal opens to eliminate OS-level z-index occlusion.
+ */
+export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEmbeddedViewProps) {
+  const { t } = useTranslation();
+  const [pageToSave, setPageToSave] = useState<{ name: string; url: string }>();
+  const openTabs = useWorkbenchStore((s) => s.openTabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const overlayCount = useWorkbenchStore((s) => s.overlayCount);
+  const loginDialogOpen = useGenesisAuthStore((s) => s.loginDialogOpen);
+  const overlaySuspended = overlayCount > 0 || loginDialogOpen;
+  const thumbnailByTabId = useWorkbenchStore((s) => s.thumbnailByTabId);
+  const preferences = useWorkbenchStore((s) => s.preferences);
+  const authenticated = useWorkbenchStore((s) => s.authenticated);
+  const aiDrawerOpen = useWorkbenchStore((s) => s.aiDrawerOpen);
+  const aiDrawerWide = useWorkbenchStore((s) => s.aiDrawerWide);
+  const aiDrawerLayoutMode = useWorkbenchStore((s) => s.aiDrawerLayoutMode);
+  const aiDrawerWidth = useWorkbenchStore((s) => s.aiDrawerWidth);
+  const aiDrawerPeek = useWorkbenchStore((s) => s.aiDrawerPeek);
+  const aiDrawerAutoYieldOnRun = useWorkbenchStore((s) => s.aiDrawerAutoYieldOnRun);
+  const aiDrawerYieldedForRun = useWorkbenchStore((s) => s.aiDrawerYieldedForRun);
+  const aiEdgeHandleTopPct = useWorkbenchStore((s) => s.aiEdgeHandleTopPct);
+  const toggleAiDrawer = useWorkbenchStore((s) => s.toggleAiDrawer);
+  const setAiDrawerOpen = useWorkbenchStore((s) => s.setAiDrawerOpen);
+  const setAiDrawerPeek = useWorkbenchStore((s) => s.setAiDrawerPeek);
+  const setAiDrawerYieldedForRun = useWorkbenchStore((s) => s.setAiDrawerYieldedForRun);
+  const setAiEdgeHandleTopPct = useWorkbenchStore((s) => s.setAiEdgeHandleTopPct);
+  const recentDownload = useWorkbenchStore((s) => s.recentDownload);
+  const archivingDownload = useWorkbenchStore((s) => s.archivingDownload);
+  const dismissRecentDownload = useWorkbenchStore((s) => s.dismissRecentDownload);
+  const archiveRecentDownloadToLibrary = useWorkbenchStore((s) => s.archiveRecentDownloadToLibrary);
+  const attachRecentDownloadToAi = useWorkbenchStore((s) => s.attachRecentDownloadToAi);
+  const automationRunByTab = useWorkbenchStore((s) => s.automationRunByTab);
+  const skillRunBannerByTab = useWorkbenchStore((s) => s.skillRunBannerByTab);
+  const recordingByTab = useWorkbenchStore((s) => s.recordingByTab);
+  const abortTabAutomation = useWorkbenchStore((s) => s.abortTabAutomation);
+  const abortTabSkillRun = useWorkbenchStore((s) => s.abortTabSkillRun);
+
+  const setActiveTabId = useWorkbenchStore((s) => s.setActiveTabId);
+  const closeTab = useWorkbenchStore((s) => s.closeTab);
+  const popoutTab = useWorkbenchStore((s) => s.popoutTab);
+  const dockTab = useWorkbenchStore((s) => s.dockTab);
+  const reloadTab = useWorkbenchStore((s) => s.reloadTab);
+  const goBackTab = useWorkbenchStore((s) => s.goBackTab);
+  const goForwardTab = useWorkbenchStore((s) => s.goForwardTab);
+  const hideAllEmbeddedViews = useWorkbenchStore((s) => s.hideAllEmbeddedViews);
+  const openApp = useWorkbenchStore((s) => s.openApp);
+  const openBlankTab = useWorkbenchStore((s) => s.openBlankTab);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const prevRunStatusRef = useRef<string | null>(null);
+  const activeTab = openTabs.find((tab) => tab.tabId === activeTabId) ?? null;
+  const activeApp = activeTab?.appId ? allAppsById.get(activeTab.appId) ?? null : null;
+  const activeRunEntry = useMemo(() => {
+    if (!activeTab) return null;
+    for (const [ownerTabId, run] of Object.entries(automationRunByTab)) {
+      if (ownerTabId === activeTab.tabId || run.activeTargetTabId === activeTab.tabId) {
+        return { ownerTabId, run };
+      }
+    }
+    return null;
+  }, [activeTab, automationRunByTab]);
+  const activeSkillBanner = activeTab ? skillRunBannerByTab[activeTab.tabId] ?? null : null;
+  const activeIsRecording = Boolean(activeTab && recordingByTab[activeTab.tabId]);
+  const drawerVisible = aiDrawerOpen && !aiDrawerPeek && !aiDrawerYieldedForRun;
+  const isOverlayMode = aiDrawerLayoutMode === 'overlay';
+
+  // Auto-yield overlay drawer during active page automation so the user can watch AI operate 100% of the page.
+  useEffect(() => {
+    const nextStatus = activeRunEntry?.run.status ?? null;
+    const prevStatus = prevRunStatusRef.current;
+    prevRunStatusRef.current = nextStatus;
+
+    if (nextStatus === 'running' && prevStatus !== 'running') {
+      if (aiDrawerOpen && isOverlayMode && aiDrawerAutoYieldOnRun) {
+        setAiDrawerYieldedForRun(true);
+      }
+      return;
+    }
+    if (prevStatus === 'running' && nextStatus !== 'running' && aiDrawerYieldedForRun) {
+      setAiDrawerYieldedForRun(false);
+    }
+  }, [
+    activeRunEntry?.run.status,
+    aiDrawerOpen,
+    isOverlayMode,
+    aiDrawerAutoYieldOnRun,
+    aiDrawerYieldedForRun,
+    setAiDrawerYieldedForRun,
+  ]);
+
+  const syncBounds = useCallback(() => {
+    const wb = window.jiuwenDesktop?.workbench;
+    if (!wb) return;
+    if (!isPageActive || !activeTab?.url || !activeTab.embedded || overlaySuspended) {
+      void wb.hideAll().catch(() => {});
+      return;
+    }
+    const el = viewportRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) {
+      void wb.hideAll().catch(() => {});
+      return;
+    }
+    const stageRect = stageRef.current?.getBoundingClientRect();
+    const shouldLockFullLayout =
+      drawerVisible &&
+      isOverlayMode &&
+      stageRect &&
+      stageRect.width > rect.width;
+    void wb
+      .setViewport(
+        activeTab.tabId,
+        {
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+        false,
+        shouldLockFullLayout
+          ? {
+              layoutBounds: {
+                width: Math.round(stageRect.width),
+                height: Math.round(stageRect.height),
+              },
+            }
+          : undefined,
+      )
+      .catch(() => {});
+  }, [isPageActive, activeTab, overlaySuspended, drawerVisible, isOverlayMode]);
+
+  useLayoutEffect(() => {
+    syncBounds();
+  }, [
+    syncBounds,
+    aiDrawerOpen,
+    aiDrawerWide,
+    aiDrawerLayoutMode,
+    aiDrawerWidth,
+    aiDrawerPeek,
+    aiDrawerYieldedForRun,
+    recentDownload,
+    activeRunEntry?.run.status,
+    activeSkillBanner?.status,
+    activeIsRecording,
+  ]);
+
+  // Global Alt+K toggle and solo-Alt hold Ghost Peek (180ms guard prevents Alt+Tab / Alt+K flicker).
+  useEffect(() => {
+    if (!isPageActive || !activeTab) return;
+    let altHoldTimer: number | null = null;
+    let altPeeking = false;
+
+    const clearAltPeek = () => {
+      if (altHoldTimer !== null) {
+        window.clearTimeout(altHoldTimer);
+        altHoldTimer = null;
+      }
+      if (altPeeking) {
+        altPeeking = false;
+        setAiDrawerPeek(false);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        clearAltPeek();
+        toggleAiDrawer();
+        return;
+      }
+      if (event.key === 'Alt' && !event.repeat) {
+        const state = useWorkbenchStore.getState();
+        if (
+          state.aiDrawerOpen &&
+          state.aiDrawerLayoutMode === 'overlay' &&
+          !state.aiDrawerPeek &&
+          !state.aiDrawerYieldedForRun
+        ) {
+          altHoldTimer = window.setTimeout(() => {
+            altHoldTimer = null;
+            altPeeking = true;
+            setAiDrawerPeek(true);
+          }, 180);
+        }
+        return;
+      }
+      // Any other key pressed while Alt is held cancels pending Ghost Peek (e.g. Alt+Tab, Alt+Space).
+      if (altHoldTimer !== null) {
+        window.clearTimeout(altHoldTimer);
+        altHoldTimer = null;
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') {
+        clearAltPeek();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearAltPeek);
+    return () => {
+      clearAltPeek();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearAltPeek);
+    };
+  }, [isPageActive, activeTab, toggleAiDrawer, setAiDrawerPeek]);
+
+  const handleEdgePillMouseDown = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const stageEl = stageRef.current;
+      if (!stageEl) {
+        setAiDrawerOpen(true);
+        return;
+      }
+      const stageRect = stageEl.getBoundingClientRect();
+      const startY = event.clientY;
+      let moved = false;
+
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        if (Math.abs(moveEvent.clientY - startY) > 4) {
+          moved = true;
+        }
+        if (!moved || stageRect.height <= 0) return;
+        const nextPct = ((moveEvent.clientY - stageRect.top) / stageRect.height) * 100;
+        setAiEdgeHandleTopPct(nextPct);
+      };
+
+      const onMouseUp = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+        if (!moved) {
+          setAiDrawerOpen(true);
+        }
+      };
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+    [setAiDrawerOpen, setAiEdgeHandleTopPct],
+  );
+
+  useEffect(() => {
+    const canStopAutomation = Boolean(activeRunEntry && activeRunEntry.run.status !== 'stopping');
+    const canStopSkill = Boolean(activeTab && activeSkillBanner && activeSkillBanner.status === 'running');
+    if (!canStopAutomation && !canStopSkill) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (canStopSkill && activeTab) {
+          abortTabSkillRun(activeTab.tabId);
+        } else if (canStopAutomation && activeRunEntry) {
+          abortTabAutomation(activeRunEntry.ownerTabId);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeRunEntry, activeSkillBanner, activeTab, abortTabAutomation, abortTabSkillRun]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncBounds());
+    observer.observe(el);
+    if (stageRef.current) {
+      observer.observe(stageRef.current);
+    }
+    window.addEventListener('resize', syncBounds);
+    const offLayout = window.jiuwenDesktop?.onLayoutInvalidated?.(() => syncBounds());
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', syncBounds);
+      offLayout?.();
+    };
+  }, [syncBounds]);
+
+  useEffect(() => {
+    if (!isPageActive) {
+      void hideAllEmbeddedViews();
+    }
+  }, [isPageActive, hideAllEmbeddedViews]);
+
+  useEffect(() => {
+    return () => {
+      void hideAllEmbeddedViews();
+    };
+  }, [hideAllEmbeddedViews]);
+
+  if (openTabs.length === 0 && !isElectronWorkbenchAvailable()) {
+    return null;
+  }
+
+  const sessionBadge = resolveTabSessionBadge({
+    tab: activeTab,
+    app: activeApp,
+    authenticated,
+  });
+
+  const frozenThumb = activeTab ? thumbnailByTabId[activeTab.tabId] : null;
+
+  return (
+    <>
+      {/* Multi-tab bar */}
+      <div className="gwb-tabs-bar" role="tablist" aria-label="已打开的工作台应用">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTabId === null}
+          className={`gwb-open-tab${activeTabId === null ? ' gwb-open-tab--active' : ''}`}
+          onClick={() => setActiveTabId(null)}
+        >
+          <LayoutGrid size={14} />
+          <span className="gwb-open-tab__title">工作台总览</span>
+        </button>
+
+        {openTabs.map((tab) => {
+          const app = tab.appId ? allAppsById.get(tab.appId) : undefined;
+          const isCurrent = activeTabId === tab.tabId;
+          return (
+            <div
+              key={tab.tabId}
+              role="tab"
+              aria-selected={isCurrent}
+              className={`gwb-open-tab${isCurrent ? ' gwb-open-tab--active' : ''}`}
+              onClick={() => {
+                if (!tab.embedded) {
+                  void dockTab(tab.tabId);
+                } else {
+                  setActiveTabId(tab.tabId);
+                }
+              }}
+            >
+              {app ? (
+                <WorkbenchAppIcon
+                  icon={resolveEffectiveIcon(app, preferences)}
+                  fallbackText={app.short_name || app.name}
+                  size="xs"
+                />
+              ) : null}
+              <span className="gwb-open-tab__title">
+                {tab.title}
+                {!tab.embedded ? '（独立窗）' : ''}
+              </span>
+              <button
+                type="button"
+                className="gwb-open-tab__close"
+                aria-label={`关闭 ${tab.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void closeTab(tab.tabId);
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          );
+        })}
+        {isElectronWorkbenchAvailable() ? (
+          <button
+            type="button"
+            className="gwb-icon-btn"
+            data-testid="workbench-new-tab"
+            aria-label={t('workbenchTabs.newTab')}
+            title={t('workbenchTabs.newTab')}
+            onClick={() => openBlankTab()}
+          >
+            <Plus size={16} />
+          </button>
+        ) : null}
+      </div>
+
+      {/* Active embedded toolbar + WebContentsView placeholder */}
+      {activeTab ? (
+        <div className="gwb-embedded-shell">
+          <div className="gwb-embedded-toolbar">
+            <div className="gwb-embedded-nav">
+              <button
+                type="button"
+                className="gwb-icon-btn"
+                title="返回工作台总览"
+                onClick={() => setActiveTabId(null)}
+              >
+                <LayoutGrid size={15} />
+              </button>
+              <button
+                type="button"
+                className="gwb-icon-btn"
+                title="后退"
+                disabled={!activeTab.canGoBack}
+                onClick={() => void goBackTab(activeTab.tabId)}
+              >
+                <ArrowLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="gwb-icon-btn"
+                title="前进"
+                disabled={!activeTab.canGoForward}
+                onClick={() => void goForwardTab(activeTab.tabId)}
+              >
+                <ArrowRight size={15} />
+              </button>
+              <button
+                type="button"
+                className="gwb-icon-btn"
+                title="刷新页面"
+                disabled={!activeTab.url}
+                onClick={() => void reloadTab(activeTab.tabId)}
+              >
+                <RefreshCw size={14} className={activeTab.loading ? 'gwb-spin' : ''} />
+              </button>
+            </div>
+
+            <div className="gwb-address-bar" title={activeTab.url}>
+              <Lock size={12} className="gwb-address-bar__lock" />
+              <WorkbenchAddressField key={activeTab.tabId} tab={activeTab} />
+              <span
+                className={`gwb-sso-pill${sessionBadge.isSsoActive ? '' : ' gwb-sso-pill--muted'}`}
+                title={sessionBadge.title}
+              >
+                {sessionBadge.isSsoActive ? <ShieldCheck size={12} /> : <Globe size={12} />}
+                {sessionBadge.label}
+              </span>
+            </div>
+
+            <div className="gwb-embedded-actions">
+              {!activeApp && activeTab.url ? (
+                <button
+                  type="button"
+                  className="gwb-icon-btn"
+                  data-testid="workbench-save-tab-as-app"
+                  aria-label={t('workbenchTabs.saveAsApp')}
+                  title={t('workbenchTabs.saveAsApp')}
+                  onClick={() => setPageToSave({ name: activeTab.title, url: activeTab.url })}
+                >
+                  <BookmarkPlus size={16} />
+                </button>
+              ) : null}
+              {activeApp ? (
+                <button
+                  type="button"
+                  className="gwb-icon-btn"
+                  data-testid="workbench-duplicate-app-tab"
+                  aria-label={t('workbenchTabs.newAppTab')}
+                  title={t('workbenchTabs.newAppTab')}
+                  onClick={() => void openApp(activeApp, { forceMode: 'embedded', newTab: true })}
+                >
+                  <Plus size={16} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`gwb-ai-trigger-btn${drawerVisible ? ' gwb-ai-trigger-btn--active' : ''}`}
+                title="展开或收起工作台 AI 助手（快捷键 Alt+K）"
+                onClick={toggleAiDrawer}
+              >
+                <Sparkles size={13} />
+                AI 助手
+              </button>
+              {isElectronWorkbenchAvailable() ? (
+                <button
+                  type="button"
+                  className="gwb-btn-secondary gwb-btn-sm"
+                  title="无刷新弹出为独立桌面窗口"
+                  disabled={!activeTab.url}
+                  onClick={() => void popoutTab(activeTab.tabId)}
+                >
+                  <PictureInPicture2 size={13} />
+                  独立窗
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="gwb-btn-secondary gwb-btn-sm"
+                title="用系统默认浏览器打开"
+                disabled={!activeTab.url}
+                onClick={() => {
+                  if (activeApp) {
+                    void openApp(activeApp, { forceMode: 'external' });
+                  } else {
+                    void window.jiuwenDesktop?.workbench?.openExternal(activeTab.url);
+                  }
+                }}
+              >
+                <ExternalLink size={13} />
+                浏览器
+              </button>
+            </div>
+          </div>
+
+          {recentDownload ? (
+            <div className="gwb-download-bar" role="status">
+              <div className="gwb-download-bar__info">
+                <Download size={14} className="gwb-download-bar__icon" />
+                <span className="gwb-download-bar__text">
+                  已下载 <strong>{recentDownload.filename}</strong>
+                  {recentDownload.archivedLibraryPath
+                    ? `（已入资料库：${recentDownload.archivedLibraryPath}）`
+                    : ''}
+                </span>
+              </div>
+              <div className="gwb-download-bar__actions">
+                {!recentDownload.archivedLibraryPath ? (
+                  <button
+                    type="button"
+                    className="gwb-btn-secondary gwb-btn-sm"
+                    disabled={archivingDownload}
+                    onClick={() => void archiveRecentDownloadToLibrary(activeApp?.name || activeTab.title)}
+                  >
+                    <FolderPlus size={13} />
+                    {archivingDownload ? '归档中…' : '存入资料库'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="gwb-btn-primary gwb-btn-sm"
+                  onClick={() => void attachRecentDownloadToAi()}
+                >
+                  <Sparkles size={13} />
+                  让 AI 分析 / 填表
+                </button>
+                <button
+                  type="button"
+                  className="gwb-icon-btn"
+                  aria-label="关闭下载提示"
+                  onClick={dismissRecentDownload}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {activeRunEntry && activeRunEntry.run.status !== 'idle' ? (
+            <div
+              className={`gwb-ai-live-bar gwb-ai-live-bar--${activeRunEntry.run.status}`}
+              role="status"
+            >
+              <div className="gwb-ai-live-bar__info">
+                {activeRunEntry.run.status === 'waiting_approval' ? (
+                  <ShieldAlert size={13} className="gwb-ai-live-bar__icon" />
+                ) : activeRunEntry.run.status === 'stopping' ? (
+                  <Loader2 size={12} className="gwb-ai-live-bar__icon gwb-spin" />
+                ) : (
+                  <span className="gwb-live-pulse gwb-live-pulse--sm" aria-hidden="true" />
+                )}
+                <span className="gwb-ai-live-bar__tag">
+                  {activeRunEntry.run.status === 'waiting_approval'
+                    ? '高危确认'
+                    : activeRunEntry.run.status === 'stopping'
+                      ? '正在中止'
+                      : 'AI 助手运行中'}
+                </span>
+                <span className="gwb-ai-live-bar__sep" aria-hidden="true">·</span>
+                <span className="gwb-ai-live-bar__text">
+                  {activeRunEntry.run.currentLabel}
+                </span>
+              </div>
+              <div className="gwb-ai-live-bar__actions">
+                {aiDrawerYieldedForRun ? (
+                  <button
+                    type="button"
+                    className="gwb-live-bar-btn"
+                    onClick={() => setAiDrawerYieldedForRun(false)}
+                  >
+                    <PanelRightOpen size={11} />
+                    展开对话
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="gwb-live-bar-btn gwb-live-bar-btn--danger"
+                  onClick={() => abortTabAutomation(activeRunEntry.ownerTabId)}
+                  disabled={activeRunEntry.run.status === 'stopping'}
+                >
+                  <Square size={10} />
+                  中止
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {!activeRunEntry && activeSkillBanner ? (
+            <div
+              className={`gwb-ai-live-bar gwb-ai-live-bar--${activeSkillBanner.status === 'waiting_human' ? 'waiting_approval' : activeSkillBanner.status === 'error' ? 'paused' : 'running'}`}
+              role="status"
+            >
+              <div className="gwb-ai-live-bar__info">
+                {activeSkillBanner.status === 'waiting_human' ? (
+                  <ShieldAlert size={14} className="gwb-ai-live-bar__icon" />
+                ) : (
+                  <Sparkles size={14} className="gwb-ai-live-bar__icon" />
+                )}
+                <span className="gwb-ai-live-bar__text">
+                  {activeSkillBanner.status === 'teaching' || activeSkillBanner.status === 'takeover'
+                    ? activeSkillBanner.label
+                    : `技能「${activeSkillBanner.skillName}」· ${activeSkillBanner.currentStep}/${activeSkillBanner.totalSteps} 步：${activeSkillBanner.label}`}
+                </span>
+              </div>
+              <div className="gwb-ai-live-bar__actions">
+                {activeSkillBanner.status === 'running' ? (
+                  <button
+                    type="button"
+                    className="gwb-btn-secondary gwb-btn-sm"
+                    onClick={() => abortTabSkillRun(activeTab.tabId)}
+                  >
+                    <Square size={11} />
+                    停止 (Esc)
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {activeIsRecording ? (
+            <div className="gwb-record-live-bar" role="status">
+              <span className="gwb-record-live-bar__dot" />
+              <span className="gwb-record-live-bar__text">
+                正在录制操作流程（跨页跳转自动保持 · 密码字段自动跳过），操作完成后在右侧点击「停止」即可沉淀为技能
+              </span>
+            </div>
+          ) : null}
+
+          {aiDrawerOpen && isOverlayMode && aiDrawerPeek ? (
+            <div className="gwb-ai-peek-bar" role="status">
+              <div className="gwb-ai-peek-bar__info">
+                <Eye size={13} />
+                <span>透视模式：已让出右侧业务页面，可直接查看或点击操作（松开 Alt 键或点击右侧恢复）</span>
+              </div>
+              <button
+                type="button"
+                className="gwb-btn-primary gwb-btn-sm"
+                onClick={() => setAiDrawerPeek(false)}
+              >
+                恢复 AI 助手
+              </button>
+            </div>
+          ) : null}
+
+          <div
+            ref={stageRef}
+            className={`gwb-embedded-body${drawerVisible && isOverlayMode ? ' gwb-embedded-body--overlay' : ''}`}
+          >
+            <div ref={viewportRef} className="gwb-embedded-viewport">
+              {overlaySuspended && frozenThumb ? (
+                <img src={frozenThumb} alt="" className="gwb-frozen-frame" />
+              ) : !activeTab.embedded ? (
+                <div className="gwb-embedded-placeholder">
+                  <p>「{activeTab.title}」正在独立桌面窗口中运行</p>
+                  <button
+                    type="button"
+                    className="gwb-btn-primary"
+                    onClick={() => void dockTab(activeTab.tabId)}
+                  >
+                    收回至工作台标签
+                  </button>
+                </div>
+              ) : !activeTab.url ? (
+                <div className="gwb-embedded-placeholder">{t('workbenchTabs.blankHint')}</div>
+              ) : activeTab.loading ? (
+                <div className="gwb-embedded-placeholder">正在加载「{activeTab.title}」…</div>
+              ) : null}
+            </div>
+
+            {!drawerVisible ? (
+              <div className="gwb-edge-rail" aria-label="AI 助手右缘快捷停靠栏">
+                <button
+                  type="button"
+                  className="gwb-edge-pill"
+                  style={{ top: `${aiEdgeHandleTopPct}%` }}
+                  title="点击展开 AI 助手（按住上下拖动可调整停靠高度 · 快捷键 Alt+K）"
+                  onMouseDown={handleEdgePillMouseDown}
+                >
+                  <Sparkles size={11} className="gwb-edge-pill__icon" />
+                  <span className="gwb-edge-pill__label">AI助手</span>
+                </button>
+              </div>
+            ) : null}
+
+            {aiDrawerOpen ? (
+              <WorkbenchAiDrawer key={activeTab.tabId} tab={activeTab} app={activeApp} hidden={!drawerVisible} />
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {pageToSave ? (
+        <WorkbenchAppModal open editingApp={null} initialPage={pageToSave} onClose={() => setPageToSave(undefined)} />
+      ) : null}
+    </>
+  );
+}

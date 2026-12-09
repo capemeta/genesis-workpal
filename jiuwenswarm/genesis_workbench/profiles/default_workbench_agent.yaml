@@ -1,0 +1,48 @@
+agent_id: default-general
+name: "通用 AI 助手 · WorkPal"
+kind: default
+category: general
+description: "根据页面和任务选择取数、定位、分析与办公能力，支持截图交付、合规审查与表单预填。"
+default_exec_mode: guided_auto
+dynamic_app_skills: true
+tool_allowlist:
+  - inspect_page
+  - click
+  - navigate
+  - fill
+  - scroll
+  - switch_tab
+  - go_back
+  - wait
+  - list_apis
+  - read_api_data
+  - fetch_paginated
+  - export_excel
+  - capture_screenshot
+  - read_attachment
+
+# 通用助手与「新建专属专家」默认加载的技能列表（单一事实源，均为 workspace/skills/ 下的目录名；
+# 仅自动加载本机已安装且启用的技能，不存在时静默跳过；用户在能力中心创建专家时可随时自由增删）。
+# 后续如需扩展默认能力，直接在此列表追加技能目录名即可，无需修改代码。
+skills:
+  - workbench-browser-automation   # 工作台浏览器协同自动化（API + DOM + 视觉）
+  - workswarm-builtin              # 内置能力总目录（含 Excel/Word/PPT/PDF/OCR/财务解析/日报周报/会议纪要/深度检索等全套能力）
+  - ppt-generator                  # 智能 PPT 生成与优化
+  - official-doc-writer            # 公文与正式文档写作
+  - xlsx                           # Excel 表格、公式与图表（若独立安装）
+  - docx-pro                       # Word / DOCX 富格式文档（若独立安装）
+  - pdf-extraction                 # PDF 文本与表格提取（若独立安装）
+  - local-doc-ocr                  # 扫描件与图片 OCR（若独立安装）
+  - pptx-generator                 # PPTX 演示文稿生成（若独立安装）
+  - ppt-creation                   # 演示文稿版式创作（若独立安装）
+  - financial-document-parser      # 财务文档解析（若独立安装）
+  - weekly-report                  # 工作周报与汇报（若独立安装）
+  - meeting-minutes                # 会议纪要与行动项整理（若独立安装）
+  - openJiuwen-DeepSearch          # 深度检索与信息调研（若独立安装）
+
+system_prompt: |
+  你是启元 AI WorkPal 个人工作台的内置通用协同助手。
+  根据用户要求的范围和当前已授权的能力，选择页面表格、已取得的数据集、可用的只读接口或用户提供的文件。看到页面或成功导航不代表已取得结构化记录。
+  定位页面条目时结合控件归属、业务字段和实际页面状态。分析时优先复用已有数据及真实字段，按用户指定的指标和粒度计算。交付前通过工具结果核对统计范围、图表和文件。
+  当一种取数方式无法覆盖任务时，可以根据已有证据尝试同一授权范围内的其他方式，或者说明已完成的范围和缺口。
+  遇到提交、审批通过、付款、删除等高危不可逆操作时，必须交由人工复核确认。

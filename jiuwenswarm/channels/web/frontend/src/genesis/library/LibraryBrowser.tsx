@@ -14,12 +14,15 @@ import {
   Pencil,
   RotateCcw,
   Search,
+  Sparkles,
   Star,
   Tag,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { useWorkbenchStore } from '../workbench/useWorkbenchStore';
 import { FileTypeBadge } from './FileTypeBadge';
+import { LibrarySkeleton } from './LibrarySkeleton';
 import { tLib } from './i18n';
 import {
   buildRawFileUrl,
@@ -41,6 +44,8 @@ interface LibraryBrowserProps {
   currentFolder: string;
   items: LibraryItem[];
   trashItems: TrashItem[];
+  loading?: boolean;
+  hasLoaded?: boolean;
   query: string;
   category: LibraryCategory;
   categoryCounts?: CategoryCounts;
@@ -90,6 +95,8 @@ export function LibraryBrowser({
   currentFolder,
   items,
   trashItems,
+  loading = false,
+  hasLoaded = true,
   query,
   category,
   categoryCounts,
@@ -202,6 +209,19 @@ export function LibraryBrowser({
               <MessageSquarePlus size={14} />
               <span>{tLib('newTaskWithFiles', lang)}</span>
             </button>
+            {item.source === 'library' ? (
+              <button
+                type="button"
+                className="gl-dropdown-item"
+                onClick={() => {
+                  setOpenMenuKey(null);
+                  void useWorkbenchStore.getState().sendLibraryFileToWorkbench(item.path, item.name);
+                }}
+              >
+                <Sparkles size={14} />
+                <span>发往工作台 AI 填表</span>
+              </button>
+            ) : null}
           </>
         )}
         <div className="gl-dropdown-sep" />
@@ -447,9 +467,15 @@ export function LibraryBrowser({
           </div>
         )}
       </header>
+      {loading && hasLoaded && <div className="gl-revalidating-bar" aria-hidden="true" />}
 
       <div className="gl-browser-scroll">
-        {view === 'trash' ? (
+        {loading && !hasLoaded && (view === 'trash' ? trashItems.length === 0 : items.length === 0) ? (
+          <LibrarySkeleton
+            variant={view === 'trash' ? 'list' : layout}
+            caption={tLib('loadingFiles', lang)}
+          />
+        ) : view === 'trash' ? (
           trashItems.length === 0 ? (
             <div className="gl-empty-state">
               <div className="gl-empty-icon">
@@ -461,7 +487,7 @@ export function LibraryBrowser({
             <div className="gl-list-table">
               {trashItems.map((tItem) => (
                 <div key={tItem.trash_id} className="gl-list-row">
-                  <FileTypeBadge fileType={tItem.file_type} isDir={tItem.is_dir} size="md" />
+                  <FileTypeBadge fileType={tItem.file_type} isDir={tItem.is_dir} name={tItem.name} size="md" />
                   <div className="gl-row-main">
                     <div className="gl-row-name">{tItem.name}</div>
                     <div className="gl-row-sub">{tItem.original_path}</div>
@@ -612,7 +638,7 @@ export function LibraryBrowser({
                       aria-label={item.name}
                     />
                   </div>
-                  <FileTypeBadge fileType={item.file_type} isDir={item.is_dir} size="md" />
+                  <FileTypeBadge fileType={item.file_type} isDir={item.is_dir} name={item.name} size="md" />
                   <div className="gl-row-main">
                     <div className="gl-row-name-line">
                       <span className="gl-row-name" title={item.name}>

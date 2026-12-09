@@ -720,3 +720,173 @@ def test_raw_file_answers_byte_range_requests(tmp_path, range_header, expected_s
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_raw_file_serves_session_attached_desktop_pdf_and_blocks_unattached(tmp_path):
+    """Desktop local files attached to a session (recorded in session_assets.json
+    or history.jsonl) can be previewed via /file-api/raw-file when session_id
+    matches, while unattached outside files remain 403."""
+    agent_root = tmp_path / "agent"
+    session_dir = agent_root / "sessions" / "sess-attach-1"
+    session_dir.mkdir(parents=True)
+
+    desktop_dir = tmp_path / "desktop-docs"
+    desktop_dir.mkdir()
+    asset_pdf = desktop_dir / "policy.pdf"
+    asset_pdf_bytes = b"%PDF-1.7\nasset-policy"
+    asset_pdf.write_bytes(asset_pdf_bytes)
+
+    history_pdf = desktop_dir / "history-only.pdf"
+    history_pdf_bytes = b"%PDF-1.7\nhistory-only"
+    history_pdf.write_bytes(history_pdf_bytes)
+
+    unattached_pdf = desktop_dir / "secret.pdf"
+    unattached_pdf.write_bytes(b"%PDF-1.7\nsecret")
+
+    (session_dir / "session_assets.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "asset_id": "asset-1",
+                        "name": "policy",
+                        "kind": "document",
+                        "path": str(asset_pdf),
+                        "source": "upload",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (session_dir / "history.jsonl").write_text(
+        json.dumps(
+            {
+                "role": "user",
+                "content": "review",
+                "media_items": [
+                    {
+                        "type": "document",
+                        "filename": "history-only.pdf",
+                        "path": str(history_pdf),
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class Handler(_SpaStaticHandler):
+        project_root = tmp_path
+        workspace_root = agent_root
+        agent_teams_root = tmp_path / "agent-teams"
+        logs_root = tmp_path / "logs"
+        auto_harness_root = tmp_path / "auto-harness"
+        api_target = ""
+        ws_target = ""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        # Allowed via session_assets.json when session_id matches.
+        conn = HTTPConnection("127.0.0.1", server.server_port)
+        conn.request(
+            "GET",
+            f"/file-api/raw-file?path={quote(str(asset_pdf))}&session_id=sess-attach-1",
+        )
+        res = conn.getresponse()
+        try:
+            assert res.status == 200
+            assert res.headers["Content-Type"] == "application/pdf"
+            assert res.read() == asset_pdf_bytes
+        finally:
+            conn.close()
+
+        # Allowed via history.jsonl when session_id matches.
+        conn = HTTPConnection("127.0.0.1", server.server_port)
+        conn.request(
+            "GET",
+            f"/file-api/raw-file?path={quote(str(history_pdf))}&session_id=sess-attach-1",
+        )
+        res = conn.getresponse()
+        try:
+            assert res.status == 200
+            assert res.read() == history_pdf_bytes
+        finally:
+            conn.close()
+
+        # Denied without session_id or with a different session_id.
+        for url in (
+            f"/file-api/raw-file?path={quote(str(asset_pdf))}",
+            f"/file-api/raw-file?path={quote(str(asset_pdf))}&session_id=other-session",
+            f"/file-api/raw-file?path={quote(str(unattached_pdf))}&session_id=sess-attach-1",
+        ):
+            conn = HTTPConnection("127.0.0.1", server.server_port)
+            conn.request("GET", url)
+            denied = conn.getresponse()
+            try:
+                assert denied.status == 403
+                denied.read()
+            finally:
+                conn.close()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_raw_file_serves_library_files_and_blocks_library_internal_metadata(tmp_path):
+    """Files inside the sibling library root are previewable while .trash and
+    .library_meta.json remain 403."""
+    profile_root = tmp_path / "profile"
+    agent_root = profile_root / "agent"
+    agent_root.mkdir(parents=True)
+    library_root = profile_root / "library"
+    library_pdf = library_root / "guides" / "guide.pdf"
+    library_pdf.parent.mkdir(parents=True)
+    library_pdf_bytes = b"%PDF-1.7\nlibrary-guide"
+    library_pdf.write_bytes(library_pdf_bytes)
+
+    meta_file = library_root / ".library_meta.json"
+    meta_file.write_text('{"version": 1}', encoding="utf-8")
+    trash_file = library_root / ".trash" / "deleted.pdf"
+    trash_file.parent.mkdir(parents=True)
+    trash_file.write_bytes(b"%PDF-1.7\ntrash")
+
+    class Handler(_SpaStaticHandler):
+        project_root = tmp_path
+        workspace_root = agent_root
+        agent_teams_root = profile_root / ".agent_teams"
+        logs_root = tmp_path / "logs"
+        auto_harness_root = tmp_path / "auto-harness"
+        api_target = ""
+        ws_target = ""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", server.server_port)
+        conn.request("GET", f"/file-api/raw-file?path={quote(str(library_pdf))}")
+        res = conn.getresponse()
+        try:
+            assert res.status == 200
+            assert res.read() == library_pdf_bytes
+        finally:
+            conn.close()
+
+        for forbidden in (meta_file, trash_file):
+            conn = HTTPConnection("127.0.0.1", server.server_port)
+            conn.request("GET", f"/file-api/raw-file?path={quote(str(forbidden))}")
+            denied = conn.getresponse()
+            try:
+                assert denied.status == 403
+                denied.read()
+            finally:
+                conn.close()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

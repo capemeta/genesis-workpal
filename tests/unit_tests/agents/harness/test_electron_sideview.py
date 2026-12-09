@@ -66,6 +66,43 @@ def test_ordinary_backend_does_not_discover_electron():
     assert "BROWSER_DRIVER" not in os.environ
 
 
+@pytest.mark.parametrize("driver", ["", "managed", "extension"])
+def test_workbench_discovers_running_electron_without_changing_task_space(monkeypatch, driver):
+    from jiuwenswarm.genesis_workbench.runtime_bridge import WorkbenchRuntimeBridge
+
+    if driver:
+        monkeypatch.setenv("BROWSER_DRIVER", driver)
+    _discovery()
+    before = dict(os.environ)
+    bridge = WorkbenchRuntimeBridge()
+    def build(tab_id=None):
+        return bridge._build_browser_mcp_config(
+            app_id="fixture", wb_session_id="wb_fixture", exec_mode="guided_auto",
+            allowed_origins=["https://orders.example.test"], tab_id=tab_id,
+        )
+
+    config = build()
+    assert config is not None
+    env = config.params["env"]
+    assert env["PLAYWRIGHT_MCP_TARGET_RESOLVER"] == "http://127.0.0.1:41002"
+    assert env["PLAYWRIGHT_MCP_SESSION_ID"] == "workbench:fixture"
+    assert env["WORKBENCH_ALLOWED_ORIGINS"] == "https://orders.example.test"
+    exact_tab_id = "tab_" + "b" * 32
+    exact_config = build(exact_tab_id)
+    assert exact_config is not None
+    exact_env = exact_config.params["env"]
+    assert exact_env["PLAYWRIGHT_MCP_SESSION_ID"] == f"workbench:{exact_tab_id}"
+    assert exact_env["WORKBENCH_EXPECTED_APP_ID"] == "fixture"
+    assert exact_env["PLAYWRIGHT_MCP_AUTO_OPEN"] == "0"
+    assert sideview.electron_target_resolver_base() == ""
+    assert dict(os.environ) == before
+    _discovery(age=60)
+    assert build() is None
+    _discovery()
+    monkeypatch.setenv(sideview.FORCE_MANAGED_ENV, "1")
+    assert build() is None
+
+
 @pytest.mark.parametrize("driver", ["managed", "extension"])
 def test_discovery_respects_explicit_driver(monkeypatch, driver):
     _discovery()

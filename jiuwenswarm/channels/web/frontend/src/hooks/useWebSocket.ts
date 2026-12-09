@@ -2433,6 +2433,24 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           outgoingMediaItems = slimPersistedMediaRecords(mergedItems);
           outgoingFiles = buildPersistedMediaFiles(mergedItems);
+          // Backfill persisted server paths onto the optimistic user message so
+          // clicking an attachment card immediately opens in the right preview panel
+          // even on a brand-new session before history reload.
+          const hydratedMediaItems: MediaItem[] = mediaItems.map((original, index) => {
+            const stored = mergedItems[index];
+            const storedPath = typeof stored?.path === 'string' ? stored.path.trim() : '';
+            if (!storedPath || original.path === storedPath) return original;
+            return {
+              ...original,
+              path: storedPath,
+              ...(typeof stored?.size_bytes === 'number' ? { sizeBytes: stored.size_bytes } : {}),
+            };
+          });
+          if (hydratedMediaItems.some((item, index) => item !== mediaItems[index])) {
+            useChatStore.getState().updateMessage(sessionId, userMessageId, {
+              mediaItems: hydratedMediaItems,
+            });
+          }
         }
         // @名称 -> 文件路径的引用笔记在这里统一加（不在 InputArea 提交时加）：候选既包括这个
         // 会话之前已经登记过的素材，也包括这条消息里刚落盘、还没跑完注册往返的文件——名字

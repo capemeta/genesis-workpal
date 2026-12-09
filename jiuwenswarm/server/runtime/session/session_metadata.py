@@ -2092,6 +2092,10 @@ def pinned_session_admitted(session_id: str, meta: dict[str, Any]) -> bool:
     """
     if str(meta.get("channel_id") or "").strip() == "web":
         return True
+    from jiuwenswarm.genesis_channels.catalog import is_external_channel_id
+
+    if is_external_channel_id(meta.get("channel_id")):
+        return True
     return cron_session_has_job_identity(session_id, meta.get("cron_id"))
 
 
@@ -2295,6 +2299,13 @@ def rebind_session_project(
                 clean_dir, exc_info=True,
             )
         metadata["channel_metadata"] = ch_meta
+    else:
+        ch_meta = metadata.get("channel_metadata")
+        if isinstance(ch_meta, dict):
+            ch_meta.pop("project_dir", None)
+            ch_meta.pop("cwd", None)
+            ch_meta.pop("git_branch", None)
+            metadata["channel_metadata"] = ch_meta
     # 自增 rebind 版本号, 使此前已入队但尚未处理的陈旧异步快照失效:
     # worker 处理它们时会发现 gen_at_enqueue < 当前 gen, 从而从磁盘保留
     # rebind 写入的 project 字段, 避免陈旧快照写回覆盖刚完成的重绑。

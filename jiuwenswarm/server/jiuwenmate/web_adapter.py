@@ -207,17 +207,36 @@ def _ignore(event: AgentEvent) -> None:
 
 
 def configured_model_catalog() -> dict[str, Any]:
-    """The models the colleague service resolves, without connection details."""
-    from jiuwenswarm.common.config import get_default_models
+    """The models the colleague service resolves (including Genesis Platform models), without connection details."""
+    from jiuwenswarm.common.config import get_available_models, resolve_global_default_model_entry
     from jiuwenswarm.server.jiuwenmate.service import ConfiguredModelProvider
 
-    entries = get_default_models()
+    entries = get_available_models()
     catalog = ConfiguredModelProvider(lambda: entries).catalog().to_dict()
+    default_entry = resolve_global_default_model_entry()
+    default_model_id = str((default_entry or {}).get("model_id") or "").strip()
     for model in catalog["models"]:
         index = int(model["selection_key"].rpartition("#")[2])
-        vendor_key = entries[index]["model_client_config"].get("vendor_key")
+        entry = entries[index]
+        mcc = entry.get("model_client_config") or {}
+        vendor_key = mcc.get("vendor_key")
         if isinstance(vendor_key, str) and vendor_key.strip():
             model["vendor_key"] = vendor_key.strip()
+        model_id = str(entry.get("model_id") or "").strip()
+        if model_id:
+            model["model_id"] = model_id
+        source = entry.get("source")
+        if isinstance(source, str) and source.strip():
+            model["source"] = source.strip()
+        genesis_meta = entry.get("genesis_meta")
+        if isinstance(genesis_meta, dict):
+            model["genesis_meta"] = genesis_meta
+            provider_name = str(genesis_meta.get("provider_name") or "").strip()
+            if provider_name:
+                model["provider"] = provider_name
+        if default_model_id and model_id == default_model_id:
+            catalog["current_selection"] = model["selection_key"]
+            catalog["current_display_name"] = model.get("display_name") or model.get("model_name") or ""
     return catalog
 
 
@@ -444,7 +463,7 @@ class JiuwenMateWebAdapter(GatewayAdapter):
 
     async def _refresh_models(self, config_payload: dict[str, Any] | None = None) -> bool:
         """Refresh published models for future Web and Feishu Requests, without starting either runtime."""
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import get_available_models
         from jiuwenswarm.common.paths import get_jiuwenmate_dir
         from jiuwenswarm.server.jiuwenmate.service import ConfiguredModelProvider
 
@@ -453,7 +472,7 @@ class JiuwenMateWebAdapter(GatewayAdapter):
         try:
             service = await asyncio.to_thread(self._colleagues)
             models = (
-                ConfiguredModelProvider(lambda: get_default_models(config_payload))
+                ConfiguredModelProvider(lambda: get_available_models(config_payload))
                 if isinstance(config_payload, dict) and "models" in config_payload else None
             )
             return await asyncio.to_thread(service.refresh_published, WEB_NAMESPACE, models=models)

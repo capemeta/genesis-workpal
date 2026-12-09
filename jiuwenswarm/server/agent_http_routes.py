@@ -190,6 +190,12 @@ def build_http_app(app_services: AppServices) -> FastAPI:
         )
 
     _register_declared_routes(app, app_services)
+    try:
+        from jiuwenswarm.genesis_workbench.runtime_bridge import register_workbench_http_routes
+
+        register_workbench_http_routes(app)
+    except Exception as exc:
+        logger.debug("[AgentHTTPServer] Optional genesis_workbench runtime routes skipped: %s", exc)
     return app
 
 

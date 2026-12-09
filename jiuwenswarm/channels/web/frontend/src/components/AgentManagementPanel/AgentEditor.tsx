@@ -29,6 +29,8 @@ type AgentEditorProps = {
   onCreateGroup?: () => void;
   onCancel: () => void;
   onSave: () => void;
+  topNotice?: ReactNode;
+  extraSection?: ReactNode;
 };
 
 export function AgentEditor({
@@ -48,6 +50,8 @@ export function AgentEditor({
   onCreateGroup,
   onCancel,
   onSave,
+  topNotice,
+  extraSection,
 }: AgentEditorProps) {
   const { t } = useTranslation();
   const [touched, setTouched] = useState(false);
@@ -155,6 +159,7 @@ export function AgentEditor({
         }
       >
         <form onSubmit={handleSubmit} data-testid="agent-editor-form">
+          {topNotice}
           <Section title={t('agentManagement.form.basic')}>
             <div className="mb-4">
               <label className="mb-1.5 block text-[13px] font-medium text-text">
@@ -433,6 +438,7 @@ export function AgentEditor({
               </div>
             ) : null}
           </Section>
+          {extraSection}
         </form>
       </FormPageLayout>
 

@@ -8,8 +8,8 @@
 
 /* Matches the Electron loading page and the first-paint layer in index.html. */
 .webui-splash[data-look='neutral'] {
-  background: #0f172a;
-  color: #f1f5f9;
+  background: var(--color-surface-page);
+  color: var(--color-text-strong);
 }
 
 .webui-splash[data-look='plain'] {
@@ -49,8 +49,8 @@
 .webui-splash__spinner {
   width: 32px;
   height: 32px;
-  border: 3px solid rgba(148, 163, 184, 0.2);
-  border-top-color: #60a5fa;
+  border: 3px solid var(--color-border-subtle);
+  border-top-color: var(--color-action-primary);
   border-radius: 50%;
   animation: webui-splash-spin 1.5s linear infinite;
 }

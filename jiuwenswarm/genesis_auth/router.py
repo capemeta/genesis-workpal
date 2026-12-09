@@ -6,7 +6,7 @@ import html
 import json
 import logging
 from typing import Any
-from urllib.parse import ParseResult, parse_qs
+from urllib.parse import ParseResult, parse_qs, urlparse
 
 from jiuwenswarm.common.brand import PRODUCT_NAME_ZH
 from jiuwenswarm.genesis_auth.errors import GenesisAuthError
@@ -76,6 +76,29 @@ def _write_html(handler: Any, status: int, body_html: str) -> None:
     handler.end_headers()
     if getattr(handler, "command", "GET") != "HEAD":
         handler.wfile.write(data)
+
+
+def _is_same_origin(handler: Any) -> bool:
+    """Reject cross-site mutating requests while permitting local loopback dev proxies."""
+    fetch_site = (handler.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site and fetch_site not in {"same-origin", "same-site", "none"}:
+        return False
+    origin = (handler.headers.get("Origin") or "").strip()
+    host = (handler.headers.get("Host") or "").strip().lower()
+    forwarded_host = (handler.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
+    if origin and host:
+        parsed_origin = urlparse(origin)
+        origin_host = (parsed_origin.netloc or "").strip().lower()
+        local_hosts = {"localhost", "127.0.0.1", "[::1]"}
+        req_hostname = host.split(":", 1)[0].lower()
+        accepted_hosts = {host}
+        if req_hostname in local_hosts and forwarded_host:
+            accepted_hosts.add(forwarded_host)
+        if origin_host and origin_host not in accepted_hosts:
+            origin_hostname = (parsed_origin.hostname or "").lower()
+            if not (origin_hostname in local_hosts and req_hostname in local_hosts):
+                return False
+    return True
 
 
 def _infer_request_origin(handler: Any) -> str:
@@ -396,10 +419,34 @@ def dispatch_genesis_auth_request(
             )
             return True
 
+        if method == "POST" and subpath == "/sso/launch":
+            if not _is_same_origin(handler):
+                raise GenesisAuthError(
+                    code="FORBIDDEN_ORIGIN",
+                    message="拒绝跨站 SSO 启动请求",
+                    hint="请仅从本机工作台发起单点登录跳转。",
+                    http_status=403,
+                    recoverable=False,
+                )
+            body = _read_json_body(handler)
+            result = svc.request_sso_launch(
+                target_app=str(body.get("target_app") or ""),
+                fallback_url=str(body.get("fallback_url") or ""),
+                surface=str(body.get("surface") or "external_browser"),
+            )
+            _write_json(handler, 200, result)
+            return True
+
         if method == "POST" and subpath == "/logout":
             body = _read_json_body(handler)
             unified = bool(body.get("unified", False))
             result = svc.logout(unified=unified)
+            try:
+                from jiuwenswarm.genesis_workbench.platform_client import clear_workbench_org_cache
+
+                clear_workbench_org_cache()
+            except Exception:
+                logger.debug("Failed to clear genesis workbench org cache on logout", exc_info=True)
             _write_json(handler, 200, result)
             return True
 

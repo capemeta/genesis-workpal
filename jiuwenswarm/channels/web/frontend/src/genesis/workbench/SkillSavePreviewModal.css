@@ -1,0 +1,803 @@
+/* ==========================================================================
+   Skill Save Preview Modal — Spacious two-column authoring & blueprint layout
+   100% semantic theme tokens — Chrome 107+ compatible.
+   ========================================================================== */
+
+.gwb-skill-save__warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--color-border-warning);
+  background: var(--color-feedback-warning-subtle);
+  flex-shrink: 0;
+}
+
+.gwb-skill-save__warning-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+
+.gwb-skill-save__warning-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-feedback-warning);
+}
+
+/* Loading State */
+.gwb-skill-save__loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 14px;
+  padding: 44px 32px;
+  min-height: 320px;
+}
+
+.gwb-skill-save__loading-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-full);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+}
+
+.gwb-skill-save__loading-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
+
+.gwb-skill-save__loading-desc {
+  margin: 0;
+  max-width: 500px;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+.gwb-skill-save__stages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 440px;
+  margin-top: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-page);
+  text-align: left;
+}
+
+.gwb-skill-save__stage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.gwb-skill-save__stage-row.is-active {
+  color: var(--color-text-strong);
+  font-weight: 500;
+}
+
+.gwb-skill-save__stage-row.is-done {
+  color: var(--color-feedback-success-text);
+}
+
+.gwb-skill-save__elapsed {
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-meta);
+}
+
+/* Explicit AI Failure Recovery View (no silent low-quality fallback) */
+.gwb-skill-save__failed {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  max-width: 580px;
+  width: 100%;
+  margin: 28px auto;
+  padding: 24px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-page);
+}
+
+.gwb-skill-save__failed-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.gwb-skill-save__failed-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-lg);
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
+}
+
+.gwb-skill-save__failed-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gwb-skill-save__failed-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
+
+.gwb-skill-save__failed-message {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+.gwb-skill-save__failed-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.gwb-skill-save__failed-optin {
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-default);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+/* Inline Re-refine Bar inside Ready Modal */
+.gwb-skill-save__refine-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-page);
+}
+
+.gwb-skill-save__refine-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gwb-skill-save__refine-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__refine-trigger:hover:not(:disabled) {
+  border-color: var(--color-border-focus);
+  background: var(--color-surface-highlight);
+  color: var(--color-action-primary);
+}
+
+.gwb-skill-save__refine-trigger:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+.gwb-skill-save__refine-bar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Two-Column Split Studio */
+.gwb-skill-save__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(290px, 0.92fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.gwb-skill-save__main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  background: var(--color-surface-popover);
+}
+
+.gwb-skill-save__aside {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 20px 22px 24px;
+  border-left: 1px solid var(--color-border-default);
+  background: var(--color-surface-page);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.gwb-skill-save__main > *,
+.gwb-skill-save__aside > * {
+  flex-shrink: 0;
+}
+
+/* Single-line input field matching AutoGrowTextarea visual rhythm */
+.gwb-skill-save__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gwb-skill-save__field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.gwb-skill-save__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--color-text-strong);
+  line-height: 1.4;
+}
+
+.gwb-skill-save__required {
+  color: var(--color-feedback-danger);
+  font-weight: 600;
+}
+
+.gwb-skill-save__counter {
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-meta);
+}
+
+.gwb-skill-save__counter.is-near {
+  color: var(--color-feedback-warning);
+  font-weight: 500;
+}
+
+.gwb-skill-save__counter.is-limit {
+  color: var(--color-feedback-danger);
+  font-weight: 600;
+}
+
+.gwb-skill-save__input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border-input-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  outline: none;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__input::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.gwb-skill-save__input:hover:not(:disabled):not(.is-invalid) {
+  border-color: var(--color-border-strong);
+}
+
+.gwb-skill-save__input:focus:not(.is-invalid) {
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px var(--color-action-primary-subtle);
+}
+
+.gwb-skill-save__input.is-invalid {
+  border-color: var(--color-field-invalid-border);
+}
+
+.gwb-skill-save__input.is-invalid:focus {
+  box-shadow: 0 0 0 3px var(--color-feedback-danger-subtle);
+}
+
+.gwb-skill-save__input--sm {
+  height: 32px;
+  padding: 0 10px;
+  font-size: var(--font-size-xs);
+}
+
+.gwb-skill-save__hint {
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.gwb-skill-save__error {
+  font-size: var(--font-size-xs);
+  line-height: 1.45;
+  color: var(--color-field-invalid-text);
+}
+
+/* Trigger Policy Option Tiles */
+.gwb-skill-save__policy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gwb-skill-save__policy-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-card);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__policy-card:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-page);
+}
+
+.gwb-skill-save__policy-card.is-selected {
+  border-color: var(--color-action-primary);
+  background: var(--color-surface-highlight);
+  box-shadow: 0 0 0 1px var(--color-border-accent);
+}
+
+.gwb-skill-save__policy-radio {
+  margin: 3px 0 0;
+  accent-color: var(--color-action-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.gwb-skill-save__policy-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.gwb-skill-save__policy-title {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-strong);
+  line-height: 1.4;
+}
+
+.gwb-skill-save__policy-desc {
+  font-size: var(--font-size-xs);
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+/* Save Target Select */
+.gwb-skill-save__select {
+  width: 100%;
+  min-height: 38px;
+}
+
+/* Collapsible Advanced Settings */
+.gwb-skill-save__advanced-wrap {
+  flex-shrink: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-page);
+  overflow: hidden;
+}
+
+.gwb-skill-save__adv-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__adv-toggle:hover {
+  background: var(--color-surface-hover);
+}
+
+.gwb-skill-save__adv-toggle:focus-visible {
+  outline: none;
+  box-shadow: inset var(--effect-focus-ring);
+}
+
+.gwb-skill-save__adv-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gwb-skill-save__adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 14px 16px;
+  border-top: 1px solid var(--color-border-default);
+  background: var(--color-surface-popover);
+}
+
+/* Right Blueprint Pane — Steps & Parameters */
+.gwb-skill-save__aside-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gwb-skill-save__aside-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gwb-skill-save__aside-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
+
+.gwb-skill-save__aside-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.gwb-skill-save__text-btn {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-link);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.gwb-skill-save__text-btn:hover {
+  background: var(--color-action-primary-subtle);
+}
+
+.gwb-skill-save__steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gwb-skill-save__step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-card);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__step-item:hover {
+  border-color: var(--color-border-strong);
+}
+
+.gwb-skill-save__step-item.is-excluded {
+  opacity: 0.56;
+  background: var(--color-surface-muted);
+}
+
+.gwb-skill-save__step-item.is-high-risk {
+  border-color: var(--color-border-warning);
+}
+
+.gwb-skill-save__step-checkbox {
+  margin: 3px 0 0;
+  accent-color: var(--color-action-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.gwb-skill-save__step-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.gwb-skill-save__step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gwb-skill-save__step-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gwb-skill-save__step-index {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  color: var(--color-text-meta);
+}
+
+.gwb-skill-save__step-op {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-tag-neutral-surface);
+  color: var(--color-tag-neutral-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  line-height: 1.5;
+}
+
+.gwb-skill-save__step-label {
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.gwb-skill-save__risk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-page);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.gwb-skill-save__risk-btn:hover {
+  border-color: var(--color-border-warning);
+  color: var(--color-feedback-warning);
+}
+
+.gwb-skill-save__risk-btn.is-active {
+  border-color: var(--color-border-warning);
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
+  font-weight: 600;
+}
+
+.gwb-skill-save__risk-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
+}
+
+.gwb-skill-save__steps-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+}
+
+/* Dynamic Parameters */
+.gwb-skill-save__params-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gwb-skill-save__param-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-card);
+}
+
+.gwb-skill-save__param-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gwb-skill-save__param-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gwb-skill-save__param-label {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
+
+.gwb-skill-save__param-code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+}
+
+.gwb-skill-save__param-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-meta);
+  cursor: pointer;
+}
+
+.gwb-skill-save__param-remove:hover {
+  background: var(--color-feedback-danger-subtle);
+  color: var(--color-feedback-danger);
+}
+
+/* Footer Summary */
+.gwb-skill-save__footer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.gwb-skill-save__footer-status.is-warning {
+  color: var(--color-feedback-warning);
+  font-weight: 500;
+}
+
+.gwb-skill-save__footer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.gwb-skill-save__footer-pill--warn {
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
+}
+
+/* Responsive collapse to single scrollable column on smaller viewports */
+@media (max-width: 820px) {
+  .gwb-skill-save__layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    overflow-y: auto;
+  }
+
+  .gwb-skill-save__main,
+  .gwb-skill-save__aside {
+    overflow: visible;
+  }
+
+  .gwb-skill-save__aside {
+    border-left: 0;
+    border-top: 1px solid var(--color-border-default);
+  }
+}
+
+@media (max-width: 560px) {
+  .gwb-skill-save__policy-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gwb-skill-save__warnings {
+    padding: 10px 16px;
+  }
+
+  .gwb-skill-save__main,
+  .gwb-skill-save__aside {
+    padding: 16px;
+  }
+}

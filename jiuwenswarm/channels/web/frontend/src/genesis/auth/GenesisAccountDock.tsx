@@ -38,6 +38,7 @@ export function GenesisAccountDock() {
   const openLoginDialog = useGenesisAuthStore((s) => s.openLoginDialog);
   const refreshSession = useGenesisAuthStore((s) => s.refreshSession);
   const logout = useGenesisAuthStore((s) => s.logout);
+  const openEcosystemApp = useGenesisAuthStore((s) => s.openEcosystemApp);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords>({ left: 74, bottom: 16 });
@@ -103,34 +104,41 @@ export function GenesisAccountDock() {
   const displayName = session?.user.display_name || t('genesis.auth.defaultUser');
   const subtitle = session?.user.email || session?.user.username || session?.user.tenant_name || '';
 
+  const authDegraded = Boolean(session?.platform_auth_degraded);
   const statusTone = !authenticated
     ? 'signed-out'
     : status === 'expired'
       ? 'error'
-      : session?.platform_connected
+      : session?.platform_connected && !authDegraded
         ? 'online'
         : 'degraded';
 
+  const healthMessage = authDegraded
+    ? session?.platform_auth_message || session?.platform_status_message || t('genesis.auth.platformDegraded')
+    : session?.platform_status_message ||
+      (session?.platform_connected
+        ? t('genesis.auth.platformOnline')
+        : t('genesis.auth.platformDegraded'));
+
   const buttonLabel = authenticated ? displayName : t('genesis.auth.signInShort');
   const buttonTitle = authenticated
-    ? `${displayName}${session?.platform_status_message ? ` · ${session.platform_status_message}` : ''}`
+    ? `${displayName}${healthMessage ? ` · ${healthMessage}` : ''}`
     : t('genesis.auth.signInTooltip');
   const statusBadgeLabel =
     statusTone === 'error'
       ? t('genesis.auth.statusExpired')
       : statusTone === 'online'
         ? t('genesis.auth.statusConnected')
-        : t('genesis.auth.statusPlatformPending');
+        : authDegraded
+          ? t('genesis.auth.statusAuthDegraded')
+          : t('genesis.auth.statusPlatformPending');
   const signedInDetailParts = [
     session?.user.email || session?.user.username || '',
     session?.user.tenant_name || '',
   ].filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx);
-  const signedInHoverDesc =
-    signedInDetailParts.join(' · ') ||
-    session?.platform_status_message ||
-    (session?.platform_connected
-      ? t('genesis.auth.platformOnline')
-      : t('genesis.auth.platformDegraded'));
+  const signedInHoverDesc = authDegraded
+    ? healthMessage
+    : signedInDetailParts.join(' · ') || healthMessage;
 
   return (
     <>
@@ -221,10 +229,7 @@ export function GenesisAccountDock() {
               <div className={`genesis-account-popover__health genesis-account-popover__health--${statusTone}`}>
                 <span className={`genesis-account-dock__status-dot genesis-account-dock__status-dot--${statusTone}`} />
                 <span className="genesis-account-popover__health-text">
-                  {session.platform_status_message ||
-                    (session.platform_connected
-                      ? t('genesis.auth.platformOnline')
-                      : t('genesis.auth.platformDegraded'))}
+                  {healthMessage}
                 </span>
                 <button
                   type="button"
@@ -245,6 +250,23 @@ export function GenesisAccountDock() {
               ) : null}
 
               <div className="genesis-account-popover__actions">
+                {authDegraded || statusTone === 'error' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="genesis-account-popover__item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        openLoginDialog('login');
+                      }}
+                    >
+                      <UserRound size={15} aria-hidden />
+                      <span>{t('genesis.auth.switchAccount')}</span>
+                    </button>
+                    <div className="genesis-account-popover__divider" />
+                  </>
+                ) : null}
+
                 {assistantUrl || studioUrl ? (
                   <div className="genesis-account-popover__section-label">
                     {t('genesis.auth.ecosystemSection')}
@@ -256,8 +278,8 @@ export function GenesisAccountDock() {
                     type="button"
                     className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
                     onClick={() => {
-                      window.open(assistantUrl, '_blank', 'noopener,noreferrer');
                       setMenuOpen(false);
+                      void openEcosystemApp('genesis-assistant', assistantUrl);
                     }}
                   >
                     <div className="genesis-account-popover__item-copy">
@@ -273,8 +295,8 @@ export function GenesisAccountDock() {
                     type="button"
                     className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
                     onClick={() => {
-                      window.open(studioUrl, '_blank', 'noopener,noreferrer');
                       setMenuOpen(false);
+                      void openEcosystemApp('genesis-studio', studioUrl);
                     }}
                   >
                     <div className="genesis-account-popover__item-copy">

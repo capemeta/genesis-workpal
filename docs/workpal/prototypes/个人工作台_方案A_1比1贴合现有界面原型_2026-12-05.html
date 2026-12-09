@@ -1,0 +1,1453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>启元AI WorkPal · 方案 A 精修原型（1:1 贴合现有双栏界面）</title>
+  <style>
+    :root {
+      --primary: #2563EB;
+      --primary-hover: #1D4ED8;
+      --primary-btn: #3B5BDB;
+      --primary-btn-hover: #2F4EC8;
+      --primary-subtle: #E8F0FE;
+      --primary-subtle-border: #C7DBFF;
+      --rail-bg: #F5F7FB;
+      --drawer-bg: #F8FAFD;
+      --canvas-bg: #FFFFFF;
+      --border: #E6ECF5;
+      --border-strong: #D6E0EE;
+      --text-strong: #0F172A;
+      --text-primary: #1E293B;
+      --text-secondary: #64748B;
+      --text-muted: #94A3B8;
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.05);
+      --shadow-hover: 0 10px 26px rgba(37, 99, 235, 0.09);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+      color: var(--text-primary);
+      background: #E7EEF8;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; }
+    button { cursor: pointer; border: none; background: none; color: inherit; }
+
+    .stage { display: flex; flex-direction: column; height: 100vh; }
+
+    /* ===== Top Demo Control Strip ===== */
+    .demo-bar {
+      height: 48px;
+      flex-shrink: 0;
+      background: #0F172A;
+      color: #F8FAFC;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+    }
+    .demo-left { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+    .demo-tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.22);
+      color: #93C5FD;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+    }
+    .demo-right { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+    .demo-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #E2E8F0;
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.12);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.16s;
+      white-space: nowrap;
+    }
+    .demo-btn:hover { background: rgba(255,255,255,0.16); color: #FFF; }
+    .demo-btn.online { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.15); color: #A7F3D0; }
+    .demo-btn.offline { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.15); color: #FDE68A; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot.green { background: #10B981; box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
+    .dot.amber { background: #F59E0B; }
+
+    /* ===== Desktop Window Frame (Matches Screenshot) ===== */
+    .viewport { flex: 1; min-height: 0; padding: 12px; display: flex; }
+    .desktop-win {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      background: #FFFFFF;
+      border-radius: 14px;
+      border: 1px solid #D3DFEF;
+      box-shadow: 0 16px 44px rgba(15, 23, 42, 0.12);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Native Window Titlebar */
+    .win-titlebar {
+      height: 36px;
+      flex-shrink: 0;
+      background: #F5F7FB;
+      border-bottom: 1px solid #EAEFF7;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    .win-title-left { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+    .g-orb {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #60A5FA, #2563EB 65%, #1D4ED8);
+      color: #FFF; font-size: 10px; font-weight: 800;
+      display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+    }
+    .g-orb.lg {
+      width: 30px; height: 30px; font-size: 14px;
+      box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.14), 0 4px 12px rgba(37, 99, 235, 0.32);
+    }
+    .win-controls { display: flex; gap: 14px; color: #64748B; font-size: 12px; }
+
+    .win-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* ===== Column 1: Primary Icon Rail (Exact 1:1 with Screenshot) ===== */
+    .icon-rail {
+      width: 72px;
+      flex-shrink: 0;
+      background: var(--rail-bg);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 6px 10px;
+      gap: 4px;
+      user-select: none;
+    }
+    .rail-logo-wrap {
+      padding: 4px 0 14px;
+      cursor: pointer;
+    }
+    .rail-nav-btn {
+      width: 58px;
+      padding: 9px 4px 8px;
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      color: #475569;
+      font-size: 11px;
+      font-weight: 500;
+      transition: all 0.16s var(--ease);
+      position: relative;
+    }
+    .rail-nav-btn svg { width: 18px; height: 18px; stroke-width: 1.75; }
+    .rail-nav-btn:hover { background: rgba(37, 99, 235, 0.06); color: var(--text-strong); }
+    .rail-nav-btn.active {
+      background: var(--primary-subtle);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .rail-count-badge {
+      position: absolute;
+      top: 5px;
+      right: 6px;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #FFF;
+      font-size: 9.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Live running web apps quick dock in rail (appears only when user opened web apps) */
+    .rail-divider { width: 32px; height: 1px; background: var(--border-strong); margin: 6px 0; }
+    .rail-live-label { font-size: 9.5px; color: var(--text-muted); margin-bottom: 2px; }
+    .rail-live-app {
+      width: 34px; height: 34px; border-radius: 9px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; color: #FFF;
+      position: relative;
+      transition: all 0.16s var(--ease);
+      margin-bottom: 4px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+    }
+    .rail-live-app:hover { transform: scale(1.08); }
+    .rail-live-app.current { outline: 2.5px solid var(--primary); outline-offset: 2px; }
+    .rail-live-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #10B981; border: 1.5px solid #F5F7FB;
+      position: absolute; right: -2px; bottom: -2px;
+    }
+    .rail-tooltip {
+      position: absolute; left: 48px;
+      background: #0F172A; color: #FFF; font-size: 11px; font-weight: 500;
+      padding: 4px 8px; border-radius: 6px; white-space: nowrap;
+      opacity: 0; pointer-events: none; transform: translateX(-4px);
+      transition: all 0.15s; z-index: 50;
+    }
+    .rail-live-app:hover .rail-tooltip { opacity: 1; transform: translateX(0); }
+
+    .rail-spacer { flex: 1; }
+    .rail-footer {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .rail-avatar {
+      width: 30px; height: 30px; border-radius: 50%;
+      background: linear-gradient(135deg, #2563EB, #7C3AED);
+      color: #FFF; font-size: 12px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+      position: relative; cursor: pointer;
+    }
+    .rail-avatar.offline { background: #CBD5E1; color: #475569; }
+    .rail-mode-pill {
+      width: 58px;
+      padding: 6px 2px;
+      border-radius: 9px;
+      background: linear-gradient(180deg, #EDF4FF 0%, #E5EEFF 100%);
+      border: 1px solid #CEE0FD;
+      color: var(--primary);
+      font-size: 10.5px;
+      font-weight: 600;
+      text-align: center;
+      line-height: 1.2;
+    }
+
+    /* ===== Column 2: Secondary Task Drawer (Matches Screenshot 1:1) ===== */
+    .task-drawer {
+      width: 256px;
+      flex-shrink: 0;
+      background: var(--drawer-bg);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px 14px 12px;
+      transition: width 0.2s var(--ease), opacity 0.18s;
+      position: relative;
+    }
+    .task-drawer.collapsed {
+      width: 0;
+      padding: 0;
+      overflow: hidden;
+      border-right: none;
+      opacity: 0;
+    }
+    .drawer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      position: relative;
+    }
+    .work-mode-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-strong);
+      padding: 4px 8px 4px 4px;
+      border-radius: 8px;
+      transition: background 0.15s;
+    }
+    .work-mode-trigger:hover { background: rgba(15, 23, 42, 0.05); }
+
+    .work-mode-menu {
+      position: absolute;
+      top: 38px;
+      left: 0;
+      width: 224px;
+      background: #FFFFFF;
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      box-shadow: var(--shadow-lg);
+      padding: 6px;
+      z-index: 40;
+      display: none;
+    }
+    .work-mode-menu.open { display: block; }
+    .mode-option {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-align: left;
+      transition: background 0.14s;
+    }
+    .mode-option:hover { background: #F4F7FC; }
+    .mode-option.selected { background: var(--primary-subtle); color: var(--primary); }
+
+    .new-task-cta {
+      width: 100%;
+      height: 40px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #3B5BDB 0%, #2563EB 100%);
+      color: #FFFFFF;
+      font-size: 13.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+      margin-bottom: 18px;
+      transition: all 0.16s;
+    }
+    .new-task-cta:hover { filter: brightness(1.06); transform: translateY(-1px); }
+
+    .drawer-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 4px 8px;
+    }
+    .drawer-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .history-row {
+      padding: 8px 10px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background 0.14s;
+    }
+    .history-row:hover { background: rgba(15, 23, 42, 0.04); }
+    .history-row.active { background: #E9EFFB; color: var(--text-strong); font-weight: 500; }
+    .history-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .history-time { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+
+    /* ===== Column 3: Main Canvas ===== */
+    .main-stage {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: #FFFFFF;
+      position: relative;
+    }
+
+    /* Open Web Tabs Bar (only shown inside Workbench when tabs are open) */
+    .open-tabs-bar {
+      height: 40px;
+      flex-shrink: 0;
+      background: #F4F7FC;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-end;
+      padding: 0 14px;
+      gap: 4px;
+      overflow-x: auto;
+    }
+    .open-tab {
+      height: 33px;
+      padding: 0 12px;
+      border-radius: 9px 9px 0 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+      border-bottom: none;
+      max-width: 190px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .open-tab:hover { background: rgba(255,255,255,0.65); color: var(--text-strong); }
+    .open-tab.active {
+      background: #FFFFFF;
+      color: var(--text-strong);
+      font-weight: 600;
+      border-color: var(--border);
+    }
+    .tab-close {
+      width: 16px; height: 16px; border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 12px; color: var(--text-muted);
+    }
+    .tab-close:hover { background: rgba(15,23,42,0.08); color: var(--text-strong); }
+
+    /* Hub Header (Consistent with CapabilityHubBar) */
+    .hub-header {
+      padding: 16px 26px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+      background: #FFFFFF;
+    }
+    .hub-header-left { display: flex; align-items: center; gap: 18px; }
+    .hub-title { font-size: 18px; font-weight: 700; color: var(--text-strong); }
+    .hub-vsep { width: 1px; height: 18px; background: var(--border-strong); }
+    .hub-tabs {
+      display: flex;
+      background: #F4F7FC;
+      padding: 3px;
+      border-radius: 10px;
+      gap: 3px;
+    }
+    .hub-tab {
+      padding: 6px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: all 0.16s;
+    }
+    .hub-tab:hover { color: var(--text-strong); }
+    .hub-tab.active { background: #FFFFFF; color: var(--primary); font-weight: 600; box-shadow: var(--shadow-xs); }
+
+    .hub-header-right { display: flex; align-items: center; gap: 10px; }
+    .search-pill {
+      width: 245px; height: 36px; border-radius: 999px;
+      background: #F4F7FC; border: 1px solid var(--border);
+      padding: 0 12px; display: flex; align-items: center; gap: 8px;
+    }
+    .search-pill:focus-within { background: #FFF; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }
+    .search-pill input { flex: 1; border: none; outline: none; background: transparent; font-size: 13px; }
+    .kbd { font-size: 10.5px; color: var(--text-muted); background: #FFF; border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; font-weight: 600; cursor: pointer; }
+
+    .btn-primary {
+      height: 36px; padding: 0 14px; border-radius: 10px;
+      background: var(--primary); color: #FFF; font-size: 13px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px; transition: all 0.16s;
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-ghost {
+      height: 34px; padding: 0 11px; border-radius: 9px;
+      background: #F8FAFD; border: 1px solid var(--border); color: var(--text-primary);
+      font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn-ghost:hover { border-color: var(--primary-subtle-border); background: var(--primary-subtle); color: var(--primary); }
+
+    .hub-scroll {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 22px 26px 36px;
+      background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
+    }
+    .section-block { margin-bottom: 26px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; gap: 12px; flex-wrap: wrap; }
+    .section-title-group { display: flex; align-items: center; gap: 9px; }
+    .section-title { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
+    .section-sub { font-size: 12px; color: var(--text-secondary); }
+    .org-pill {
+      font-size: 11.5px; font-weight: 500; color: #1D4ED8;
+      background: #EFF6FF; border: 1px solid #DBEAFE; padding: 2px 9px; border-radius: 999px;
+    }
+    .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--text-secondary); background: #F4F7FC; }
+    .chip:hover { color: var(--text-strong); background: #EAF0FA; }
+    .chip.active { background: var(--primary-subtle); color: var(--primary); font-weight: 600; }
+
+    /* Pinned Strip */
+    .pinned-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 11px; }
+    .pin-card {
+      background: #FFF; border: 1px solid var(--border); border-radius: 13px;
+      padding: 12px; display: flex; align-items: center; gap: 11px;
+      cursor: pointer; position: relative; transition: all 0.18s var(--ease);
+    }
+    .pin-card:hover { border-color: #BFDBFE; transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+
+    /* Business Compact App Tile */
+    .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+    .app-tile {
+      background: #FFF; border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 15px; display: flex; align-items: flex-start; gap: 12px;
+      cursor: pointer; position: relative; transition: all 0.18s var(--ease);
+    }
+    .app-tile:hover { border-color: #BFDBFE; transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+    .app-icon {
+      width: 42px; height: 42px; border-radius: 11px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14.5px; font-weight: 700; color: #FFF;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,0.2), 0 4px 10px rgba(15,23,42,0.08);
+    }
+    .app-icon.sm { width: 36px; height: 36px; border-radius: 10px; font-size: 13px; }
+    .app-tile-body { min-width: 0; flex: 1; }
+    .app-tile-name { font-size: 13.5px; font-weight: 600; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app-tile-desc { font-size: 12px; color: var(--text-secondary); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag-row { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
+    .tag { font-size: 10.5px; font-weight: 500; padding: 2px 7px; border-radius: 6px; display: inline-flex; align-items: center; gap: 3px; }
+    .tag-org { background: #EFF6FF; color: #2563EB; }
+    .tag-sso { background: #ECFDF5; color: #059669; }
+    .tag-personal { background: #F5F3FF; color: #7C3AED; }
+    .tag-mode { background: #F1F5F9; color: #475569; }
+    .tag-ai { background: linear-gradient(90deg, #EFF6FF, #F5F3FF); color: #4F46E5; border: 1px solid #E0E7FF; }
+
+    .hover-actions {
+      position: absolute; top: 9px; right: 9px;
+      display: flex; gap: 3px; opacity: 0; transform: translateY(-2px);
+      transition: all 0.15s; background: rgba(255,255,255,0.95);
+      padding: 2px; border-radius: 8px; border: 1px solid var(--border);
+      box-shadow: 0 2px 8px rgba(15,23,42,0.08);
+    }
+    .app-tile:hover .hover-actions, .pin-card:hover .hover-actions { opacity: 1; transform: translateY(0); }
+    .icon-btn { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+    .icon-btn:hover { background: var(--primary-subtle); color: var(--primary); }
+    .icon-btn.pinned { background: var(--primary-subtle); color: var(--primary); }
+
+    .add-tile {
+      border: 1.5px dashed #CBD5E1; background: #F8FAFD; border-radius: 14px;
+      padding: 14px; display: flex; align-items: center; justify-content: center; gap: 8px;
+      color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer; min-height: 94px;
+    }
+    .add-tile:hover { border-color: var(--primary); color: var(--primary); background: #EFF6FF; }
+
+    /* AI App 3-tier Cards */
+    .ai-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .ai-card {
+      background: #FFF; border: 1px solid var(--border); border-radius: 15px;
+      padding: 16px; display: flex; flex-direction: column; justify-content: space-between;
+      transition: all 0.18s var(--ease);
+    }
+    .ai-card:hover { border-color: #BFDBFE; transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+    .ai-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; margin: 11px 0 14px; }
+    .ai-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid #F1F5F9; }
+    .res-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); background: #F4F7FC; border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; }
+
+    /* Embedded WebContentsView + Copilot */
+    .embedded-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .embedded-bar {
+      height: 44px; flex-shrink: 0; padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .addr-pill {
+      flex: 1; max-width: 520px; height: 30px; background: #F4F7FC;
+      border: 1px solid var(--border); border-radius: 8px; padding: 0 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; color: var(--text-secondary);
+    }
+    .sso-ok { font-size: 11px; font-weight: 600; color: #059669; background: #ECFDF5; padding: 2px 7px; border-radius: 999px; flex-shrink: 0; }
+    .copilot-btn {
+      height: 30px; padding: 0 12px; border-radius: 8px;
+      background: linear-gradient(135deg, #2563EB, #4F46E5); color: #FFF;
+      font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px;
+      box-shadow: 0 4px 12px rgba(37,99,235,0.28);
+    }
+    .embedded-split { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+    .web-canvas { flex: 1; min-width: 0; overflow-y: auto; background: #F8FAFD; padding: 22px 26px; }
+    .sys-card { background: #FFF; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; max-width: 900px; margin: 0 auto; box-shadow: var(--shadow-xs); }
+    .sys-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 14px; }
+    .sys-table th { text-align: left; padding: 9px 10px; color: var(--text-secondary); border-bottom: 1px solid var(--border); font-size: 12px; }
+    .sys-table td { padding: 11px 10px; border-bottom: 1px solid #F1F5F9; }
+
+    .copilot-drawer {
+      width: 340px; flex-shrink: 0; background: #FFF; border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(15,23,42,0.05);
+    }
+    .copilot-msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .bubble { padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.55; }
+    .bubble.ai { background: #F4F7FC; border: 1px solid var(--border); }
+    .bubble.user { background: var(--primary); color: #FFF; align-self: flex-end; max-width: 85%; }
+    .prompt-chip { font-size: 11.5px; padding: 5px 10px; border-radius: 999px; background: #F8FAFD; border: 1px solid var(--border); color: var(--primary); font-weight: 500; }
+    .prompt-chip:hover { background: var(--primary-subtle); }
+
+    /* Task / Chat Canvas */
+    .chat-stage {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 28px; background: radial-gradient(circle at 50% 0%, #EFF6FF 0%, #FFFFFF 55%);
+      position: relative;
+    }
+    .mode-pill-banner {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 5px 13px; border-radius: 999px;
+      background: #EFF6FF; border: 1px solid #DBEAFE; color: var(--primary);
+      font-size: 12px; font-weight: 600; margin-bottom: 12px;
+    }
+    .composer-mock {
+      width: 100%; max-width: 680px; background: #FFF; border: 1px solid #DDE5F2;
+      border-radius: 18px; padding: 16px 18px 12px; box-shadow: 0 8px 28px rgba(15,23,42,0.06);
+      margin-top: 20px;
+    }
+    .scene-chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 16px; max-width: 680px; }
+    .scene-chip { padding: 7px 13px; border-radius: 10px; background: #F8FAFD; border: 1px solid var(--border); font-size: 12.5px; color: var(--text-primary); }
+    .scene-chip:hover { border-color: #BFDBFE; background: #EFF6FF; color: var(--primary); }
+
+    /* Offline Banner */
+    .offline-banner {
+      background: linear-gradient(90deg, #F8FAFD 0%, #EFF6FF 100%);
+      border: 1px solid #DBEAFE; border-radius: 14px; padding: 15px 18px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    }
+
+    /* Popout & Modals & Toast */
+    .popout-win {
+      position: fixed; right: 32px; bottom: 28px; width: 560px; height: 420px;
+      background: #FFF; border-radius: 14px; border: 1px solid #CBD5E1;
+      box-shadow: 0 24px 64px rgba(15,23,42,0.28); z-index: 90;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.42); backdrop-filter: blur(3px);
+      display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+    }
+    .modal-bg.show { display: flex; }
+    .modal-box { width: 100%; max-width: 480px; background: #FFF; border-radius: 16px; border: 1px solid var(--border); box-shadow: var(--shadow-lg); overflow: hidden; }
+    .field-input { width: 100%; height: 38px; border-radius: 10px; border: 1px solid var(--border-strong); padding: 0 12px; font-size: 13px; outline: none; }
+    .field-input:focus { border-color: var(--primary); }
+    .swatch { width: 25px; height: 25px; border-radius: 8px; cursor: pointer; border: 2px solid transparent; }
+    .swatch.selected { border-color: #0F172A; transform: scale(1.1); }
+    .toast-host { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 120; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+    .toast { background: #0F172A; color: #FFF; font-size: 12.5px; padding: 9px 15px; border-radius: 10px; box-shadow: 0 10px 26px rgba(15,23,42,0.25); }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 999px; }
+  </style>
+</head>
+<body>
+<div class="stage">
+  <!-- Demo Top Bar -->
+  <header class="demo-bar">
+    <div class="demo-left">
+      <span class="g-orb">G</span>
+      <span>方案 A 精修版 · 1:1 保留现有双栏结构</span>
+      <span class="demo-tag">零破坏现有「工作 / 代码 / 设计」切换</span>
+    </div>
+    <div class="demo-right">
+      <button class="demo-btn" id="toggleNameBtn" title="对比入口名称叫「工作台」还是保留「应用中心」">
+        入口命名：<strong id="entryNameDisplay">工作台</strong> ⇄
+      </button>
+      <button class="demo-btn" id="jumpTaskBtn">切到「任务」看双栏与模式切换</button>
+      <button class="demo-btn online" id="authBtn">
+        <span class="dot green" id="authDot"></span>
+        <span id="authLabel">启元账号：已登录（XX科技）</span>
+      </button>
+      <button class="demo-btn" onclick="openCmd()">⌘K 速达</button>
+    </div>
+  </header>
+
+  <!-- Simulated Real WorkPal Desktop Window -->
+  <div class="viewport">
+    <div class="desktop-win">
+      <div class="win-titlebar">
+        <div class="win-title-left">
+          <span class="g-orb">G</span>
+          <span>启元AI WorkPal</span>
+        </div>
+        <div class="win-controls">
+          <span>—</span><span>□</span><span>✕</span>
+        </div>
+      </div>
+      <div class="win-body" id="winBody"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Add App Modal -->
+<div class="modal-bg" id="addModal">
+  <div class="modal-box">
+    <div style="padding:15px 20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:15px;">添加个人常用应用</strong>
+      <button onclick="closeModal('addModal')" style="color:var(--text-secondary);">✕</button>
+    </div>
+    <div style="padding:18px 20px;display:flex;flex-direction:column;gap:13px;">
+      <div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">应用网址（URL）</div>
+        <div style="display:flex;gap:8px;">
+          <input class="field-input" id="inUrl" placeholder="粘贴链接，如 https://jira.company.com" />
+          <button class="btn-ghost" onclick="fillDemoUrl()" style="flex-shrink:0;">✨ 智能识别</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div>
+          <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">应用名称</div>
+          <input class="field-input" id="inName" placeholder="例如：Grafana 监控" />
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">打开方式</div>
+          <select class="field-input" id="inMode">
+            <option value="embedded">WorkPal 内置标签（推荐）</option>
+            <option value="external">系统默认浏览器</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">简介备注</div>
+        <input class="field-input" id="inDesc" placeholder="一句话说明用途" />
+      </div>
+      <div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">图标底色</div>
+        <div id="swatches" style="display:flex;gap:8px;"></div>
+      </div>
+    </div>
+    <div style="padding:12px 20px;border-top:1px solid var(--border);background:#F8FAFD;display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn-ghost" onclick="closeModal('addModal')">取消</button>
+      <button class="btn-primary" onclick="saveNewApp()">确认添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- Command Palette -->
+<div class="modal-bg" id="cmdModal">
+  <div class="modal-box" style="max-width:540px;align-self:flex-start;margin-top:9vh;">
+    <div style="padding:13px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;">
+      <span>🔍</span>
+      <input id="cmdInput" style="flex:1;border:none;outline:none;font-size:14px;" placeholder="搜任意业务系统、AI 应用，回车立即打开..." oninput="renderCmd()" />
+      <span class="kbd">ESC</span>
+    </div>
+    <div id="cmdList" style="max-height:300px;overflow-y:auto;padding:8px;"></div>
+  </div>
+</div>
+
+<div id="popoutHost"></div>
+<div class="toast-host" id="toastHost"></div>
+
+<script>
+  const COLORS = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#7C3AED', '#EC4899', '#0F766E'];
+
+  const WORK_MODES = {
+    office: {
+      name: '工作',
+      desc: '日常办公 · 文档撰写、会议纪要、表格汇总与流程处理',
+      badge: '办公工作模式',
+      placeholder: '输入办公任务，或 @资料库 引用文档，如“审查这份采购合同并标注风险”...',
+      scenes: ['📄 审查采购合同风险', '📊 汇总本月部门周报', '📝 整理项目评审会议纪要', '📅 安排跨部门项目排期']
+    },
+    code: {
+      name: '代码',
+      desc: '开发编程 · 仓库代码分析、多智能体开发、重构与单测',
+      badge: '代码开发模式',
+      placeholder: '选择本地代码仓目录，输入开发需求、Bug 排查或架构重构任务...',
+      scenes: ['💻 排查 OIDC Token 刷新异常', '🧪 为 workbench 模块补齐单测', '🔍 审查当前分支 Git Diff', '⚡ 生成 Electron WebContentsView 方案']
+    },
+    design: {
+      name: '设计',
+      desc: '视觉设计 · 产品原型、UI 视觉稿、图表海报与前端设计',
+      badge: '创意设计模式',
+      placeholder: '描述页面、视觉海报或交互原型需求，AI 自动生成高保真设计交付物...',
+      scenes: ['🎨 生成工作台高保真原型', '🖼️ 设计启元AI 产品发布海报', '📐 规范化企业组件库 Token', '✨ 优化移动端审批流交互']
+    }
+  };
+
+  const state = {
+    activeNav: 'workbench', // 'chat' | 'library' | 'cron' | 'capabilities' | 'workbench'
+    entryLabel: '工作台',   // '工作台' | '应用中心'
+    workMode: 'office',     // 'office' | 'code' | 'design'
+    workMenuOpen: false,
+    drawerCollapsed: false,
+    activeHistoryIdx: 1,
+    loggedIn: true,
+    hubTab: 'all',          // 'all' | 'business' | 'ai'
+    category: '全部',
+    search: '',
+    openTabs: [],           // opened embedded web app IDs
+    activeTabId: null,      // null => Workbench Hub; id => embedded WebContentsView
+    copilotOpen: false,
+    copilotMsgs: {},
+    popoutId: null,
+    selectedColor: COLORS[0],
+    apps: [
+      { id: 'genesis-assistant', name: '启元 Assistant', short: '启元', type: 'business', source: 'org', group: '启元生态', desc: '企业云端 AI 问答、知识检索与多轮 A2UI 审批协作', url: 'https://assistant.genesis-ai.corp/chat', color: '#2563EB', openMode: 'embedded', sso: 'oidc', pinned: true, badge: '官方' },
+      { id: 'oa-approval', name: 'OA 办公与审批', short: 'OA', type: 'business', source: 'org', group: '办公协同', desc: '采购合同审批、请假报销、用章流程统一入口', url: 'https://oa.company.corp/workbench/todo', color: '#0EA5E9', openMode: 'embedded', sso: 'oidc', pinned: true, pending: 3 },
+      { id: 'gitlab', name: 'GitLab 代码平台', short: 'GL', type: 'business', source: 'org', group: '研发效能', desc: '代码托管、MR 检视与 CI/CD 流水线中心', url: 'https://gitlab.company.corp/dashboard/merge_requests', color: '#F97316', openMode: 'embedded', sso: 'oidc', pinned: true, pending: 2 },
+      { id: 'bi', name: '经营数据 BI 看板', short: 'BI', type: 'business', source: 'org', group: '数据看板', desc: '月度营收、项目交付健康度与资源利用率实时报表', url: 'https://bi.company.corp/dashboards/executive', color: '#0F766E', openMode: 'embedded', sso: 'gateway', pinned: true },
+      { id: 'jira', name: 'Jira 需求与缺陷', short: 'JR', type: 'business', source: 'org', group: '研发效能', desc: '迭代看板、需求排期、线上问题单跟踪', url: 'https://jira.company.corp/boards/sprint-24', color: '#3B82F6', openMode: 'embedded', sso: 'oidc', pinned: false },
+      { id: 'wiki', name: '企业知识门户', short: 'WK', type: 'business', source: 'org', group: '办公协同', desc: '规章制度、架构规范与产品手册沉淀库', url: 'https://wiki.company.corp/spaces/home', color: '#6366F1', openMode: 'embedded', sso: 'oidc', pinned: false },
+      { id: 'erp', name: '财务费控与网银', short: '财', type: 'business', source: 'org', group: '办公协同', desc: '依赖本机 UKey 插件，默认调用系统浏览器打开', url: 'https://erp.company.corp/finance', color: '#D97706', openMode: 'external', sso: 'memory', pinned: false },
+      { id: 'studio', name: 'Genesis Studio', short: 'ST', type: 'business', source: 'org', group: '启元生态', desc: '企业智能体编排、技能发布与模型治理控制台', url: 'https://studio.genesis-ai.corp/console', color: '#4F46E5', openMode: 'embedded', sso: 'oidc', pinned: false },
+      { id: 'my-weekly', name: '我的项目周报表', short: '周', type: 'business', source: 'personal', group: '个人常用', desc: '个人收藏在线多维表 · 每周五更新', url: 'https://docs.company.corp/sheets/weekly-2026', color: '#7C3AED', openMode: 'embedded', sso: 'memory', pinned: true },
+      { id: 'my-figma', name: 'Figma 原型库', short: 'Fg', type: 'business', source: 'personal', group: '个人常用', desc: '重型设计画布 · 默认系统浏览器打开', url: 'https://www.figma.com/files/team/genesis', color: '#EC4899', openMode: 'external', sso: 'memory', pinned: false },
+      { id: 'ai-doc', name: '智能标书与文档工坊', short: '文', type: 'ai', source: 'local', group: 'AI 应用', desc: '本机运行的交互式长文档编排与格式精修 AI 应用，支持离线处理敏感资料。', url: 'http://127.0.0.1:18421', color: '#2563EB', version: 'v1.4.2', status: 'running', mem: '186MB', pinned: true },
+      { id: 'ai-meet', name: '本地会议纪要与脑图', short: '会', type: 'ai', source: 'local', group: 'AI 应用', desc: '实时音频转写、发言人分离并自动生成结构化行动项与思维导图。', url: 'http://127.0.0.1:18429', color: '#10B981', version: 'v1.1.0', status: 'installed', mem: '0MB', pinned: false },
+      { id: 'ai-island', name: '微缩生活岛 · Living Island', short: '岛', type: 'ai', source: 'local', group: 'AI 应用', desc: '开源多智能体桌面伴侣与任务可视化微缩空间，支持自定义场景插件。', url: 'http://127.0.0.1:18435', color: '#8B5CF6', version: 'v0.9.8', status: 'available', mem: '-', pinned: false }
+    ]
+  };
+
+  const ICONS = {
+    task: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>`,
+    lib: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M9 12v4M12 11v5M15 13v3"/></svg>`,
+    cron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+    cap: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
+    store: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9l2-5h14l2 5"/><path d="M3 9v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9"/><path d="M9 20v-6h6v6"/></svg>`,
+    panel: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`,
+    plus: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>`,
+    pin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+    ext: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+    pop: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M9 3h10a2 2 0 0 1 2 2v10"/></svg>`,
+    shield: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    spark: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>`
+  };
+
+  function toast(msg) {
+    const h = document.getElementById('toastHost');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    h.appendChild(el);
+    setTimeout(() => { el.style.opacity = '0'; el.style.transition = '0.2s'; }, 2400);
+    setTimeout(() => el.remove(), 2700);
+  }
+
+  function getApp(id) { return state.apps.find(a => a.id === id); }
+  function visibleApps() { return state.apps.filter(a => state.loggedIn || a.source !== 'org'); }
+  function ssoText(sso) { return sso === 'oidc' ? '启元SSO免登' : sso === 'gateway' ? '网关免登' : '本地记态'; }
+
+  function openApp(id, forceMode) {
+    const app = getApp(id);
+    if (!app) return;
+    if (app.type === 'ai' && app.status === 'available') {
+      app.status = 'running'; app.mem = '142MB';
+      toast(`已安装并启动本地 AI 应用「${app.name}」`);
+      render(); return;
+    }
+    const mode = forceMode || app.openMode || 'embedded';
+    if (mode === 'external') {
+      toast(`↗ 已通过系统默认浏览器打开「${app.name}」${app.sso === 'oidc' ? '（自动复用 OIDC 登录态）' : ''}`);
+      return;
+    }
+    if (mode === 'popout') {
+      state.popoutId = app.id;
+      toast(`⧉ 已将「${app.name}」无刷新弹出为独立窗口`);
+      renderPopout(); return;
+    }
+    if (!state.openTabs.includes(app.id)) state.openTabs.push(app.id);
+    state.activeNav = 'workbench';
+    state.activeTabId = app.id;
+    if (!state.copilotMsgs[app.id]) {
+      state.copilotMsgs[app.id] = [{ role: 'ai', text: `已关联内置页面「${app.name}」。随时点下方快捷指令，或切回左侧「任务」在工作/代码/设计模式下继续干活（本页面后台自动保活）。` }];
+    }
+    render();
+  }
+
+  function closeTab(id, e) {
+    if (e) e.stopPropagation();
+    state.openTabs = state.openTabs.filter(x => x !== id);
+    if (state.activeTabId === id) {
+      state.activeTabId = state.openTabs.length ? state.openTabs[state.openTabs.length - 1] : null;
+      if (!state.activeTabId) state.copilotOpen = false;
+    }
+    render();
+  }
+
+  function togglePin(id, e) {
+    if (e) e.stopPropagation();
+    const app = getApp(id);
+    if (!app) return;
+    app.pinned = !app.pinned;
+    toast(app.pinned ? `📌 已置顶「${app.name}」` : `已取消「${app.name}」置顶`);
+    render();
+  }
+
+  function delPersonal(id, e) {
+    if (e) e.stopPropagation();
+    state.apps = state.apps.filter(a => a.id !== id);
+    state.openTabs = state.openTabs.filter(x => x !== id);
+    if (state.activeTabId === id) state.activeTabId = null;
+    toast('已删除个人应用');
+    render();
+  }
+
+  function sendCopilot(txt) {
+    if (!txt || !txt.trim() || !state.activeTabId) return;
+    const app = getApp(state.activeTabId);
+    const list = state.copilotMsgs[app.id] || [];
+    list.push({ role: 'user', text: txt.trim() });
+    list.push({
+      role: 'ai',
+      text: `已结合当前「${app.name}」页面与本地资料库完成分析：\n• 识别到 1 项需重点关注的高额审批/风险变更。\n• 建议回复：「已核对预算与基线规范，符合标准，同意推进。」`
+    });
+    state.copilotMsgs[app.id] = list;
+    render();
+  }
+
+  // ===== Render Column 1: Exact Primary Rail =====
+  function renderRail() {
+    const liveApps = state.openTabs.map(getApp).filter(Boolean).slice(0, 3);
+    return `
+      <nav class="icon-rail">
+        <div class="rail-logo-wrap" onclick="state.activeNav='chat';render();" title="启元AI WorkPal">
+          <span class="g-orb lg">G</span>
+        </div>
+
+        <button class="rail-nav-btn ${state.activeNav === 'chat' ? 'active' : ''}" onclick="state.activeNav='chat';render();">
+          ${ICONS.task}<span>任务</span>
+        </button>
+        <button class="rail-nav-btn ${state.activeNav === 'library' ? 'active' : ''}" onclick="toast('演示：资料库（保持现有功能不变）')">
+          ${ICONS.lib}<span>资料库</span>
+        </button>
+        <button class="rail-nav-btn ${state.activeNav === 'cron' ? 'active' : ''}" onclick="toast('演示：定时任务（保持现有功能不变）')">
+          ${ICONS.cron}<span>定时任务</span>
+        </button>
+        <button class="rail-nav-btn ${state.activeNav === 'capabilities' ? 'active' : ''}" onclick="toast('演示：能力中心（专家 / 技能 / 扩展，保持不变）')">
+          ${ICONS.cap}<span>能力中心</span>
+        </button>
+        <button class="rail-nav-btn ${state.activeNav === 'workbench' ? 'active' : ''}" onclick="state.activeNav='workbench';state.activeTabId=null;render();">
+          ${ICONS.store}<span>${state.entryLabel}</span>
+          ${state.openTabs.length ? `<span class="rail-count-badge">${state.openTabs.length}</span>` : ''}
+        </button>
+
+        ${liveApps.length ? `
+          <div class="rail-divider"></div>
+          <div class="rail-live-label">运行中</div>
+          ${liveApps.map(a => `
+            <button class="rail-live-app ${state.activeNav==='workbench' && state.activeTabId===a.id ? 'current' : ''}" style="background:${a.color};" onclick="openApp('${a.id}','embedded')">
+              ${a.short}
+              <span class="rail-live-dot"></span>
+              <span class="rail-tooltip">${a.name}（点击秒切）</span>
+            </button>`).join('')}
+        ` : ''}
+
+        <div class="rail-spacer"></div>
+
+        <div class="rail-footer">
+          <div class="rail-avatar ${state.loggedIn ? '' : 'offline'}" onclick="toggleAuth()" title="${state.loggedIn ? '张明 · XX科技集团（点击切换离线）' : '未登录启元账号（点击登录）'}">
+            ${state.loggedIn ? '明' : '?'}
+            ${state.loggedIn ? `<span class="rail-live-dot" style="right:-1px;bottom:-1px;"></span>` : ''}
+          </div>
+          <button class="rail-mode-pill" onclick="toast('演示：底部同位切换「数字员工」模式（完全保留）')">数字员工</button>
+        </div>
+      </nav>`;
+  }
+
+  // ===== Render Column 2: Exact Task Drawer (Only visible on 'chat') =====
+  function renderTaskDrawer() {
+    if (state.activeNav !== 'chat') return '';
+    const curMode = WORK_MODES[state.workMode];
+    const histories = [
+      { title: '每周行业资讯', time: '2天前' },
+      { title: '审查下这份合同', time: '21小时前' },
+      { title: '查询 下 江西开普云科技有限公司', time: '1天前' },
+      { title: '打开微信 发送一条消息到 文件传输', time: '1天前' },
+      { title: '打开浏览器，搜索openclaw 总结最新…', time: '1天前' }
+    ];
+
+    return `
+      <aside class="task-drawer ${state.drawerCollapsed ? 'collapsed' : ''}">
+        <div class="drawer-top">
+          <button class="work-mode-trigger" onclick="state.workMenuOpen=!state.workMenuOpen;render();">
+            <span>${curMode.name}</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button class="icon-btn" style="width:28px;height:28px;" title="折叠侧栏" onclick="state.drawerCollapsed=true;render();">${ICONS.panel}</button>
+
+          <div class="work-mode-menu ${state.workMenuOpen ? 'open' : ''}">
+            ${Object.entries(WORK_MODES).map(([k, m]) => `
+              <button class="mode-option ${state.workMode === k ? 'selected' : ''}" onclick="state.workMode='${k}';state.workMenuOpen=false;toast('已切换至「${m.name}」模式');render();">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;">${m.name}</div>
+                  <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${m.desc.split('·')[1]}</div>
+                </div>
+                ${state.workMode === k ? `<span style="font-weight:700;">✓</span>` : ''}
+              </button>`).join('')}
+          </div>
+        </div>
+
+        <button class="new-task-cta" onclick="toast('已新建「${curMode.name}」模式空白任务')">
+          ${ICONS.plus} 新建任务
+        </button>
+
+        <div class="drawer-group-head">
+          <span>项目</span>
+          <button class="icon-btn" onclick="toast('演示：新建项目')" title="新建项目">+</button>
+        </div>
+        <div style="margin-bottom:14px;">
+          <div class="history-row" style="font-weight:600;">
+            <span class="history-title">📁 演示案例 ⌄</span>
+          </div>
+          <div class="history-row" style="padding-left:20px;">
+            <span class="history-title">下周三 9:00—11:30 到赣州行政…</span>
+            <span class="history-time">21小时前</span>
+          </div>
+          <div class="history-row active" style="padding-left:20px;">
+            <span class="history-title">以“示例单位办公室”名义起草一…</span>
+            <span class="history-time">21小时前</span>
+          </div>
+        </div>
+
+        <div class="drawer-group-head"><span>任务</span></div>
+        <div class="drawer-list">
+          ${histories.map((h, i) => `
+            <div class="history-row ${state.activeHistoryIdx === i + 10 ? 'active' : ''}" onclick="state.activeHistoryIdx=${i+10};render();">
+              <span class="history-title">${h.title}</span>
+              <span class="history-time">${h.time}</span>
+            </div>`).join('')}
+        </div>
+      </aside>`;
+  }
+
+  // ===== Render Task Main Stage =====
+  function renderChatStage() {
+    const m = WORK_MODES[state.workMode];
+    return `
+      <div class="chat-stage">
+        ${state.drawerCollapsed ? `
+          <button class="btn-ghost" style="position:absolute;top:14px;left:16px;" onclick="state.drawerCollapsed=false;render();">
+            ${ICONS.panel} 展开「${m.name}」任务栏
+          </button>` : ''}
+
+        <div class="mode-pill-banner">当前模式：${m.badge}（可在左侧「${m.name} ⌄」随时切换 工作 / 代码 / 设计）</div>
+        <div style="font-size:22px;font-weight:700;color:var(--text-strong);">你好，张明 · 今天需要处理什么？</div>
+        <div style="font-size:13px;color:var(--text-secondary);margin-top:6px;">${m.desc}</div>
+
+        <div class="composer-mock">
+          <div style="color:var(--text-muted);font-size:13.5px;min-height:48px;">${m.placeholder}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-top:10px;border-top:1px solid #F1F5F9;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <span class="tag tag-org">企业模型 · 自动就绪</span>
+              <span class="tag tag-mode">🛡️ 目录授权正常</span>
+            </div>
+            <button class="btn-primary" style="height:32px;padding:0 14px;" onclick="state.activeNav='workbench';render();">切回「${state.entryLabel}」→</button>
+          </div>
+        </div>
+
+        <div class="scene-chips">
+          ${m.scenes.map(s => `<button class="scene-chip" onclick="toast('已填入示例指令：${s}')">${s}</button>`).join('')}
+        </div>
+
+        ${state.openTabs.length ? `
+          <div style="margin-top:24px;padding:10px 14px;border-radius:11px;background:#F4F7FC;border:1px solid var(--border);font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;">
+            <span>💡 提示：你刚才打开的 <strong>${state.openTabs.length} 个业务系统</strong> 仍在后台保活，点最左侧栏底部的「运行中」小图标即可一秒切回！</span>
+          </div>` : ''}
+      </div>`;
+  }
+
+  // ===== Render Workbench Hub & Embedded View =====
+  function renderMockWebContent(app) {
+    if (app.id === 'oa-approval') {
+      return `
+        <div class="sys-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--border);">
+            <div>
+              <div style="font-size:16px;font-weight:700;color:var(--text-strong);">OA 办公与审批中心 · 待我处理 (3)</div>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">当前身份：张明（XX科技集团）· 已通过启元统一账号静默免登</div>
+            </div>
+            <button class="btn-primary" onclick="state.copilotOpen=true;render();sendCopilot('帮我核对 #PO-20261205 采购申请单合规性')">✨ AI 辅助核验</button>
+          </div>
+          <table class="sys-table">
+            <thead><tr><th>流程编号</th><th>审批事项</th><th>发起人</th><th>金额/类型</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr><td><strong>#PO-20261205</strong></td><td>华东区算力集群 Q4 扩容采购申请</td><td>李浩</td><td><span class="tag tag-org">¥ 680,000</span></td><td><button class="btn-ghost" style="height:26px;font-size:11.5px;" onclick="toast('已批准 #PO-20261205')">同意</button></td></tr>
+              <tr><td><strong>#HR-20261204</strong></td><td>智能体研发组差旅报销单</td><td>王蕾</td><td><span class="tag tag-sso">¥ 4,280</span></td><td><button class="btn-ghost" style="height:26px;font-size:11.5px;" onclick="toast('已批准 #HR-20261204')">同意</button></td></tr>
+              <tr><td><strong>#IT-20261202</strong></td><td>生产环境远程 MCP 网关白名单申请</td><td>陈晨</td><td><span class="tag tag-personal">安全审核</span></td><td><button class="btn-ghost" style="height:26px;font-size:11.5px;" onclick="toast('已查看详情')">查看</button></td></tr>
+            </tbody>
+          </table>
+        </div>`;
+    }
+    return `
+      <div class="sys-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:14px;border-bottom:1px solid var(--border);">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="app-icon" style="background:${app.color};">${app.short}</div>
+            <div>
+              <div style="font-size:16px;font-weight:700;color:var(--text-strong);">${app.name}</div>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${app.desc}</div>
+            </div>
+          </div>
+          <span class="tag tag-sso">${ICONS.shield} Electron WebContentsView 原生承载</span>
+        </div>
+        <div style="margin-top:18px;padding:24px;border-radius:12px;background:#F8FAFD;border:1px dashed #CBD5E1;text-align:center;">
+          <div style="font-size:14px;font-weight:600;color:var(--text-strong);">${app.url}</div>
+          <div style="font-size:12.5px;color:var(--text-secondary);max-width:480px;margin:8px auto 16px;line-height:1.6;">
+            当前页面由 Electron <strong>WebContentsView</strong> 共享持久化分区渲染（不受 X-Frame-Options 拦截）。你可以随时点最左侧「任务」回去写代码或做设计，本页面保持运行不刷新。
+          </div>
+          <div style="display:flex;justify-content:center;gap:8px;">
+            <button class="btn-primary" onclick="state.copilotOpen=true;render();">✨ 打开右侧 AI 伴随助手</button>
+            <button class="btn-ghost" onclick="state.activeNav='chat';render();">去左侧「任务」验证保活 →</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderWorkbenchStage() {
+    const activeApp = state.activeTabId ? getApp(state.activeTabId) : null;
+    const tabsBar = state.openTabs.length ? `
+      <div class="open-tabs-bar">
+        <div class="open-tab ${!activeApp ? 'active' : ''}" onclick="state.activeTabId=null;state.copilotOpen=false;render();">
+          <span>${state.entryLabel}总览</span>
+        </div>
+        ${state.openTabs.map(id => {
+          const a = getApp(id);
+          if (!a) return '';
+          return `
+            <div class="open-tab ${state.activeTabId===id ? 'active' : ''}" onclick="state.activeTabId='${id}';render();">
+              <span style="width:16px;height:16px;border-radius:4px;background:${a.color};color:#FFF;font-size:9px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;">${a.short}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</span>
+              <button class="tab-close" onclick="closeTab('${id}',event)">×</button>
+            </div>`;
+        }).join('')}
+      </div>` : '';
+
+    if (activeApp) {
+      const msgs = state.copilotMsgs[activeApp.id] || [];
+      return `
+        ${tabsBar}
+        <div class="embedded-wrap">
+          <div class="embedded-bar">
+            <div style="display:flex;gap:4px;">
+              <button class="icon-btn" style="width:28px;height:28px;" title="返回总览" onclick="state.activeTabId=null;state.copilotOpen=false;render();">←</button>
+              <button class="icon-btn" style="width:28px;height:28px;" title="刷新" onclick="toast('已刷新「${activeApp.name}」')">↻</button>
+            </div>
+            <div class="addr-pill">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🔒 ${activeApp.url}</span>
+              ${activeApp.source === 'org' && state.loggedIn
+                ? `<span class="sso-ok">${ssoText(activeApp.sso)}</span>`
+                : `<span class="tag tag-mode" style="padding:1px 6px;">保活会话</span>`}
+            </div>
+            <div style="display:flex;gap:7px;">
+              <button class="copilot-btn" onclick="state.copilotOpen=!state.copilotOpen;render();">${ICONS.spark} ${state.copilotOpen ? '收起 AI 伴随' : 'AI 伴随'}</button>
+              <button class="btn-ghost" style="height:30px;padding:0 9px;" onclick="openApp('${activeApp.id}','popout')">${ICONS.pop} 独立窗</button>
+              <button class="btn-ghost" style="height:30px;padding:0 9px;" onclick="openApp('${activeApp.id}','external')">${ICONS.ext} 浏览器</button>
+            </div>
+          </div>
+          <div class="embedded-split">
+            <div class="web-canvas">${renderMockWebContent(activeApp)}</div>
+            ${state.copilotOpen ? `
+              <aside class="copilot-drawer">
+                <div style="padding:13px 15px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;background:#F8FAFD;">
+                  <strong style="font-size:13.5px;display:flex;align-items:center;gap:6px;"><span style="color:var(--primary);">${ICONS.spark}</span> WorkPal AI 伴随</strong>
+                  <button class="icon-btn" onclick="state.copilotOpen=false;render();">✕</button>
+                </div>
+                <div style="margin:11px 14px 4px;padding:7px 10px;border-radius:9px;background:#EFF6FF;border:1px solid #DBEAFE;font-size:11.5px;color:#1E40AF;">
+                  📎 已感知当前页：<strong>${activeApp.name}</strong>
+                </div>
+                <div class="copilot-msgs">
+                  ${msgs.map(m => `<div class="bubble ${m.role}">${m.text.replace(/\n/g,'<br>')}</div>`).join('')}
+                </div>
+                <div style="padding:0 14px 9px;display:flex;flex-wrap:wrap;gap:6px;">
+                  <button class="prompt-chip" onclick="sendCopilot('总结当前页待办要点')">总结要点</button>
+                  <button class="prompt-chip" onclick="sendCopilot('对比本地资料库核验风险')">核对资料库</button>
+                  <button class="prompt-chip" onclick="sendCopilot('起草审批回复意见')">起草回复</button>
+                </div>
+                <div style="padding:10px 14px 13px;border-top:1px solid var(--border);display:flex;gap:7px;">
+                  <input id="cpIn" class="field-input" style="height:34px;" placeholder="针对当前页面提问..." onkeydown="if(event.key==='Enter'){sendCopilot(this.value);}" />
+                  <button class="btn-primary" style="height:34px;padding:0 12px;" onclick="sendCopilot(document.getElementById('cpIn').value)">发送</button>
+                </div>
+              </aside>` : ''}
+          </div>
+        </div>`;
+    }
+
+    const vis = visibleApps().filter(a => !state.search || a.name.toLowerCase().includes(state.search.toLowerCase()) || a.desc.toLowerCase().includes(state.search.toLowerCase()));
+    const pinned = vis.filter(a => a.pinned);
+    const orgBiz = vis.filter(a => a.type === 'business' && a.source === 'org' && (state.category === '全部' || a.group === state.category));
+    const personalBiz = vis.filter(a => a.type === 'business' && a.source === 'personal');
+    const aiApps = vis.filter(a => a.type === 'ai');
+    const groups = ['全部', '启元生态', '办公协同', '研发效能', '数据看板'];
+
+    return `
+      ${tabsBar}
+      <div class="hub-header">
+        <div class="hub-header-left">
+          <div class="hub-title">${state.entryLabel}</div>
+          <div class="hub-vsep"></div>
+          <div class="hub-tabs">
+            <button class="hub-tab ${state.hubTab==='all'?'active':''}" onclick="state.hubTab='all';render();">全部总览</button>
+            <button class="hub-tab ${state.hubTab==='business'?'active':''}" onclick="state.hubTab='business';render();">业务系统</button>
+            <button class="hub-tab ${state.hubTab==='ai'?'active':''}" onclick="state.hubTab='ai';render();">AI 应用</button>
+          </div>
+        </div>
+        <div class="hub-header-right">
+          <div class="search-pill">
+            <span style="color:#94A3B8;font-size:13px;">🔍</span>
+            <input value="${state.search}" placeholder="搜索系统或 AI 应用..." oninput="state.search=this.value;render();" />
+            <span class="kbd" onclick="openCmd()">⌘K</span>
+          </div>
+          <button class="btn-primary" onclick="openAddModal()">${ICONS.plus} 添加应用</button>
+        </div>
+      </div>
+
+      <div class="hub-scroll">
+        ${state.hubTab === 'all' && pinned.length ? `
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group">
+                <span class="section-title">📌 常用置顶</span>
+                <span class="section-sub">业务系统与 AI 应用跨类速达</span>
+              </div>
+            </div>
+            <div class="pinned-strip">
+              ${pinned.map(a => `
+                <div class="pin-card" onclick="openApp('${a.id}')">
+                  <div class="app-icon sm" style="background:${a.color};">${a.short}</div>
+                  <div style="min-width:0;flex:1;">
+                    <div class="app-tile-name" style="font-size:13px;">${a.name}</div>
+                    <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${a.type==='ai' ? '✨ AI 应用' : (a.openMode==='external' ? '↗ 系统浏览器' : '内置免登')}</div>
+                  </div>
+                  <div class="hover-actions" style="top:6px;right:6px;">
+                    <button class="icon-btn pinned" title="取消置顶" onclick="togglePin('${a.id}',event)">${ICONS.pin}</button>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </section>` : ''}
+
+        ${state.hubTab !== 'ai' ? `
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group">
+                <span class="section-title">🏢 企业公共系统</span>
+                ${state.loggedIn ? `<span class="org-pill">来自：XX 科技集团 · 平台统一下发</span>` : `<span class="tag tag-mode">未连接组织</span>`}
+              </div>
+              ${state.loggedIn ? `<div class="chip-row">${groups.map(g => `<button class="chip ${state.category===g?'active':''}" onclick="state.category='${g}';render();">${g}</button>`).join('')}</div>` : ''}
+            </div>
+            ${state.loggedIn ? `
+              <div class="tile-grid">
+                ${orgBiz.map(renderBizTile).join('')}
+              </div>` : `
+              <div class="offline-banner">
+                <div>
+                  <strong style="font-size:13.5px;">登录启元AI 账号，自动同步企业公共系统与 SSO 单点登录</strong>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">未登录时，个人添加的网址与本机 AI 应用依然完全离线可用。</div>
+                </div>
+                <button class="btn-primary" onclick="toggleAuth()">登录启元AI</button>
+              </div>`}
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group">
+                <span class="section-title">⭐ 个人添加</span>
+                <span class="section-sub">粘贴链接自动识别图标 · 支持自由选择内置或浏览器打开</span>
+              </div>
+              <button class="btn-ghost" onclick="toast('演示：支持一键导入 Chrome / Edge 书签 HTML')">导入浏览器书签</button>
+            </div>
+            <div class="tile-grid">
+              ${personalBiz.map(renderBizTile).join('')}
+              <div class="add-tile" onclick="openAddModal()">${ICONS.plus} 添加我的常用网址</div>
+            </div>
+          </section>` : ''}
+
+        ${state.hubTab !== 'business' ? `
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group">
+                <span class="section-title">✨ AI 应用</span>
+                <span class="section-sub">完整复用原应用中心（本地安装运行型智能应用）</span>
+              </div>
+              <span class="res-pill"><span class="dot green"></span> 本机资源：CPU 18.2% · 内存 52.4%</span>
+            </div>
+            <div class="ai-grid">
+              ${aiApps.map(a => `
+                <div class="ai-card">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:12px;">
+                      <div class="app-icon" style="background:${a.color};">${a.short}</div>
+                      <div style="min-width:0;flex:1;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                          <strong style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</strong>
+                          <button class="icon-btn ${a.pinned?'pinned':''}" onclick="togglePin('${a.id}',event)" title="置顶到常用">${ICONS.pin}</button>
+                        </div>
+                        <div style="display:flex;gap:6px;align-items:center;margin-top:4px;">
+                          <span class="tag ${a.status==='running'?'tag-sso':(a.status==='installed'?'tag-mode':'tag-ai')}">${a.status==='running'?'● 运行中 · '+a.mem:(a.status==='installed'?'已安装':'可安装')}</span>
+                          <span style="font-size:11px;color:var(--text-muted);">${a.version}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="ai-desc">${a.desc}</div>
+                  </div>
+                  <div class="ai-foot">
+                    <span class="tag tag-ai">✨ 本地 AI 应用</span>
+                    <button class="${a.status==='running'?'btn-primary':'btn-ghost'}" style="height:30px;padding:0 12px;font-size:12px;" onclick="openApp('${a.id}')">${a.status==='running'?'打开 ↗':(a.status==='installed'?'启动':'安装')}</button>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </section>` : ''}
+      </div>`;
+  }
+
+  function renderBizTile(a) {
+    return `
+      <div class="app-tile" onclick="openApp('${a.id}')">
+        <div class="app-icon" style="background:${a.color};">${a.short}</div>
+        <div class="app-tile-body">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="app-tile-name">${a.name}</span>
+            ${a.pending ? `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:#FEF2F2;color:#DC2626;">${a.pending}</span>` : ''}
+            ${a.badge ? `<span class="tag tag-org" style="padding:1px 5px;">${a.badge}</span>` : ''}
+          </div>
+          <div class="app-tile-desc">${a.desc}</div>
+          <div class="tag-row">
+            <span class="tag ${a.source==='org'?'tag-org':'tag-personal'}">${a.source==='org'?'企业公共':'个人添加'}</span>
+            ${a.sso==='oidc'||a.sso==='gateway' ? `<span class="tag tag-sso">${ICONS.shield} ${ssoText(a.sso)}</span>` : ''}
+            <span class="tag tag-mode">${a.openMode==='external'?'↗ 系统浏览器':'内置标签'}</span>
+          </div>
+        </div>
+        <div class="hover-actions">
+          <button class="icon-btn ${a.pinned?'pinned':''}" title="置顶" onclick="togglePin('${a.id}',event)">${ICONS.pin}</button>
+          <button class="icon-btn" title="用系统浏览器打开" onclick="event.stopPropagation();openApp('${a.id}','external')">${ICONS.ext}</button>
+          ${a.source==='personal'
+            ? `<button class="icon-btn" style="color:#EF4444;" title="删除" onclick="delPersonal('${a.id}',event)">✕</button>`
+            : `<button class="icon-btn" title="弹为独立窗口" onclick="event.stopPropagation();openApp('${a.id}','popout')">${ICONS.pop}</button>`}
+        </div>
+      </div>`;
+  }
+
+  function renderPopout() {
+    const h = document.getElementById('popoutHost');
+    if (!state.popoutId) { h.innerHTML = ''; return; }
+    const a = getApp(state.popoutId);
+    h.innerHTML = `
+      <div class="popout-win">
+        <div style="height:36px;background:#0F172A;color:#FFF;padding:0 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;">
+          <span>${a.name} · 独立桌面窗口</span>
+          <div style="display:flex;gap:6px;">
+            <button class="demo-btn" style="height:24px;padding:0 8px;font-size:11px;" onclick="const id='${a.id}';state.popoutId=null;renderPopout();openApp(id,'embedded');">↙ 收回工作台</button>
+            <button class="demo-btn" style="height:24px;padding:0 8px;font-size:11px;" onclick="state.popoutId=null;renderPopout();">✕</button>
+          </div>
+        </div>
+        <div style="flex:1;overflow-y:auto;background:#F8FAFD;padding:16px;">${renderMockWebContent(a)}</div>
+      </div>`;
+  }
+
+  function render() {
+    document.getElementById('winBody').innerHTML = `
+      ${renderRail()}
+      ${renderTaskDrawer()}
+      <main class="main-stage">
+        ${state.activeNav === 'chat' ? renderChatStage() : renderWorkbenchStage()}
+      </main>`;
+  }
+
+  // ===== Modals & Controls =====
+  function openAddModal() {
+    document.getElementById('inUrl').value = '';
+    document.getElementById('inName').value = '';
+    document.getElementById('inDesc').value = '';
+    renderSwatches();
+    document.getElementById('addModal').classList.add('show');
+  }
+  function renderSwatches() {
+    document.getElementById('swatches').innerHTML = COLORS.map(c =>
+      `<div class="swatch ${state.selectedColor===c?'selected':''}" style="background:${c};" onclick="state.selectedColor='${c}';renderSwatches();"></div>`
+    ).join('');
+  }
+  const DEMOS = [
+    { url: 'https://grafana.company.corp/d/prod', name: 'Grafana 监控大盘', desc: '线上服务延迟与集群告警监控', color: '#F59E0B' },
+    { url: 'https://crm.company.corp/leads', name: '客户管理 CRM', desc: '商机跟进与季度签约看板', color: '#10B981' }
+  ];
+  let di = 0;
+  function fillDemoUrl() {
+    const d = DEMOS[di++ % DEMOS.length];
+    document.getElementById('inUrl').value = d.url;
+    document.getElementById('inName').value = d.name;
+    document.getElementById('inDesc').value = d.desc;
+    state.selectedColor = d.color;
+    renderSwatches();
+    toast(`✨ 已自动抓取标题与图标：${d.name}`);
+  }
+  function saveNewApp() {
+    const url = document.getElementById('inUrl').value.trim();
+    const name = document.getElementById('inName').value.trim();
+    if (!url || !name) { toast('请填写网址与名称（可点“智能识别”快速填入）'); return; }
+    state.apps.push({
+      id: 'p-' + Date.now(), name, short: name.slice(0, 2), type: 'business', source: 'personal',
+      group: '个人常用', desc: document.getElementById('inDesc').value.trim() || url,
+      url: url.startsWith('http') ? url : 'https://' + url, color: state.selectedColor,
+      openMode: document.getElementById('inMode').value, sso: 'memory', pinned: true
+    });
+    closeModal('addModal');
+    toast(`✅ 已添加「${name}」并置顶`);
+    render();
+  }
+
+  function openCmd() {
+    document.getElementById('cmdModal').classList.add('show');
+    const inp = document.getElementById('cmdInput');
+    inp.value = ''; renderCmd(); setTimeout(() => inp.focus(), 40);
+  }
+  function renderCmd() {
+    const q = (document.getElementById('cmdInput').value || '').toLowerCase();
+    const list = visibleApps().filter(a => !q || a.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q));
+    document.getElementById('cmdList').innerHTML = list.map(a => `
+      <div style="padding:9px 11px;border-radius:9px;display:flex;justify-content:space-between;align-items:center;cursor:pointer;" onmouseover="this.style.background='#EAF1FF'" onmouseout="this.style.background=''" onclick="closeModal('cmdModal');openApp('${a.id}')">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="width:26px;height:26px;border-radius:7px;background:${a.color};color:#FFF;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;">${a.short}</span>
+          <div><div style="font-size:13px;font-weight:600;">${a.name}</div><div style="font-size:11.5px;color:var(--text-secondary);">${a.desc}</div></div>
+        </div>
+        <span class="tag ${a.type==='ai'?'tag-ai':'tag-org'}">${a.type==='ai'?'AI 应用':a.group}</span>
+      </div>`).join('');
+  }
+  function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+  function toggleAuth() {
+    state.loggedIn = !state.loggedIn;
+    if (!state.loggedIn) {
+      state.openTabs = state.openTabs.filter(id => getApp(id)?.source !== 'org');
+      if (state.activeTabId && getApp(state.activeTabId)?.source === 'org') { state.activeTabId = null; state.copilotOpen = false; }
+      toast('🔌 已切换离线模式：企业 SSO 会话已清理，个人与本地能力照常可用');
+    } else {
+      toast('🏢 已登录启元账号（XX 科技集团）：同步 8 个企业系统并就绪 SSO 免登');
+    }
+    const btn = document.getElementById('authBtn');
+    const dot = document.getElementById('authDot');
+    const lbl = document.getElementById('authLabel');
+    btn.className = state.loggedIn ? 'demo-btn online' : 'demo-btn offline';
+    dot.className = state.loggedIn ? 'dot green' : 'dot amber';
+    lbl.textContent = state.loggedIn ? '启元账号：已登录（XX科技）' : '离线模式（点击登录）';
+    render();
+  }
+
+  document.getElementById('authBtn').onclick = toggleAuth;
+  document.getElementById('toggleNameBtn').onclick = () => {
+    state.entryLabel = state.entryLabel === '工作台' ? '应用中心' : '工作台';
+    document.getElementById('entryNameDisplay').textContent = state.entryLabel;
+    render();
+  };
+  document.getElementById('jumpTaskBtn').onclick = () => {
+    state.activeNav = state.activeNav === 'chat' ? 'workbench' : 'chat';
+    document.getElementById('jumpTaskBtn').textContent = state.activeNav === 'chat' ? `切回「${state.entryLabel}」` : '切到「任务」看双栏与模式切换';
+    render();
+  };
+  document.querySelectorAll('.modal-bg').forEach(m => m.addEventListener('click', e => { if (e.target === m) m.classList.remove('show'); }));
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmd(); }
+    if (e.key === 'Escape') document.querySelectorAll('.modal-bg.show').forEach(m => m.classList.remove('show'));
+  });
+
+  render();
+</script>
+</body>
+</html>

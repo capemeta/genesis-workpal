@@ -562,24 +562,27 @@ class SwarmSymphonyService:
                     force=force,
                 )
             try:
+                model_name = ""
                 try:
-                    llm_config = LLMConfig.from_default_model()
+                    llm_config = LLMConfig.from_symphony_config()
                     model_name = str(getattr(llm_config, "model", "") or "")
                     build_logger.record(
                         "model.probe.start",
                         model=model_name,
                     )
-                    await probe_model_connection(llm_config)
+                    llm_config = await probe_model_connection(llm_config) or llm_config
                     build_logger.record("model.probe.done", model=model_name)
                 except Exception as exc:  # noqa: BLE001
                     # 日志/诊断保留原始异常，用户可见的 detail 与 error 走友好提示。
                     raw_error = str(exc).strip() or type(exc).__name__
                     error = user_facing_model_error(exc, fallback=raw_error)
-                    detail = f"主模型连接测试未通过：{error}"
+                    model_label = f"（{model_name}）" if model_name else ""
+                    detail = f"主模型{model_label}连接测试未通过：{error}"
                     build_logger.record(
                         "update.failed",
                         error=raw_error,
                         detail=detail,
+                        model=model_name,
                         failure_stage="model.probe",
                     )
                     payload = {
@@ -662,7 +665,7 @@ class SwarmSymphonyService:
             raise RuntimeError("Symphony service is closing")
         if llm_config is not None:
             return self._create_runtime(config, llm_config, with_experience=False)
-        llm_config = LLMConfig.from_default_model()
+        llm_config = LLMConfig.from_symphony_config()
         llm_signature = llm_config_signature(llm_config)
         key = (config.model_dump_json(), llm_signature)
         if self._runtime is None or self._runtime_key != key:

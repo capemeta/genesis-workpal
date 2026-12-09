@@ -11,7 +11,7 @@ import {
   DEFAULT_BRAND_NAME, parseColor, readableHighlight, useAppearancePart, useBrandIdentity, welcomeSuffix,
 } from '../../features/webui';
 import {
-  GENESIS_APP_TITLE, GENESIS_BRAND_BADGE, GENESIS_BRAND_NAME, GENESIS_LOGO_URL,
+  GENESIS_APP_TITLE, GENESIS_BRAND_BADGE, GENESIS_BRAND_NAME, GENESIS_LOGO_SM_URL,
 } from '../../genesis/brandConfig';
 
 export const BEE_ANIMATION_DURATION = 4536;
@@ -87,7 +87,9 @@ export function WelcomeHeading({
           <>
             <img
               className="chat-welcome__brand-mark"
-              src={GENESIS_LOGO_URL}
+              src={GENESIS_LOGO_SM_URL}
+              width={32}
+              height={32}
               alt=""
               aria-hidden="true"
             />

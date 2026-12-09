@@ -75,3 +75,43 @@ test('deduplicates an upload followed by its same-named asset reference', () => 
     ['README.md'],
   );
 });
+
+test('renders interactive button cards when onPreviewItem is provided and resource exists', () => {
+  const html = renderToStaticMarkup(
+    createElement(MediaRenderer, {
+      items: [
+        { type: 'document', filename: 'policy.pdf', path: 'C:\\docs\\policy.pdf' },
+        { type: 'document', filename: 'empty.pdf' },
+      ],
+      onPreviewItem: () => {},
+    }),
+  );
+  const dom = new JSDOM(html);
+  try {
+    const cards = Array.from(dom.window.document.querySelectorAll('[data-testid="chat-panel-msg-file-card"]'));
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].tagName, 'BUTTON');
+    assert.equal(cards[0].getAttribute('data-variant'), 'policy.pdf');
+    assert.equal(cards[1].tagName, 'DIV');
+    assert.equal(cards[1].getAttribute('data-variant'), 'empty.pdf');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('preserves path when deduplicating pathless upload followed by same-named pathed asset', () => {
+  const html = renderToStaticMarkup(
+    createElement(MediaRenderer, {
+      items: [file('README.md'), file('README.md', '/a/README.md')],
+      onPreviewItem: () => {},
+    }),
+  );
+  const dom = new JSDOM(html);
+  try {
+    const cards = Array.from(dom.window.document.querySelectorAll('[data-testid="chat-panel-msg-file-card"]'));
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].tagName, 'BUTTON');
+  } finally {
+    dom.window.close();
+  }
+});

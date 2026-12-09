@@ -215,6 +215,27 @@ export function normalizeAgentTemplateDetail(raw: RawAgentTemplateDetail, locale
     ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
       ? { runtime: { provider_name: raw.runtime.provider_name } }
       : {}),
+    ...(raw.workbench_automation && typeof raw.workbench_automation === 'object'
+      ? {
+          workbenchAutomation: {
+            boundAppIds: Array.isArray(raw.workbench_automation.bound_app_ids)
+              ? raw.workbench_automation.bound_app_ids.filter((item): item is string => typeof item === 'string' && item.length > 0)
+              : [],
+            allowedOrigins: Array.isArray(raw.workbench_automation.allowed_origins)
+              ? raw.workbench_automation.allowed_origins.filter((item): item is string => typeof item === 'string' && item.length > 0)
+              : [],
+            defaultExecMode:
+              raw.workbench_automation.default_exec_mode === 'read_only' ||
+              raw.workbench_automation.default_exec_mode === 'guided_auto'
+                ? raw.workbench_automation.default_exec_mode
+                : null,
+            ...(typeof raw.workbench_automation.template_library_path === 'string' &&
+            raw.workbench_automation.template_library_path
+              ? { templateLibraryPath: raw.workbench_automation.template_library_path }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

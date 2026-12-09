@@ -308,6 +308,11 @@ class GenesisModelCatalogService:
                         if exc.http_status != 401:
                             err_dict = exc.to_dict()
                 if models_resp.status_code == 200:
+                    if hasattr(self._auth, "clear_platform_auth_issue"):
+                        self._auth.clear_platform_auth_issue(
+                            expected_identity=session.auth_identity,
+                            source="models",
+                        )
                     payload = models_resp.json()
                     raw_items = payload.get("data") if isinstance(payload, dict) else []
                     if isinstance(raw_items, list):
@@ -327,6 +332,12 @@ class GenesisModelCatalogService:
                     except Exception as exc:
                         logger.debug("Optional quota fetch skipped: %s", exc)
                 elif models_resp.status_code == 401:
+                    if hasattr(self._auth, "report_platform_auth_issue"):
+                        self._auth.report_platform_auth_issue(
+                            expected_identity=session.auth_identity,
+                            message="企业模型网关令牌未生效或已过期（HTTP 401），请重新登录",
+                            source="models",
+                        )
                     err_dict = err_dict or {
                         "code": "GATEWAY_UNAUTHORIZED",
                         "message": "企业模型网关令牌未生效或已过期",

@@ -55,6 +55,7 @@ import { openArtifactPanel } from '../../features/teamPanelState';
 import { openSingleAgentPanel } from '../../features/singleAgentPanelState';
 import { WebUIHost } from '../../features/webui';
 import { openFileInDesktopBrowser } from '../../features/desktopBrowserFile';
+import { openMediaItemInRightPanel } from '../../genesis/office/mediaAttachmentPreview';
 import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
 import { FileIcon } from '../FileIcon';
 import { isEnterprise } from '../../edition';
@@ -1182,7 +1183,17 @@ export const MessageItem = memo(function MessageItem({
         )}
 
         {isUser && visibleMediaItems && (
-          <MediaRenderer items={visibleMediaItems} align="end" variant="above" />
+          <MediaRenderer
+            items={visibleMediaItems}
+            align="end"
+            variant="above"
+            onPreviewItem={(item) => {
+              openMediaItemInRightPanel(item, {
+                sessionId: activeSessionId,
+                sessionAssets,
+              });
+            }}
+          />
         )}
 
         {hasBubbleContent && (
@@ -1230,7 +1241,16 @@ export const MessageItem = memo(function MessageItem({
                   />
                 )}
                 {!isUser && visibleMediaItems && (
-                  <MediaRenderer items={visibleMediaItems} align="start" />
+                  <MediaRenderer
+                    items={visibleMediaItems}
+                    align="start"
+                    onPreviewItem={(item) => {
+                      openMediaItemInRightPanel(item, {
+                        sessionId: activeSessionId,
+                        sessionAssets,
+                      });
+                    }}
+                  />
                 )}
                 {visibleFileItems && (
                   <FileDownloadList

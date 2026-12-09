@@ -50,6 +50,12 @@ export type RawAgentTemplateDetail = RawAgentTemplateListItem & {
   quickInputs?: RawLocalizedText[];
   pending_connectors?: string[];
   runtime?: { provider_name?: string };
+  workbench_automation?: {
+    bound_app_ids?: string[];
+    allowed_origins?: string[];
+    default_exec_mode?: 'read_only' | 'guided_auto' | null;
+    template_library_path?: string;
+  };
 };
 
 export type RawAgentGroupMember = {

@@ -173,20 +173,32 @@ def _build_scope_config(
     cfg = full_config if full_config is not None else _load_config()
     models_cfg = (cfg or {}).get("models", {}) if isinstance(cfg, dict) else {}
 
-    # models.defaults is a list; fall back to models.default (dict) for safety.
-    defaults = models_cfg.get("defaults") if isinstance(models_cfg, dict) else None
+    # Prefer unified global default resolution (supports Genesis Platform models).
     default_model: Dict[str, Any] = {}
-    if isinstance(defaults, list):
-        for entry in defaults:
-            if isinstance(entry, dict) and entry.get("is_default"):
-                default_model = entry
-                break
-        if not default_model and defaults:
-            default_model = defaults[0] if isinstance(defaults[0], dict) else {}
-    elif isinstance(defaults, dict):
-        default_model = defaults
-    else:
-        default_model = models_cfg.get("default", {}) if isinstance(models_cfg, dict) else {}
+    if isinstance(cfg, dict):
+        try:
+            from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+            resolved_default = resolve_global_default_model_entry(cfg)
+            if isinstance(resolved_default, dict):
+                default_model = resolved_default
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not default_model:
+        # models.defaults is a list; fall back to models.default (dict) for safety.
+        defaults = models_cfg.get("defaults") if isinstance(models_cfg, dict) else None
+        if isinstance(defaults, list):
+            for entry in defaults:
+                if isinstance(entry, dict) and entry.get("is_default"):
+                    default_model = entry
+                    break
+            if not default_model and defaults:
+                default_model = defaults[0] if isinstance(defaults[0], dict) else {}
+        elif isinstance(defaults, dict):
+            default_model = defaults
+        else:
+            default_model = models_cfg.get("default", {}) if isinstance(models_cfg, dict) else {}
 
     client_cfg = default_model.get("model_client_config", {}) if isinstance(default_model, dict) else {}
     model_obj_cfg = default_model.get("model_config_obj", {}) if isinstance(default_model, dict) else {}

@@ -968,6 +968,12 @@ async def models_list_handler(
         raw_keys = await asyncio.to_thread(raw_api_keys_by_model_id)
         result = []
         active_model = ""
+        default_selection = config.get("models", {}).get("default_selection") if isinstance(config.get("models"), dict) else None
+        explicit_default_model_id = (
+            str(default_selection.get("id") or "").strip()
+            if isinstance(default_selection, dict) and default_selection.get("type") == "model"
+            else ""
+        )
         for idx, entry in enumerate(models):
             # 脏配置防御：YAML 里 `model_config_obj:` 后只跟注释时值为 null，
             # dict.get 的默认值不生效；非 dict 条目（旧版/手改 YAML）直接跳过。
@@ -976,7 +982,11 @@ async def models_list_handler(
                 continue
             mcc = entry.get("model_client_config") or {}
             mco = entry.get("model_config_obj") or {}
-            is_default = entry.get("is_default", False)
+            entry_model_id = str(entry.get("model_id") or "").strip()
+            if explicit_default_model_id:
+                is_default = bool(entry_model_id and entry_model_id == explicit_default_model_id)
+            else:
+                is_default = entry.get("is_default", False)
             model_name = str(mcc.get("model_name", "") or "").strip()
             result_entry = {
                 # 模型稳定 ID（模型组路由依据）；由 _ensure_model_business_ids
@@ -1043,12 +1053,25 @@ async def models_list_handler(
             result.append(row)
             existing_names.add(model_name)
 
-        # active_model 为列表首位的模型（主对话默认）
-        active_model = result[0]["model_name"] if result else ""
+        # active_model 优先匹配全局默认模型，其次列表首项
+        default_entry = next(
+            (item for item in result if item.get("is_default") is True and str(item.get("model_name") or "").strip()),
+            None,
+        )
+        active_model = (
+            str(default_entry["model_name"])
+            if default_entry is not None
+            else (result[0]["model_name"] if result else "")
+        )
         await channel.send_response(ws, req_id, ok=True, payload={
             "models": result,
             "model_groups": ModelCatalog(config).list_public_groups(),
             "active_model": active_model,
+            "default_selection": (
+                default_selection
+                if isinstance(default_selection, dict) and default_selection.get("type") in {"model", "model_group"}
+                else None
+            ),
         })
     except Exception as exc:  # noqa: BLE001
         logger.warning("[models.list] %s", exc)

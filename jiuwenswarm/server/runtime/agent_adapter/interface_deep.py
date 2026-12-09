@@ -7402,9 +7402,19 @@ class JiuWenSwarmDeepAdapter:
         """
 
         from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
+        from jiuwenswarm.genesis_automation.scope_policy import list_main_agent_auto_excluded_wb_skills
 
-        return sorted({name for directory in self._skill_scan_dirs()
-                       for name in load_execution_disabled_skills(skills_dir=Path(directory))})
+        disabled = {
+            name
+            for directory in self._skill_scan_dirs()
+            for name in load_execution_disabled_skills(skills_dir=Path(directory))
+        }
+        for directory in self._skill_scan_dirs():
+            try:
+                disabled.update(list_main_agent_auto_excluded_wb_skills(Path(directory)))
+            except Exception:
+                logger.debug("[JiuWenSwarmDeepAdapter] Skipping workbench scope_policy scan for %s", directory)
+        return sorted(disabled)
 
     def _get_or_create_skill_retrieval_toolkit(self) -> SkillRetrievalToolkit:
         toolkit = self._skill_retrieval_toolkit

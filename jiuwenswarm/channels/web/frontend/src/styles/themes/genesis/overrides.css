@@ -839,8 +839,8 @@
 
 :root[data-theme='genesis'] .chat-welcome__brand-mark {
   display: block;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   margin-left: -2px;
   flex-shrink: 0;
   object-fit: contain;
@@ -898,8 +898,8 @@
   }
 
   :root[data-theme='genesis'] .chat-welcome__brand-mark {
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     margin-left: -1px;
   }
 
@@ -912,4 +912,15 @@
     width: 3.5px;
     height: 3.5px;
   }
+}
+
+/* 启动门控中性层与 Electron 亮白冰蓝启动页保持同色系过渡 */
+:root[data-theme='genesis'][data-color-mode='light'] .webui-splash[data-look='neutral'] {
+  background: radial-gradient(
+    circle at 50% 35%,
+    var(--color-surface-content) 0%,
+    var(--color-surface-page) 65%,
+    var(--color-action-primary-subtle) 100%
+  );
+  color: var(--color-text-strong);
 }

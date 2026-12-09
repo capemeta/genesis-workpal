@@ -53,35 +53,74 @@ class LLMConfig:
 
     @classmethod
     def from_default_model(cls) -> "LLMConfig":
-        """Resolve the default JiuwenSwarm model declared in config.yaml."""
+        """Resolve the global default JiuwenSwarm model (including Genesis Platform models)."""
 
-        from jiuwenswarm.common.config import get_config, get_default_models
+        from jiuwenswarm.common.config import get_config, resolve_global_default_model_entry
 
         config = get_config()
-        models = config.get("models") or {}
-        if not isinstance(models, dict):
-            models = {}
-        default_models = models.get("defaults")
-        has_default_model = (
-            isinstance(default_models, list) and bool(default_models)
-        ) or isinstance(models.get("default"), dict)
-        if not has_default_model:
+        entry = resolve_global_default_model_entry(config)
+        if not entry:
             raise RuntimeError(
                 "No JiuwenSwarm default model is configured in config.yaml."
             )
-
-        defaults = get_default_models(config)
-        if not defaults:
-            raise RuntimeError(
-                "No JiuwenSwarm default model is configured in config.yaml."
-            )
-        entry = next(
-            (item for item in defaults if item.get("is_default") is True), defaults[0]
-        )
-        return cls.from_model_entry(entry or {})
+        return cls.from_model_entry(entry)
 
     @classmethod
-    def from_model_entry(cls, entry: Dict[str, Any]) -> "LLMConfig":
+    def from_symphony_config(
+        cls,
+        config: Dict[str, Any] | None = None,
+        *,
+        model_selection: str | None = None,
+    ) -> "LLMConfig":
+        """Resolve the Symphony model from explicit symphony.model_selection or global default."""
+
+        from jiuwenswarm.common.config import (
+            get_available_models,
+            get_config,
+            resolve_global_default_model_entry,
+        )
+        from jiuwenswarm.common.symphony_config import load_symphony_model_selection
+
+        effective_config = config if config is not None else get_config()
+        raw_selection = (
+            str(model_selection).strip()
+            if model_selection is not None
+            else load_symphony_model_selection(effective_config)
+        )
+        if raw_selection:
+            target_id = raw_selection.removeprefix("model:").strip()
+            available = get_available_models(effective_config)
+            matched = next(
+                (
+                    entry
+                    for entry in available
+                    if isinstance(entry, dict)
+                    and str(entry.get("model_id") or "").strip() == target_id
+                ),
+                None,
+            )
+            if matched is None:
+                matched = next(
+                    (
+                        entry
+                        for entry in available
+                        if isinstance(entry, dict)
+                        and str((entry.get("model_client_config") or {}).get("model_name") or "").strip() == target_id
+                    ),
+                    None,
+                )
+            if matched is not None:
+                return cls.from_model_entry(matched)
+
+        entry = resolve_global_default_model_entry(effective_config)
+        if not entry:
+            raise RuntimeError(
+                "No JiuwenSwarm default model is configured in config.yaml."
+            )
+        return cls.from_model_entry(entry)
+
+    @classmethod
+    def from_model_entry(cls, entry: Dict[str, Any], *, disable_thinking: bool = True) -> "LLMConfig":
         """Build orchestration config from one resolved Jiuwen model entry."""
 
         client_config = entry.get("model_client_config") or {}
@@ -138,14 +177,38 @@ class LLMConfig:
                 "chat_template_kwargs",
             ):
                 extra_body.pop(key, None)
-        extra_body.update(thinking_disabled_request_overrides()["extra_body"])
-        request_config["extra_body"] = extra_body
+        if disable_thinking:
+            extra_body.update(thinking_disabled_request_overrides()["extra_body"])
+        if extra_body:
+            request_config["extra_body"] = extra_body
+        else:
+            request_config.pop("extra_body", None)
         request_config.pop("model_name", None)
         request_config["model"] = model
         return cls(
             model=model,
             model_client_config=client_config,
             model_config_obj=request_config,
+        )
+
+    def without_disabled_thinking(self) -> "LLMConfig":
+        """Return a copy without forced thinking-disabled request overrides."""
+        request_config = deepcopy(self.model_config_obj or {})
+        extra_body = request_config.get("extra_body")
+        if isinstance(extra_body, dict):
+            extra_body = deepcopy(extra_body)
+            for key in ("thinking", "enable_thinking", "chat_template_kwargs"):
+                extra_body.pop(key, None)
+            if extra_body:
+                request_config["extra_body"] = extra_body
+            else:
+                request_config.pop("extra_body", None)
+        return LLMConfig(
+            model=self.model,
+            model_client_config=deepcopy(self.model_client_config),
+            model_config_obj=request_config,
+            temperature=self.temperature,
+            top_p=self.top_p,
         )
 
     @classmethod
@@ -434,8 +497,39 @@ def get_llm_token_usage_summary() -> Dict[str, Any]:
 
 
 
-async def probe_model_connection(config: LLMConfig) -> None:
-    """Verify Symphony's configured model and preserve its error contract."""
+def _is_disabled_thinking_rejected(exc: BaseException) -> bool:
+    """Detect provider rejections caused by forced disabled-thinking params (e.g. MiniMax-M3.1-Flash)."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        parts.append(str(current))
+        current = current.__cause__ or current.__context__
+    text = "\n".join(parts).lower()
+    if not text:
+        return False
+    mentions_thinking = any(token in text for token in ("thinking", "reasoning", "思考"))
+    if not mentions_thinking:
+        return False
+    rejection_markers = (
+        "not allowed",
+        "requires adaptive",
+        "adaptive thinking",
+        "unsupported",
+        "not support",
+        "cannot disable",
+        "can't disable",
+        "cannot be disabled",
+        "不支持",
+        "不允许",
+        "不能关闭",
+    )
+    return any(marker in text for marker in rejection_markers)
+
+
+async def probe_model_connection(config: LLMConfig) -> LLMConfig:
+    """Verify Symphony's configured model and fall back when disabled thinking is rejected."""
 
     from openjiuwen.core.common.exception.codes import StatusCode
     from openjiuwen.core.common.exception.errors import BaseError, build_error
@@ -443,15 +537,26 @@ async def probe_model_connection(config: LLMConfig) -> None:
         disabled_thinking_fallback_scope,
     )
 
-    try:
+    async def _run_probe(target: LLMConfig) -> None:
         with disabled_thinking_fallback_scope():
             await probe_configured_model_connection(
-                config.create_model(),
+                target.create_model(),
                 token_limits=(_MODEL_CONNECTION_PROBE_MAX_TOKENS,),
                 invoke_kwargs={"timeout": _MODEL_CONNECTION_PROBE_TIMEOUT_SECONDS},
                 timeout_seconds=_MODEL_CONNECTION_PROBE_TIMEOUT_SECONDS,
                 log_context="symphony model connection probe",
             )
+
+    try:
+        try:
+            await _run_probe(config)
+            return config
+        except Exception as first_exc:
+            if not _is_disabled_thinking_rejected(first_exc):
+                raise
+            fallback_config = config.without_disabled_thinking()
+            await _run_probe(fallback_config)
+            return fallback_config
     except BaseError:
         raise
     except TimeoutError as exc:

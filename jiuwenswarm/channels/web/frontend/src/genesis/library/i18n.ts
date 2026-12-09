@@ -141,6 +141,11 @@ const DICT = {
     originLibrary: '我的资料',
     originTask: '任务空间',
     originColleague: '数字员工',
+    loadingShort: '加载中…',
+    syncingShort: '同步中',
+    loadingTaskArtifacts: '正在整理历史任务产物…',
+    loadingColleagueArtifacts: '正在加载数字员工产物…',
+    loadingFiles: '正在加载资料内容…',
   },
   en: {
     navTitle: 'Library',
@@ -277,6 +282,11 @@ const DICT = {
     originLibrary: 'My Files',
     originTask: 'Workspace',
     originColleague: 'AI Staff',
+    loadingShort: 'Loading…',
+    syncingShort: 'Syncing',
+    loadingTaskArtifacts: 'Loading task artifacts…',
+    loadingColleagueArtifacts: 'Loading staff outputs…',
+    loadingFiles: 'Loading files…',
   },
 } as const;
 

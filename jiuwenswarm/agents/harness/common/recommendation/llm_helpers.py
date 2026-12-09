@@ -39,7 +39,7 @@ def get_recommendation_model(temperature: float = 0.0) -> Any:
     """Build the default chat model for recommendation background DeepAgents."""
 
     try:
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import resolve_global_default_model_entry
         from openjiuwen.core.foundation.llm import (
             Model,
             ModelClientConfig,
@@ -49,10 +49,9 @@ def get_recommendation_model(temperature: float = 0.0) -> Any:
         return None
     from jiuwenswarm.common.reasoning_config import resolve_sampling_override
 
-    entries = get_default_models()
-    if not entries:
+    entry = resolve_global_default_model_entry()
+    if not entry:
         return None
-    entry = entries[0]
     mcc = entry.get("model_client_config", {})
     model_name = mcc.get("model_name", "")
     mcc_fields = {k: v for k, v in mcc.items() if k != "model_name"}

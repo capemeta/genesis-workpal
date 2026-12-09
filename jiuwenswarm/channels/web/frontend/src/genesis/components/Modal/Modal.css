@@ -1,0 +1,242 @@
+/* ==========================================================================
+   Standardized Genesis Modal (built on top of components/ui/Dialog)
+   100% semantic theme tokens — Chrome 107+ compatible.
+   ========================================================================== */
+
+.ui-dialog.genesis-modal {
+  max-height: min(88vh, 840px);
+  overflow: hidden;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-popover);
+  box-shadow: var(--effect-shadow-xl);
+  color: var(--color-text-primary);
+}
+
+.ui-dialog.genesis-modal[open] {
+  animation: genesis-modal-enter var(--duration-normal) var(--ease-out);
+}
+
+.ui-dialog.genesis-modal::backdrop {
+  background: var(--color-backdrop-strong);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: genesis-modal-backdrop-enter var(--duration-fast) var(--ease-out);
+}
+
+.ui-dialog.genesis-modal--sm {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.ui-dialog.genesis-modal--md {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.ui-dialog.genesis-modal--lg {
+  width: min(880px, calc(100vw - 40px));
+}
+
+.ui-dialog.genesis-modal--xl {
+  width: min(1040px, calc(100vw - 48px));
+}
+
+.genesis-modal__surface {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: min(88vh, 840px);
+  width: 100%;
+  background: var(--color-surface-popover);
+}
+
+.genesis-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--color-border-default);
+  background: var(--color-surface-popover);
+}
+
+.genesis-modal__heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.genesis-modal__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-lg);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+}
+
+.genesis-modal__heading-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.genesis-modal__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.genesis-modal__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-text-strong);
+  letter-spacing: -0.01em;
+}
+
+.genesis-modal__header-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.genesis-modal__subtitle {
+  margin: 4px 0 0;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.genesis-modal__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.genesis-modal__close:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text-strong);
+}
+
+.genesis-modal__close:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
+}
+
+.genesis-modal__close:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+.genesis-modal__body {
+  min-height: 0;
+  padding: 20px 24px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.genesis-modal__body--flush {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.genesis-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--color-border-default);
+  background: var(--color-surface-page);
+}
+
+.genesis-modal__footer-leading {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.genesis-modal__footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+@keyframes genesis-modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes genesis-modal-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-dialog.genesis-modal[open],
+  .ui-dialog.genesis-modal::backdrop {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .genesis-modal__header {
+    padding: 16px 16px 14px;
+  }
+
+  .genesis-modal__body {
+    padding: 16px;
+  }
+
+  .genesis-modal__body--flush {
+    padding: 0;
+  }
+
+  .genesis-modal__footer {
+    padding: 12px 16px;
+    flex-wrap: wrap;
+  }
+
+  .genesis-modal__footer-actions {
+    margin-left: auto;
+  }
+}

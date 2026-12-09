@@ -163,6 +163,49 @@ def _rewrite_for_server(endpoint: str) -> str:
     return prefer_ipv4_loopback(endpoint)
 
 
+def _unpack_platform_probe(result: tuple[Any, ...]) -> tuple[bool, str, bool, bool, str]:
+    """Support both 5-tuple and legacy 3-tuple platform probe results."""
+    if len(result) >= 5:
+        return bool(result[0]), str(result[1]), bool(result[2]), bool(result[3]), str(result[4])
+    return bool(result[0]), str(result[1]), bool(result[2]), False, ""
+
+
+def _is_safe_http_url(url: str) -> bool:
+    """Validate that a URL uses http(s), has a hostname, and embeds no credentials."""
+    trimmed = (url or "").strip()
+    if not trimmed:
+        return False
+    parsed = urlsplit(trimmed)
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def _is_same_issuer_origin(url: str, issuer: str) -> bool:
+    """Ensure an IdP-issued handoff URL belongs to the configured Auth issuer origin."""
+    if not _is_safe_http_url(url) or not _is_safe_http_url(issuer):
+        return False
+    ep = urlsplit(url)
+    iss = urlsplit(issuer)
+    if ep.scheme != iss.scheme or ep.port != iss.port:
+        return False
+    if ep.hostname == iss.hostname:
+        return True
+    loopback = {"127.0.0.1", "localhost"}
+    return ep.hostname in loopback and iss.hostname in loopback
+
+
+def _parse_positive_int(value: Any, default: int) -> int:
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _rewrite_origin_for_browser(endpoint: str, issuer: str) -> str:
     """Keep browser-facing authorization URL aligned with configured issuer host."""
     if not endpoint:
@@ -242,6 +285,7 @@ class GenesisAuthService:
         self._discovery_cache: tuple[str, float, dict[str, Any]] | None = None
         self._jwks_cache: tuple[str, float, dict[str, Any]] | None = None
         self._last_error: dict[str, Any] | None = None
+        self._runtime_auth_issues: dict[str, tuple[AuthSessionIdentity, str]] = {}
 
     def get_config(self) -> GenesisAuthConfig:
         """Return current active configuration."""
@@ -293,15 +337,54 @@ class GenesisAuthService:
                 "config": cfg.to_public_dict(effective_redirect),
                 "last_error": self._last_error,
             }
+        # Transparently migrate legacy v1 plaintext session files under the cross-process lock.
+        if (
+            record.credentials_protection == "legacy_plaintext_v1"
+            and self._store.protector.active_scheme != "plaintext_fallback_v1"
+        ):
+            record = self._migrate_legacy_plaintext_session(record)
         token_valid = record.is_access_token_valid()
         status = "authenticated" if token_valid else ("needs_refresh" if record.refresh_token else "expired")
+        summary = record.to_public_summary()
+        with self._session_lock:
+            active_issues = [
+                msg
+                for identity, msg in self._runtime_auth_issues.values()
+                if identity == record.auth_identity and msg
+            ]
+        if active_issues:
+            merged_issue = active_issues[0]
+            summary["platform_auth_degraded"] = True
+            summary["platform_auth_message"] = merged_issue
+            if not summary.get("platform_status_message") or summary.get("platform_connected"):
+                summary["platform_status_message"] = merged_issue
         return {
             "authenticated": token_valid or bool(record.refresh_token),
             "status": status,
-            "session": record.to_public_summary(),
+            "session": summary,
             "config": cfg.to_public_dict(effective_redirect),
             "last_error": self._last_error,
         }
+
+    def _migrate_legacy_plaintext_session(
+        self,
+        expected_record: GenesisSessionRecord,
+    ) -> GenesisSessionRecord:
+        """Upgrade a legacy v1 plaintext genesis_session.json to encrypted v2 under session lock."""
+        try:
+            with self._session_mutation():
+                current = self._load_active_session()
+                if (
+                    current is not None
+                    and current.auth_identity == expected_record.auth_identity
+                    and current.credentials_protection == "legacy_plaintext_v1"
+                ):
+                    self._store.save(current)
+                    return current
+                return current if current is not None else expected_record
+        except Exception as exc:
+            logger.debug("Deferred legacy session encryption migration: %s", type(exc).__name__)
+            return expected_record
 
     def start_login(self, request_origin: str = "") -> dict[str, Any]:
         """Validate Auth server reachability and start a new OIDC PKCE flow.
@@ -436,9 +519,11 @@ class GenesisAuthService:
             tokens = self._exchange_code(cfg, metadata, flow, code)
             id_claims = self._verify_id_token(cfg, metadata, tokens.get("id_token"), flow.nonce)
             profile = self._build_user_profile(cfg, metadata, id_claims, tokens["access_token"])
-            platform_ok, platform_msg, gateway_ready = self._probe_platform_after_login(
-                cfg,
-                tokens["access_token"],
+            platform_ok, platform_msg, gateway_ready, auth_degraded, auth_msg = _unpack_platform_probe(
+                self._probe_platform_after_login(
+                    cfg,
+                    tokens["access_token"],
+                ),
             )
         except GenesisAuthError as exc:
             self._mark_flow_failed(flow, exc)
@@ -451,6 +536,8 @@ class GenesisAuthService:
 
         now = time.time()
         expires_in = self._parse_expires_in(tokens.get("expires_in"))
+        raw_auth_time = id_claims.get("auth_time")
+        auth_time = float(raw_auth_time) if isinstance(raw_auth_time, (int, float)) and raw_auth_time > 0 else now
         record = GenesisSessionRecord(
             issuer=cfg.auth_issuer,
             client_id=flow.client_id,
@@ -461,10 +548,13 @@ class GenesisAuthService:
             scope=str(tokens.get("scope") or cfg.scopes),
             expires_at=now + expires_in if expires_in > 0 else 0.0,
             obtained_at=now,
+            auth_time=auth_time,
             auth_session_id=str(id_claims.get("sid") or ""),
             user=profile,
             platform_connected=platform_ok,
             platform_status_message=platform_msg,
+            platform_auth_degraded=auth_degraded,
+            platform_auth_message=auth_msg,
             model_gateway_ready=gateway_ready,
         )
         try:
@@ -478,6 +568,7 @@ class GenesisAuthService:
                 record.login_generation = self._advance_session_generation(lock_file)
                 self._store.save(record)
                 self._last_error = None
+                self._runtime_auth_issues.clear()
                 flow.status = "completed"
                 flow.error = None
         except GenesisAuthError as exc:
@@ -653,9 +744,12 @@ class GenesisAuthService:
                 scope=str(tokens.get("scope") or current.scope),
                 expires_at=now + expires_in if expires_in > 0 else 0.0,
                 obtained_at=now,
+                platform_auth_degraded=False,
+                platform_auth_message="",
             )
             self._store.save(rotated)
             self._last_error = None
+            self._runtime_auth_issues.clear()
             return self._refresh_in_place(cfg, rotated) if should_probe else rotated
 
     def _refresh_in_place(
@@ -665,19 +759,24 @@ class GenesisAuthService:
     ) -> GenesisSessionRecord:
         """Refresh user profile and platform status using an already-valid access token."""
         hydrated_user = self._hydrate_profile_from_platform(cfg, current.access_token, current.user)
-        platform_ok, platform_msg, gateway_ready = self._probe_platform_after_login(
-            cfg,
-            current.access_token,
+        platform_ok, platform_msg, gateway_ready, auth_degraded, auth_msg = _unpack_platform_probe(
+            self._probe_platform_after_login(
+                cfg,
+                current.access_token,
+            ),
         )
         updated = replace(
             current,
             user=hydrated_user,
             platform_connected=platform_ok,
             platform_status_message=platform_msg,
+            platform_auth_degraded=auth_degraded,
+            platform_auth_message=auth_msg,
             model_gateway_ready=gateway_ready,
         )
         self._store.save(updated)
         self._last_error = None
+        self._runtime_auth_issues.clear()
         return updated
 
     def get_valid_session(self) -> GenesisSessionRecord:
@@ -715,6 +814,355 @@ class GenesisAuthService:
         """Return a usable Bearer access token for downstream WorkPal consumers."""
         return self.get_valid_session().access_token
 
+    def report_platform_auth_issue(
+        self,
+        *,
+        expected_identity: AuthSessionIdentity,
+        message: str,
+        source: str = "default",
+    ) -> None:
+        """Record a runtime 401/auth mismatch scoped by capability domain so UI avoids a false green badge."""
+        cleaned = (message or "").strip() or "平台受权接口鉴权未通过（HTTP 401），请重新登录"
+        key = (source or "default").strip() or "default"
+        with self._session_lock:
+            self._runtime_auth_issues[key] = (expected_identity, cleaned)
+
+    def clear_platform_auth_issue(
+        self,
+        *,
+        expected_identity: AuthSessionIdentity | None = None,
+        source: str | None = None,
+    ) -> None:
+        """Clear runtime platform auth warning for a specific capability domain (or all domains)."""
+        with self._session_lock:
+            if not self._runtime_auth_issues:
+                return
+            if source is None:
+                if expected_identity is None:
+                    self._runtime_auth_issues.clear()
+                else:
+                    for key in [k for k, (ident, _) in self._runtime_auth_issues.items() if ident == expected_identity]:
+                        self._runtime_auth_issues.pop(key, None)
+                return
+            key = source.strip() or "default"
+            existing = self._runtime_auth_issues.get(key)
+            if existing is not None and (expected_identity is None or existing[0] == expected_identity):
+                self._runtime_auth_issues.pop(key, None)
+
+    def request_with_auth_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
+        http_client_factory: HttpClientFactory | None = None,
+        report_401_issue: bool = True,
+        issue_source: str = "default",
+    ) -> tuple[httpx.Response, GenesisSessionRecord]:
+        """Execute an authorized HTTP request with a single forced-refresh retry on HTTP 401.
+
+        If the server still returns HTTP 401 after forced refresh (e.g., audience/scope
+        mismatch or revoked server-side authorization), records a domain-scoped runtime
+        auth warning so the account status badge degrades instead of staying green.
+        """
+        cfg = self.get_config()
+        session = self.get_valid_session()
+        client_factory = http_client_factory if http_client_factory is not None else self._http_factory
+        effective_timeout = timeout_seconds if timeout_seconds is not None else cfg.http_timeout_seconds
+        req_headers = {
+            "Accept": "application/json",
+            **(headers or {}),
+            "Authorization": f"Bearer {session.access_token}",
+        }
+        rewritten_url = _rewrite_for_server(url)
+
+        with client_factory(effective_timeout) as client:
+            response = client.request(
+                method,
+                rewritten_url,
+                params=params,
+                json=json_body,
+                headers=req_headers,
+            )
+            if response.status_code == 401:
+                stale_token = session.access_token
+                try:
+                    refreshed = self.refresh_session(
+                        force=True,
+                        stale_access_token=stale_token,
+                        probe_platform=False,
+                        expected_identity=session.auth_identity,
+                    )
+                except GenesisAuthError as exc:
+                    if exc.code == "SESSION_EXPIRED" or exc.http_status == 401:
+                        raise
+                    # Transient refresh outage (5xx/network): surface the original 401 without clearing session.
+                    return response, session
+
+                if refreshed.access_token and refreshed.access_token != stale_token:
+                    session = refreshed
+                    req_headers["Authorization"] = f"Bearer {refreshed.access_token}"
+                    response = client.request(
+                        method,
+                        rewritten_url,
+                        params=params,
+                        json=json_body,
+                        headers=req_headers,
+                    )
+
+        if response.status_code == 401 and report_401_issue:
+            self.report_platform_auth_issue(
+                expected_identity=session.auth_identity,
+                message="平台受权接口返回 HTTP 401，请重新登录或核对客户端受众权限",
+                source=issue_source,
+            )
+        elif response.status_code < 400 and report_401_issue:
+            self.clear_platform_auth_issue(
+                expected_identity=session.auth_identity,
+                source=issue_source,
+            )
+
+        return response, session
+
+    def request_sso_launch(
+        self,
+        *,
+        target_app: str,
+        fallback_url: str = "",
+        surface: str = "external_browser",
+        http_client_factory: HttpClientFactory | None = None,
+    ) -> dict[str, Any]:
+        """Request a one-time Web SSO Handoff launch URL from Genesis Auth (with graceful fallback).
+
+        Primary path: POST <auth_issuer>/oauth2/web-sso-handoff (native IdP ticket -> 302 redirect).
+        Compatibility path (embedded only): POST <platform_base_url>/api/v1/auth/sso/exchange-code.
+        Always degrades cleanly to fallback_url when the endpoint is unavailable or unreachable.
+        """
+        cleaned_target = (target_app or "").strip()
+        if not cleaned_target or len(cleaned_target) > 128:
+            raise GenesisAuthError(
+                code="INVALID_REQUEST",
+                message="缺少有效的目标应用标识",
+                hint="请提供合法的 target_app 参数。",
+                http_status=400,
+            )
+
+        cfg = self.get_config()
+        resolved_fallback = (fallback_url or "").strip()
+        if not resolved_fallback:
+            if cleaned_target == "genesis-studio":
+                resolved_fallback = cfg.studio_web_url
+            elif cleaned_target == "genesis-assistant":
+                resolved_fallback = cfg.assistant_web_url
+
+        if resolved_fallback and not _is_safe_http_url(resolved_fallback):
+            raise GenesisAuthError(
+                code="INVALID_REQUEST",
+                message="目标地址格式无效",
+                hint="仅允许 http:// 或 https:// 且不包含内嵌凭据的地址。",
+                http_status=400,
+            )
+
+        normalized_surface = (surface or "external_browser").strip().lower()
+        if normalized_surface not in {"external_browser", "workpal_embedded"}:
+            normalized_surface = "external_browser"
+
+        record = self._load_active_session()
+        if record is None or (not record.is_access_token_valid() and not record.refresh_token):
+            return {
+                "supported": False,
+                "mode": "direct",
+                "reason": "not_authenticated",
+                "reauth_required": False,
+                "launch_url": resolved_fallback,
+                "bootstrap_url": None,
+                "expires_in": None,
+                "message": "",
+            }
+
+        org_id = (record.user.tenant_id or "").strip()
+        timeout = min(cfg.http_timeout_seconds, 5.0)
+        issuer = (cfg.auth_issuer or "").strip().rstrip("/")
+        handoff_endpoint = f"{issuer}/oauth2/web-sso-handoff" if issuer else ""
+
+        if handoff_endpoint:
+            try:
+                resp, _ = self.request_with_auth_retry(
+                    "POST",
+                    handoff_endpoint,
+                    json_body={
+                        "target_app": cleaned_target,
+                        "org_id": org_id or None,
+                        "surface": normalized_surface,
+                    },
+                    headers={"Content-Type": "application/json"},
+                    timeout_seconds=timeout,
+                    http_client_factory=http_client_factory,
+                    report_401_issue=False,
+                )
+            except GenesisAuthError as exc:
+                if exc.code == "SESSION_EXPIRED":
+                    return {
+                        "supported": False,
+                        "mode": "direct",
+                        "reason": "session_expired",
+                        "reauth_required": True,
+                        "launch_url": resolved_fallback,
+                        "bootstrap_url": None,
+                        "expires_in": None,
+                        "message": "启元 AI 登录会话已失效，请重新登录",
+                    }
+                return {
+                    "supported": False,
+                    "mode": "direct",
+                    "reason": "token_unavailable",
+                    "reauth_required": False,
+                    "launch_url": resolved_fallback,
+                    "bootstrap_url": None,
+                    "expires_in": None,
+                    "message": "",
+                }
+            except Exception as exc:
+                logger.info("Auth web-sso-handoff unavailable: %s", type(exc).__name__)
+                return {
+                    "supported": False,
+                    "mode": "direct",
+                    "reason": "network_error",
+                    "reauth_required": False,
+                    "launch_url": resolved_fallback,
+                    "bootstrap_url": None,
+                    "expires_in": None,
+                    "message": "",
+                }
+
+            if resp.status_code == 200:
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = None
+                raw_launch = body.get("launch_url") if isinstance(body, dict) else None
+                if isinstance(raw_launch, str) and _is_same_issuer_origin(raw_launch, cfg.auth_issuer):
+                    browser_url = _rewrite_origin_for_browser(raw_launch.strip(), cfg.auth_issuer)
+                    mode = str(body.get("mode") or "handoff_redirect")
+                    return {
+                        "supported": True,
+                        "mode": mode,
+                        "reason": None,
+                        "reauth_required": False,
+                        "launch_url": browser_url,
+                        "bootstrap_url": browser_url,
+                        "expires_in": _parse_positive_int(body.get("expires_in"), 30),
+                        "message": "",
+                    }
+                if isinstance(raw_launch, str) and raw_launch.strip():
+                    logger.warning("Rejected web-sso-handoff launch_url outside configured auth issuer origin")
+                    return {
+                        "supported": False,
+                        "mode": "direct",
+                        "reason": "untrusted_launch_origin",
+                        "reauth_required": False,
+                        "launch_url": resolved_fallback,
+                        "bootstrap_url": None,
+                        "expires_in": None,
+                        "message": "",
+                    }
+            elif resp.status_code == 403:
+                err_code, err_desc = _safe_error_text(resp)
+                if err_code.lower() == "reauth_required":
+                    return {
+                        "supported": False,
+                        "mode": "direct",
+                        "reason": "reauth_required",
+                        "reauth_required": True,
+                        "launch_url": resolved_fallback,
+                        "bootstrap_url": None,
+                        "expires_in": None,
+                        "message": err_desc or "为保障账号安全，网页端需重新验证身份",
+                    }
+                return {
+                    "supported": False,
+                    "mode": "direct",
+                    "reason": "forbidden",
+                    "reauth_required": False,
+                    "launch_url": resolved_fallback,
+                    "bootstrap_url": None,
+                    "expires_in": None,
+                    "message": "",
+                }
+            elif resp.status_code not in {404, 405, 501}:
+                return {
+                    "supported": False,
+                    "mode": "direct",
+                    "reason": f"http_{resp.status_code}",
+                    "reauth_required": False,
+                    "launch_url": resolved_fallback,
+                    "bootstrap_url": None,
+                    "expires_in": None,
+                    "message": "",
+                }
+
+        # Compatibility fallback for embedded Electron partition using legacy Platform exchange endpoint.
+        platform_base = (cfg.platform_base_url or "").strip().rstrip("/")
+        if normalized_surface == "workpal_embedded" and platform_base:
+            legacy_ep = f"{platform_base}/api/v1/auth/sso/exchange-code"
+            try:
+                legacy_resp, _ = self.request_with_auth_retry(
+                    "POST",
+                    legacy_ep,
+                    json_body={
+                        "target_partition": "workpal_desktop",
+                        "org_id": org_id or None,
+                        "app_id": cleaned_target,
+                    },
+                    headers={"Content-Type": "application/json"},
+                    timeout_seconds=timeout,
+                    http_client_factory=http_client_factory,
+                    report_401_issue=False,
+                )
+                if legacy_resp.status_code == 200:
+                    body = legacy_resp.json()
+                    raw_bootstrap = body.get("bootstrap_url") if isinstance(body, dict) else None
+                    if isinstance(raw_bootstrap, str) and _is_same_issuer_origin(raw_bootstrap, cfg.auth_issuer):
+                        browser_boot = _rewrite_origin_for_browser(raw_bootstrap.strip(), cfg.auth_issuer)
+                        return {
+                            "supported": True,
+                            "mode": "bootstrap_only",
+                            "reason": None,
+                            "reauth_required": False,
+                            "launch_url": resolved_fallback,
+                            "bootstrap_url": browser_boot,
+                            "expires_in": _parse_positive_int(body.get("expires_in"), 30),
+                            "message": "",
+                        }
+            except GenesisAuthError as exc:
+                if exc.code == "SESSION_EXPIRED":
+                    return {
+                        "supported": False,
+                        "mode": "direct",
+                        "reason": "session_expired",
+                        "reauth_required": True,
+                        "launch_url": resolved_fallback,
+                        "bootstrap_url": None,
+                        "expires_in": None,
+                        "message": "启元 AI 登录会话已失效，请重新登录",
+                    }
+            except Exception as exc:
+                logger.info("Legacy Platform SSO exchange unavailable: %s", type(exc).__name__)
+
+        return {
+            "supported": False,
+            "mode": "direct",
+            "reason": "endpoint_not_enabled",
+            "reauth_required": False,
+            "launch_url": resolved_fallback,
+            "bootstrap_url": None,
+            "expires_in": None,
+            "message": "",
+        }
+
     def logout(self, unified: bool = False) -> dict[str, Any]:
         """Clear local session and best-effort revoke remote refresh token."""
         with self._session_mutation() as lock_file, self._flows_lock:
@@ -728,6 +1176,7 @@ class GenesisAuthService:
                     flow.consumed = True
                     flow.error = make_user_cancelled_error().to_dict()
             self._last_error = None
+            self._runtime_auth_issues.clear()
         self._clear_models_cache_safe()
 
         revoked_remote = False
@@ -1248,14 +1697,16 @@ class GenesisAuthService:
         self,
         cfg: GenesisAuthConfig,
         access_token: str,
-    ) -> tuple[bool, str, bool]:
+    ) -> tuple[bool, str, bool, bool, str]:
         """Probe Genesis Platform connectivity and WorkPal model gateway readiness."""
         if not cfg.platform_base_url:
-            return False, "未配置启元平台地址", False
+            return False, "未配置启元平台地址", False, False, ""
         timeout = min(cfg.http_timeout_seconds, 4.0)
         platform_ok = False
         platform_msg = ""
         gateway_ready = False
+        auth_degraded = False
+        auth_msg = ""
 
         try:
             with self._http_factory(timeout) as client:
@@ -1282,7 +1733,9 @@ class GenesisAuthService:
                     elif gw_resp.status_code == 403:
                         platform_msg = "启元平台已连接（企业模型网关权限待开通）"
                     elif gw_resp.status_code == 401:
-                        platform_msg = "启元平台已连接（企业模型网关待接入）"
+                        auth_degraded = True
+                        auth_msg = "启元平台已连通，但当前令牌鉴权未通过（HTTP 401），请重新登录"
+                        platform_msg = auth_msg
         except httpx.TimeoutException:
             platform_msg = "已登录启元账号，但连接启元平台超时"
         except httpx.HTTPError:
@@ -1290,7 +1743,7 @@ class GenesisAuthService:
         except Exception:
             platform_msg = "已登录启元账号，平台状态待同步"
 
-        return platform_ok, platform_msg, gateway_ready
+        return platform_ok, platform_msg, gateway_ready, auth_degraded, auth_msg
 
     @staticmethod
     def _parse_expires_in(value: Any) -> float:

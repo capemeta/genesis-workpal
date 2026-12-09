@@ -27,6 +27,15 @@ export interface JiuwenMateModelOption {
   label: string;
   provider: string;
   vendorKey?: string;
+  modelId?: string;
+  source?: string;
+  genesisMeta?: {
+    gateway_model_id?: string;
+    provider_code?: string;
+    provider_name?: string;
+    resource_scope?: 'tenant' | 'user';
+    tenant_name?: string;
+  };
 }
 
 export interface JiuwenMateCapabilities {

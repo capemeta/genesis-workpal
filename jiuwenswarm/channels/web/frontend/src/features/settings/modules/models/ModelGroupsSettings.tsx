@@ -26,6 +26,8 @@ type ModelGroupsSettingsProps = {
   onEdit: (group: ModelGroup) => void;
   onDelete: (group: ModelGroup) => void;
   onSetDefault: (group: ModelGroup, routeId: string) => Promise<void>;
+  onSetDefaultGroup?: (group: ModelGroup) => void;
+  settingDefaultId?: string;
   onTestModel: (model: ModelEntry, index: number) => void;
   onRemoveRoute: (group: ModelGroup, routeId: string, modelName: string) => void;
 };
@@ -43,6 +45,8 @@ export function ModelGroupsSettings({
   onEdit,
   onDelete,
   onSetDefault,
+  onSetDefaultGroup,
+  settingDefaultId,
   onTestModel,
   onRemoveRoute,
 }: ModelGroupsSettingsProps) {
@@ -121,6 +125,19 @@ export function ModelGroupsSettings({
             />
           </button>
           <div className="settings-models-group-card__heading-actions">
+            {onSetDefaultGroup && group.model_group_id && group.enabled !== false && group.is_default !== true ? (
+              <Button
+                variant="quiet"
+                size="sm"
+                loading={settingDefaultId === group.model_group_id}
+                disabled={actionsDisabled}
+                onClick={() => onSetDefaultGroup(group)}
+                data-testid="settings-models-group-card-set-default-btn"
+                data-variant={groupId}
+              >
+                {t('genesis.models.setGlobalDefault')}
+              </Button>
+            ) : null}
             <Button
               className="settings-models-group-card__edit"
               variant="quiet"

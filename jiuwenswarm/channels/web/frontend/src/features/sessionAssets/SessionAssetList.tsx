@@ -6,6 +6,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { FileIcon } from '../../components/FileIcon';
 import type { ArtifactItem } from '../../components/ArtifactsPanel/artifactCollection';
 import { registerPreviewableArtifact } from '../../components/ArtifactsPanel/artifactPreviewRegistry';
+import { buildSessionPreviewRawUrl } from '../../genesis/office/mediaAttachmentPreview';
 import { getFileIdentityKey } from '../../utils/fileDownloadDedup';
 import { openArtifactPanel } from '../teamPanelState';
 import { openSingleAgentPanel } from '../singleAgentPanelState';
@@ -74,11 +75,14 @@ export function SessionAssetList({ hideTitle = false }: { hideTitle?: boolean })
   // 产物面板查不到列表就能查到它，预览就能打开。
   const openAsset = (asset: SessionAsset) => {
     const mimeType = assetMimeType(asset);
+    const name = displayFileName(asset);
+    const downloadUrl = buildSessionPreviewRawUrl(asset.path, sessionId);
     const item: ArtifactItem = {
-      id: `file:${getFileIdentityKey({ name: asset.name, path: asset.path })}`,
-      name: asset.name,
+      id: `file:${getFileIdentityKey({ name, path: asset.path, download_url: downloadUrl })}`,
+      name,
       mimeType,
       path: asset.path,
+      ...(downloadUrl ? { downloadUrl } : {}),
       source: 'message',
     };
     registerPreviewableArtifact(item);

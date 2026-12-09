@@ -9,6 +9,8 @@ import { JiuwenMateConfirmDialog, JiuwenMateDialog } from './components/JiuwenMa
 import { JiuwenMateRail, type JiuwenMateRailView } from './components/JiuwenMateRail';
 import { CapabilityHubBar, isTeamCapabilityNavKey } from '../../genesis/CapabilityHubBar';
 import { registerJiuwenMateDispatchHandler } from '../../genesis/library/libraryChatBridge';
+import { GENESIS_MODELS_SYNCED_EVENT } from '../../genesis/models/useGenesisModelsStore';
+import { SETTINGS_CONFIG_CHANGED_EVENT } from '../settings/services/settingsContract';
 import { MAX_STARTER_PROMPTS } from './components/StarterPromptsEditor';
 import {
   cancelColleagueCreation,
@@ -417,14 +419,21 @@ export function JiuwenMateApp({
 
   useEffect(() => {
     let active = true;
-    api.listModels().then(
-      (catalog) => {
-        if (active) setModelCatalog(catalog);
-      },
-      () => undefined,
-    );
+    const refreshModels = () => {
+      api.listModels().then(
+        (catalog) => {
+          if (active) setModelCatalog(catalog);
+        },
+        () => undefined,
+      );
+    };
+    refreshModels();
+    window.addEventListener(GENESIS_MODELS_SYNCED_EVENT, refreshModels);
+    window.addEventListener(SETTINGS_CONFIG_CHANGED_EVENT, refreshModels);
     return () => {
       active = false;
+      window.removeEventListener(GENESIS_MODELS_SYNCED_EVENT, refreshModels);
+      window.removeEventListener(SETTINGS_CONFIG_CHANGED_EVENT, refreshModels);
     };
   }, [api, connectionEpoch, existingPage, modelRefreshStatus]);
 

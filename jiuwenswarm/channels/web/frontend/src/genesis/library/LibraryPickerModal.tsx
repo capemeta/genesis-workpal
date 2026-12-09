@@ -230,7 +230,7 @@ export function LibraryPickerModal({
                           onClick={(e) => e.stopPropagation()}
                         />
                       )}
-                      <FileTypeBadge fileType={item.file_type} isDir={item.is_dir} size="sm" />
+                      <FileTypeBadge fileType={item.file_type} isDir={item.is_dir} name={item.name} size="sm" />
                       <span className="gl-picker-name" title={item.name}>
                         {item.name}
                       </span>

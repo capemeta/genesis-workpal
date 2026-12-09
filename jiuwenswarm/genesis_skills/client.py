@@ -220,6 +220,18 @@ class GenesisSkillClient:
                 http_status=503,
             ) from exc
 
+        if response.status_code == 401 and hasattr(self._auth, "report_platform_auth_issue"):
+            self._auth.report_platform_auth_issue(
+                expected_identity=session.auth_identity,
+                message="企业技能网关令牌未生效或已过期（HTTP 401），请重新登录",
+                source="skills",
+            )
+        elif response.status_code == 200 and hasattr(self._auth, "clear_platform_auth_issue"):
+            self._auth.clear_platform_auth_issue(
+                expected_identity=session.auth_identity,
+                source="skills",
+            )
+
         if response.status_code != 200:
             raise _map_http_error(response, action_label=action_label)
         return response, configured_base, session

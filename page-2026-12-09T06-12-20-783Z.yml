@@ -1,0 +1,328 @@
+- generic [ref=f3e2]:
+  - list [ref=f3e9]:
+    - generic [ref=f3e10]:
+      - listitem [ref=f3e11]:
+        - link " 首页" [ref=f3e12] [cursor=pointer]:
+          - /url: home
+          - generic [ref=f3e13]: 
+          - generic [ref=f3e15]: 首页
+        - list [ref=f3e16]
+      - listitem [ref=f3e17]:
+        - link " 工作台" [ref=f3e18] [cursor=pointer]:
+          - /url: workbench
+          - generic [ref=f3e19]: 
+          - generic [ref=f3e21]: 工作台
+        - list [ref=f3e22]
+      - listitem [ref=f3e23]:
+        - link " 云视频预约" [ref=f3e24] [cursor=pointer]:
+          - /url: javascript:;
+          - generic [ref=f3e25]: 
+          - generic [ref=f3e27]: 云视频预约
+        - list [ref=f3e30]:
+          - listitem [ref=f3e31]:
+            - link " 云视频预约待审核" [ref=f3e32] [cursor=pointer]:
+              - /url: cloudvideoappointlist
+              - generic [ref=f3e33]: 
+              - text: 云视频预约待审核
+          - listitem [ref=f3e34]:
+            - link " 云视频预约已审核" [ref=f3e35] [cursor=pointer]:
+              - /url: cloudvideoappointeviewedlist
+              - generic [ref=f3e36]: 
+              - text: 云视频预约已审核
+      - listitem [ref=f3e37]:
+        - link " 云视频" [ref=f3e38] [cursor=pointer]:
+          - /url: javascript:;
+          - generic [ref=f3e39]: 
+          - generic [ref=f3e41]: 云视频
+        - list [ref=f3e44]:
+          - listitem [ref=f3e45]:
+            - link " 云视频待办" [ref=f3e46] [cursor=pointer]:
+              - /url: cloudvideomlist
+              - generic [ref=f3e47]: 
+              - text: 云视频待办
+          - listitem [ref=f3e48]:
+            - link " 云视频结果审核" [ref=f3e49] [cursor=pointer]:
+              - /url: cloudvideomwaitreviewlist
+              - generic [ref=f3e50]: 
+              - text: 云视频结果审核
+          - listitem [ref=f3e51]:
+            - link " 云视频结果列表" [ref=f3e52] [cursor=pointer]:
+              - /url: cloudvideomreviewedlist
+              - generic [ref=f3e53]: 
+              - text: 云视频结果列表
+          - listitem [ref=f3e54]:
+            - link " 远程虚拟窗口连线记录" [ref=f3e55] [cursor=pointer]:
+              - /url: cloudvideoMeetingList
+              - generic [ref=f3e56]: 
+              - text: 远程虚拟窗口连线记录
+      - listitem [ref=f3e57]:
+        - link " 智能客服" [ref=f3e58] [cursor=pointer]:
+          - /url: javascript:;
+          - generic [ref=f3e59]: 
+          - generic [ref=f3e61]: 智能客服
+        - list [ref=f3e64]:
+          - listitem [ref=f3e65]:
+            - link " 预填报审核" [ref=f3e66] [cursor=pointer]:
+              - /url: prefill-list
+              - generic [ref=f3e67]: 
+              - text: 预填报审核
+    - text:                                
+  - text:   
+  - banner:
+    - generic [ref=f3e68]: 云视频系统
+    - generic [ref=f3e73]:
+      - img "隐藏菜单" [ref=f3e75] [cursor=pointer]
+      - navigation [ref=f3e76]:
+        - text: 
+        - paragraph [ref=f3e78]: 视频任务
+        - paragraph [ref=f3e80]: 后台管理
+        - generic:
+          - list:
+            - text: 
+            - listitem
+            - listitem
+        - button "预填报待办" [ref=f3e82] [cursor=pointer]:
+          - generic [ref=f3e83]: 
+          - generic [ref=f3e84]: "3"
+        - generic [ref=f3e85]:
+          - button [ref=f3e86] [cursor=pointer]:
+            - img "user avatar" [ref=f3e87]
+            - paragraph [ref=f3e89]: 超管-曹守玲
+          - text:  
+  - generic [ref=f3e92]:
+    - generic [ref=f3e94]:
+      - generic:
+        - generic [ref=f3e95]:
+          - generic:
+            - paragraph [ref=f3e97]: 事项名称：
+            - textbox [ref=f3e99]
+          - generic:
+            - paragraph [ref=f3e101]: 申请时间：
+            - textbox "请选择开始日期" [ref=f3e103]
+            - paragraph [ref=f3e105]: —
+            - textbox "请选择结束日期" [ref=f3e107]
+          - generic:
+            - paragraph [ref=f3e109]: 预约时间：
+            - textbox "请选择开始日期" [ref=f3e111]
+            - paragraph [ref=f3e113]: —
+            - textbox "请选择结束日期" [ref=f3e115]
+          - generic:
+            - paragraph [ref=f3e117]: 业务类型：
+            - combobox [ref=f3e119]:
+              - option "全部" [selected]
+              - option "市场服务审批"
+              - option "社会事务审批"
+              - option "投资项目审批"
+              - option "城市专窗"
+              - option "医保专区"
+        - generic [ref=f3e120]:
+          - generic:
+            - paragraph [ref=f3e122]: 企业名称：
+            - textbox [ref=f3e124]
+          - generic:
+            - paragraph [ref=f3e126]: 法人姓名：
+            - textbox [ref=f3e128]
+          - generic:
+            - paragraph [ref=f3e130]: 申请人手机号码：
+            - textbox [ref=f3e132]
+        - generic [ref=f3e133]:
+          - generic:
+            - paragraph [ref=f3e135]: 工单编号：
+            - textbox [ref=f3e137]
+          - generic:
+            - paragraph [ref=f3e139]: 申请人姓名：
+            - textbox [ref=f3e141]
+          - generic:
+            - paragraph [ref=f3e143]: 所在地区：
+            - combobox [ref=f3e145]:
+              - option "全部" [selected]
+              - option "赣州市"
+              - option "吉安市"
+        - button "搜索" [ref=f3e149] [cursor=pointer]
+        - button "重置" [ref=f3e151] [cursor=pointer]
+    - generic [ref=f3e152]:
+      - button "导出全部" [ref=f3e154] [cursor=pointer]
+      - generic [ref=f3e155]:
+        - table [ref=f3e156]:
+          - rowgroup [ref=f3e157]:
+            - row [ref=f3e158]:
+              - columnheader [ref=f3e159]:
+                - checkbox [ref=f3e160]
+              - columnheader "序号" [ref=f3e161]
+              - columnheader "所在区县" [ref=f3e162]
+              - columnheader "业务类型" [ref=f3e163]
+              - columnheader "事项名称" [ref=f3e164]
+              - columnheader "企业名称" [ref=f3e165]
+              - columnheader "预约时间" [ref=f3e166]
+              - columnheader "申请时间" [ref=f3e167]
+              - columnheader "审核状态" [ref=f3e168]
+              - columnheader "操作" [ref=f3e169]
+          - rowgroup [ref=f3e170]:
+            - row [ref=f3e171]:
+              - cell [ref=f3e172]:
+                - checkbox [ref=f3e173]
+              - cell "1" [ref=f3e174]
+              - cell "吉安市" [ref=f3e175]
+              - cell "行政许可" [ref=f3e176]
+              - cell "测试" [ref=f3e177]
+              - cell [ref=f3e178]
+              - cell "2025-03-26 14:00" [ref=f3e179]
+              - cell "2025-03-26 11:51:37" [ref=f3e180]
+              - cell "待审核" [ref=f3e181]
+              - cell [ref=f3e182]:
+                - link "审核" [ref=f3e183] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=180
+            - row [ref=f3e184]:
+              - cell [ref=f3e185]:
+                - checkbox [ref=f3e186]
+              - cell "2" [ref=f3e187]
+              - cell "吉安市" [ref=f3e188]
+              - cell "行政许可" [ref=f3e189]
+              - cell "测试" [ref=f3e190]
+              - cell [ref=f3e191]
+              - cell "2025-03-26 14:00" [ref=f3e192]
+              - cell "2025-03-26 11:43:34" [ref=f3e193]
+              - cell "待审核" [ref=f3e194]
+              - cell [ref=f3e195]:
+                - link "审核" [ref=f3e196] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=179
+            - row [ref=f3e197]:
+              - cell [ref=f3e198]:
+                - checkbox [ref=f3e199]
+              - cell "3" [ref=f3e200]
+              - cell "吉安市" [ref=f3e201]
+              - cell "行政许可" [ref=f3e202]
+              - cell "测试" [ref=f3e203]
+              - cell [ref=f3e204]
+              - cell "2025-03-26 11:00" [ref=f3e205]
+              - cell "2025-03-26 10:59:55" [ref=f3e206]
+              - cell "待审核" [ref=f3e207]
+              - cell [ref=f3e208]:
+                - link "审核" [ref=f3e209] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=178
+            - row [ref=f3e210]:
+              - cell [ref=f3e211]:
+                - checkbox [ref=f3e212]
+              - cell "4" [ref=f3e213]
+              - cell "龙南市" [ref=f3e214]
+              - cell "市场服务审批" [ref=f3e215]
+              - cell "有限责任公司设立" [ref=f3e216]
+              - cell [ref=f3e217]
+              - cell "2024-12-10 16:00" [ref=f3e218]
+              - cell "2024-12-10 15:16:15" [ref=f3e219]
+              - cell "待审核" [ref=f3e220]
+              - cell [ref=f3e221]:
+                - link "审核" [ref=f3e222] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=172
+            - row [ref=f3e223]:
+              - cell [ref=f3e224]:
+                - checkbox [ref=f3e225]
+              - cell "5" [ref=f3e226]
+              - cell "龙南市" [ref=f3e227]
+              - cell "市场服务审批" [ref=f3e228]
+              - cell "有限责任公司设立" [ref=f3e229]
+              - cell [ref=f3e230]
+              - cell "2024-12-10 16:00" [ref=f3e231]
+              - cell "2024-12-10 15:10:21" [ref=f3e232]
+              - cell "待审核" [ref=f3e233]
+              - cell [ref=f3e234]:
+                - link "审核" [ref=f3e235] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=170
+            - row [ref=f3e236]:
+              - cell [ref=f3e237]:
+                - checkbox [ref=f3e238]
+              - cell "6" [ref=f3e239]
+              - cell "龙南市" [ref=f3e240]
+              - cell "市场服务审批" [ref=f3e241]
+              - cell "有限责任公司设立" [ref=f3e242]
+              - cell [ref=f3e243]
+              - cell "2024-12-10 15:30" [ref=f3e244]
+              - cell "2024-12-10 15:08:17" [ref=f3e245]
+              - cell "待审核" [ref=f3e246]
+              - cell [ref=f3e247]:
+                - link "审核" [ref=f3e248] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=168
+            - row [ref=f3e249]:
+              - cell [ref=f3e250]:
+                - checkbox [ref=f3e251]
+              - cell "7" [ref=f3e252]
+              - cell "龙南市" [ref=f3e253]
+              - cell "市场服务审批" [ref=f3e254]
+              - cell "有限责任公司设立" [ref=f3e255]
+              - cell [ref=f3e256]
+              - cell "2024-12-10 15:30" [ref=f3e257]
+              - cell "2024-12-10 15:02:10" [ref=f3e258]
+              - cell "待审核" [ref=f3e259]
+              - cell [ref=f3e260]:
+                - link "审核" [ref=f3e261] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=166
+            - row [ref=f3e262]:
+              - cell [ref=f3e263]:
+                - checkbox [ref=f3e264]
+              - cell "8" [ref=f3e265]
+              - cell "赣州市" [ref=f3e266]
+              - cell "市场服务审批" [ref=f3e267]
+              - cell "有限责任公司" [ref=f3e268]
+              - cell [ref=f3e269]
+              - cell "2024-11-13 10:30" [ref=f3e270]
+              - cell "2024-11-13 10:20:50" [ref=f3e271]
+              - cell "待审核" [ref=f3e272]
+              - cell [ref=f3e273]:
+                - link "审核" [ref=f3e274] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=137
+            - row [ref=f3e275]:
+              - cell [ref=f3e276]:
+                - checkbox [ref=f3e277]
+              - cell "9" [ref=f3e278]
+              - cell "上犹县" [ref=f3e279]
+              - cell "医保专区" [ref=f3e280]
+              - cell "异地转诊人员备案" [ref=f3e281]
+              - cell [ref=f3e282]
+              - cell "2024-06-19 17:00" [ref=f3e283]
+              - cell "2024-06-19 16:28:57" [ref=f3e284]
+              - cell "待审核" [ref=f3e285]
+              - cell [ref=f3e286]:
+                - link "审核" [ref=f3e287] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=121
+            - row [ref=f3e288]:
+              - cell [ref=f3e289]:
+                - checkbox [ref=f3e290]
+              - cell "10" [ref=f3e291]
+              - cell "上犹县" [ref=f3e292]
+              - cell "医保专区" [ref=f3e293]
+              - cell "职工参保信息变更登记" [ref=f3e294]
+              - cell [ref=f3e295]
+              - cell "2024-06-19 16:30" [ref=f3e296]
+              - cell "2024-06-19 16:21:33" [ref=f3e297]
+              - cell "待审核" [ref=f3e298]
+              - cell [ref=f3e299]:
+                - link "审核" [ref=f3e300] [cursor=pointer]:
+                  - /url: cloudvideoappointlist_cloudvideoappointpreSave?cloudvideoappointId=119
+        - list [ref=f3e302]:
+          - listitem:
+            - generic [ref=f3e303]: 总共有3页 有30条记录
+            - link "首页" [ref=f3e304] [cursor=pointer]:
+              - /url: /cloudvideo/admin/cloudvideoappointlist?1=1&page=1
+          - listitem:
+            - link "上一页" [ref=f3e305]:
+              - /url: "#"
+          - listitem:
+            - link "1" [ref=f3e306]:
+              - /url: "#"
+          - listitem:
+            - link "2" [ref=f3e307] [cursor=pointer]:
+              - /url: /cloudvideo/admin/cloudvideoappointlist?1=1&page=2
+          - listitem:
+            - link "3" [ref=f3e308] [cursor=pointer]:
+              - /url: /cloudvideo/admin/cloudvideoappointlist?1=1&page=3
+          - listitem:
+            - link "下一页" [ref=f3e309] [cursor=pointer]:
+              - /url: /cloudvideo/admin/cloudvideoappointlist?1=1&page=2
+          - listitem:
+            - link "尾页" [ref=f3e310] [cursor=pointer]:
+              - /url: /cloudvideo/admin/cloudvideoappointlist?1=1&page=3
+  - contentinfo [ref=f3e311]:
+    - paragraph [ref=f3e312]:
+      - text: Copyright©2024 技术支持
+      - link "江西开普元科技有限公司" [ref=f3e313] [cursor=pointer]:
+        - /url: javascript:;

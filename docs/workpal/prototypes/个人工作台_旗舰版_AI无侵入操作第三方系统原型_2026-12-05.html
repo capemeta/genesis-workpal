@@ -1,0 +1,1412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>启元AI WorkPal · 个人工作台终极旗舰原型（AI晨报 · @跨标签搬运 · 🔴录制技能）</title>
+  <style>
+    :root {
+      --primary: #2563EB;
+      --primary-hover: #1D4ED8;
+      --primary-subtle: #E8F0FE;
+      --primary-subtle-border: #C7DBFF;
+      --rail-bg: #F4F7FC;
+      --drawer-bg: #F8FAFD;
+      --canvas-bg: #FFFFFF;
+      --border: #E6ECF5;
+      --border-strong: #D5E0F0;
+      --text-strong: #0F172A;
+      --text-primary: #1E293B;
+      --text-secondary: #64748B;
+      --text-muted: #94A3B8;
+      --success: #10B981;
+      --warn: #F59E0B;
+      --danger: #EF4444;
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.05);
+      --shadow-hover: 0 10px 26px rgba(37, 99, 235, 0.09);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+      color: var(--text-primary);
+      background: #E6EDF8;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; }
+    button { cursor: pointer; border: none; background: none; color: inherit; }
+
+    .stage { display: flex; flex-direction: column; height: 100vh; }
+
+    /* ===== Top Demo Control Strip ===== */
+    .demo-bar {
+      height: 48px; flex-shrink: 0; background: #0F172A; color: #F8FAFC;
+      padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px;
+      overflow-x: auto;
+    }
+    .demo-left { display: flex; align-items: center; gap: 9px; font-weight: 600; white-space: nowrap; }
+    .demo-pill {
+      font-size: 10.5px; padding: 2px 8px; border-radius: 999px;
+      background: linear-gradient(90deg, rgba(37,99,235,0.4), rgba(124,58,237,0.4));
+      color: #C7D2FE; border: 1px solid rgba(129,140,248,0.45);
+    }
+    .demo-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .demo-btn {
+      height: 29px; padding: 0 10px; border-radius: 7px; font-size: 11.5px; font-weight: 500;
+      color: #E2E8F0; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
+      display: inline-flex; align-items: center; gap: 5px; transition: all 0.16s; white-space: nowrap;
+    }
+    .demo-btn:hover { background: rgba(255,255,255,0.16); color: #FFF; }
+    .demo-btn.highlight { background: linear-gradient(135deg, #2563EB, #4F46E5); border-color: rgba(255,255,255,0.22); color: #FFF; font-weight: 600; }
+    .demo-btn.purple { background: linear-gradient(135deg, #7C3AED, #2563EB); border-color: rgba(255,255,255,0.22); color: #FFF; font-weight: 600; }
+    .demo-btn.red { background: rgba(239,68,68,0.22); border-color: rgba(248,113,113,0.45); color: #FECACA; font-weight: 600; }
+    .demo-btn.online { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.15); color: #A7F3D0; }
+    .demo-btn.offline { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.15); color: #FDE68A; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot.green { background: #10B981; box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
+    .dot.amber { background: #F59E0B; }
+    .dot.red { background: #EF4444; animation: blink 1s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+    /* ===== Window Frame ===== */
+    .viewport { flex: 1; min-height: 0; padding: 11px; display: flex; }
+    .desktop-win {
+      flex: 1; min-width: 0; min-height: 0; background: #FFF;
+      border-radius: 14px; border: 1px solid #D3DFEF;
+      box-shadow: 0 16px 44px rgba(15, 23, 42, 0.12);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .win-titlebar {
+      height: 34px; flex-shrink: 0; background: #F4F7FC; border-bottom: 1px solid #E8EEF7;
+      padding: 0 14px; display: flex; align-items: center; justify-content: space-between; user-select: none;
+    }
+    .win-title-left { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+    .g-orb {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #60A5FA, #2563EB 65%, #1D4ED8);
+      color: #FFF; font-size: 10px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+    }
+    .g-orb.lg { width: 32px; height: 32px; font-size: 14.5px; box-shadow: 0 0 0 4px rgba(59,130,246,0.14), 0 4px 12px rgba(37,99,235,0.32); }
+    .win-controls { display: flex; gap: 14px; color: #64748B; font-size: 12px; }
+    .win-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+    /* ===== LEFT RAIL (Independent Pinned Dock, Max 5) ===== */
+    .c-rail {
+      width: 72px; flex-shrink: 0; background: var(--rail-bg); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; align-items: center; padding: 12px 6px 10px; gap: 3px; user-select: none;
+    }
+    .rail-logo { padding: 3px 0 12px; cursor: pointer; }
+    .rail-nav-btn {
+      width: 58px; padding: 8px 4px 7px; border-radius: 12px;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      color: #475569; font-size: 11px; font-weight: 500; transition: all 0.16s var(--ease); position: relative;
+    }
+    .rail-nav-btn svg { width: 17px; height: 17px; stroke-width: 1.75; }
+    .rail-nav-btn:hover { background: rgba(37,99,235,0.07); color: var(--text-strong); }
+    .rail-nav-btn.active { background: var(--primary-subtle); color: var(--primary); font-weight: 600; }
+    .rail-badge {
+      position: absolute; top: 4px; right: 5px; min-width: 15px; height: 15px; padding: 0 4px;
+      border-radius: 999px; background: var(--primary); color: #FFF; font-size: 9.5px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .rail-divider { width: 34px; height: 1px; background: var(--border-strong); margin: 7px 0 5px; }
+    .dock-caption { font-size: 9.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px; }
+    .dock-list { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 100%; flex: 1; min-height: 0; overflow-y: auto; padding: 2px 0; }
+    .dock-list::-webkit-scrollbar { width: 0; }
+    .dock-app-btn {
+      width: 38px; height: 38px; border-radius: 11px; display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 700; color: #FFF; position: relative; flex-shrink: 0;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), 0 3px 8px rgba(15,23,42,0.1);
+      transition: all 0.18s var(--ease);
+    }
+    .dock-app-btn:hover { transform: translateY(-1px) scale(1.07); }
+    .dock-app-btn.active-app { outline: 2.5px solid var(--primary); outline-offset: 2px; }
+    .dock-active-bar { position: absolute; left: -13px; width: 4px; height: 16px; border-radius: 0 4px 4px 0; background: var(--primary); }
+    .dock-pending { position: absolute; top: -3px; right: -3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background: #EF4444; color: #FFF; font-size: 9px; font-weight: 700; border: 1.5px solid var(--rail-bg); display: inline-flex; align-items: center; justify-content: center; }
+    .dock-live-dot { position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; background: #10B981; border: 1.8px solid var(--rail-bg); }
+    .dock-tip { position: fixed; background: #0F172A; color: #FFF; font-size: 11.5px; padding: 5px 10px; border-radius: 8px; white-space: nowrap; pointer-events: none; z-index: 99; box-shadow: 0 8px 20px rgba(15,23,42,0.25); display: none; }
+
+    .rail-footer { width: 100%; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 6px; flex-shrink: 0; }
+    .rail-avatar { width: 30px; height: 30px; border-radius: 50%; background: linear-gradient(135deg, #2563EB, #7C3AED); color: #FFF; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; position: relative; cursor: pointer; }
+    .rail-avatar.offline { background: #CBD5E1; color: #475569; }
+    .rail-mode-pill { width: 58px; padding: 5px 2px; border-radius: 9px; background: linear-gradient(180deg,#EDF4FF,#E5EEFF); border: 1px solid #CEE0FD; color: var(--primary); font-size: 10.5px; font-weight: 600; text-align: center; }
+
+    /* ===== Task Drawer (Preserved 1:1) ===== */
+    .task-drawer { width: 254px; flex-shrink: 0; background: var(--drawer-bg); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px; }
+    .drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; position: relative; }
+    .work-mode-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 700; color: var(--text-strong); padding: 4px 8px 4px 4px; border-radius: 8px; }
+    .work-mode-btn:hover { background: rgba(15,23,42,0.05); }
+    .work-mode-menu { position: absolute; top: 38px; left: 0; width: 224px; background: #FFF; border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow-lg); padding: 6px; z-index: 40; display: none; }
+    .work-mode-menu.open { display: block; }
+    .mode-opt { width: 100%; padding: 9px 10px; border-radius: 9px; display: flex; align-items: center; justify-content: space-between; text-align: left; }
+    .mode-opt:hover { background: #F4F7FC; }
+    .mode-opt.selected { background: var(--primary-subtle); color: var(--primary); }
+    .new-task-cta { width: 100%; height: 40px; border-radius: 11px; background: linear-gradient(135deg,#3B5BDB,#2563EB); color: #FFF; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 7px; margin-bottom: 18px; }
+    .history-row { padding: 8px 10px; border-radius: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; cursor: pointer; }
+    .history-row:hover { background: rgba(15,23,42,0.04); }
+    .history-row.active { background: #E9EFFB; font-weight: 500; }
+
+    /* ===== Main Stage ===== */
+    .main-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #FFF; position: relative; }
+    .open-tabs-bar { height: 40px; flex-shrink: 0; background: #F4F7FC; border-bottom: 1px solid var(--border); display: flex; align-items: flex-end; padding: 0 14px; gap: 4px; overflow-x: auto; }
+    .open-tab { height: 33px; padding: 0 12px; border-radius: 9px 9px 0 0; display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 500; color: var(--text-secondary); border: 1px solid transparent; border-bottom: none; max-width: 210px; flex-shrink: 0; cursor: pointer; }
+    .open-tab:hover { background: rgba(255,255,255,0.65); color: var(--text-strong); }
+    .open-tab.active { background: #FFF; color: var(--text-strong); font-weight: 600; border-color: var(--border); }
+    .tab-close { width: 16px; height: 16px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
+    .tab-close:hover { background: rgba(15,23,42,0.08); color: var(--text-strong); }
+
+    /* Hub Header */
+    .hub-header { padding: 15px 24px 13px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-shrink: 0; background: #FFF; }
+    .hub-header-left { display: flex; align-items: center; gap: 18px; }
+    .hub-title { font-size: 18px; font-weight: 700; color: var(--text-strong); }
+    .hub-vsep { width: 1px; height: 18px; background: var(--border-strong); }
+    .hub-tabs { display: flex; background: #F4F7FC; padding: 3px; border-radius: 10px; gap: 3px; }
+    .hub-tab { padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+    .hub-tab.active { background: #FFF; color: var(--primary); font-weight: 600; box-shadow: var(--shadow-xs); }
+    .search-pill { width: 230px; height: 35px; border-radius: 999px; background: #F4F7FC; border: 1px solid var(--border); padding: 0 12px; display: flex; align-items: center; gap: 8px; }
+    .search-pill input { flex: 1; border: none; outline: none; background: transparent; font-size: 13px; }
+
+    .btn-primary { height: 35px; padding: 0 14px; border-radius: 10px; background: var(--primary); color: #FFF; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; transition: all 0.16s; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-ghost { height: 33px; padding: 0 11px; border-radius: 9px; background: #F8FAFD; border: 1px solid var(--border); color: var(--text-primary); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; }
+    .btn-ghost:hover { border-color: var(--primary-subtle-border); background: var(--primary-subtle); color: var(--primary); }
+
+    .hub-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 36px; background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%); }
+
+    /* ===== MORNING AI BRIEFING BANNER (Highlight #1) ===== */
+    .briefing-card {
+      background: linear-gradient(125deg, #EFF6FF 0%, #F5F3FF 52%, #FFFFFF 100%);
+      border: 1px solid #D4E4FF;
+      border-radius: 16px;
+      padding: 16px 20px;
+      margin-bottom: 22px;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.06);
+      position: relative;
+      overflow: hidden;
+    }
+    .briefing-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .briefing-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .brief-item {
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid #E2EBF8;
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 9px;
+      transition: all 0.18s var(--ease);
+    }
+    .brief-item:hover { border-color: #93C5FD; transform: translateY(-2px); box-shadow: var(--shadow-sm); }
+    .brief-cta {
+      align-self: flex-start;
+      font-size: 11.5px; font-weight: 600; color: var(--primary);
+      background: #EFF6FF; border: 1px solid #DBEAFE; padding: 4px 10px; border-radius: 999px;
+    }
+    .brief-cta:hover { background: var(--primary); color: #FFF; }
+
+    /* Sections & Tiles */
+    .section-block { margin-bottom: 24px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
+    .section-title-group { display: flex; align-items: center; gap: 9px; }
+    .section-title { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
+    .section-sub { font-size: 12px; color: var(--text-secondary); }
+    .org-pill { font-size: 11.5px; font-weight: 500; color: #1D4ED8; background: #EFF6FF; border: 1px solid #DBEAFE; padding: 2px 9px; border-radius: 999px; }
+    .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--text-secondary); background: #F4F7FC; }
+    .chip.active { background: var(--primary-subtle); color: var(--primary); font-weight: 600; }
+
+    .fav-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
+    .fav-card { background: #FFF; border: 1px solid var(--border); border-radius: 13px; padding: 11px 12px; display: flex; align-items: center; gap: 10px; cursor: pointer; position: relative; transition: all 0.18s var(--ease); }
+    .fav-card:hover { border-color: #BFDBFE; transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+
+    .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; }
+    .app-tile { background: #FFF; border: 1px solid var(--border); border-radius: 14px; padding: 14px 15px; display: flex; align-items: flex-start; gap: 12px; cursor: pointer; position: relative; transition: all 0.18s var(--ease); }
+    .app-tile:hover { border-color: #BFDBFE; transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+    .app-icon { width: 42px; height: 42px; border-radius: 11px; flex-shrink: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #FFF; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), 0 4px 10px rgba(15,23,42,0.08); }
+    .app-icon.sm { width: 35px; height: 35px; border-radius: 10px; font-size: 12.5px; }
+    .app-icon img { width: 100%; height: 100%; object-fit: cover; }
+    .app-tile-body { min-width: 0; flex: 1; }
+    .app-tile-name { font-size: 13.5px; font-weight: 600; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app-tile-desc { font-size: 12px; color: var(--text-secondary); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag-row { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
+    .tag { font-size: 10.5px; font-weight: 500; padding: 2px 7px; border-radius: 6px; display: inline-flex; align-items: center; gap: 3px; }
+    .tag-org { background: #EFF6FF; color: #2563EB; }
+    .tag-sso { background: #ECFDF5; color: #059669; }
+    .tag-personal { background: #F5F3FF; color: #7C3AED; }
+    .tag-mode { background: #F1F5F9; color: #475569; }
+    .tag-ai { background: linear-gradient(90deg, #EFF6FF, #F5F3FF); color: #4F46E5; border: 1px solid #E0E7FF; }
+    .tag-agent { background: #FEF3C7; color: #B45309; }
+
+    .hover-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; opacity: 0; transform: translateY(-2px); transition: all 0.15s; background: rgba(255,255,255,0.97); padding: 2px 3px; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(15,23,42,0.08); }
+    .app-tile:hover .hover-actions, .fav-card:hover .hover-actions { opacity: 1; transform: translateY(0); }
+    .icon-btn { width: 25px; height: 25px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+    .icon-btn:hover { background: var(--primary-subtle); color: var(--primary); }
+    .icon-btn.fav-on { color: #F59E0B; background: #FFFBEB; }
+    .icon-btn.dock-on { color: var(--primary); background: var(--primary-subtle); }
+
+    .add-tile { border: 1.5px dashed #CBD5E1; background: #F8FAFD; border-radius: 14px; padding: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer; min-height: 92px; }
+    .add-tile:hover { border-color: var(--primary); color: var(--primary); background: #EFF6FF; }
+
+    /* ===== Embedded System + Recording Bar + AI Assistant ===== */
+    .embedded-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .embedded-bar { height: 44px; flex-shrink: 0; padding: 0 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .addr-pill { flex: 1; max-width: 440px; height: 30px; background: #F4F7FC; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+    .sso-ok { font-size: 11px; font-weight: 600; color: #059669; background: #ECFDF5; padding: 2px 7px; border-radius: 999px; flex-shrink: 0; }
+
+    .teach-btn {
+      height: 30px; padding: 0 10px; border-radius: 8px;
+      background: #FEF2F2; border: 1px solid #FECACA; color: #DC2626;
+      font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .teach-btn:hover { background: #FEE2E2; }
+    .teach-btn.recording { background: #DC2626; color: #FFF; border-color: #B91C1C; }
+
+    .ai-open-btn {
+      height: 30px; padding: 0 12px; border-radius: 8px;
+      background: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%); color: #FFF;
+      font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px;
+      box-shadow: 0 4px 12px rgba(37,99,235,0.28);
+    }
+
+    /* Recording Banner inside Webview */
+    .rec-banner {
+      background: linear-gradient(90deg, #FEF2F2 0%, #FFF7ED 100%);
+      border-bottom: 1px solid #FECACA;
+      padding: 8px 16px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12px; color: #991B1B;
+    }
+
+    .embedded-split { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+    .web-canvas { flex: 1; min-width: 0; overflow-y: auto; background: #F4F6FA; padding: 18px 22px; }
+    .oa-shell { background: #FFF; border: 1px solid #DCE3EE; border-radius: 12px; max-width: 840px; margin: 0 auto; overflow: hidden; box-shadow: var(--shadow-sm); }
+    .oa-topbar { background: #1E3A5F; color: #FFF; padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+    .oa-form-body { padding: 18px 22px; }
+    .oa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 16px; }
+    .oa-field { display: flex; flex-direction: column; gap: 5px; }
+    .oa-field.full { grid-column: 1 / -1; }
+    .oa-label { font-size: 12px; font-weight: 600; color: #475569; display: flex; align-items: center; justify-content: space-between; }
+    .oa-input, .oa-select, .oa-textarea { width: 100%; border-radius: 8px; border: 1px solid #CBD5E1; padding: 8px 11px; font-size: 13px; color: var(--text-strong); background: #FFF; outline: none; transition: all 0.25s; }
+    .oa-textarea { min-height: 82px; resize: vertical; line-height: 1.55; }
+    .oa-input.ai-filling, .oa-select.ai-filling, .oa-textarea.ai-filling { border-color: #2563EB; background: #EFF6FF; box-shadow: 0 0 0 3px rgba(37,99,235,0.22); }
+    .oa-input.ai-filled, .oa-select.ai-filled, .oa-textarea.ai-filled { border-color: #60A5FA; background: #F8FBFF; }
+    .oa-input.rec-target, .oa-select.rec-target, .oa-textarea.rec-target { cursor: crosshair; }
+    .oa-input.rec-target:hover, .oa-select.rec-target:hover, .oa-textarea.rec-target:hover { border-color: #EF4444; box-shadow: 0 0 0 3px rgba(239,68,68,0.14); }
+    .ai-tag-mini { font-size: 10px; font-weight: 600; color: #2563EB; background: #EFF6FF; padding: 1px 6px; border-radius: 999px; border: 1px solid #BFDBFE; cursor: help; }
+    .oa-submit-bar { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .submit-guard { border: 2px solid #F59E0B !important; box-shadow: 0 0 0 4px rgba(245,158,11,0.22) !important; }
+    .risk-row { background: #FFFBEB; outline: 1.5px solid #F59E0B; border-radius: 8px; }
+
+    /* Jira Table inside Jira Tab */
+    .jira-row { display: grid; grid-template-columns: 95px 1fr 90px 65px; gap: 10px; padding: 10px 12px; border-top: 1px solid #F1F5F9; font-size: 12.5px; align-items: center; }
+
+    /* ===== Right AI Assistant Panel ===== */
+    .ai-panel { width: 400px; flex-shrink: 0; background: #FFF; border-left: 1px solid var(--border); display: flex; flex-direction: column; box-shadow: -8px 0 26px rgba(15,23,42,0.06); transition: width 0.2s var(--ease); }
+    .ai-panel.wide { width: 47%; min-width: 400px; }
+    .ai-panel-top { padding: 10px 14px; border-bottom: 1px solid var(--border); background: #FAFBFD; display: flex; flex-direction: column; gap: 8px; }
+    .agent-picker-row { display: flex; align-items: center; gap: 7px; position: relative; }
+    .agent-trigger { flex: 1; min-width: 0; height: 35px; padding: 0 10px; border-radius: 10px; background: #FFF; border: 1px solid var(--border-strong); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .agent-trigger:hover { border-color: var(--primary); }
+    .agent-dropdown { position: absolute; top: 41px; left: 0; right: 0; background: #FFF; border: 1px solid var(--border-strong); border-radius: 13px; box-shadow: var(--shadow-lg); padding: 8px; z-index: 60; max-height: 340px; overflow-y: auto; display: none; }
+    .agent-dropdown.open { display: block; }
+    .agent-opt { width: 100%; padding: 8px 9px; border-radius: 9px; display: flex; align-items: flex-start; gap: 9px; text-align: left; }
+    .agent-opt:hover { background: #F4F7FC; }
+    .agent-opt.selected { background: var(--primary-subtle); }
+
+    .mode-seg { display: flex; background: #EEF2F9; padding: 2.5px; border-radius: 8px; gap: 2px; }
+    .mode-seg-btn { flex: 1; height: 26px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+    .mode-seg-btn.active { background: #FFF; color: var(--primary); box-shadow: var(--shadow-xs); }
+    .mode-seg-btn.active.auto { background: linear-gradient(90deg, #2563EB, #4F46E5); color: #FFF; }
+
+    .cap-strip { padding: 7px 14px; border-bottom: 1px solid var(--border); background: #FAFBFD; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .cap-chip { font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: 999px; background: #FFF; border: 1px solid var(--border-strong); color: var(--text-primary); display: inline-flex; align-items: center; gap: 4px; }
+    .cap-chip.dom { background: #ECFDF5; border-color: #A7F3D0; color: #047857; font-weight: 600; }
+    .cap-chip.cross { background: #F5F3FF; border-color: #DDD6FE; color: #6D28D9; font-weight: 600; }
+
+    .ai-msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.56; }
+    .msg.ai { background: #F4F7FC; border: 1px solid var(--border); }
+    .msg.user { background: var(--primary); color: #FFF; align-self: flex-end; max-width: 88%; }
+    .action-plan-card { background: #FFF; border: 1px solid #C7DBFF; border-radius: 12px; padding: 12px; box-shadow: 0 4px 14px rgba(37,99,235,0.08); }
+    .plan-step { display: flex; align-items: center; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px dashed #E6ECF5; }
+    .plan-step:last-of-type { border-bottom: none; }
+
+    /* Recording Steps Panel inside Right Drawer (Highlight #3) */
+    .rec-panel { flex: 1; display: flex; flex-direction: column; padding: 14px; gap: 12px; overflow-y: auto; background: #FFFDFD; }
+    .rec-step-card { padding: 9px 11px; border-radius: 10px; background: #FFF; border: 1px solid #FECACA; display: flex; align-items: flex-start; gap: 9px; font-size: 12px; }
+    .rec-step-num { width: 20px; height: 20px; border-radius: 50%; background: #FEE2E2; color: #DC2626; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+
+    /* @ Mention Popover for Cross-Tab Transfer (Highlight #2) */
+    .composer-wrap { position: relative; border-top: 1px solid #F1F5F9; }
+    .at-menu {
+      position: absolute; bottom: 54px; left: 14px; right: 14px;
+      background: #FFF; border: 1px solid #C7DBFF; border-radius: 12px; box-shadow: var(--shadow-lg);
+      padding: 6px; z-index: 60; display: none;
+    }
+    .at-menu.open { display: block; }
+    .at-item { width: 100%; padding: 8px 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; text-align: left; }
+    .at-item:hover { background: var(--primary-subtle); color: var(--primary); }
+
+    .ai-quick-actions { padding: 8px 14px 5px; display: flex; gap: 6px; flex-wrap: wrap; }
+    .q-btn { font-size: 11.5px; font-weight: 600; padding: 5px 10px; border-radius: 999px; background: #EFF6FF; border: 1px solid #BFDBFE; color: var(--primary); }
+    .q-btn:hover { background: var(--primary); color: #FFF; }
+    .q-btn.purple { background: #F5F3FF; border-color: #DDD6FE; color: #6D28D9; }
+    .q-btn.purple:hover { background: #6D28D9; color: #FFF; }
+    .ai-composer { padding: 6px 14px 12px; display: flex; gap: 7px; }
+    .ai-composer input { flex: 1; height: 36px; border-radius: 10px; border: 1px solid var(--border-strong); padding: 0 11px; font-size: 12.5px; outline: none; }
+    .ai-composer input:focus { border-color: var(--primary); }
+
+    /* Modals & Toast */
+    .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,0.44); backdrop-filter: blur(3px); display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+    .modal-bg.show { display: flex; }
+    .modal-box { width: 100%; max-width: 520px; background: #FFF; border-radius: 16px; border: 1px solid var(--border); box-shadow: var(--shadow-lg); overflow: hidden; }
+    .field-input { width: 100%; height: 37px; border-radius: 10px; border: 1px solid var(--border-strong); padding: 0 11px; font-size: 13px; outline: none; }
+    .icon-picker-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-top: 8px; }
+    .glyph-opt { height: 34px; border-radius: 8px; border: 1px solid var(--border); background: #F8FAFD; display: flex; align-items: center; justify-content: center; font-size: 15px; cursor: pointer; }
+    .glyph-opt.selected { border-color: var(--primary); background: var(--primary); color: #FFF; }
+    .swatch { width: 24px; height: 24px; border-radius: 7px; cursor: pointer; border: 2px solid transparent; }
+    .swatch.selected { border-color: #0F172A; transform: scale(1.1); }
+    .toast-host { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 120; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+    .toast { background: #0F172A; color: #FFF; font-size: 12.5px; padding: 9px 16px; border-radius: 10px; box-shadow: 0 10px 26px rgba(15,23,42,0.25); }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 999px; }
+  </style>
+</head>
+<body>
+<div class="stage">
+  <header class="demo-bar">
+    <div class="demo-left">
+      <span class="g-orb">G</span>
+      <span>启元AI WorkPal · 旗舰汇报演示版</span>
+      <span class="demo-pill">AI晨报 · @跨标签搬运 · 🔴教AI录技能</span>
+    </div>
+    <div class="demo-right">
+      <button class="demo-btn" onclick="goWorkbenchHome()">🌅 今日 AI 晨报</button>
+      <button class="demo-btn purple" onclick="jumpCrossTabDemo()">🔀 @跨标签搬运（Jira→周报）</button>
+      <button class="demo-btn highlight" onclick="jumpAutoFillDemo()">⚡ OA 自动填表</button>
+      <button class="demo-btn red" onclick="jumpTeachSkillDemo()">🔴 教 AI 录技能</button>
+      <button class="demo-btn" onclick="jumpAuditDemo()">🛡️ 知识库审核</button>
+      <button class="demo-btn online" id="authBtn"><span class="dot green" id="authDot"></span><span id="authLbl">XX科技</span></button>
+    </div>
+  </header>
+
+  <div class="viewport">
+    <div class="desktop-win">
+      <div class="win-titlebar">
+        <div class="win-title-left"><span class="g-orb">G</span><span>启元AI WorkPal</span></div>
+        <div class="win-controls"><span>—</span><span>□</span><span>✕</span></div>
+      </div>
+      <div class="win-body" id="winBody"></div>
+    </div>
+  </div>
+</div>
+
+<div class="dock-tip" id="dockTip"></div>
+
+<!-- Add / Edit App Modal -->
+<div class="modal-bg" id="appModal">
+  <div class="modal-box">
+    <div style="padding:15px 20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:15px;" id="modalTitle">添加应用 / 自定义图标</strong>
+      <button onclick="closeModal('appModal')">✕</button>
+    </div>
+    <div style="padding:16px 20px;display:flex;flex-direction:column;gap:12px;max-height:74vh;overflow-y:auto;">
+      <div style="display:flex;align-items:center;gap:14px;padding:12px;border-radius:12px;background:#F8FAFD;border:1px solid var(--border);">
+        <div id="iconPreviewBox" class="app-icon" style="width:50px;height:50px;border-radius:13px;font-size:18px;background:#2563EB;">OA</div>
+        <div style="flex:1;">
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">自定义应用图标</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-ghost" id="imText" style="height:26px;font-size:11.5px;" onclick="setIconTab('text')">文字徽标</button>
+            <button class="btn-ghost" id="imGlyph" style="height:26px;font-size:11.5px;" onclick="setIconTab('glyph')">图标库</button>
+            <button class="btn-ghost" id="imUpload" style="height:26px;font-size:11.5px;" onclick="document.getElementById('iconFileInput').click()">上传图片/SVG</button>
+            <input type="file" id="iconFileInput" accept="image/*" style="display:none;" onchange="handleIconUpload(this)" />
+          </div>
+        </div>
+      </div>
+      <div id="glyphPanel" style="display:none;"><div class="icon-picker-grid" id="glyphGrid"></div></div>
+      <div><div style="font-size:12px;font-weight:600;margin-bottom:5px;">图标底色</div><div id="swatches" style="display:flex;gap:8px;"></div></div>
+      <div><div style="font-size:12px;font-weight:600;margin-bottom:5px;">应用网址（URL）</div><input class="field-input" id="inUrl" placeholder="https://..." /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><div style="font-size:12px;font-weight:600;margin-bottom:5px;">应用名称</div><input class="field-input" id="inName" oninput="refreshIconPreview()" /></div>
+        <div><div style="font-size:12px;font-weight:600;margin-bottom:5px;">绑定默认智能体</div><select class="field-input" id="inAgent"></select></div>
+      </div>
+      <div style="display:flex;gap:18px;">
+        <label style="font-size:12.5px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="inFav" checked /> ⭐ 加入我的常用</label>
+        <label style="font-size:12.5px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="inDock" /> 📌 固定左侧速达(≤5)</label>
+      </div>
+    </div>
+    <div style="padding:12px 20px;border-top:1px solid var(--border);background:#F8FAFD;display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn-ghost" onclick="closeModal('appModal')">取消</button>
+      <button class="btn-primary" onclick="saveAppForm()">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<!-- Generated Skill Publish Modal (From Teach-by-Showing Recording) -->
+<div class="modal-bg" id="skillGeneratedModal">
+  <div class="modal-box" style="max-width:500px;">
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border);background:linear-gradient(90deg,#EFF6FF,#F5F3FF);display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:15px;color:#1E3A8A;">🎉 已自动沉淀为业务系统专属 Skill！</strong>
+      <button onclick="closeModal('skillGeneratedModal')">✕</button>
+    </div>
+    <div style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;">
+      <div style="padding:12px 14px;border-radius:11px;background:#F8FAFD;border:1px solid var(--border);">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong style="font-size:14px;">oa-procurement-autofill · v1.0.0</strong>
+          <span class="tag tag-sso">已自动注入高危提交护栏</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:5px;line-height:1.55;">
+          已提取 <strong>4 个页面语义锚点</strong> + <strong>1 条预算红线校验规则</strong> + <strong>1 处人工确认拦截点</strong>。<br/>
+          下次打开「OA 采购申购填报」将直接按此标准化步骤稳定执行，准确率从通用探索提升至 98%+。
+        </div>
+      </div>
+      <div style="font-size:12px;color:var(--text-secondary);">选择该系统 Skill 的分发范围：</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <button class="btn-ghost" style="height:44px;justify-content:center;font-weight:600;" onclick="closeModal('skillGeneratedModal');toast('✅ 已保存为我的个人 Skill，随时复用！')">仅保存为个人技能</button>
+        <button class="btn-primary" style="height:44px;justify-content:center;" onclick="closeModal('skillGeneratedModal');toast('🚀 已提交至启元 AI 平台（Studio）！审核通过后全公司员工即可复用！')">🚀 发布至启元平台（全员复用）</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-host" id="toastHost"></div>
+
+<script>
+  const COLORS = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#7C3AED', '#EC4899', '#0F766E', '#EF4444'];
+  const GLYPHS = ['📋', '📊', '💼', '🧾', '⚙️', '🚀', '🛡️', '📦', '🧠', '💬', '📁', '🔍', '💳', '🛠️', '📈', '🌐'];
+  const MAX_DOCK = 5;
+
+  const AGENTS = [
+    { id: 'expert-procurement', name: '采购填报与合规专家', kindLabel: '能力中心 · 专家', avatar: '采', color: '#2563EB', kbs: ['2026采购红线制度库', '合格供应商名录'], skills: ['第三方表单填报', '合同风险排查'], mcps: ['Playwright 单页(CDP)', '企业知识检索'] },
+    { id: 'employee-finance', name: '林小财务（数字员工）', kindLabel: '数字员工 · 复用', avatar: '林', color: '#10B981', kbs: ['差旅与费控标准', '发票校验规范'], skills: ['费用红线审计', '审批意见拟稿'], mcps: ['Playwright 单页(CDP)', 'ERP预算查询'] },
+    { id: 'expert-dev-team', name: '研发效能专家团', kindLabel: '能力中心 · 专家团', avatar: '研', color: '#7C3AED', kbs: ['研发交付与周报规范'], skills: ['跨系统周报汇总', '代码变更体检'], mcps: ['Playwright 跨页只读(CDP)', 'GitLab MCP'] },
+    { id: 'default-general', name: 'WorkPal 通用 AI 助手', kindLabel: '默认引擎', avatar: 'AI', color: '#4F46E5', kbs: ['个人资料库'], skills: ['网页结构化提取'], mcps: ['Playwright 单页(CDP)'] }
+  ];
+
+  const WORK_MODES = { office: { name: '工作' }, code: { name: '代码' }, design: { name: '设计' } };
+
+  const state = {
+    activeNav: 'workbench',
+    workMode: 'office',
+    workMenuOpen: false,
+    loggedIn: true,
+    showBriefing: true,
+    hubTab: 'all',
+    category: '全部',
+    search: '',
+    openTabs: ['jira'], // Jira pre-opened in background for seamless cross-tab transfer demo!
+    activeTabId: null,
+    aiOpen: true,
+    aiWide: false,
+    execMode: 'auto',
+    agentMenuOpen: false,
+    atMenuOpen: false,
+    activeAgentByApp: {},
+    messagesByApp: {},
+    // Highlight #3: Teach-by-Showing Recording State
+    recording: false,
+    recordedSteps: [],
+    // Highlight #2: Cross-Tab Weekly Report Form State
+    weeklyForm: {
+      period: '',
+      totalHours: '',
+      completed: '',
+      risks: '',
+      nextPlan: '',
+      fillingField: null,
+      filledFields: [],
+      readyToSubmit: false,
+      submitted: false
+    },
+    // OA Procurement Form State
+    formState: {
+      projectName: '', category: '', budget: '', supplier: '', deliveryDate: '', reason: '',
+      fillingField: null, filledFields: [], readyToSubmit: false, submitted: false
+    },
+    // OA Audit State
+    auditState: { audited: false, opinionText: '', opinionFilled: false },
+    editingAppId: null, modalIconType: 'text', modalGlyph: '📋', modalImageData: null, modalColor: COLORS[0],
+    apps: [
+      { id: 'weekly-sys', name: '部门项目周报系统', short: '周报', iconType: 'glyph', glyph: '📈', type: 'business', source: 'org', group: '办公协同', desc: '【跨标签搬运演示】@Jira 迭代看板 自动汇总并预填本周周报', url: 'https://weekly.company.corp/report/2026-w49', color: '#7C3AED', openMode: 'embedded', sso: 'oidc', favorite: true, docked: true, defaultAgentId: 'expert-dev-team', badge: '@跨标签' },
+      { id: 'jira', name: 'Jira 迭代看板', short: 'JR', iconType: 'text', type: 'business', source: 'org', group: '研发效能', desc: 'Sprint-24 已完成 5 项交付（后台保活，可被 @ 引用搬运数据）', url: 'https://jira.company.corp/boards/sprint-24', color: '#3B82F6', openMode: 'embedded', sso: 'oidc', favorite: true, docked: true, defaultAgentId: 'expert-dev-team' },
+      { id: 'oa-form', name: 'OA 采购申购填报', short: '申购', iconType: 'glyph', glyph: '📝', type: 'business', source: 'org', group: '办公协同', desc: '【填表 + 🔴录技能演示】AI 读取方案文档自动填报并支持教 AI 一次', url: 'https://oa.company.corp/procurement/new-apply', color: '#2563EB', openMode: 'embedded', sso: 'oidc', favorite: true, docked: true, defaultAgentId: 'expert-procurement', badge: '填表/录技能' },
+      { id: 'oa-audit', name: 'OA 审批与合规复核', short: '审批', iconType: 'glyph', glyph: '🛡️', type: 'business', source: 'org', group: '办公协同', desc: '【知识库审核演示】按制度红线自动揪出超标项并代填审批意见', url: 'https://oa.company.corp/workbench/approval/PO-20261205', color: '#0EA5E9', openMode: 'embedded', sso: 'oidc', favorite: true, docked: true, defaultAgentId: 'employee-finance', pending: 3, badge: '红线审核' },
+      { id: 'genesis-assistant', name: '启元 Assistant', short: '启元', iconType: 'text', type: 'business', source: 'org', group: '启元生态', desc: '企业云端 AI 问答、知识检索与多轮 A2UI 审批协作', url: 'https://assistant.genesis-ai.corp/chat', color: '#4F46E5', openMode: 'embedded', sso: 'oidc', favorite: true, docked: false, defaultAgentId: 'default-general' },
+      { id: 'gitlab', name: 'GitLab 代码平台', short: 'GL', iconType: 'text', type: 'business', source: 'org', group: '研发效能', desc: '代码托管、MR 检视与 CI/CD 流水线中心', url: 'https://gitlab.company.corp/dashboard/merge_requests', color: '#F97316', openMode: 'embedded', sso: 'oidc', favorite: true, docked: false, defaultAgentId: 'expert-dev-team', pending: 2 },
+      { id: 'bi', name: '经营数据 BI 看板', short: 'BI', iconType: 'glyph', glyph: '📊', type: 'business', source: 'org', group: '数据看板', desc: '月度营收、项目交付健康度与资源利用率实时报表', url: 'https://bi.company.corp/dashboards/executive', color: '#0F766E', openMode: 'embedded', sso: 'gateway', favorite: false, docked: false, defaultAgentId: 'default-general' },
+      { id: 'my-figma', name: 'Figma 原型库', short: 'Fg', iconType: 'text', type: 'business', source: 'personal', group: '个人常用', desc: '重型设计画布 · 默认系统浏览器打开', url: 'https://www.figma.com/files/team/genesis', color: '#EC4899', openMode: 'external', sso: 'memory', favorite: false, docked: false, defaultAgentId: 'default-general' },
+      { id: 'ai-doc', name: '智能标书与文档工坊', short: '文', iconType: 'text', type: 'ai', source: 'local', group: 'AI 应用', desc: '本机运行的交互式长文档编排与格式精修 AI 应用，离线可用。', url: 'http://127.0.0.1:18421', color: '#2563EB', version: 'v1.4.2', status: 'running', mem: '186MB', favorite: false, docked: false }
+    ]
+  };
+
+  const ICONS = {
+    task: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>`,
+    lib: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`,
+    cron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+    cap: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>`,
+    store: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9l2-5h14l2 5"/><path d="M3 9v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V9"/><path d="M9 20v-6h6v6"/></svg>`,
+    plus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>`,
+    star: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    starOutline: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    pin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+    edit: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
+    spark: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>`
+  };
+
+  function toast(msg) {
+    const h = document.getElementById('toastHost');
+    const el = document.createElement('div');
+    el.className = 'toast'; el.textContent = msg; h.appendChild(el);
+    setTimeout(() => { el.style.opacity = '0'; el.style.transition = '0.2s'; }, 2600);
+    setTimeout(() => el.remove(), 2900);
+  }
+  function showDockTip(el, text) {
+    const t = document.getElementById('dockTip'); const r = el.getBoundingClientRect();
+    t.textContent = text; t.style.left = (r.right + 10) + 'px'; t.style.top = (r.top + r.height / 2 - 14) + 'px'; t.style.display = 'block';
+  }
+  function hideDockTip() { document.getElementById('dockTip').style.display = 'none'; }
+  function getApp(id) { return state.apps.find(a => a.id === id); }
+  function getAgent(id) { return AGENTS.find(a => a.id === id) || AGENTS[3]; }
+  function visibleApps() { return state.apps.filter(a => state.loggedIn || a.source !== 'org'); }
+  function getCurAgent(app) { return getAgent(state.activeAgentByApp[app.id] || app.defaultAgentId || 'default-general'); }
+
+  function renderIconInner(a) {
+    if (a.iconType === 'image' && a.imageData) return `<img src="${a.imageData}" alt="" />`;
+    if (a.iconType === 'glyph' && a.glyph) return `<span style="font-size:18px;line-height:1;">${a.glyph}</span>`;
+    return `<span>${a.short || a.name.slice(0,2)}</span>`;
+  }
+
+  function openApp(id, forceMode) {
+    hideDockTip();
+    const app = getApp(id);
+    if (!app) return;
+    if ((forceMode || app.openMode) === 'external') { toast(`↗ 已调用系统默认浏览器打开「${app.name}」`); return; }
+    if (!state.openTabs.includes(app.id)) state.openTabs.push(app.id);
+    state.activeNav = 'workbench';
+    state.activeTabId = app.id;
+    state.aiOpen = true;
+    state.recording = false;
+    const ag = getCurAgent(app);
+    if (!state.messagesByApp[app.id]) {
+      state.messagesByApp[app.id] = [{
+        role: 'ai',
+        text: `已自动启用本系统绑定智能体「${ag.name}」。\n${app.id === 'weekly-sys' ? '检测到你后台已打开 **@Jira 迭代看板**，可直接输入 `@` 引用它的数据并一键自动填入左侧周报！' : '支持无侵入读屏审核、自动填报表单，也可点顶栏「🔴 教 AI 录技能」把你的操作沉淀成全员可复用技能。'}`
+      }];
+    }
+    render();
+  }
+
+  // ===== Top Demo Jump Shortcuts =====
+  function goWorkbenchHome() { state.activeNav = 'workbench'; state.activeTabId = null; state.showBriefing = true; render(); }
+  function jumpCrossTabDemo() {
+    if (!state.openTabs.includes('jira')) state.openTabs.push('jira');
+    openApp('weekly-sys', 'embedded');
+    toast('🔀 已打开「部门项目周报系统」：点击右侧「@Jira 迭代看板 跨系统填周报」体验跨标签搬运！');
+  }
+  function jumpAutoFillDemo() { openApp('oa-form', 'embedded'); toast('⚡ 点击右侧「按方案文档自动填表」观看逐项填报 + 撤销 + 溯源！'); }
+  function jumpAuditDemo() { openApp('oa-audit', 'embedded'); toast('🛡️ 点击右侧「依据知识库自动审核」观看红线揪错与代填意见！'); }
+  function jumpTeachSkillDemo() {
+    openApp('oa-form', 'embedded');
+    startTeaching();
+    toast('🔴 已进入「教 AI 操作一次」录制模式：点击左侧表单任意字段（或点右侧「模拟演示 3 步」）立即生成 Skill！');
+  }
+
+  // ===== HIGHLIGHT #2: Cross-Tab Transfer (Jira -> Weekly Report) =====
+  let crossBusy = false;
+  async function runCrossTabWeeklyFill() {
+    if (crossBusy) return;
+    crossBusy = true;
+    const appId = 'weekly-sys';
+    state.execMode = 'auto';
+    state.messagesByApp[appId].push({
+      role: 'user',
+      text: '读取已打开标签 @Jira 迭代看板 本周已完成的 5 条需求与工时，按部门周报规范自动填入左侧周报系统。'
+    });
+    state.messagesByApp[appId].push({
+      role: 'plan',
+      isWeekly: true,
+      title: '跨标签无侵入搬运：@Jira 迭代看板（只读） → 部门周报系统（写入）',
+      steps: [
+        { k: 'period', label: '汇报周期', val: '2026年第49周（11/30 - 12/05）' },
+        { k: 'totalHours', label: '本周投入工时', val: '38.5 小时（统计自 Jira 5 条已完成单）' },
+        { k: 'completed', label: '本周核心交付进展', val: '1. [WP-412] 完成 Electron WebContentsView 多标签保活与遮挡避让方案（12h）\n2. [WP-409] 修复 Genesis OIDC Token 静默刷新边界缺陷（8h）\n3. [WP-405] 上线工作台常用/速达双层解耦与自定义图标能力（10.5h）\n4. [WP-398] 完成 target_mcp_wrapper 只读/自动策略闸门压测（8h）' },
+        { k: 'risks', label: '当前风险与阻塞', val: '• [WP-415] Genesis Auth L1 一次性免登交换端点待平台侧下周二联调确认。' },
+        { k: 'nextPlan', label: '下周核心计划', val: '• 推进个人工作台一期 MVP 集成测试；同步启动二期 OA 表单自动填报试点。' }
+      ]
+    });
+    state.weeklyForm.filledFields = [];
+    state.weeklyForm.readyToSubmit = false;
+    state.weeklyForm.submitted = false;
+    render();
+
+    const plan = state.messagesByApp[appId][state.messagesByApp[appId].length - 1].steps;
+    for (const s of plan) {
+      state.weeklyForm.fillingField = s.k;
+      render();
+      await new Promise(r => setTimeout(r, 340));
+      state.weeklyForm[s.k] = s.val;
+      state.weeklyForm.filledFields.push(s.k);
+      render();
+      await new Promise(r => setTimeout(r, 170));
+    }
+    state.weeklyForm.fillingField = null;
+    state.weeklyForm.readyToSubmit = true;
+    state.messagesByApp[appId].push({
+      role: 'ai',
+      text: `✅ **跨系统搬运完成！**已从后台保活的 **@Jira 迭代看板** 精准提取 5 项交付与 38.5h 工时，并按《研发周报规范》填入左侧全部字段（支持悬停蓝色徽标查看来源溯源）。\n\n🛡️ 高危提交已拦截，请核对无误后点击左侧【提交周报】，或点下方一键撤回。`,
+      undoType: 'weekly'
+    });
+    crossBusy = false;
+    render();
+  }
+
+  function undoWeeklyFill() {
+    state.weeklyForm = { period: '', totalHours: '', completed: '', risks: '', nextPlan: '', fillingField: null, filledFields: [], readyToSubmit: false, submitted: false };
+    toast('↩ 已一键撤销本次跨标签填写，表单已还原为空白');
+    render();
+  }
+
+  // ===== OA Procurement Auto-Fill (With Undo + Source Tooltip) =====
+  let oaBusy = false;
+  async function runOaAutoFill() {
+    if (oaBusy) return;
+    oaBusy = true;
+    const appId = 'oa-form';
+    state.execMode = 'auto';
+    state.messagesByApp[appId].push({ role: 'user', text: '读取本地资料《华东算力集群Q4扩容方案.docx》，按公司采购制度自动填写左侧申购表。' });
+    state.messagesByApp[appId].push({
+      role: 'plan',
+      isWeekly: false,
+      title: '单页 CDP 无侵入填写 6 个采购表单字段',
+      steps: [
+        { k: 'projectName', label: '项目名称', val: '华东区智算集群 Q4 算力节点扩容项目' },
+        { k: 'category', label: '采购类别', val: 'IT基础设施与算力设备' },
+        { k: 'budget', label: '申请预算(元)', val: '680000' },
+        { k: 'supplier', label: '拟选供应商', val: '中科算力科技有限公司（合格名录 #S-018）' },
+        { k: 'deliveryDate', label: '期望交付日期', val: '2026-12-28' },
+        { k: 'reason', label: '采购必要性说明', val: '依据《2026Q4智算中心容量规划》，当前 GPU 峰值利用率达 94.2%，本次增配 8 节点满足启元大模型企业版并发需求，预算在 Q4 批准额度（75万）内。' }
+      ]
+    });
+    state.formState.filledFields = []; state.formState.readyToSubmit = false; state.formState.submitted = false;
+    render();
+    const plan = state.messagesByApp[appId][state.messagesByApp[appId].length - 1].steps;
+    for (const s of plan) {
+      state.formState.fillingField = s.k; render();
+      await new Promise(r => setTimeout(r, 300));
+      state.formState[s.k] = s.val; state.formState.filledFields.push(s.k); render();
+      await new Promise(r => setTimeout(r, 150));
+    }
+    state.formState.fillingField = null; state.formState.readyToSubmit = true;
+    state.messagesByApp[appId].push({
+      role: 'ai',
+      text: `✅ **6 个字段自动填入完成并通过《2026采购红线制度库》自检！**\n🛡️ 已触发提交护栏，等待您点击左侧【提交审批】确认。`,
+      undoType: 'oa'
+    });
+    oaBusy = false; render();
+  }
+
+  function undoOaFill() {
+    state.formState = { projectName: '', category: '', budget: '', supplier: '', deliveryDate: '', reason: '', fillingField: null, filledFields: [], readyToSubmit: false, submitted: false };
+    toast('↩ 已一键撤销本次采购表单填写'); render();
+  }
+
+  // ===== HIGHLIGHT #3: Teach-by-Showing Skill Recording =====
+  function startTeaching() {
+    state.recording = true;
+    state.aiOpen = true;
+    state.recordedSteps = [
+      { title: '已绑定目标系统域', detail: 'oa.company.corp/procurement/new-apply · 页面语义快照已采集' }
+    ];
+    render();
+  }
+
+  function recordFieldTouch(fieldLabel, hintRule) {
+    if (!state.recording) return;
+    if (state.recordedSteps.some(s => s.title.includes(fieldLabel))) return;
+    state.recordedSteps.push({
+      title: `捕获字段操作：「${fieldLabel}」`,
+      detail: hintRule
+    });
+    toast(`🔴 已学会步骤：${fieldLabel}`);
+    render();
+  }
+
+  function simulateTeachingSteps() {
+    state.recordedSteps = [
+      { title: '已绑定目标系统域', detail: 'oa.company.corp/procurement/new-apply · 识别 6 个必填表单锚点' },
+      { title: '捕获字段映射：「项目名称 / 预算金额」', detail: '规则：优先从用户拖入的采购方案文档提取，并核验预算 ≤ 75万' },
+      { title: '捕获下拉选择：「采购类别 / 供应商」', detail: '规则：联动校验《历史合格供应商名录》白名单' },
+      { title: '标记安全红线：「提交审批」按钮', detail: '策略：设为强制人工确认拦截点（Human-in-the-Loop）' }
+    ];
+    toast('🔴 已自动记录 4 条标准业务操作步骤，可点击「生成系统 Skill」！');
+    render();
+  }
+
+  function finishTeachingAndGenerateSkill() {
+    state.recording = false;
+    render();
+    document.getElementById('skillGeneratedModal').classList.add('show');
+  }
+
+  // ===== Audit Demo =====
+  function runAuditCheck() {
+    const id = 'oa-audit';
+    state.auditState.audited = true;
+    state.messagesByApp[id].push({ role: 'user', text: '依据《采购红线制度库》审核左侧审批单，并帮我起草审批意见。' });
+    state.messagesByApp[id].push({
+      role: 'ai',
+      text: `🔍 **已完成页面核验，发现 1 项超红线风险**：\n⚠️ 第 2 行「年度原厂维保费」占比 **22%**（¥149,600），超出《采购红线 §4.3》规定的 **15% 上限**！\n已为您拟好专业退回意见，点下方按钮直接代填入左侧审批意见框。`,
+      hasFillOpinionBtn: true
+    });
+    render();
+  }
+  function fillAuditOpinion() {
+    state.auditState.opinionText = '【AI 红线核验意见】主体与预算合规；但第 2 项维保服务费占比 22% 超出公司制度 15% 上限，请补充维保拆分明细或降价后重提。';
+    state.auditState.opinionFilled = true;
+    toast('✨ 已自动填入审批意见框'); render();
+  }
+
+  // ===== Favorites / Dock / Tabs =====
+  function toggleFavorite(id, e) {
+    if (e) e.stopPropagation();
+    const a = getApp(id); a.favorite = !a.favorite;
+    toast(a.favorite ? `⭐ 已加入「我的常用」` : `已移出「我的常用」`); render();
+  }
+  function toggleDock(id, e) {
+    if (e) e.stopPropagation();
+    const a = getApp(id);
+    if (!a.docked && visibleApps().filter(x => x.docked).length >= MAX_DOCK) {
+      toast(`左侧速达最多固定 ${MAX_DOCK} 个（其余请放在「⭐ 我的常用」）`); return;
+    }
+    a.docked = !a.docked;
+    toast(a.docked ? `📌 已固定到左侧速达` : `已移出左侧速达`); render();
+  }
+  function closeTab(id, e) {
+    if (e) e.stopPropagation();
+    state.openTabs = state.openTabs.filter(x => x !== id);
+    if (state.activeTabId === id) state.activeTabId = state.openTabs.length ? state.openTabs[state.openTabs.length - 1] : null;
+    render();
+  }
+
+  function handleComposerInput(val) {
+    state.atMenuOpen = val.endsWith('@');
+    const m = document.getElementById('atMenu');
+    if (m) m.className = 'at-menu ' + (state.atMenuOpen ? 'open' : '');
+  }
+  function pickAtTab(appName) {
+    const inp = document.getElementById('aiIn');
+    if (inp) {
+      inp.value = inp.value.replace(/@$/, '') + `@${appName} `;
+      inp.focus();
+    }
+    state.atMenuOpen = false;
+    const m = document.getElementById('atMenu');
+    if (m) m.className = 'at-menu';
+  }
+  function sendFreeChat(txt) {
+    if (!txt || !txt.trim() || !state.activeTabId) return;
+    if (state.activeTabId === 'weekly-sys' && (txt.includes('Jira') || txt.includes('周报') || txt.includes('填'))) { runCrossTabWeeklyFill(); return; }
+    if (state.activeTabId === 'oa-form' && txt.includes('填')) { runOaAutoFill(); return; }
+    if (state.activeTabId === 'oa-audit' && txt.includes('审')) { runAuditCheck(); return; }
+    const ag = getCurAgent(getApp(state.activeTabId));
+    state.messagesByApp[state.activeTabId].push({ role: 'user', text: txt.trim() });
+    state.messagesByApp[state.activeTabId].push({ role: 'ai', text: `「${ag.name}」已理解指令，结合当前页 DOM 与已挂载知识库生成分析建议。` });
+    render();
+  }
+
+  // ===== Render Left Rail =====
+  function renderRail() {
+    const docked = visibleApps().filter(a => a.docked);
+    return `
+      <nav class="c-rail">
+        <div class="rail-logo" onclick="state.activeNav='chat';render();"><span class="g-orb lg">G</span></div>
+        <button class="rail-nav-btn ${state.activeNav==='chat'?'active':''}" onclick="state.activeNav='chat';render();">${ICONS.task}<span>任务</span></button>
+        <button class="rail-nav-btn" onclick="toast('演示：资料库（支持右键文档直接填报到业务系统）')">${ICONS.lib}<span>资料库</span></button>
+        <button class="rail-nav-btn" onclick="toast('演示：定时任务（驱动每日 AI 工作晨报）')">${ICONS.cron}<span>定时任务</span></button>
+        <button class="rail-nav-btn" onclick="toast('演示：能力中心（专家 / 技能 / 扩展）')">${ICONS.cap}<span>能力中心</span></button>
+        <button class="rail-nav-btn ${state.activeNav==='workbench'&&!state.activeTabId?'active':''}" onclick="state.activeNav='workbench';state.activeTabId=null;render();">
+          ${ICONS.store}<span>工作台</span>
+          ${state.openTabs.length ? `<span class="rail-badge">${state.openTabs.length}</span>` : ''}
+        </button>
+
+        ${docked.length ? `
+          <div class="rail-divider"></div>
+          <div class="dock-caption">速达 ${docked.length}/${MAX_DOCK}</div>
+          <div class="dock-list">
+            ${docked.map(a => {
+              const isOpen = state.openTabs.includes(a.id);
+              const isCur = state.activeNav === 'workbench' && state.activeTabId === a.id;
+              return `
+                <button class="dock-app-btn ${isCur?'active-app':''}" style="background:${a.color};"
+                        onmouseenter="showDockTip(this,'${a.name}${isOpen?' · 运行保活中':''}')"
+                        onmouseleave="hideDockTip()"
+                        onclick="openApp('${a.id}')">
+                  ${isCur ? `<span class="dock-active-bar"></span>` : ''}
+                  ${renderIconInner(a)}
+                  ${a.pending ? `<span class="dock-pending">${a.pending}</span>` : ''}
+                  ${isOpen ? `<span class="dock-live-dot"></span>` : ''}
+                </button>`;
+            }).join('')}
+          </div>` : `<div style="flex:1;"></div>`}
+
+        <div class="rail-footer">
+          <div class="rail-avatar ${state.loggedIn?'':'offline'}" onclick="toggleAuth()" onmouseenter="showDockTip(this,'${state.loggedIn?'张明 · XX科技（点击切离线）':'未登录（点击登录）'}')" onmouseleave="hideDockTip()">
+            ${state.loggedIn ? '明' : '?'}${state.loggedIn ? `<span class="dock-live-dot" style="right:-1px;bottom:-1px;"></span>` : ''}
+          </div>
+          <button class="rail-mode-pill" onclick="toast('演示：底部同位切换「数字员工」')">数字员工</button>
+        </div>
+      </nav>`;
+  }
+
+  function renderTaskDrawer() {
+    if (state.activeNav !== 'chat') return '';
+    return `
+      <aside class="task-drawer">
+        <div class="drawer-top">
+          <button class="work-mode-btn" onclick="state.workMenuOpen=!state.workMenuOpen;render();"><span>${WORK_MODES[state.workMode].name}</span><span>⌄</span></button>
+          <div class="work-mode-menu ${state.workMenuOpen?'open':''}">
+            ${Object.entries(WORK_MODES).map(([k,v]) => `<button class="mode-opt ${state.workMode===k?'selected':''}" onclick="state.workMode='${k}';state.workMenuOpen=false;toast('切换至「${v.name}」模式');render();"><strong>${v.name}</strong>${state.workMode===k?'✓':''}</button>`).join('')}
+          </div>
+        </div>
+        <button class="new-task-cta" onclick="toast('新建任务')">${ICONS.plus} 新建任务</button>
+        <div class="history-row active"><span>以“示例单位办公室”名义起草…</span></div>
+        <div class="history-row"><span>审查下这份采购合同</span></div>
+      </aside>`;
+  }
+
+  // ===== Render Third-Party Pages =====
+  function renderThirdPartyPage(app) {
+    if (app.id === 'weekly-sys') {
+      const w = state.weeklyForm;
+      const cls = k => w.fillingField === k ? 'ai-filling' : (w.filledFields.includes(k) ? 'ai-filled' : '');
+      const srcTag = k => w.filledFields.includes(k) ? `<span class="ai-tag-mini" title="数据溯源：提取自已打开标签 @Jira 迭代看板 · Sprint-24">🔀 来源：@Jira 迭代看板</span>` : '';
+      return `
+        <div class="oa-shell">
+          <div class="oa-topbar" style="background:#4C1D95;">
+            <span>📈 部门项目周报系统 · 2026年第49周（第三方周报填报页）</span>
+            <button style="font-size:11.5px;color:#DDD6FE;" onclick="undoWeeklyFill()">重置空白</button>
+          </div>
+          <div class="oa-form-body">
+            ${w.submitted ? `<div style="padding:12px 15px;border-radius:10px;background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;font-size:13px;font-weight:600;margin-bottom:14px;">🎉 本周项目周报已由您人工核对并正式提交！</div>` : ''}
+            <div class="oa-grid">
+              <div class="oa-field">
+                <label class="oa-label"><span>* 汇报周期</span>${srcTag('period')}</label>
+                <input class="oa-input ${cls('period')}" value="${w.period}" placeholder="如：2026年第49周" />
+              </div>
+              <div class="oa-field">
+                <label class="oa-label"><span>* 本周投入工时统计</span>${srcTag('totalHours')}</label>
+                <input class="oa-input ${cls('totalHours')}" value="${w.totalHours}" placeholder="自动从 Jira 汇总" />
+              </div>
+              <div class="oa-field full">
+                <label class="oa-label"><span>* 本周核心交付进展</span>${srcTag('completed')}</label>
+                <textarea class="oa-textarea ${cls('completed')}" style="min-height:112px;" placeholder="可点右侧「🔀 @Jira 迭代看板 跨系统填周报」，自动跨标签搬运汇总！">${w.completed}</textarea>
+              </div>
+              <div class="oa-field full">
+                <label class="oa-label"><span>风险与阻塞项</span>${srcTag('risks')}</label>
+                <input class="oa-input ${cls('risks')}" value="${w.risks}" placeholder="自动识别 Jira 阻塞标签单" />
+              </div>
+              <div class="oa-field full">
+                <label class="oa-label"><span>下周核心计划</span>${srcTag('nextPlan')}</label>
+                <input class="oa-input ${cls('nextPlan')}" value="${w.nextPlan}" placeholder="下周里程碑计划" />
+              </div>
+            </div>
+            <div class="oa-submit-bar">
+              <span style="font-size:12px;color:var(--text-secondary);">
+                ${w.readyToSubmit ? '🛡️ <strong>跨系统搬运就绪：</strong>悬停字段蓝标可溯源，请核对后由您点提交' : '💡 提示：@Jira 迭代看板已在上方标签栏保活，可直接让 AI 跨系统抄数填表'}
+              </span>
+              <div style="display:flex;gap:8px;">
+                ${w.filledFields.length ? `<button class="btn-ghost" onclick="undoWeeklyFill()">↩ 一键撤销填写</button>` : ''}
+                <button class="btn-primary ${w.readyToSubmit&&!w.submitted?'submit-guard':''}" onclick="state.weeklyForm.submitted=true;state.weeklyForm.readyToSubmit=false;render();toast('✅ 周报已提交！')">提交周报</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (app.id === 'jira') {
+      return `
+        <div class="oa-shell">
+          <div class="oa-topbar" style="background:#1D4ED8;">
+            <span>📋 Jira 研发看板 · Sprint-24（本周已完成 5 项 · 38.5h）</span>
+            <button class="demo-btn" style="height:26px;" onclick="jumpCrossTabDemo()">去「周报系统」@ 引用此页数据 →</button>
+          </div>
+          <div class="oa-form-body">
+            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;">
+              <div class="jira-row" style="background:#F8FAFD;font-weight:700;color:var(--text-secondary);border-top:none;"><span>单号</span><span>需求 / 任务标题</span><span>状态</span><span>工时</span></div>
+              <div class="jira-row"><strong>WP-412</strong><span>Electron WebContentsView 多标签保活与遮挡避让方案</span><span class="tag tag-sso">Done</span><span>12h</span></div>
+              <div class="jira-row"><strong>WP-409</strong><span>修复 Genesis OIDC Token 静默刷新边界缺陷</span><span class="tag tag-sso">Done</span><span>8h</span></div>
+              <div class="jira-row"><strong>WP-405</strong><span>工作台常用/速达双层解耦与自定义图标能力</span><span class="tag tag-sso">Done</span><span>10.5h</span></div>
+              <div class="jira-row"><strong>WP-398</strong><span>target_mcp_wrapper 只读/自动策略闸门压测</span><span class="tag tag-sso">Done</span><span>8h</span></div>
+              <div class="jira-row" style="background:#FFFBEB;"><strong>WP-415</strong><span>Genesis Auth L1 一次性免登交换端点联调</span><span class="tag tag-agent">Blocked</span><span>-</span></div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (app.id === 'oa-form') {
+      const f = state.formState;
+      const cls = k => (state.recording ? 'rec-target ' : '') + (f.fillingField === k ? 'ai-filling' : (f.filledFields.includes(k) ? 'ai-filled' : ''));
+      const tag = k => f.filledFields.includes(k) ? `<span class="ai-tag-mini" title="数据溯源：《华东算力扩容方案.docx》第 3 页 · 预算总表">✨ 来源：扩容方案.docx</span>` : '';
+      return `
+        <div class="oa-shell">
+          <div class="oa-topbar">
+            <span>🏢 企业 OA 采购管理系统 · 新建采购申购单</span>
+            <button style="font-size:11.5px;color:#BFDBFE;" onclick="undoOaFill()">重置空白</button>
+          </div>
+          <div class="oa-form-body">
+            ${f.submitted ? `<div style="padding:12px 15px;border-radius:10px;background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;font-size:13px;font-weight:600;margin-bottom:14px;">🎉 采购申购单已由您人工确认并正式提交！</div>` : ''}
+            <div class="oa-grid">
+              <div class="oa-field full">
+                <label class="oa-label"><span>* 采购项目名称</span>${tag('projectName')}</label>
+                <input class="oa-input ${cls('projectName')}" value="${f.projectName}" onclick="recordFieldTouch('采购项目名称','规则：从方案标题或用户指令自动提取标准项目全称')" placeholder="${state.recording?'🔴 点击此输入框教 AI 记住该字段...':'请输入项目名称'}" />
+              </div>
+              <div class="oa-field">
+                <label class="oa-label"><span>* 采购类别</span>${tag('category')}</label>
+                <select class="oa-select ${cls('category')}" onclick="recordFieldTouch('采购类别','规则：根据采购物清单自动匹配下拉枚举项')">
+                  <option value="" ${!f.category?'selected':''}>-- 请选择 --</option>
+                  <option value="IT基础设施与算力设备" ${f.category==='IT基础设施与算力设备'?'selected':''}>IT基础设施与算力设备</option>
+                  <option value="软件授权与云服务">软件授权与云服务</option>
+                </select>
+              </div>
+              <div class="oa-field">
+                <label class="oa-label"><span>* 申请预算金额（元）</span>${tag('budget')}</label>
+                <input class="oa-input ${cls('budget')}" value="${f.budget}" onclick="recordFieldTouch('申请预算金额','校验规则：自动比对《2026采购红线》，超 75 万触发预警')" placeholder="0.00" />
+              </div>
+              <div class="oa-field">
+                <label class="oa-label"><span>* 拟选供应商</span>${tag('supplier')}</label>
+                <input class="oa-input ${cls('supplier')}" value="${f.supplier}" onclick="recordFieldTouch('拟选供应商','校验规则：核验是否在《合格供应商名录》白名单中')" placeholder="请输入合格供应商" />
+              </div>
+              <div class="oa-field">
+                <label class="oa-label"><span>* 期望交付日期</span>${tag('deliveryDate')}</label>
+                <input class="oa-input ${cls('deliveryDate')}" value="${f.deliveryDate}" placeholder="YYYY-MM-DD" />
+              </div>
+              <div class="oa-field full">
+                <label class="oa-label"><span>* 采购必要性说明</span>${tag('reason')}</label>
+                <textarea class="oa-textarea ${cls('reason')}" placeholder="请说明采购背景与预算归属...">${f.reason}</textarea>
+              </div>
+            </div>
+            <div class="oa-submit-bar">
+              <span style="font-size:12px;color:var(--text-secondary);">
+                ${state.recording ? '🔴 录制中：点击上方任意输入框或【提交审批】按钮，AI 将自动学习规则与护栏' : (f.readyToSubmit ? '🛡️ 高危提交已拦截，请核对后点击提交' : '支持右侧一键自动填表，或点击顶栏「🔴 教 AI 录技能」')}
+              </span>
+              <div style="display:flex;gap:8px;">
+                ${f.filledFields.length ? `<button class="btn-ghost" onclick="undoOaFill()">↩ 一键撤销</button>` : ''}
+                <button class="btn-primary ${f.readyToSubmit&&!f.submitted?'submit-guard':''}" onclick="if(state.recording){recordFieldTouch('提交审批按钮（安全护栏）','强制策略：高危写操作，自动设为人工确认拦截点');return;}state.formState.submitted=true;state.formState.readyToSubmit=false;render();toast('✅ 已人工确认提交！')">提交审批</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    if (app.id === 'oa-audit') {
+      const au = state.auditState;
+      return `
+        <div class="oa-shell">
+          <div class="oa-topbar" style="background:#0F4C81;"><span>🏢 企业 OA 审批中心 · 付款审批单 #PO-20261205</span><span>待审核</span></div>
+          <div class="oa-form-body">
+            <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:16px;">
+              <div style="display:grid;grid-template-columns:2fr 1fr 1fr;padding:9px 12px;background:#F8FAFD;font-size:12px;font-weight:600;color:var(--text-secondary);"><span>费用明细项</span><span>金额</span><span>占比</span></div>
+              <div style="display:grid;grid-template-columns:2fr 1fr 1fr;padding:10px 12px;font-size:12.5px;border-top:1px solid #F1F5F9;"><span>1. GPU 推理服务器硬件（8 台）</span><span>¥ 530,400</span><span>78%</span></div>
+              <div class="${au.audited?'risk-row':''}" style="display:grid;grid-template-columns:2fr 1fr 1fr;padding:10px 12px;font-size:12.5px;border-top:1px solid #F1F5F9;">
+                <span>2. 年度原厂维保与驻场费 ${au.audited?'<span style="color:#B45309;font-weight:700;font-size:11px;">⚠️ 超出 15% 制度红线</span>':''}</span>
+                <span style="${au.audited?'color:#DC2626;font-weight:700;':''}">¥ 149,600</span>
+                <span style="${au.audited?'color:#DC2626;font-weight:700;':''}">22%</span>
+              </div>
+            </div>
+            <div class="oa-field full">
+              <label class="oa-label"><span>审批意见</span>${au.opinionFilled?'<span class="ai-tag-mini">✨ AI 已代填</span>':''}</label>
+              <textarea class="oa-textarea ${au.opinionFilled?'ai-filled':''}" placeholder="填写审批意见...">${au.opinionText}</textarea>
+            </div>
+            <div class="oa-submit-bar">
+              <span style="font-size:12px;color:var(--text-secondary);">人工掌握最终决策权</span>
+              <div style="display:flex;gap:8px;"><button class="btn-ghost" style="color:#DC2626;" onclick="toast('已附带 AI 核验意见退回')">退回修改</button><button class="btn-primary" onclick="toast('已同意审批')">同意审批</button></div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    return `<div class="oa-shell"><div class="oa-topbar" style="background:${app.color};"><span>${app.name}</span><span>Electron WebContentsView 原生承载</span></div><div style="padding:32px;text-align:center;"><div style="font-size:14px;font-weight:600;">${app.url}</div><div style="font-size:12.5px;color:var(--text-secondary);margin:10px auto 16px;max-width:460px;">任意第三方系统均可零改造接入工作台，支持顶部快捷按钮切换演示「@跨标签搬运」「OA自动填表」「🔴教AI录技能」。</div><button class="btn-primary" onclick="jumpCrossTabDemo()">🔀 体验 @跨标签搬运（Jira → 周报）</button></div></div>`;
+  }
+
+  // ===== Render Right AI Panel (Normal Chat / Cross-Tab @ / Recording Panel) =====
+  function renderAiPanel(app) {
+    if (state.recording) {
+      return `
+        <aside class="ai-panel">
+          <div style="padding:13px 15px;border-bottom:1px solid #FECACA;background:#FEF2F2;display:flex;align-items:center;justify-content:space-between;">
+            <strong style="font-size:13.5px;color:#991B1B;display:flex;align-items:center;gap:7px;"><span class="dot red"></span> 正在学习你的操作（录技能）</strong>
+            <button class="btn-ghost" style="height:26px;font-size:11px;" onclick="state.recording=false;render();">取消</button>
+          </div>
+          <div class="rec-panel">
+            <div style="font-size:12px;color:#7F1D1D;background:#FFF;border:1px dashed #FCA5A5;border-radius:10px;padding:10px 12px;line-height:1.55;">
+              请直接点击左侧「OA 采购申购单」的输入框或【提交审批】按钮，AI 会实时记录页面语义锚点与业务规则；也可点下方按钮一键模拟完整演示。
+            </div>
+            <button class="btn-ghost" style="border-color:#FCA5A5;color:#B91C1C;justify-content:center;" onclick="simulateTeachingSteps()">⚡ 一键模拟业务骨干演示 4 个关键步骤</button>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${state.recordedSteps.map((s, idx) => `
+                <div class="rec-step-card">
+                  <span class="rec-step-num">${idx + 1}</span>
+                  <div><div style="font-weight:700;color:var(--text-strong);">${s.title}</div><div style="color:var(--text-secondary);margin-top:2px;line-height:1.45;">${s.detail}</div></div>
+                </div>`).join('')}
+            </div>
+          </div>
+          <div style="padding:12px 14px;border-top:1px solid var(--border);background:#FFF;display:flex;gap:8px;">
+            <button class="btn-primary" style="flex:1;justify-content:center;background:#DC2626;" onclick="finishTeachingAndGenerateSkill()">✅ 停止录制并生成系统 Skill</button>
+          </div>
+        </aside>`;
+    }
+
+    const ag = getCurAgent(app);
+    const msgs = state.messagesByApp[app.id] || [];
+    const otherTabs = state.openTabs.filter(id => id !== app.id).map(getApp).filter(Boolean);
+
+    return `
+      <aside class="ai-panel ${state.aiWide ? 'wide' : ''}">
+        <div class="ai-panel-top">
+          <div class="agent-picker-row">
+            <button class="agent-trigger" onclick="state.agentMenuOpen=!state.agentMenuOpen;render();">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span style="width:24px;height:24px;border-radius:7px;background:${ag.color};color:#FFF;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${ag.avatar}</span>
+                <strong style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ag.name}</strong>
+              </div>
+              <span style="font-size:11px;color:var(--text-muted);flex-shrink:0;">切换 ⌄</span>
+            </button>
+            <button class="btn-ghost" style="height:33px;padding:0 8px;font-size:11px;" onclick="state.aiWide=!state.aiWide;render();">${state.aiWide?'窄抽屉':'50%分屏'}</button>
+            <button class="icon-btn" onclick="state.aiOpen=false;render();">✕</button>
+            <div class="agent-dropdown ${state.agentMenuOpen?'open':''}">
+              ${AGENTS.map(item => `
+                <button class="agent-opt ${item.id===ag.id?'selected':''}" onclick="state.activeAgentByApp['${app.id}']='${item.id}';state.agentMenuOpen=false;toast('已切换智能体：${item.name}');render();">
+                  <span style="width:26px;height:26px;border-radius:7px;background:${item.color};color:#FFF;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${item.avatar}</span>
+                  <div><strong style="font-size:12.5px;">${item.name}</strong> <span class="tag tag-org" style="font-size:10px;">${item.kindLabel}</span></div>
+                </button>`).join('')}
+            </div>
+          </div>
+          <div class="mode-seg">
+            <button class="mode-seg-btn ${state.execMode==='read'?'active':''}" onclick="state.execMode='read';toast('只读建议模式：代码层物理屏蔽所有写操作');render();">💬 只读建议</button>
+            <button class="mode-seg-btn ${state.execMode==='auto'?'active auto':''}" onclick="state.execMode='auto';toast('自动操作模式：可填表/搬运，高危提交强拦截');render();">⚡ 自动操作（填表/搬运）</button>
+          </div>
+        </div>
+
+        <div class="cap-strip">
+          <span class="cap-chip dom">👁️ 当前页 DOM</span>
+          ${otherTabs.length ? `<span class="cap-chip cross" title="输入框敲 @ 可跨标签读取已打开系统数据">🔀 可 @ 引用 ${otherTabs.length} 个标签</span>` : ''}
+          <span class="cap-chip">📚 知识库(${ag.kbs.length})</span>
+          <span class="cap-chip">🧩 技能(${ag.skills.length})</span>
+        </div>
+
+        <div class="ai-msgs" id="aiMsgsBox">
+          ${msgs.map(m => {
+            if (m.role === 'plan') {
+              const target = m.isWeekly ? state.weeklyForm : state.formState;
+              return `
+                <div class="action-plan-card">
+                  <div style="font-size:12px;font-weight:700;color:var(--primary);margin-bottom:7px;">⚡ ${m.title}</div>
+                  ${m.steps.map(s => {
+                    const done = target.filledFields.includes(s.k);
+                    const cur = target.fillingField === s.k;
+                    return `<div class="plan-step"><span>${cur?'⏳':(done?'✅':'○')} <strong>${s.label}</strong></span><span style="color:var(--text-secondary);max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.val}</span></div>`;
+                  }).join('')}
+                </div>`;
+            }
+            return `
+              <div class="msg ${m.role}">
+                ${m.text.replace(/\n/g,'<br>').replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>')}
+                ${m.hasFillOpinionBtn ? `<div style="margin-top:8px;"><button class="btn-primary" style="height:29px;font-size:12px;width:100%;justify-content:center;" onclick="fillAuditOpinion()">⚡ 一键填入左侧审批意见框</button></div>` : ''}
+                ${m.undoType ? `<div style="margin-top:8px;"><button class="btn-ghost" style="height:28px;font-size:11.5px;width:100%;justify-content:center;" onclick="${m.undoType==='weekly'?'undoWeeklyFill()':'undoOaFill()'}">↩ 一键撤销本次全部填写</button></div>` : ''}
+              </div>`;
+          }).join('')}
+        </div>
+
+        <div class="composer-wrap">
+          <div class="at-menu ${state.atMenuOpen?'open':''}" id="atMenu">
+            <div style="font-size:11px;color:var(--text-muted);padding:4px 8px;">选择已打开的业务系统进行跨标签数据搬运：</div>
+            ${otherTabs.map(t => `<button class="at-item" onclick="pickAtTab('${t.name}')"><span>🔀 @${t.name}</span><span class="tag tag-sso">只读引用</span></button>`).join('') || `<div style="padding:8px;font-size:12px;color:var(--text-muted);">暂无其他打开标签</div>`}
+          </div>
+
+          <div class="ai-quick-actions">
+            ${app.id === 'weekly-sys' ? `
+              <button class="q-btn purple" onclick="runCrossTabWeeklyFill()">🔀 @Jira 迭代看板 跨系统填周报</button>
+              <button class="q-btn" onclick="openApp('jira','embedded')">查看 Jira 原数据</button>
+            ` : app.id === 'oa-form' ? `
+              <button class="q-btn" onclick="runOaAutoFill()">⚡ 按方案文档自动填表</button>
+              <button class="q-btn" style="background:#FEF2F2;border-color:#FECACA;color:#DC2626;" onclick="startTeaching()">🔴 教 AI 录技能</button>
+            ` : app.id === 'oa-audit' ? `
+              <button class="q-btn" onclick="runAuditCheck()">🛡️ 依据知识库自动审核</button>
+              <button class="q-btn" onclick="fillAuditOpinion()">⚡ 代填审批意见</button>
+            ` : `
+              <button class="q-btn purple" onclick="jumpCrossTabDemo()">🔀 演示跨标签搬运 →</button>
+            `}
+          </div>
+
+          <div class="ai-composer">
+            <input id="aiIn" placeholder="输入指令，或敲 @ 引用其他已打开标签页数据..." oninput="handleComposerInput(this.value)" onkeydown="if(event.key==='Enter'){sendFreeChat(this.value);}" />
+            <button class="btn-primary" style="height:36px;padding:0 13px;" onclick="sendFreeChat(document.getElementById('aiIn').value)">发送</button>
+          </div>
+        </div>
+      </aside>`;
+  }
+
+  // ===== Render Workbench Home (With Highlight #1: Morning AI Briefing) =====
+  function renderWorkbenchStage() {
+    const activeApp = state.activeTabId ? getApp(state.activeTabId) : null;
+    const tabsBar = state.openTabs.length ? `
+      <div class="open-tabs-bar">
+        <div class="open-tab ${!activeApp?'active':''}" onclick="state.activeTabId=null;state.recording=false;render();"><span>工作台总览</span></div>
+        ${state.openTabs.map(id => {
+          const a = getApp(id); if (!a) return '';
+          return `
+            <div class="open-tab ${state.activeTabId===id?'active':''}" onclick="state.activeTabId='${id}';state.recording=false;render();">
+              <span style="width:16px;height:16px;border-radius:4px;background:${a.color};color:#FFF;font-size:9px;display:inline-flex;align-items:center;justify-content:center;">${a.iconType==='glyph'?a.glyph:a.short.slice(0,1)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</span>
+              <button class="tab-close" onclick="closeTab('${id}',event)">×</button>
+            </div>`;
+        }).join('')}
+      </div>` : '';
+
+    if (activeApp) {
+      return `
+        ${tabsBar}
+        <div class="embedded-wrap">
+          <div class="embedded-bar">
+            <div style="display:flex;gap:4px;">
+              <button class="icon-btn" style="width:28px;height:28px;" title="返回工作台" onclick="state.activeTabId=null;state.recording=false;render();">←</button>
+              <button class="icon-btn" style="width:28px;height:28px;" title="刷新" onclick="toast('已刷新')">↻</button>
+            </div>
+            <div class="addr-pill">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🔒 ${activeApp.url}</span>
+              <span class="sso-ok">启元SSO免登</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="teach-btn ${state.recording?'recording':''}" onclick="if(state.recording){finishTeachingAndGenerateSkill();}else{startTeaching();}">
+                <span class="dot red" style="${state.recording?'background:#FFF;':''}"></span>
+                ${state.recording ? '停止并生成 Skill' : '教 AI 录技能'}
+              </button>
+              <button class="ai-open-btn" onclick="state.aiOpen=!state.aiOpen;render();">${ICONS.spark} ${state.aiOpen?'收起 AI 助手':'AI 助手'}</button>
+            </div>
+          </div>
+          ${state.recording ? `
+            <div class="rec-banner">
+              <span><strong>🔴 教学录制模式已开启</strong> · 像平时一样操作页面，WorkPal 正在学习字段映射与红线规则（结束后可一键发布给全公司）</span>
+              <button class="btn-primary" style="height:26px;font-size:11.5px;background:#DC2626;" onclick="finishTeachingAndGenerateSkill()">完成录制</button>
+            </div>` : ''}
+          <div class="embedded-split">
+            <div class="web-canvas">${renderThirdPartyPage(activeApp)}</div>
+            ${state.aiOpen ? renderAiPanel(activeApp) : ''}
+          </div>
+        </div>`;
+    }
+
+    const vis = visibleApps().filter(a => !state.search || a.name.toLowerCase().includes(state.search.toLowerCase()) || a.desc.toLowerCase().includes(state.search.toLowerCase()));
+    const favs = vis.filter(a => a.favorite);
+    const orgBiz = vis.filter(a => a.type === 'business' && a.source === 'org' && (state.category === '全部' || a.group === state.category));
+    const personalBiz = vis.filter(a => a.type === 'business' && a.source === 'personal');
+    const aiApps = vis.filter(a => a.type === 'ai');
+
+    return `
+      ${tabsBar}
+      <div class="hub-header">
+        <div class="hub-header-left">
+          <div class="hub-title">工作台</div>
+          <div class="hub-vsep"></div>
+          <div class="hub-tabs">
+            <button class="hub-tab ${state.hubTab==='all'?'active':''}" onclick="state.hubTab='all';render();">全部总览</button>
+            <button class="hub-tab ${state.hubTab==='business'?'active':''}" onclick="state.hubTab='business';render();">业务系统</button>
+            <button class="hub-tab ${state.hubTab==='ai'?'active':''}" onclick="state.hubTab='ai';render();">AI 应用</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;">
+          <div class="search-pill"><span style="color:#94A3B8;">🔍</span><input value="${state.search}" placeholder="搜索系统或 AI 应用..." oninput="state.search=this.value;render();" /></div>
+          <button class="btn-primary" onclick="openAppModal()">${ICONS.plus} 添加应用</button>
+        </div>
+      </div>
+
+      <div class="hub-scroll">
+        ${state.loggedIn && state.showBriefing && state.hubTab === 'all' ? `
+          <section class="briefing-card">
+            <div class="briefing-head">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="font-size:18px;">🌅</span>
+                <div>
+                  <div style="font-size:14.5px;font-weight:700;color:var(--text-strong);">早安，张明 · 今日 AI 工作晨报 <span class="tag tag-ai" style="margin-left:6px;">定时任务 08:50 自动聚合</span></div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">已结合你的 OA、Jira 与企业制度知识库，为你梳理今日最优先的 3 项事务</div>
+                </div>
+              </div>
+              <button class="btn-ghost" style="height:27px;font-size:11.5px;" onclick="state.showBriefing=false;render();">收起晨报</button>
+            </div>
+            <div class="briefing-grid">
+              <div class="brief-item">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:#B45309;">⚠️ 审批红线预警（3 条待办）</div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.5;">采购单 <strong>#PO-20261205</strong> 维保占比 22% 超出制度 15% 上限，AI 已预生成审核意见。</div>
+                </div>
+                <button class="brief-cta" onclick="jumpAuditDemo()">🛡️ 立即复核审批 →</button>
+              </div>
+              <div class="brief-item">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:#6D28D9;">🔀 周报跨系统搬运已就绪</div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.5;">检测到 <strong>@Jira 迭代看板</strong> 本周已完成 5 项交付（38.5h），可直接一键填报周五项目周报。</div>
+                </div>
+                <button class="brief-cta" style="color:#6D28D9;background:#F5F3FF;border-color:#DDD6FE;" onclick="jumpCrossTabDemo()">⚡ AI 跨标签填周报 →</button>
+              </div>
+              <div class="brief-item">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:#1D4ED8;">📝 算力扩容采购申购待填报</div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.5;">资料库已有《Q4扩容方案.docx》，可一键预填 OA 表单，或演示一次沉淀为全员 Skill。</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="brief-cta" onclick="jumpAutoFillDemo()">⚡ 自动填表 →</button>
+                  <button class="brief-cta" style="color:#DC2626;background:#FEF2F2;border-color:#FECACA;" onclick="jumpTeachSkillDemo()">🔴 录技能</button>
+                </div>
+              </div>
+            </div>
+          </section>` : ''}
+
+        ${state.hubTab === 'all' && favs.length ? `
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group"><span class="section-title">⭐ 我的常用</span><span class="section-sub">与左侧「速达」独立管理，可随心收藏多个高频系统</span></div>
+            </div>
+            <div class="fav-strip">
+              ${favs.map(a => `
+                <div class="fav-card" onclick="openApp('${a.id}')">
+                  <div class="app-icon sm" style="background:${a.color};">${renderIconInner(a)}</div>
+                  <div style="min-width:0;flex:1;">
+                    <div class="app-tile-name" style="font-size:13px;">${a.name}</div>
+                    <div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${a.docked?'📌 已固定左侧':'工作台常用'}</div>
+                  </div>
+                  <div class="hover-actions" style="top:6px;right:6px;">
+                    <button class="icon-btn fav-on" onclick="toggleFavorite('${a.id}',event)">${ICONS.star}</button>
+                    <button class="icon-btn ${a.docked?'dock-on':''}" onclick="toggleDock('${a.id}',event)">${ICONS.pin}</button>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </section>` : ''}
+
+        ${state.hubTab !== 'ai' ? `
+          <section class="section-block">
+            <div class="section-head">
+              <div class="section-title-group"><span class="section-title">🏢 企业公共系统</span><span class="org-pill">来自：XX 科技集团 · 启元平台统一下发</span></div>
+              <div class="chip-row">${['全部','办公协同','研发效能','启元生态','数据看板'].map(g => `<button class="chip ${state.category===g?'active':''}" onclick="state.category='${g}';render();">${g}</button>`).join('')}</div>
+            </div>
+            <div class="tile-grid">${orgBiz.map(renderBizTile).join('')}</div>
+          </section>
+          <section class="section-block">
+            <div class="section-head"><div class="section-title-group"><span class="section-title">🎨 个人添加</span><span class="section-sub">支持自定义图标、自动抓标题与绑定专属智能体</span></div></div>
+            <div class="tile-grid">${personalBiz.map(renderBizTile).join('')}<div class="add-tile" onclick="openAppModal()">${ICONS.plus} 添加常用网址 / 自定义图标</div></div>
+          </section>` : ''}
+
+        ${state.hubTab !== 'business' ? `
+          <section class="section-block">
+            <div class="section-head"><div class="section-title-group"><span class="section-title">✨ AI 应用</span><span class="section-sub">完整复用原应用中心（本地运行型智能应用）</span></div></div>
+            <div class="tile-grid">${aiApps.map(a => `<div class="app-tile" onclick="toast('演示：打开本地 AI 应用「${a.name}」')"><div class="app-icon" style="background:${a.color};">${renderIconInner(a)}</div><div class="app-tile-body"><div class="app-tile-name">${a.name}</div><div class="app-tile-desc">${a.desc}</div><div class="tag-row"><span class="tag tag-ai">✨ 本地 AI 应用</span><span class="tag tag-sso">● ${a.mem}</span></div></div></div>`).join('')}</div>
+          </section>` : ''}
+      </div>`;
+  }
+
+  function renderBizTile(a) {
+    const ag = getAgent(a.defaultAgentId);
+    return `
+      <div class="app-tile" onclick="openApp('${a.id}')">
+        <div class="app-icon" style="background:${a.color};">${renderIconInner(a)}</div>
+        <div class="app-tile-body">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="app-tile-name">${a.name}</span>
+            ${a.badge ? `<span class="tag tag-ai" style="padding:1px 6px;font-weight:600;">${a.badge}</span>` : ''}
+            ${a.pending ? `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:#FEF2F2;color:#DC2626;">${a.pending}</span>` : ''}
+          </div>
+          <div class="app-tile-desc">${a.desc}</div>
+          <div class="tag-row">
+            <span class="tag ${a.source==='org'?'tag-org':'tag-personal'}">${a.source==='org'?'企业公共':'个人添加'}</span>
+            <span class="tag tag-agent">🤖 ${ag.name.slice(0,8)}</span>
+          </div>
+        </div>
+        <div class="hover-actions">
+          <button class="icon-btn ${a.favorite?'fav-on':''}" title="收藏到我的常用" onclick="toggleFavorite('${a.id}',event)">${a.favorite?ICONS.star:ICONS.starOutline}</button>
+          <button class="icon-btn ${a.docked?'dock-on':''}" title="固定到左侧速达(≤5)" onclick="toggleDock('${a.id}',event)">${ICONS.pin}</button>
+          <button class="icon-btn" title="自定义图标与绑定智能体" onclick="event.stopPropagation();openAppModal('${a.id}')">${ICONS.edit}</button>
+        </div>
+      </div>`;
+  }
+
+  // ===== Modal Helpers =====
+  function openAppModal(editId = null) {
+    state.editingAppId = editId;
+    const app = editId ? getApp(editId) : null;
+    document.getElementById('modalTitle').textContent = app ? `编辑「${app.name}」` : '添加个人应用';
+    document.getElementById('inUrl').value = app ? app.url : '';
+    document.getElementById('inName').value = app ? app.name : '';
+    document.getElementById('inFav').checked = app ? !!app.favorite : true;
+    document.getElementById('inDock').checked = app ? !!app.docked : false;
+    state.modalIconType = app ? (app.iconType || 'text') : 'text';
+    state.modalGlyph = app?.glyph || '📋'; state.modalImageData = app?.imageData || null; state.modalColor = app ? app.color : COLORS[0];
+    document.getElementById('inAgent').innerHTML = AGENTS.map(ag => `<option value="${ag.id}" ${(app?.defaultAgentId||'default-general')===ag.id?'selected':''}>${ag.name}</option>`).join('');
+    document.getElementById('swatches').innerHTML = COLORS.map(c => `<div class="swatch ${state.modalColor===c?'selected':''}" style="background:${c};" onclick="state.modalColor='${c}';openAppModal_refreshSwatches();refreshIconPreview();"></div>`).join('');
+    document.getElementById('glyphGrid').innerHTML = GLYPHS.map(g => `<button type="button" class="glyph-opt ${state.modalGlyph===g?'selected':''}" onclick="state.modalGlyph='${g}';refreshIconPreview();">${g}</button>`).join('');
+    setIconTab(state.modalIconType);
+    document.getElementById('appModal').classList.add('show');
+  }
+  function openAppModal_refreshSwatches() {
+    document.getElementById('swatches').innerHTML = COLORS.map(c => `<div class="swatch ${state.modalColor===c?'selected':''}" style="background:${c};" onclick="state.modalColor='${c}';openAppModal_refreshSwatches();refreshIconPreview();"></div>`).join('');
+  }
+  function setIconTab(t) {
+    state.modalIconType = t;
+    document.getElementById('glyphPanel').style.display = t === 'glyph' ? 'block' : 'none';
+    refreshIconPreview();
+  }
+  function handleIconUpload(input) {
+    const f = input.files && input.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = e => { state.modalImageData = e.target.result; setIconTab('image'); toast('已上传自定义图片图标'); }; r.readAsDataURL(f);
+  }
+  function refreshIconPreview() {
+    const b = document.getElementById('iconPreviewBox'); b.style.background = state.modalColor;
+    const n = (document.getElementById('inName').value || 'OA').trim();
+    b.innerHTML = state.modalIconType === 'image' && state.modalImageData ? `<img src="${state.modalImageData}" />` : (state.modalIconType === 'glyph' ? `<span style="font-size:24px;">${state.modalGlyph}</span>` : `<span>${n.slice(0,2)}</span>`);
+  }
+  function saveAppForm() {
+    const url = document.getElementById('inUrl').value.trim(), name = document.getElementById('inName').value.trim();
+    if (!url || !name) { toast('请填写网址与名称'); return; }
+    if (state.editingAppId) {
+      const a = getApp(state.editingAppId);
+      a.name = name; a.short = name.slice(0,2); a.url = url; a.defaultAgentId = document.getElementById('inAgent').value;
+      a.favorite = document.getElementById('inFav').checked; a.docked = document.getElementById('inDock').checked;
+      a.iconType = state.modalIconType; a.glyph = state.modalGlyph; a.imageData = state.modalImageData; a.color = state.modalColor;
+    } else {
+      state.apps.push({ id: 'p-'+Date.now(), name, short: name.slice(0,2), type: 'business', source: 'personal', group: '个人常用', desc: url, url, color: state.modalColor, iconType: state.modalIconType, glyph: state.modalGlyph, imageData: state.modalImageData, openMode: 'embedded', sso: 'memory', favorite: document.getElementById('inFav').checked, docked: document.getElementById('inDock').checked, defaultAgentId: document.getElementById('inAgent').value });
+    }
+    closeModal('appModal'); toast('✅ 已保存应用配置'); render();
+  }
+  function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+  function toggleAuth() {
+    state.loggedIn = !state.loggedIn;
+    document.getElementById('authBtn').className = state.loggedIn ? 'demo-btn online' : 'demo-btn offline';
+    document.getElementById('authDot').className = state.loggedIn ? 'dot green' : 'dot amber';
+    document.getElementById('authLbl').textContent = state.loggedIn ? 'XX科技' : '离线';
+    render();
+  }
+
+  function render() {
+    document.getElementById('winBody').innerHTML = `
+      ${renderRail()}
+      ${renderTaskDrawer()}
+      <main class="main-stage">
+        ${state.activeNav === 'chat'
+          ? `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;"><h2>任务空间（100% 保留工作/代码/设计双栏）</h2><button class="btn-primary" onclick="goWorkbenchHome()">返回工作台看今日 AI 晨报 →</button></div>`
+          : renderWorkbenchStage()}
+      </main>`;
+    const box = document.getElementById('aiMsgsBox');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  document.getElementById('authBtn').onclick = toggleAuth;
+  document.querySelectorAll('.modal-bg').forEach(m => m.addEventListener('click', e => { if (e.target === m) m.classList.remove('show'); }));
+  render();
+</script>
+</body>
+</html>

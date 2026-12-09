@@ -86,6 +86,7 @@ class ReqMethod(Enum):
     MODELS_UPSERT = "models.upsert"
     MODELS_DELETE = "models.delete"
     MODELS_REFERENCES = "models.references"
+    MODELS_SET_DEFAULT = "models.set_default"
     MODEL_GROUPS_LIST = "model_groups.list"
     MODEL_GROUPS_UPSERT = "model_groups.upsert"
     MODEL_GROUPS_DELETE = "model_groups.delete"

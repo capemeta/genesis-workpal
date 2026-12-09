@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { AppWindow, ArrowLeft, Circle, CircleCheck, Download, Ellipsis, HardDrive, Info, Loader2, LogOut, Pencil, Pin, PinOff, Play, RefreshCw, Square, Trash2, ExternalLink, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -329,9 +330,11 @@ function MarketAppDetailPage({ item, detailState, onBack }: {
 export function AppMarketPanel({
   onEdit,
   showPageHeader = false,
+  resourceActionsPortalTarget = null,
 }: {
   onEdit?: AppMarketEditHandler;
   showPageHeader?: boolean;
+  resourceActionsPortalTarget?: HTMLElement | null;
 } = {}) {
   const { t } = useTranslation();
   const isElectron = !!window.jiuwenDesktop?.isElectron;
@@ -1218,7 +1221,11 @@ export function AppMarketPanel({
             >
               {resourceActions}
             </PageHeader>
-          ) : resourceActions}
+          ) : resourceActionsPortalTarget ? (
+            createPortal(resourceActions, resourceActionsPortalTarget)
+          ) : (
+            resourceActions
+          )}
           <PageToolbar className="flex-wrap" testId="app-market-toolbar">
             <Tabs<Tab>
               wrapperTestId="app-market-tabs"

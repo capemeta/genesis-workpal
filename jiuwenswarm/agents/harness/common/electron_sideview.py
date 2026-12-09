@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from jiuwenswarm.common.paths import get_runtime_state_dir
+from jiuwenswarm.common.paths import get_runtime_state_dir, get_user_workspace_dir
 
 if TYPE_CHECKING:
     from openjiuwen.harness.tools.browser_move.playwright_runtime.config import RuntimeSettings
@@ -115,29 +115,46 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _candidate_discovery_paths() -> list[Path]:
+    primary = electron_discovery_file_path()
+    legacy = get_user_workspace_dir() / "runtime_state" / DISCOVERY_FILE_NAME
+    if legacy == primary:
+        return [primary]
+    return [primary, legacy]
+
+
 def load_electron_browser_endpoints(
     *,
     max_age_s: float = DISCOVERY_MAX_AGE_S,
+    require_opt_in: bool = True,
+    ignore_driver_mode: bool = False,
 ) -> dict[str, Any] | None:
     """Return the fresh Electron browser endpoints payload, or None.
 
     跳过条件（返回 None）：
     - 本进程由 Electron 亲自 spawn（env 已是权威，无需发现）
     - 逃生开关 JIUWENSWARM_BROWSER_FORCE_MANAGED=1
+    - require_opt_in=True 时未开启 JIUWENSWARM_ELECTRON_BROWSER
+    - ignore_driver_mode=False 时当前 BROWSER_DRIVER 不由 Electron 驱动
     - 文件缺失/损坏、心跳超时、pid 已退出
     """
     if (os.getenv("JIUWENSWARM_ELECTRON") or "").strip() == "1":
         return None
-    if not _enabled(DISCOVERY_OPT_IN_ENV) or _enabled(FORCE_MANAGED_ENV):
+    if _enabled(FORCE_MANAGED_ENV) or (require_opt_in and not _enabled(DISCOVERY_OPT_IN_ENV)):
         return None
-    if os.getenv("BROWSER_DRIVER", "").strip().lower() not in {"", "remote"}:
+    if not ignore_driver_mode and os.getenv("BROWSER_DRIVER", "").strip().lower() not in {"", "remote"}:
         return None
-    try:
-        # utf-8-sig：容忍编辑器/工具链写入的 BOM 头。
-        raw = electron_discovery_file_path().read_text(encoding="utf-8-sig")
-        payload = json.loads(raw)
-    except (OSError, ValueError):
-        return None
+    payload: Any = None
+    for path in _candidate_discovery_paths():
+        try:
+            # utf-8-sig：容忍编辑器/工具链写入的 BOM 头。
+            raw = path.read_text(encoding="utf-8-sig")
+            parsed = json.loads(raw)
+        except (OSError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            payload = parsed
+            break
     if not isinstance(payload, dict):
         return None
     cdp_endpoint = str(payload.get("cdp_endpoint") or "").strip()
@@ -210,7 +227,14 @@ def _apply_discovered_env() -> bool:
 
 
 def apply_session_sideview_target(
-    settings: "RuntimeSettings", session_id: str, *, member_id: str = "", label: str = ""
+    settings: "RuntimeSettings",
+    session_id: str,
+    *,
+    member_id: str = "",
+    label: str = "",
+    allowed_targets: list[str] | None = None,
+    action_policy: str = "",
+    auto_open: bool = False,
 ) -> "RuntimeSettings":
     """Bind MCP identity to a panel; its wrapper resolves and leases the live page.
 
@@ -232,8 +256,18 @@ def apply_session_sideview_target(
         "PLAYWRIGHT_MCP_MEMBER_ID": member_id,
         "PLAYWRIGHT_MCP_PANEL_LABEL": label.strip() or member_id,
     })
+    clean_allowed = [str(t).strip() for t in (allowed_targets or []) if str(t).strip()]
+    if clean_allowed:
+        env_map["PLAYWRIGHT_MCP_ALLOWED_TARGETS"] = ",".join(clean_allowed)
+    if action_policy.strip().lower() in {"read_only", "guided_auto"}:
+        env_map["WORKBENCH_ACTION_POLICY"] = action_policy.strip().lower()
+    if auto_open:
+        env_map["PLAYWRIGHT_MCP_AUTO_OPEN"] = "1"
     params["env"] = env_map
-    identity = json.dumps([session_id, member_id], ensure_ascii=False, separators=(",", ":"))
+    identity_parts: list[Any] = [session_id, member_id]
+    if clean_allowed:
+        identity_parts.append(clean_allowed)
+    identity = json.dumps(identity_parts, ensure_ascii=False, separators=(",", ":"))
     key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     new_cfg = mcp_cfg.model_copy(update={
         "params": params,

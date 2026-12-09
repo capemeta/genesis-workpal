@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import i18n from '../../i18n';
+import { toast } from '../../components/ui/Toast/toastStore';
 import {
   cancelGenesisLogin,
   fetchGenesisAuthStatus,
@@ -6,6 +8,7 @@ import {
   pollGenesisLogin,
   probeGenesisAuthConnectivity,
   refreshGenesisSession,
+  requestGenesisSsoLaunch,
   startGenesisLogin,
   toGenesisAuthError,
   updateGenesisAuthConfig,
@@ -17,6 +20,7 @@ import {
 } from './genesisAuthApi';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
 import { useGenesisSkillsStore } from '../skills/useGenesisSkillsStore';
+import { useWorkbenchStore } from '../workbench/useWorkbenchStore';
 
 export type GenesisLoginPhase = 'idle' | 'starting' | 'waiting' | 'error';
 export type GenesisLoginDialogTab = 'login' | 'config';
@@ -52,6 +56,7 @@ interface GenesisAuthStoreState {
   cancelLogin: () => Promise<void>;
   refreshSession: (force?: boolean, silent?: boolean) => Promise<boolean>;
   logout: (unified?: boolean) => Promise<void>;
+  openEcosystemApp: (targetApp: string, fallbackUrl: string) => Promise<void>;
   saveConfig: (updates: Partial<Omit<GenesisAuthConfig, 'effective_redirect_uri'>>) => Promise<boolean>;
   probeConnectivity: (
     overrides?: Partial<Pick<GenesisAuthConfig, 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
@@ -64,6 +69,39 @@ let messageListenerAttached = false;
 let keepaliveListenersAttached = false;
 let initPromise: Promise<void> | null = null;
 let inFlightRefreshPromise: Promise<boolean> | null = null;
+
+const LAST_AUTH_IDENTITY_STORAGE_KEY = 'genesis_workpal_last_auth_identity';
+
+function resolveSessionIdentityKey(session: GenesisSessionSummary | null | undefined): string | null {
+  const user = session?.user;
+  if (!user) return null;
+  const principal = (user.sub || user.username || '').trim();
+  if (!principal) return null;
+  const tenant = (user.tenant_id || '').trim();
+  return `${tenant}:${principal}`;
+}
+
+function readLastAuthIdentity(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(LAST_AUTH_IDENTITY_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastAuthIdentity(identity: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (identity) {
+      window.localStorage.setItem(LAST_AUTH_IDENTITY_STORAGE_KEY, identity);
+    } else {
+      window.localStorage.removeItem(LAST_AUTH_IDENTITY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore localStorage unavailability.
+  }
+}
 
 function stopPolling() {
   if (pollTimer !== null) {
@@ -80,6 +118,12 @@ function stopKeepalive() {
 }
 
 function openExternalAuthUrl(url: string): boolean {
+  // RFC 8252: in Electron desktop host, always launch the system default browser
+  // instead of an Electron defaultSession child window so IdP SSO cookies stay unified.
+  if (typeof window !== 'undefined' && window.jiuwenDesktop?.openAppLink) {
+    void window.jiuwenDesktop.openAppLink(url).catch(() => undefined);
+    return true;
+  }
   try {
     const popup = window.open(url, '_blank', 'noopener=no,noreferrer=no');
     if (popup && !popup.closed) {
@@ -94,6 +138,15 @@ function openExternalAuthUrl(url: string): boolean {
     // Fall through to popupBlocked handling.
   }
   return false;
+}
+
+function openExternalTargetUrl(url: string): void {
+  if (!url) return;
+  if (typeof window !== 'undefined' && window.jiuwenDesktop?.openAppLink) {
+    void window.jiuwenDesktop.openAppLink(url).catch(() => undefined);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
@@ -113,13 +166,23 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         stopPolling();
         sessionGeneration += 1;
         inFlightRefreshPromise = null;
+        const prevIdentity = resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity();
         useGenesisModelsStore.getState().clear();
         useGenesisSkillsStore.getState().clear();
         set({ refreshing: false, loading: false });
         await get().refreshStatus(true);
         if (get().activeFlowId !== flowId) return;
+        const nextIdentity = resolveSessionIdentityKey(get().session);
+        const switchedAccount = Boolean(prevIdentity && nextIdentity && prevIdentity !== nextIdentity);
+        if (switchedAccount) {
+          await useWorkbenchStore.getState().handleAuthChanged(false);
+        }
+        if (nextIdentity) {
+          writeLastAuthIdentity(nextIdentity);
+        }
         void useGenesisModelsStore.getState().syncCatalog();
         void useGenesisSkillsStore.getState().fetchCatalog({ forceRefresh: true });
+        void useWorkbenchStore.getState().handleAuthChanged(true);
         void useGenesisSkillsStore.getState().fetchInstalledStatus();
         set({
           loginPhase: 'idle',
@@ -201,6 +264,9 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
     };
     document.addEventListener('visibilitychange', maybeRenewOnResume);
     window.addEventListener('online', maybeRenewOnResume);
+    window.addEventListener('genesis-auth-status-stale', () => {
+      void get().refreshStatus(true);
+    });
   };
 
   const attachMessageListener = () => {
@@ -272,6 +338,12 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           error: silent ? get().error : res.last_error,
           loading: false,
         });
+        if (res.authenticated) {
+          const identity = resolveSessionIdentityKey(res.session);
+          if (identity) {
+            writeLastAuthIdentity(identity);
+          }
+        }
         scheduleKeepalive(res.authenticated, res.status, res.session);
       } catch (err) {
         if (generation !== sessionGeneration) return;
@@ -413,6 +485,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
             stopKeepalive();
             useGenesisModelsStore.getState().clear();
             useGenesisSkillsStore.getState().clear();
+            void useWorkbenchStore.getState().handleAuthChanged(false, { preservePartitionData: true });
             set({
               authenticated: false,
               status: 'expired',
@@ -467,8 +540,10 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
       });
       try {
         const res = await logoutGenesisSession(unified);
+        writeLastAuthIdentity(null);
         useGenesisModelsStore.getState().clear();
         useGenesisSkillsStore.getState().clear();
+        void useWorkbenchStore.getState().handleAuthChanged(false);
         set({
           authenticated: false,
           status: 'signed_out',
@@ -487,6 +562,79 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         const state = get();
         scheduleKeepalive(state.authenticated, state.status, state.session);
       }
+    },
+
+    openEcosystemApp: async (targetApp, fallbackUrl) => {
+      const cleanedFallback = fallbackUrl.trim();
+      if (!cleanedFallback) return;
+      const generation = sessionGeneration;
+      const isDesktopHost = typeof window !== 'undefined' && Boolean(window.jiuwenDesktop?.openAppLink);
+      let preOpened: Window | null = null;
+      if (!isDesktopHost && get().authenticated && typeof window !== 'undefined') {
+        try {
+          preOpened = window.open('about:blank', '_blank');
+          if (preOpened) {
+            preOpened.opener = null;
+          }
+        } catch {
+          preOpened = null;
+        }
+      }
+
+      let targetToOpen = cleanedFallback;
+      if (get().authenticated) {
+        try {
+          const res = await requestGenesisSsoLaunch({
+            target_app: targetApp,
+            fallback_url: cleanedFallback,
+            surface: 'external_browser',
+          });
+          if (generation !== sessionGeneration) {
+            if (preOpened && !preOpened.closed) {
+              try {
+                preOpened.close();
+              } catch {
+                // Ignore popup close failure.
+              }
+            }
+            return;
+          }
+          if (res.reauth_required) {
+            if (res.reason === 'session_expired') {
+              void get().refreshStatus(true);
+            }
+            toast.open({
+              content: res.message || i18n.t('genesis.auth.reauthRequiredToast'),
+              variant: 'info',
+            });
+          }
+          if (res.launch_url) {
+            targetToOpen = res.launch_url;
+          }
+        } catch {
+          if (generation !== sessionGeneration) {
+            if (preOpened && !preOpened.closed) {
+              try {
+                preOpened.close();
+              } catch {
+                // Ignore popup close failure.
+              }
+            }
+            return;
+          }
+          // Graceful fallback to opening the direct URL when handoff endpoint is unavailable.
+        }
+      }
+
+      if (preOpened && !preOpened.closed) {
+        try {
+          preOpened.location.replace(targetToOpen);
+          return;
+        } catch {
+          // Fall through to standard external open.
+        }
+      }
+      openExternalTargetUrl(targetToOpen);
     },
 
     saveConfig: async (updates) => {

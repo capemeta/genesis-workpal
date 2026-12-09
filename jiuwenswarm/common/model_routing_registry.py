@@ -49,6 +49,18 @@ class ModelSelectionResolver:
             return context.session_selection
         if context.spec_selection is not None:
             return context.spec_selection
+        default_selection = self.catalog.snapshot.get("default_selection")
+        if isinstance(default_selection, dict):
+            sel_type = default_selection.get("type")
+            sel_id = str(default_selection.get("id") or "").strip()
+            if sel_type in {"model", "model_group"} and sel_id:
+                candidate = ModelSelection(type=sel_type, id=sel_id)
+                if self.catalog.has_selection(candidate):
+                    if sel_type == "model":
+                        return candidate
+                    group = self.catalog.get_group(sel_id)
+                    if group.get("enabled", True):
+                        return candidate
         for group in self.catalog.snapshot["groups"]:
             if (
                 isinstance(group, dict)

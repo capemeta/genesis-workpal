@@ -59,7 +59,7 @@ function createTargetHandler({ token, ensureView, getView, changed }) {
         return reply(400, { error: 'MCP lease and owner pid required' });
       }
       if (req.method === 'DELETE') {
-        const entry = getView(identity.panelId);
+        const entry = getView(identity.panelId, leaseId);
         if (entry?.leases.get(leaseId) === ownerPid) {
           entry.leases.delete(leaseId);
           changed();
@@ -67,7 +67,11 @@ function createTargetHandler({ token, ensureView, getView, changed }) {
         return reply(200, { released: true });
       }
       if (req.method !== 'POST') return reply(405, { error: 'POST or DELETE required' });
-      const entry = await ensureView(identity, { leaseId, ownerPid });
+      const autoOpen = url.searchParams.get('auto_open') === '1';
+      const expectedAppId = sessionId.startsWith('workbench:') ? url.searchParams.get('app_id') : null;
+      const entry = await ensureView(identity, {
+        leaseId, ownerPid, autoOpen, ...(expectedAppId !== null && { expectedAppId }),
+      });
       if (!entry) return reply(503, { error: 'browser sideview disabled' });
       changed();
       return reply(200, { ...identity, targetId: entry.targetId });

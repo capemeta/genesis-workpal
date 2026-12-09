@@ -11,7 +11,10 @@ const BROWSER_SETTING_COMPONENTS = new Map<string, SimpleSettingComponent>([
   ['decision_provider', 'select'],
 ]);
 const LOCALE_SETTING_COMPONENTS = new Map<string, SimpleSettingComponent>([['preferred_language', 'select']]);
-const LOCAL_SETTING_COMPONENTS = new Map<string, SimpleSettingComponent>([['developer_mode_enabled', 'switch']]);
+const LOCAL_SETTING_COMPONENTS = new Map<string, SimpleSettingComponent>([
+  ['developer_mode_enabled', 'switch'],
+  ['heartbeat_panel_enabled', 'switch'],
+]);
 
 export function isSettingsSource(value: unknown): value is SettingsSource {
   return value === 'config' || value === 'browser' || value === 'locale' || value === 'multimodal' || value === 'personalContext' || value === 'local';

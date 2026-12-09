@@ -35,6 +35,13 @@ export type AgentCapability = {
   description: string;
 };
 
+export type AgentWorkbenchAutomationConfig = {
+  boundAppIds: string[];
+  allowedOrigins: string[];
+  defaultExecMode?: 'read_only' | 'guided_auto' | null;
+  templateLibraryPath?: string;
+};
+
 export type AgentDetail = AgentCatalogItem & {
   prompt: string;
   details: string;
@@ -46,6 +53,7 @@ export type AgentDetail = AgentCatalogItem & {
   suggestedPrompts: string[];
   pendingConnectors: string[];
   runtime?: { provider_name: string };
+  workbenchAutomation?: AgentWorkbenchAutomationConfig;
 };
 
 export type AgentGroupSource = 'builtin' | 'local' | 'hub';
@@ -187,6 +195,7 @@ export type AgentDraft = {
   suggestedPrompts: string[];
   useExternalHarness: boolean;
   externalHarnessProvider: ExternalHarnessProvider;
+  workbenchAutomation?: AgentWorkbenchAutomationConfig;
 };
 
 export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };

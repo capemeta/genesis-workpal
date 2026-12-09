@@ -15,6 +15,10 @@ from typing import Any
 
 from agent_gateway.common.work_mode import DEFAULT_WEB_WORK_MODE
 
+from jiuwenswarm.genesis_channels.catalog import (
+    extract_channel_meta,
+    is_external_channel_id,
+)
 from jiuwenswarm.runtime.app_role import is_npc_session
 
 
@@ -34,6 +38,15 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
     单机模式 ``session.list`` 的外部接口行为不变。
     """
     lum = meta.get("last_user_message_at")
+    raw_channel_id = str(meta.get("channel_id") or "").strip()
+    external_channel_fields = (
+        {
+            "channel_id": raw_channel_id,
+            "channel_meta": extract_channel_meta(meta),
+        }
+        if is_external_channel_id(raw_channel_id)
+        else {}
+    )
     return {
         "session_id": str(meta.get("session_id", "")),
         "title": str(meta.get("title", "")),
@@ -43,6 +56,7 @@ def to_session_info(meta: dict[str, Any]) -> dict[str, Any]:
         "mode": str(meta.get("mode", "unknown")),
         "type": session_type_from_metadata(meta),
         **({"npc_session": True} if is_npc_session(meta) else {}),
+        **external_channel_fields,
         "team_name": str(meta.get("team_name", "")),
         "agent_group_name": str(meta.get("agent_group_name", "")),
         "pinned": bool(meta.get("pinned", False)),

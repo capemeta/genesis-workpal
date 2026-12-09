@@ -4,7 +4,15 @@ import type { Plugin } from 'vite';
 
 const DEV_AUTH_PORT = Number(process.env.GENESIS_AUTH_DEV_PORT || '19199');
 const AUTH_PREFIX = '/api/genesis/auth';
-const BRIDGED_PREFIXES = ['/api/genesis/auth', '/api/genesis/models', '/api/genesis/model-proxy', '/api/genesis/skills'];
+const BRIDGED_PREFIXES = [
+  '/api/genesis/auth',
+  '/api/genesis/models',
+  '/api/genesis/model-proxy',
+  '/api/genesis/skills',
+  '/api/genesis/workbench',
+  '/api/genesis/automation',
+  '/api/genesis/channels',
+];
 
 function waitForPort(port: number, timeoutMs = 8000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -78,6 +86,13 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
           next();
           return;
         }
+        const workbenchRuntime = rawUrl.startsWith('/api/genesis/workbench/runtime/');
+        if (workbenchRuntime && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+          res.statusCode = 403;
+          res.setHeader('content-type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ detail: 'WORKBENCH_LOCAL_ONLY' }));
+          return;
+        }
 
         void ensureServer().then((ok) => {
           if (!ok) {
@@ -105,7 +120,7 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
               path: rawUrl,
               headers: {
                 ...req.headers,
-                host: `127.0.0.1:${DEV_AUTH_PORT}`,
+                host: workbenchRuntime ? forwardedHost : `127.0.0.1:${DEV_AUTH_PORT}`,
                 'x-forwarded-host': forwardedHost,
                 'x-forwarded-proto': 'http',
               },
@@ -118,8 +133,18 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
               proxyRes.pipe(res);
             },
           );
+          const automationRefine = rawUrl.startsWith('/api/genesis/automation/');
+          if (automationRefine) {
+            proxyReq.setTimeout(360_000);
+          }
+          if (workbenchRuntime || automationRefine) {
+            res.once('close', () => {
+              if (!res.writableEnded) proxyReq.destroy();
+            });
+          }
 
           proxyReq.on('error', (err) => {
+            readyPromise = null;
             if (!res.headersSent) {
               res.statusCode = 502;
               res.setHeader('content-type', 'application/json; charset=utf-8');

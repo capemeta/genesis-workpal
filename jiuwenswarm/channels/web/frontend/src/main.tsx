@@ -24,6 +24,8 @@ import './index.css'
 import './features/a2ui/a2ui.css'
 import './styles/themes/genesis/overrides.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
+import { dismissBootCurtain } from './genesis/bootCurtain';
+import { GenesisBootCurtainHost } from './genesis/GenesisBootCurtainHost';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -64,6 +66,7 @@ const presentationWindow = runnerQuery.get('application-presentation') === '1' &
 if (presentationWindow) {
   document.documentElement.setAttribute('data-application-presentation', '');
   document.getElementById('workswarm-neutral')?.remove();
+  dismissBootCurtain({ immediate: true });
 }
 const browserRunner = window.location.pathname === '/share-export-runner' && runnerQuery.get('client') === '1'
 const runnerSessionId = window.location.pathname === '/share-export-runner'
@@ -75,7 +78,10 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
 
 // Login and export runners have no startup gate to take over the first-paint layer.
-if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) document.getElementById('workswarm-neutral')?.remove()
+if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) {
+  document.getElementById('workswarm-neutral')?.remove();
+  dismissBootCurtain({ immediate: true });
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <A2UIProvider onAction={handleA2UIAction}>
@@ -90,6 +96,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <UserLoginPage />
     ) : (
       <WebUIAppRoot>
+        <GenesisBootCurtainHost />
         <EnterpriseEntry>
           <App
             settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}

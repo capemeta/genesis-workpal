@@ -1757,6 +1757,18 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         except ValueError:
             return False
 
+    _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+    _FORBIDDEN_PREVIEW_FILENAMES = frozenset(
+        {
+            ".env",
+            "config.yaml",
+            "config-gateway.yaml",
+            "instances.yaml",
+            "team.db",
+            "agents.sqlite3",
+        }
+    )
+
     @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
         target_resolved = target.resolve()
@@ -1769,6 +1781,109 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             or cls._is_path_under(Path(cls.projectless_tasks_root), target_resolved)
             or any(cls._is_path_under(root, target_resolved) for root in cls._registered_project_dirs())
         )
+
+    @classmethod
+    def _is_path_under_library_root(cls, target_resolved: Path) -> bool:
+        """Allow read-only preview of user files stored in Genesis Library."""
+        library_root = (Path(cls.workspace_root).parent / "library").resolve()
+        if not cls._is_path_under(library_root, target_resolved):
+            return False
+        try:
+            rel_parts = target_resolved.relative_to(library_root).parts
+        except ValueError:
+            return False
+        return not any(
+            part in {".trash", ".library_meta.json"} or part.startswith(".library_")
+            for part in rel_parts
+        )
+
+    @staticmethod
+    def _collect_attachment_paths(records: Any, out: set[str]) -> None:
+        if not isinstance(records, list):
+            return
+        for entry in records:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("path", "original_path"):
+                raw = entry.get(key)
+                if not isinstance(raw, str) or not raw.strip():
+                    continue
+                try:
+                    resolved = Path(raw.strip()).expanduser().resolve()
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if resolved.is_absolute():
+                    out.add(os.path.normcase(str(resolved)))
+
+    @classmethod
+    def _session_attachment_paths(cls, session_id: str) -> set[str]:
+        """Collect exact file paths explicitly attached to a given session."""
+        sid = (session_id or "").strip()
+        if not sid or sid in {".", ".."} or not cls._SESSION_ID_PATTERN.match(sid):
+            return set()
+        allowed: set[str] = set()
+        workspace_root = Path(cls.workspace_root).resolve()
+        for bucket in ("sessions", "sessions_archived"):
+            sessions_base = (workspace_root / bucket).resolve()
+            session_dir = (sessions_base / sid).resolve()
+            if not cls._is_path_under(sessions_base, session_dir) or not session_dir.is_dir():
+                continue
+            assets_file = session_dir / "session_assets.json"
+            if assets_file.is_file():
+                try:
+                    raw_assets = json.loads(assets_file.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    raw_assets = None
+                if isinstance(raw_assets, dict):
+                    cls._collect_attachment_paths(raw_assets.get("assets"), allowed)
+            history_file = session_dir / "history.jsonl"
+            if history_file.is_file():
+                try:
+                    with history_file.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            text = line.strip()
+                            if not text or (
+                                "media_items" not in text
+                                and "uploaded_documents" not in text
+                                and "uploaded_images" not in text
+                            ):
+                                continue
+                            try:
+                                record = json.loads(text)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(record, dict):
+                                continue
+                            cls._collect_attachment_paths(record.get("media_items"), allowed)
+                            files_obj = record.get("files")
+                            if isinstance(files_obj, dict):
+                                cls._collect_attachment_paths(files_obj.get("uploaded_documents"), allowed)
+                                cls._collect_attachment_paths(files_obj.get("uploaded_images"), allowed)
+                            payload = record.get("event_payload")
+                            if isinstance(payload, dict):
+                                cls._collect_attachment_paths(payload.get("media_items"), allowed)
+                                payload_files = payload.get("files")
+                                if isinstance(payload_files, dict):
+                                    cls._collect_attachment_paths(payload_files.get("uploaded_documents"), allowed)
+                                    cls._collect_attachment_paths(payload_files.get("uploaded_images"), allowed)
+                except OSError:
+                    continue
+        return allowed
+
+    @classmethod
+    def _is_path_allowed_for_preview(cls, target: Path, session_id: str = "") -> bool:
+        """Allow read-only preview for workspace roots, library files, or session attachments."""
+        target_resolved = target.resolve()
+        if cls._is_path_under_allowed_root(target_resolved):
+            return True
+        if target_resolved.name.lower() in cls._FORBIDDEN_PREVIEW_FILENAMES:
+            return False
+        if cls._is_path_under_library_root(target_resolved):
+            return True
+        sid = (session_id or "").strip()
+        if sid:
+            return os.path.normcase(str(target_resolved)) in cls._session_attachment_paths(sid)
+        return False
 
     def _resolve_project_path(self, rel_path: str) -> Path:
         """Resolve ``rel_path`` under ``project_root``.
@@ -2284,7 +2399,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self._write_json(400, {"error": "missing_file_path"})
                 return
             full_path = self._resolve_project_path(file_arg)
-            if not self._is_path_under_allowed_root(full_path):
+            if not self._is_path_allowed_for_preview(full_path, session_id=query.get("session_id", "")):
                 self._write_json(403, {"error": "forbidden_path"})
                 return
             if not full_path.is_file():
@@ -2351,7 +2466,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self._write_json(400, {"error": "missing_file_path"})
                 return
             full_path = self._resolve_project_path(file_arg)
-            if not self._is_path_under_allowed_root(full_path):
+            if not self._is_path_allowed_for_preview(full_path, session_id=query.get("session_id", "")):
                 self._write_json(403, {"error": "forbidden_path"})
                 return
             if not full_path.exists():
@@ -3249,6 +3364,31 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         )
         self._write_json(status, payload)
 
+    def _dispatch_genesis_workbench_runtime_proxy(self, target: ParseResult) -> bool:
+        """Proxy /api/genesis/workbench/runtime/* to agent_server with same-origin guard & SSE streaming."""
+        from jiuwenswarm.genesis_workbench.router import _is_same_origin
+        from jiuwenswarm.genesis_workbench.runtime_endpoint import resolve_workbench_runtime_base
+
+        if not self._is_this_machines_page():
+            self._write_json(403, {"error": {"code": "WORKBENCH_LOCAL_ONLY", "message": "工作台高级执行当前仅支持本机个人版"}})
+            return True
+        if self.command.upper() in {"POST", "PUT", "PATCH", "DELETE"} and not _is_same_origin(self):
+            self._write_json(403, {"error": {"code": "FORBIDDEN_ORIGIN", "message": "拒绝跨站修改请求"}})
+            return True
+        agent_base = resolve_workbench_runtime_base()
+        if not agent_base:
+            self._write_json(
+                503,
+                {"error": {"code": "WORKBENCH_RUNTIME_UNAVAILABLE", "message": "工作台高级运行时未连接"}},
+            )
+            return True
+        subpath = target.path[len("/api/genesis/workbench/runtime"):]
+        upstream_path = f"/api/v1/genesis/workbench{subpath}"
+        if target.query:
+            upstream_path = f"{upstream_path}?{target.query}"
+        self._proxy_http(target=agent_base, path=upstream_path, stream_sse=True)
+        return True
+
     def _dispatch_genesis_library(self, parsed: ParseResult | None = None) -> bool:
         """Delegate /api/genesis/library/* requests to the standalone genesis_library package."""
         target = parsed if parsed is not None else urlparse(self.path)
@@ -3273,6 +3413,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             from jiuwenswarm.genesis_skills.router import dispatch_genesis_skills_request
 
             return dispatch_genesis_skills_request(self, target)
+        if target.path.startswith("/api/genesis/workbench/runtime/"):
+            return self._dispatch_genesis_workbench_runtime_proxy(target)
+        if target.path.startswith("/api/genesis/workbench"):
+            from jiuwenswarm.genesis_workbench.router import dispatch_genesis_workbench_request
+
+            return dispatch_genesis_workbench_request(self, target)
+        if target.path.startswith("/api/genesis/automation"):
+            from jiuwenswarm.genesis_automation.router import dispatch_genesis_automation_request
+
+            return dispatch_genesis_automation_request(self, target)
+        if target.path.startswith("/api/genesis/channels"):
+            from jiuwenswarm.genesis_channels.router import dispatch_genesis_channels_request
+
+            return dispatch_genesis_channels_request(self, target)
         return False
 
     def do_GET(self) -> None:  # noqa: N802
@@ -3408,6 +3562,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return
         if self._dispatch_genesis_library():
             return
+        if self._dispatch_genesis_auth():
+            return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
@@ -3423,6 +3579,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if self._dispatch_enterprise():
             return
         parsed = urlparse(self.path)
+        if self._dispatch_genesis_auth(parsed):
+            return
         if self._dispatch_system_plugin_recovery(parsed):
             return
         if self._is_share_api_route():

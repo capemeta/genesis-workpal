@@ -733,4 +733,252 @@ def test_hydrates_display_name_from_platform_profile_and_refreshes_without_refre
     refreshed = service.refresh_session(force=True)
     assert refreshed.user.display_name == "曹守岭（已更新）"
     assert refreshed.platform_connected is True
+    assert refreshed.platform_auth_degraded is True
+    assert "HTTP 401" in refreshed.platform_auth_message
     assert store.load() is not None
+
+
+def test_session_store_encrypts_credentials_and_migrates_legacy_plaintext(
+    isolated_auth_env: Path,
+) -> None:
+    import os
+
+    from jiuwenswarm.genesis_auth.protector import SCHEME_WIN_DPAPI
+
+    store = GenesisSessionStore()
+    record = GenesisSessionRecord(
+        issuer="http://127.0.0.1:9100/genesis-auth",
+        client_id="genesis-workpal-native",
+        access_token="top-secret-access-token",
+        refresh_token="top-secret-refresh-token",
+        id_token="top-secret-id-token",
+        expires_at=time.time() + 3600,
+        obtained_at=time.time(),
+        auth_time=1733500000.0,
+        user=GenesisUserProfile(sub="user-enc-1", display_name="测试用户"),
+    )
+    store.save(record)
+
+    raw_text = store.path.read_text(encoding="utf-8")
+    raw_json = json.loads(raw_text)
+    assert raw_json["version"] == 2
+    assert "access_token" not in raw_json
+    assert "refresh_token" not in raw_json
+    assert "id_token" not in raw_json
+    assert "top-secret-access-token" not in raw_text
+    assert "top-secret-refresh-token" not in raw_text
+    assert isinstance(raw_json.get("protected_credentials"), dict)
+    if os.name == "nt":
+        assert raw_json["protected_credentials"]["scheme"] == SCHEME_WIN_DPAPI
+
+    reloaded = store.load()
+    assert reloaded is not None
+    assert reloaded.access_token == "top-secret-access-token"
+    assert reloaded.refresh_token == "top-secret-refresh-token"
+    assert reloaded.id_token == "top-secret-id-token"
+    assert reloaded.auth_time == 1733500000.0
+
+    # Corrupted ciphertext must fail closed to None rather than raising.
+    raw_json["protected_credentials"]["ciphertext"] = "!!!corrupted-not-valid!!!"
+    store.path.write_text(json.dumps(raw_json), encoding="utf-8")
+    assert store.load() is None
+
+    # Legacy v1 plaintext session remains readable for zero-downtime upgrade.
+    legacy_payload = record.to_storage_dict(protector=None)
+    assert legacy_payload["version"] == 1
+    assert legacy_payload["access_token"] == "top-secret-access-token"
+    store.path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+    migrated_read = store.load()
+    assert migrated_read is not None
+    assert migrated_read.access_token == "top-secret-access-token"
+    assert migrated_read.credentials_protection == "legacy_plaintext_v1"
+
+    # Calling get_status() transparently upgrades legacy plaintext v1 to encrypted v2 under lock.
+    svc = GenesisAuthService(store=store)
+    status_after_migrate = svc.get_status()
+    assert status_after_migrate["authenticated"] is True
+    upgraded_raw = json.loads(store.path.read_text(encoding="utf-8"))
+    if os.name == "nt":
+        assert upgraded_raw["version"] == 2
+        assert "access_token" not in upgraded_raw
+        assert upgraded_raw["protected_credentials"]["scheme"] == SCHEME_WIN_DPAPI
+
+
+def test_request_with_auth_retry_and_sso_launch_handoff_and_reauth_gate(
+    isolated_auth_env: Path,
+) -> None:
+    issuer = "http://127.0.0.1:9100/genesis-auth"
+    store = GenesisSessionStore()
+    store.save(
+        GenesisSessionRecord(
+            issuer=issuer,
+            client_id="genesis-workpal-native",
+            access_token="stale-access-token",
+            refresh_token="valid-refresh-token",
+            expires_at=time.time() + 3600,
+            obtained_at=time.time(),
+            auth_time=1733500123.0,
+            login_generation="gen-1",
+            user=GenesisUserProfile(sub="user-sso-1", tenant_id="tenant-1", display_name="管理员"),
+            platform_connected=True,
+            platform_status_message="启元平台连接正常",
+        ),
+    )
+
+    state = {"handoff_mode": "ok", "handoff_calls": 0, "refresh_calls": 0, "api_always_401": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/.well-known/openid-configuration"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": f"{issuer}/oauth2/authorize",
+                    "token_endpoint": f"{issuer}/oauth2/token",
+                },
+            )
+        if url.endswith("/oauth2/token"):
+            state["refresh_calls"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": f"fresh-access-token-{state['refresh_calls']}",
+                    "refresh_token": f"rotated-refresh-{state['refresh_calls']}",
+                    "expires_in": 3600,
+                },
+            )
+        if url.endswith("/oauth2/web-sso-handoff"):
+            state["handoff_calls"] += 1
+            auth_hdr = request.headers.get("Authorization", "")
+            if auth_hdr == "Bearer stale-access-token":
+                return httpx.Response(401, json={"error": "invalid_token"})
+            if state["handoff_mode"] == "ok":
+                return httpx.Response(
+                    200,
+                    json={
+                        "launch_url": "http://localhost:9100/genesis-auth/sso/handoff?ticket=tkt-123",
+                        "expires_in": 30,
+                        "mode": "handoff_redirect",
+                    },
+                )
+            if state["handoff_mode"] == "reauth":
+                return httpx.Response(
+                    403,
+                    json={
+                        "error": "reauth_required",
+                        "error_description": "已超过免重认证期限，请重新登录",
+                    },
+                )
+            return httpx.Response(404)
+        if url.endswith("/api/v1/protected-check"):
+            if state["api_always_401"]:
+                return httpx.Response(401, json={"detail": "audience mismatch"})
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    service = GenesisAuthService(store=store, http_client_factory=_make_mock_client_factory(handler))
+
+    # 1. Handoff hits 401 with stale token -> auto-refreshes -> retries -> returns browser-aligned launch_url.
+    launch = service.request_sso_launch(target_app="genesis-studio")
+    assert launch["supported"] is True
+    assert launch["mode"] == "handoff_redirect"
+    assert launch["launch_url"] == "http://127.0.0.1:9100/genesis-auth/sso/handoff?ticket=tkt-123"
+    assert state["refresh_calls"] == 1
+    assert state["handoff_calls"] == 2
+    # auth_time must be preserved across token rotations.
+    reloaded = store.load()
+    assert reloaded is not None and reloaded.auth_time == 1733500123.0
+
+    # 2. max_handoff_age / reauth_required gate surfaces structured reauth_required + fallback_url.
+    state["handoff_mode"] = "reauth"
+    reauth = service.request_sso_launch(
+        target_app="genesis-studio",
+        fallback_url="http://127.0.0.1:8100/genesis-studio",
+    )
+    assert reauth["supported"] is False
+    assert reauth["reason"] == "reauth_required"
+    assert reauth["reauth_required"] is True
+    assert reauth["launch_url"] == "http://127.0.0.1:8100/genesis-studio"
+
+    # 3. Persistent 401 after refresh marks runtime platform_auth_degraded=True (no false green badge),
+    #    and domain-scoped clearing prevents another domain's 200 from erasing workbench's 401 warning.
+    state["api_always_401"] = True
+    resp, _ = service.request_with_auth_retry(
+        "GET",
+        "http://127.0.0.1:8200/api/v1/protected-check",
+        issue_source="workbench",
+    )
+    assert resp.status_code == 401
+    service.clear_platform_auth_issue(expected_identity=reloaded.auth_identity, source="models")
+    status_after_401 = service.get_status()
+    assert status_after_401["session"]["platform_auth_degraded"] is True
+
+    # 4. Subsequent 200 on the same domain clears the degraded flag.
+    state["api_always_401"] = False
+    resp_ok, _ = service.request_with_auth_retry(
+        "GET",
+        "http://127.0.0.1:8200/api/v1/protected-check",
+        issue_source="workbench",
+    )
+    assert resp_ok.status_code == 200
+    assert service.get_status()["session"]["platform_auth_degraded"] is False
+
+    # 5. Untrusted external launch_url origin from handoff is rejected safely.
+    def _evil_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/oauth2/web-sso-handoff"):
+            return httpx.Response(200, json={"launch_url": "https://evil.phishing.test/steal?ticket=1"})
+        return httpx.Response(404)
+
+    evil_svc = GenesisAuthService(store=store, http_client_factory=_make_mock_client_factory(_evil_handler))
+    blocked = evil_svc.request_sso_launch(
+        target_app="genesis-studio",
+        fallback_url="http://127.0.0.1:8100/genesis-studio",
+    )
+    assert blocked["supported"] is False
+    assert blocked["reason"] == "untrusted_launch_origin"
+    assert blocked["launch_url"] == "http://127.0.0.1:8100/genesis-studio"
+
+
+def test_router_sso_launch_enforces_same_origin_and_safe_fallback(isolated_auth_env: Path) -> None:
+    class _StubHandler:
+        def __init__(self, body: dict[str, Any], headers: dict[str, str]) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.command = "POST"
+            self.headers = {"Host": "127.0.0.1:19199", "Content-Length": str(len(raw)), **headers}
+            self.rfile = io.BytesIO(raw)
+            self.wfile = io.BytesIO()
+            self.status_code = 0
+
+        def send_response(self, status: int) -> None:
+            self.status_code = status
+
+        def send_header(self, _k: str, _v: str) -> None:
+            return None
+
+        def end_headers(self) -> None:
+            return None
+
+        def json_body(self) -> dict[str, Any]:
+            return json.loads(self.wfile.getvalue().decode("utf-8"))
+
+    service = GenesisAuthService(store=GenesisSessionStore())
+
+    # Cross-site CSRF attempt is blocked with 403.
+    bad_origin = _StubHandler(
+        {"target_app": "genesis-studio"},
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert dispatch_genesis_auth_request(bad_origin, urlparse("/api/genesis/auth/sso/launch"), service=service)
+    assert bad_origin.status_code == 403
+    assert bad_origin.json_body()["error"]["code"] == "FORBIDDEN_ORIGIN"
+
+    # Unsafe javascript: fallback URL is rejected with 400.
+    bad_url = _StubHandler(
+        {"target_app": "genesis-studio", "fallback_url": "javascript:alert(1)"},
+        {"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-site"},
+    )
+    assert dispatch_genesis_auth_request(bad_url, urlparse("/api/genesis/auth/sso/launch"), service=service)
+    assert bad_url.status_code == 400
+    assert bad_url.json_body()["error"]["code"] == "INVALID_REQUEST"
+

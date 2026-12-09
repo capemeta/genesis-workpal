@@ -22,12 +22,17 @@ generated: true
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
+| [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
+| [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
+| [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
+| [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
@@ -126,6 +131,26 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 
+<a id="module-jiuwenswarm-channels-desktop-electron"></a>
+
+## jiuwenswarm/channels/desktop/electron
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
+
+<a id="module-jiuwenswarm-channels-web"></a>
+
+## jiuwenswarm/channels/web
+
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
 ## jiuwenswarm/channels/web/frontend
@@ -146,6 +171,22 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
+
+## jiuwenswarm/channels/web/frontend/src/genesis/workbench
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -187,6 +228,32 @@ generated: true
 |---|---|---|---|---|---|
 | [SDD-0025](proposals/SDD-0025-trajectory-session-store-and-serving/design.md) | 轨迹数据面：会话级 SQLite 存储、实时变更提示与读取 API | draft | @alan_cheng | observability | 2026-09-15 |
 
+<a id="module-jiuwenswarm-genesis_automation"></a>
+
+## jiuwenswarm/genesis_automation
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+
+<a id="module-jiuwenswarm-genesis_workbench"></a>
+
+## jiuwenswarm/genesis_workbench
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
+
 <a id="module-jiuwenswarm-observability"></a>
 
 ## jiuwenswarm/observability
@@ -220,6 +287,12 @@ generated: true
 <a id="module-jiuwenswarm-runtime"></a>
 
 ## jiuwenswarm/runtime
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
 
 ### 开发中 (active)
 

@@ -1043,6 +1043,10 @@
   border-radius: 13px;
 }
 
+.gl-badge--file-icon {
+  background: transparent;
+}
+
 .gl-badge--thumb {
   width: 100%;
   height: 74px;
@@ -2331,4 +2335,225 @@
 
 .gl-dropdown-item-label {
   flex: 1;
+}
+
+/* ---------- Skeleton Shimmer & SWR Revalidation UX ---------- */
+
+@keyframes gl-shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes gl-pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes gl-revalidating-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.gl-count-chip--loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--gl-accent);
+  background: var(--gl-accent-soft);
+}
+
+.gl-sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--gl-accent-soft);
+  color: var(--gl-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.gl-skeleton-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--gl-accent);
+  animation: gl-pulse-soft 1.25s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.gl-revalidating-bar {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  background: rgba(37, 99, 235, 0.08);
+  flex-shrink: 0;
+}
+
+.gl-revalidating-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, var(--gl-accent), transparent);
+  animation: gl-revalidating-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.gl-skeleton-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0 20px;
+}
+
+.gl-skeleton-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--gl-text-muted);
+  padding: 2px 4px;
+}
+
+.gl-skel {
+  display: inline-block;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.14) 25%,
+    rgba(148, 163, 184, 0.28) 50%,
+    rgba(148, 163, 184, 0.14) 75%
+  );
+  background-size: 220% 100%;
+  animation: gl-shimmer-sweep 1.5s ease-in-out infinite;
+}
+
+.gl-skeleton-group {
+  pointer-events: none;
+}
+
+.gl-skeleton-group-header {
+  cursor: default;
+  gap: 10px;
+}
+
+.gl-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--gl-border);
+}
+
+.gl-skeleton-list .gl-skeleton-row:first-child {
+  border-top: none;
+}
+
+.gl-skeleton-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gl-skel--circle-xs {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.gl-skel--check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.gl-skel--icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+
+.gl-skel--icon-lg {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+
+.gl-skel--title {
+  height: 14px;
+}
+
+.gl-skel--pill {
+  height: 20px;
+  border-radius: 9999px;
+}
+
+.gl-skel--line {
+  height: 13px;
+}
+
+.gl-skel--subline {
+  height: 10px;
+  opacity: 0.72;
+}
+
+.gl-skel--meta {
+  width: 48px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.gl-skel--time {
+  width: 58px;
+  height: 11px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.gl-skeleton-row .gl-skel--time {
+  margin-left: 0;
+}
+
+.gl-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--gl-border);
+  border-radius: var(--gl-radius-lg);
+  background: var(--gl-surface);
+  pointer-events: none;
+}
+
+.gl-skeleton-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 76px;
+  border-radius: var(--gl-radius-md);
+  background: var(--gl-bg-subtle, rgba(148, 163, 184, 0.06));
 }

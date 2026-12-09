@@ -2577,8 +2577,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           editor.focus();
         }
       }
-    });
-  }, [acceptExternalLocalFilePicks]);
+    }, activeSessionId);
+  }, [acceptExternalLocalFilePicks, activeSessionId]);
 
   useEffect(() => {
     return registerOfficeDraftHandler(

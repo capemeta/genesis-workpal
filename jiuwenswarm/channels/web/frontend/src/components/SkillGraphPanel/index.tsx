@@ -28,6 +28,7 @@ import {
   stepSkillGraphLayout,
 } from './skillGraphLayout';
 import { shouldPollSkillGraph } from './skillGraphPolling';
+import { UnifiedModelSelect } from '../../genesis/models/UnifiedModelSelect';
 import './SkillGraphPanel.css';
 
 type RawRecord = Record<string, unknown>;
@@ -802,6 +803,37 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   const buildProgressStatusRef = useRef<BuildProgress['status'] | undefined>(undefined);
   const [autoFitRequest, setAutoFitRequest] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
+  const [buildModelSelection, setBuildModelSelection] = useState('');
+  const [savingBuildModel, setSavingBuildModel] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void webRequest<Record<string, unknown>>('config.get')
+      .then((cfg) => {
+        if (!active || !cfg || typeof cfg !== 'object') return;
+        const val = typeof cfg.symphony_model_selection === 'string' ? cfg.symphony_model_selection.trim() : '';
+        setBuildModelSelection(val);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleBuildModelChange = useCallback(async (modelId: string) => {
+    const previous = buildModelSelection;
+    setBuildModelSelection(modelId);
+    setSavingBuildModel(true);
+    setError(null);
+    try {
+      await webRequest('config.set', { symphony_model_selection: modelId });
+    } catch (err) {
+      setBuildModelSelection(previous);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingBuildModel(false);
+    }
+  }, [buildModelSelection]);
 
   useLayoutEffect(() => {
     if (!isCompactDetail) return undefined;
@@ -1702,6 +1734,21 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         <div data-testid="skill-graph-panel-stats" className="skill-graph-panel__stats skill-graph-panel__stats--compact">
           <span data-testid="skill-graph-panel-stats-skill-count"><strong>{visibleSkillNodes.length}</strong>{t('skills.graph.stats.skillsSuffix')}</span>
           <span data-testid="skill-graph-panel-stats-edge-count"><strong>{visible.edges.length}</strong>{t('skills.graph.stats.edgesSuffix')}</span>
+        </div>
+
+        <div data-testid="skill-graph-panel-model-field" className="skill-graph-panel__model-field">
+          <span className="skill-graph-panel__model-label" title={t('genesis.models.graphBuildModelHint')}>
+            {t('genesis.models.graphBuildModelLabel')}
+          </span>
+          <UnifiedModelSelect
+            value={buildModelSelection}
+            onChange={(modelId) => void handleBuildModelChange(modelId)}
+            allowFollowGlobalDefault
+            disabled={isBusy || savingBuildModel}
+            size="sm"
+            testId="skill-graph-panel-model-select"
+            ariaLabel={t('genesis.models.graphBuildModelLabel')}
+          />
         </div>
 
         <div data-testid="skill-graph-panel-actions" className="skill-graph-panel__actions">

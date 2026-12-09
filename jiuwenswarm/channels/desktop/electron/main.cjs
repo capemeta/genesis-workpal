@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, screen, session, shell, Tray, WebContentsView } = require('electron');
+const { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, net, safeStorage, screen, session, shell, Tray, View, WebContentsView } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { inspect } = require('node:util');
@@ -21,6 +21,45 @@ const { createDownloadBubbleController } = require('./browser_download_bubble.cj
 const { createShutdownReceipt, completeShutdownReceipt, recordShutdownOutcome } = require('./update_shutdown.cjs');
 const { createAppMarketWindows } = require('./app_market_windows.cjs');
 const appMarketWindows = createAppMarketWindows(BaseWindow, WebContentsView, () => mainWindow, resolveIconPath, () => app.getAppMetrics(), () => app.getLocale());
+const { WORKBENCH_PARTITION, createWorkbenchViews } = require('./workbench_views.cjs');
+const workbenchViews = createWorkbenchViews({
+  BaseWindow,
+  View,
+  WebContentsView,
+  session,
+  shell,
+  Menu,
+  safeStorage,
+  getUserDataDir: () => app.getPath('userData'),
+  sessionPreloadPath: path.join(__dirname, 'workbench_session_preload.cjs'),
+  getOwner: () => mainWindow,
+  getIcon: resolveIconPath,
+  onStateChanged: tabState => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:tab-state', tabState);
+    }
+  },
+  onSelectionAction: payload => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:selection-action', payload);
+    }
+  },
+  onAutomationInterrupt: payload => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:automation-interrupt', payload);
+    }
+  },
+  onViewFocused: payload => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:view-focused', payload);
+    }
+  },
+  onToggleDrawerShortcut: payload => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:toggle-drawer-shortcut', payload);
+    }
+  },
+});
 let macUpdateInProgress = false;
 let updateShutdownReceipt = null;
 
@@ -794,6 +833,9 @@ function startBackendPageCacheWarmup() {
 }
 
 function frontendOnlyUrl() {
+  if (VITE_DEV_MODE) {
+    return String(process.env.JIUWENSWARM_ELECTRON_DEV_URL || 'http://127.0.0.1:5173').replace(/\/$/, '');
+  }
   const localIndex = path.join(__dirname, 'dist', 'index.html');
   if (!fsSync.existsSync(localIndex)) {
     throw new Error(`FrontendOnly: dist/index.html not found at ${localIndex}`);
@@ -2024,7 +2066,7 @@ let browserEndpointsTimer = null;
 
 function browserEndpointsFilePath() {
   const dataDir = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  return path.join(dataDir, 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
+  return path.join(dataDir, 'profile', 'runtime_state', BROWSER_ENDPOINTS_FILE_NAME);
 }
 
 function buildBrowserEndpointsPayload() {
@@ -2091,11 +2133,22 @@ function stopBrowserEndpointsPublisher() {
 
 function startBrowserTargetResolver() {
   if (!hasCdp) return Promise.reject(new Error('Electron CDP has not been verified'));
+  const WORKBENCH_PREFIX = 'workbench:';
   return new Promise((resolve, reject) => {
     const server = nodeHttp.createServer(createTargetHandler({
       token: browserResolverToken,
-      ensureView: ensureBrowserView,
-      getView: id => browserViews.get(id),
+      ensureView: (identity, lease) => {
+        if (identity?.sessionId?.startsWith(WORKBENCH_PREFIX)) {
+          return workbenchViews.acquireMcpTarget(identity.sessionId.slice(WORKBENCH_PREFIX.length), lease);
+        }
+        return ensureBrowserView(identity, lease);
+      },
+      getView: (id, leaseId) => {
+        if (typeof id === 'string' && id.startsWith(WORKBENCH_PREFIX)) {
+          return workbenchViews.getMcpTarget(id.slice(WORKBENCH_PREFIX.length), leaseId);
+        }
+        return browserViews.get(id);
+      },
       changed: emitBrowserPanels,
     }));
     server.once('error', reject);
@@ -3045,12 +3098,54 @@ function registerIpcHandlers() {
   registerHandler('desktop:set-market-app-viewport', appMarketWindows.setViewport);
   registerHandler('desktop:reload-market-app', appMarketWindows.reload);
   registerHandler('desktop:market-app-resources', appMarketWindows.getResources);
+  registerHandler('workbench:open', workbenchViews.open);
+  registerHandler('workbench:set-viewport', workbenchViews.setViewport);
+  registerHandler('workbench:hide-all', workbenchViews.hideAllEmbedded);
+  registerHandler('workbench:capture-thumbnail', workbenchViews.captureThumbnail);
+  registerHandler('workbench:navigate', workbenchViews.navigate);
+  registerHandler('workbench:go-back', workbenchViews.goBack);
+  registerHandler('workbench:go-forward', workbenchViews.goForward);
+  registerHandler('workbench:reload', workbenchViews.reload);
+  registerHandler('workbench:popout', workbenchViews.popout);
+  registerHandler('workbench:dock', workbenchViews.dock);
+  registerHandler('workbench:open-external', workbenchViews.openExternal);
+  registerHandler('workbench:close', workbenchViews.close);
+  registerHandler('workbench:clear-session-data', workbenchViews.clearSessionData);
+  registerHandler('workbench:list-tabs', workbenchViews.listTabs);
+  registerHandler('workbench:register-catalog-apps', workbenchViews.registerCatalogApps);
+  registerHandler('workbench:get-cdp-target', workbenchViews.getCdpTargetId);
+  registerHandler('workbench:inspect-page', workbenchViews.inspectPage);
+  registerHandler('workbench:apply-fill-plan', workbenchViews.applyFillPlan);
+  registerHandler('workbench:execute-action', workbenchViews.executePageAction);
+  registerHandler('workbench:set-ai-active', workbenchViews.setAiActiveVisual);
+  registerHandler('workbench:list-apis', workbenchViews.listCapturedApis);
+  registerHandler('workbench:get-api-data', workbenchViews.getCapturedApiData);
+  registerHandler('workbench:fetch-paginated-api', workbenchViews.fetchPaginatedApi);
+  registerHandler('workbench:acquire-lease', workbenchViews.acquireLease);
+  registerHandler('workbench:release-lease', workbenchViews.releaseLease);
+  registerHandler('workbench:acquire-multi-lease', workbenchViews.acquireMultiLease);
+  registerHandler('workbench:undo-last-fill', workbenchViews.undoLastFill);
+  registerHandler('workbench:clear-highlights', workbenchViews.clearHighlights);
+  registerHandler('workbench:start-recording', workbenchViews.startRecording);
+  registerHandler('workbench:stop-recording', workbenchViews.stopRecording);
+  registerHandler('workbench:get-recording-status', workbenchViews.getRecordingStatus);
+  registerHandler('workbench:pick-target', workbenchViews.pickTargetElement);
+  registerHandler('workbench:cancel-pick-target', workbenchViews.cancelPickTarget);
+  ipcMain.on('workbench:session-storage-load', (event, origin) => {
+    event.returnValue = workbenchViews.handleSessionStorageLoad(event.sender, origin);
+  });
+  ipcMain.on('workbench:session-storage-save', (event, payload) => {
+    event.returnValue = workbenchViews.handleSessionStorageSave(event.sender, payload);
+  });
+  ipcMain.on('workbench:session-storage-save-async', (event, payload) => {
+    workbenchViews.handleSessionStorageSave(event.sender, payload);
+  });
   ipcMain.on('desktop:launch-id', event => {
     event.returnValue = LAUNCH_ID;
   });
   ipcMain.on('desktop:is-frontend-only', event => {
     if (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
-      event.returnValue = isFrontendOnly;
+      event.returnValue = isFrontendOnly && !VITE_DEV_MODE;
     } else {
       event.returnValue = false;
     }
@@ -3573,6 +3668,29 @@ function registerIpcHandlers() {
     }
   };
   browserDownloadService.attach(session.fromPartition(SHARED_BROWSER_PARTITION), pushDownloads);
+  const workbenchSession = session.fromPartition(WORKBENCH_PARTITION);
+  workbenchViews.ensureSessionPersistence();
+  browserDownloadService.attach(workbenchSession, pushDownloads);
+  if (!workbenchSession.__genesisWorkbenchDownloadNotifierAttached) {
+    workbenchSession.__genesisWorkbenchDownloadNotifierAttached = true;
+    workbenchSession.on('will-download', (_event, item) => {
+      item.once('done', (_doneEvent, state) => {
+        if (state !== 'completed') return;
+        const savePath = typeof item.getSavePath === 'function' ? item.getSavePath() : '';
+        if (!savePath) return;
+        const payload = {
+          filename: typeof item.getFilename === 'function' ? item.getFilename() : path.basename(savePath),
+          path: savePath,
+          url: typeof item.getURL === 'function' ? item.getURL() : '',
+          totalBytes: typeof item.getTotalBytes === 'function' ? item.getTotalBytes() : 0,
+          completedAt: Date.now(),
+        };
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('workbench:download-completed', payload);
+        }
+      });
+    });
+  }
   registerHandler('browser:list-downloads', () => browserDownloadService.list({ freshPresence: true }));
   registerHandler('browser:download-action', (downloadId, requestedAction) =>
     browserDownloadService.action(downloadId, requestedAction));
@@ -3630,6 +3748,20 @@ async function createMainWindow() {
       backgroundThrottling: false,
     },
   });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const target = new URL(String(url || ''));
+      if (['http:', 'https:'].includes(target.protocol)
+          && target.hostname
+          && !target.username
+          && !target.password) {
+        void shell.openExternal(target.href);
+      }
+    } catch {
+      // Ignore malformed popup URLs from renderer.
+    }
+    return { action: 'deny' };
+  });
   mainWindow.once('ready-to-show', () => {
     if (!quitRequested) mainWindow.show();
   });
@@ -3686,6 +3818,19 @@ async function createMainWindow() {
     }
   });
   registerIpcHandlers();
+  try {
+    globalShortcut.unregister('Alt+Space');
+    globalShortcut.register('Alt+Space', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      if (process.platform === 'darwin') app.focus({ steal: true });
+      mainWindow.webContents.send('workbench:quick-launcher-toggle');
+    });
+  } catch (error) {
+    console.warn('[electron] failed to register Alt+Space quick launcher shortcut:', error?.message || error);
+  }
 
   // TEMP-MEASURE (remove after timing test)
   mainWindow.webContents.on('dom-ready', () => console.log('[electron][measure] dom-ready:', mainWindow.webContents.getURL()));
@@ -3844,7 +3989,26 @@ app.on('before-quit', event => {
   saveSessionLastUrls();
   // 冲刷下载历史，保证重启后下载记录完整。
   saveStoredDownloads();
-  finalShutdownPromise = recordShutdownOutcome(updateShutdownReceipt, () => Promise.all([abortAllBlobSaves(), stopServices()]))
+  // Flush Workbench & shared browser cookie/storage stores before app.exit() terminates Chromium.
+  const flushDesktopSessionStores = () => Promise.race([
+    Promise.allSettled([
+      workbenchViews.flushSessionPersistence(),
+      (async () => {
+        const sharedSession = session.fromPartition(SHARED_BROWSER_PARTITION);
+        if (sharedSession?.cookies && typeof sharedSession.cookies.flushStore === 'function') {
+          await sharedSession.cookies.flushStore();
+        }
+        if (sharedSession && typeof sharedSession.flushStorageData === 'function') {
+          sharedSession.flushStorageData();
+        }
+      })(),
+    ]),
+    new Promise(resolve => setTimeout(resolve, 2000)),
+  ]);
+  finalShutdownPromise = recordShutdownOutcome(
+    updateShutdownReceipt,
+    () => Promise.all([abortAllBlobSaves(), flushDesktopSessionStores(), stopServices()]),
+  )
     .catch(error => {
       requestedExitCode = Math.max(1, requestedExitCode);
       console.error('[electron] final shutdown incomplete; update is blocked', error);
@@ -3866,6 +4030,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
   stopBrowserEndpointsPublisher();
   destroyTray();
 });

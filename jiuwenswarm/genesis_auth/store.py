@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from jiuwenswarm.genesis_auth.config import get_genesis_auth_dir
+from jiuwenswarm.genesis_auth.protector import (
+    CredentialProtector,
+    get_default_credential_protector,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +77,16 @@ class GenesisSessionRecord:
     scope: str = ""
     expires_at: float = 0.0
     obtained_at: float = 0.0
+    auth_time: float = 0.0
     auth_session_id: str = ""
     user: GenesisUserProfile = field(default_factory=lambda: GenesisUserProfile(sub=""))
     platform_connected: bool = False
     platform_status_message: str = ""
+    platform_auth_degraded: bool = False
+    platform_auth_message: str = ""
     model_gateway_ready: bool = False
     login_generation: str = ""
+    credentials_protection: str = ""
 
     @property
     def auth_identity(self) -> AuthSessionIdentity:
@@ -113,6 +121,7 @@ class GenesisSessionRecord:
         """Build a frontend-safe summary without leaking raw tokens."""
         now = time.time()
         expires_in = max(0, int(self.expires_at - now)) if self.expires_at > 0 else None
+        effective_auth_time = self.auth_time if self.auth_time > 0 else self.obtained_at
         return {
             "issuer": self.issuer,
             "client_id": self.client_id,
@@ -120,42 +129,92 @@ class GenesisSessionRecord:
             "expires_at": self.expires_at,
             "expires_in": expires_in,
             "obtained_at": self.obtained_at,
+            "auth_time": effective_auth_time,
             "has_refresh_token": bool(self.refresh_token),
             "user": self.user.to_dict(),
             "platform_connected": self.platform_connected,
             "platform_status_message": self.platform_status_message,
+            "platform_auth_degraded": self.platform_auth_degraded,
+            "platform_auth_message": self.platform_auth_message,
             "model_gateway_ready": self.model_gateway_ready,
+            "credentials_protection": self.credentials_protection,
         }
 
-    def to_storage_dict(self) -> dict[str, Any]:
-        """Serialize full record for local disk storage."""
-        return {
-            "version": 1,
+    def to_storage_dict(self, protector: CredentialProtector | None = None) -> dict[str, Any]:
+        """Serialize full record for local disk storage.
+
+        When a CredentialProtector is provided, sensitive tokens are encrypted into
+        ``protected_credentials`` (version 2) and omitted from top-level JSON.
+        """
+        base: dict[str, Any] = {
             "issuer": self.issuer,
             "client_id": self.client_id,
-            "access_token": self.access_token,
-            "refresh_token": self.refresh_token,
-            "id_token": self.id_token,
             "token_type": self.token_type,
             "scope": self.scope,
             "expires_at": self.expires_at,
             "obtained_at": self.obtained_at,
+            "auth_time": self.auth_time if self.auth_time > 0 else self.obtained_at,
             "auth_session_id": self.auth_session_id,
             "login_generation": self.login_generation,
             "user": self.user.to_dict(),
             "platform_connected": self.platform_connected,
             "platform_status_message": self.platform_status_message,
+            "platform_auth_degraded": self.platform_auth_degraded,
+            "platform_auth_message": self.platform_auth_message,
             "model_gateway_ready": self.model_gateway_ready,
+        }
+        if protector is not None:
+            envelope = protector.protect(
+                {
+                    "access_token": self.access_token,
+                    "refresh_token": self.refresh_token,
+                    "id_token": self.id_token,
+                },
+            )
+            return {
+                "version": 2,
+                **base,
+                "protected_credentials": envelope,
+            }
+        return {
+            "version": 1,
+            **base,
+            "access_token": self.access_token,
+            "refresh_token": self.refresh_token,
+            "id_token": self.id_token,
         }
 
     @classmethod
-    def from_storage_dict(cls, data: dict[str, Any]) -> GenesisSessionRecord | None:
-        """Deserialize session record from disk."""
+    def from_storage_dict(
+        cls,
+        data: dict[str, Any],
+        protector: CredentialProtector | None = None,
+    ) -> GenesisSessionRecord | None:
+        """Deserialize session record from disk (supports encrypted v2 and legacy plaintext v1)."""
         if not isinstance(data, dict):
             return None
-        access_token = data.get("access_token")
         issuer = data.get("issuer")
-        if not isinstance(access_token, str) or not access_token or not isinstance(issuer, str):
+        if not isinstance(issuer, str) or not issuer:
+            return None
+
+        credentials_protection = ""
+        protected = data.get("protected_credentials")
+        if isinstance(protected, dict):
+            effective_protector = protector if protector is not None else get_default_credential_protector()
+            decrypted = effective_protector.unprotect(protected)
+            if not isinstance(decrypted, dict):
+                return None
+            access_token = decrypted.get("access_token")
+            refresh_token = str(decrypted.get("refresh_token") or "")
+            id_token = str(decrypted.get("id_token") or "")
+            credentials_protection = str(protected.get("scheme") or "")
+        else:
+            access_token = data.get("access_token")
+            refresh_token = str(data.get("refresh_token", ""))
+            id_token = str(data.get("id_token", ""))
+            credentials_protection = "legacy_plaintext_v1"
+
+        if not isinstance(access_token, str) or not access_token:
             return None
         user_raw = data.get("user")
         user = (
@@ -163,22 +222,28 @@ class GenesisSessionRecord:
             if isinstance(user_raw, dict)
             else GenesisUserProfile(sub="")
         )
+        obtained_at = float(data.get("obtained_at", 0.0) or 0.0)
+        raw_auth_time = float(data.get("auth_time", 0.0) or 0.0)
         return cls(
             issuer=issuer,
             client_id=str(data.get("client_id", "")),
             access_token=access_token,
-            refresh_token=str(data.get("refresh_token", "")),
-            id_token=str(data.get("id_token", "")),
+            refresh_token=refresh_token,
+            id_token=id_token,
             token_type=str(data.get("token_type", "Bearer")),
             scope=str(data.get("scope", "")),
             expires_at=float(data.get("expires_at", 0.0) or 0.0),
-            obtained_at=float(data.get("obtained_at", 0.0) or 0.0),
+            obtained_at=obtained_at,
+            auth_time=raw_auth_time if raw_auth_time > 0 else obtained_at,
             auth_session_id=str(data.get("auth_session_id", "")),
             user=user,
             platform_connected=bool(data.get("platform_connected", False)),
             platform_status_message=str(data.get("platform_status_message", "")),
+            platform_auth_degraded=bool(data.get("platform_auth_degraded", False)),
+            platform_auth_message=str(data.get("platform_auth_message", "")),
             model_gateway_ready=bool(data.get("model_gateway_ready", False)),
             login_generation=str(data.get("login_generation") or ""),
+            credentials_protection=credentials_protection,
         )
 
 
@@ -195,13 +260,22 @@ def _restrict_permissions(path: Path) -> None:
 class GenesisSessionStore:
     """Thread-safe atomic storage for Genesis AI OIDC sessions."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        protector: CredentialProtector | None = None,
+    ) -> None:
         self._path_override = path
+        self._protector = protector if protector is not None else get_default_credential_protector()
         self._lock = threading.RLock()
 
     @property
     def path(self) -> Path:
         return self._path_override if self._path_override is not None else get_genesis_session_path()
+
+    @property
+    def protector(self) -> CredentialProtector:
+        return self._protector
 
     def load(self) -> GenesisSessionRecord | None:
         """Load the persisted session if present and well-formed."""
@@ -214,14 +288,18 @@ class GenesisSessionStore:
             except Exception as exc:
                 logger.warning("Failed to read genesis_session.json: %s", exc)
                 return None
-            return GenesisSessionRecord.from_storage_dict(raw)
+            return GenesisSessionRecord.from_storage_dict(raw, protector=self._protector)
 
     def save(self, record: GenesisSessionRecord) -> None:
-        """Atomically persist a session record with restricted permissions."""
+        """Atomically persist an encrypted session record with restricted permissions."""
         with self._lock:
             target = self.path
             target.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(record.to_storage_dict(), ensure_ascii=False, indent=2)
+            storage_dict = record.to_storage_dict(protector=self._protector)
+            protected_env = storage_dict.get("protected_credentials")
+            if isinstance(protected_env, dict):
+                record.credentials_protection = str(protected_env.get("scheme") or "")
+            payload = json.dumps(storage_dict, ensure_ascii=False, indent=2)
             fd, tmp_name = tempfile.mkstemp(
                 prefix="genesis_session_",
                 suffix=".tmp",

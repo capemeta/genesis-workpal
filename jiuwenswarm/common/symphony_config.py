@@ -211,6 +211,18 @@ def resolve_symphony_evolution_enabled(value: Any) -> bool:
     return DEFAULT_EVOLUTION_ENABLED if value is None else value
 
 
+def load_symphony_model_selection(config: dict[str, Any] | None = None) -> str:
+    """Return the configured Symphony model_id (empty string means follow global default)."""
+    if config is None:
+        from jiuwenswarm.common.config import get_config
+
+        config = get_config() or {}
+    symphony = config.get("symphony") if isinstance(config, dict) else None
+    if not isinstance(symphony, dict):
+        return ""
+    return str(symphony.get("model_selection") or "").strip()
+
+
 def load_symphony_config(
     config: dict[str, Any] | None = None,
     *,
@@ -263,6 +275,8 @@ def symphony_config_from_dict(
         raise ValueError("symphony must be an object")
     from jiuwenswarm.common.config import resolve_env_vars
     data = _merge(defaults, resolve_env_vars(migrate_legacy_symphony_config(raw or {})))
+    # Strip host-only model selection before strict Core SymphonyConfig validation.
+    data.pop("model_selection", None)
     for group in ("retrieval", "orchestration"):
         node = data.get(group)
         if isinstance(node, dict) and node.get("enabled") is None:

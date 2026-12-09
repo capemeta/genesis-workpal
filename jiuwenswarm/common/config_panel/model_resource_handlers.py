@@ -9,6 +9,7 @@ from jiuwenswarm.common.config import (
     delete_model_resource,
     get_config_raw,
     resolve_env_vars,
+    set_default_model_selection,
     upsert_model_group_resource,
     upsert_model_resource,
 )
@@ -26,6 +27,7 @@ RESOURCE_OPERATIONS = {
     "models.upsert": "models.upsert",
     "models.delete": "models.delete",
     "models.references": "models.references",
+    "models.set_default": "models.set_default",
     "model_groups.list": "groups.list",
     "model_groups.upsert": "groups.upsert",
     "model_groups.delete": "groups.delete",
@@ -111,6 +113,12 @@ async def _resource_payload(operation, params, *, user_id=""):
                 "(check the secret-manager command, then re-save or probe)"
             )
         return payload
+    if operation == "models.set_default":
+        raw_selection = params.get("selection")
+        if raw_selection is None and ("type" in params or "id" in params):
+            raw_selection = {"type": params.get("type"), "id": params.get("id")}
+        saved_selection = set_default_model_selection(raw_selection)
+        return {"default_selection": saved_selection}
     if operation == "groups.upsert":
         return {"group": upsert_model_group_resource(params.get("group") or {})}
     raise ValueError(f"unsupported model resource operation: {operation}")
@@ -126,9 +134,9 @@ async def model_resource_handler(
     try:
         before = get_affinity_status(resolve_env_vars(get_config_raw()))
         payload = await _resource_payload(operation, params or {}, user_id=user_id)
-        if operation.endswith((".upsert", ".delete")):
-            if operation == "models.delete":
-                # Model delete may also prune group routes that referenced it.
+        if operation.endswith((".upsert", ".delete")) or operation == "models.set_default":
+            if operation in {"models.delete", "models.set_default"}:
+                # Model delete or default change may affect both defaults and groups.
                 changed_keys = ["models.defaults", "models.groups"]
             elif operation.startswith("groups"):
                 changed_keys = ["models.groups"]

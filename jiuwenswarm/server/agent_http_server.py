@@ -13,6 +13,7 @@ import os
 from typing import Any
 
 import uvicorn
+from fastapi import FastAPI
 
 from jiuwenswarm.server.agent_http_routes import build_http_app
 from jiuwenswarm.server.app_services import AppServices
@@ -77,15 +78,23 @@ class AgentHTTPServer:
         *,
         host: str = DEFAULT_HTTP_HOST,
         port: int = DEFAULT_HTTP_PORT,
+        workbench_only: bool = False,
     ) -> None:
         self._app_services = app_services
         self._host = host
         self._port = port
+        self._workbench_only = workbench_only
         self._uvicorn: uvicorn.Server | None = None
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        app = build_http_app(self._app_services)
+        if self._workbench_only:
+            from jiuwenswarm.genesis_workbench.runtime_bridge import register_workbench_http_routes
+
+            app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+            register_workbench_http_routes(app)
+        else:
+            app = build_http_app(self._app_services)
         config = uvicorn.Config(app, host=self._host, port=self._port, log_level="info")
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(), name="agent-http-server")
@@ -127,12 +136,15 @@ async def start_http_if_enabled(app_services: AppServices) -> None:
     """配置或环境变量打开时才听端口。关着时什么都不做。"""
     global _running
     enabled, host, port = resolve_http_server_settings(config_section=_config_section())
-    if not enabled:
+    workbench_only = not enabled and _as_bool(os.getenv("WORKBENCH_LOCAL_RUNTIME"))
+    if not enabled and not workbench_only:
         logger.info("[AgentHTTPServer] disabled")
         return
     if _running is not None:
         return
-    server = AgentHTTPServer(app_services, host=host, port=port)
+    server = AgentHTTPServer(
+        app_services, host=DEFAULT_HTTP_HOST if workbench_only else host, port=port, workbench_only=workbench_only,
+    )
     await server.start()
     _running = server
 

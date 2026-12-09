@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Form, useForm, useFormState, type FormItem } from '../../../../components/form';
+import { Form, FormDialog, useForm, useFormState, type FormItem } from '../../../../components/form';
 import { Select } from '../../../../components/ui';
+import { UnifiedModelSelect } from '../../../../genesis/models/UnifiedModelSelect';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { generateUuidV4 } from '../../../../utils/uuid';
 import { SettingsConfirmDialog } from '../../components';
 import { useMultimodalSettings } from '../../services/useMultimodalSettings';
@@ -32,6 +34,11 @@ export function MultimodalModelDialog({
 }) {
   const { t } = useTranslation();
   const { store } = useMultimodalSettings();
+  const availableModels = useSessionStore((state) => state.availableModels);
+  const usableExistingModels = useMemo(
+    () => availableModels.filter((item) => Boolean(item.model_id?.trim() && item.model_name?.trim())),
+    [availableModels],
+  );
   const [modelId] = useState(() => model?.model_id ?? `mm_${generateUuidV4()}`);
   const form = useForm<Metadata>({ initialValues: {
     display_name: model?.display_name ?? '',
@@ -43,6 +50,12 @@ export function MultimodalModelDialog({
   const nameSyncedFromModel = useRef(model?.connection.model_name ?? '');
   const connection = useRef<Record<string, unknown>>({ ...model?.connection });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [sourceMode, setSourceMode] = useState<'existing' | 'manual'>(() => (
+    !model && usableExistingModels.length > 0 && values.purpose === 'understanding' ? 'existing' : 'manual'
+  ));
+  const [selectedExistingId, setSelectedExistingId] = useState('');
+  const [existingSaving, setExistingSaving] = useState(false);
+  const [existingError, setExistingError] = useState('');
   const onDraftChange = useCallback((updates: Record<string, string>) => {
     const prefix = Object.keys(updates).find((key) => key.endsWith('_api_base'))?.replace(/_api_base$/, '');
     if (!prefix) return;
@@ -76,6 +89,9 @@ export function MultimodalModelDialog({
         if (purpose === values.purpose) return;
         connection.current = {};
         nameSyncedFromModel.current = '';
+        setSelectedExistingId('');
+        setExistingError('');
+        setSourceMode(purpose === 'understanding' && !model && usableExistingModels.length > 0 ? 'existing' : 'manual');
         form.setValues({ capabilities: [], display_name: '' });
         form.clearValidate();
       },
@@ -139,6 +155,47 @@ export function MultimodalModelDialog({
     if (defaultCapability && !metadata.capabilities.includes(defaultCapability)) store.announceShortcutChange(defaultCapability);
     return result;
   };
+
+  const saveExistingUnderstandingModel = async () => {
+    if (existingSaving) return;
+    const validation = form.validate();
+    if (!validation.valid) return;
+    if (!selectedExistingId) {
+      setExistingError(t('genesis.models.selectExistingModelPlaceholder'));
+      return;
+    }
+    const metadata = form.getValues();
+    setExistingSaving(true);
+    setExistingError('');
+    try {
+      const params: Record<string, unknown> = {
+        mode: model ? 'update' : 'create',
+        model: {
+          model_id: modelId,
+          ...metadata,
+          display_name: metadata.display_name.trim(),
+          source_model_id: selectedExistingId,
+        },
+      };
+      if (
+        enableToolOnSave && defaultCapability && metadata.purpose === multimodalPurpose(defaultCapability) &&
+        metadata.capabilities.length === 1 && metadata.capabilities[0] === defaultCapability
+      ) {
+        params.tool_activation = { tools: [defaultCapability], enabled: true };
+      }
+      await saveWithConfirmation(params);
+      if (defaultCapability && !metadata.capabilities.includes(defaultCapability)) {
+        store.announceShortcutChange(defaultCapability);
+      }
+      onClose();
+    } catch (error) {
+      if (error instanceof ModelConfigSaveCancelled) return;
+      setExistingError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExistingSaving(false);
+    }
+  };
+
   const slot = values.capabilities.includes('video_gen') && !values.capabilities.includes('visual_gen') ? 'video_gen' : 'visual_gen';
   const renderMetadata = (disabled: boolean, renderFields: readonly (keyof Metadata)[]) => (
     <Form form={form} items={items} renderFields={renderFields} disabled={disabled} optionalText={t('common.optional')}
@@ -153,11 +210,51 @@ export function MultimodalModelDialog({
         capabilities: [{ validator: (value) => Array.isArray(value) && value.length > 0 ? undefined : t('settingsPanel.multimodal.selectCapabilities') }],
       }} />
   );
+  const showSourceTabs = values.purpose === 'understanding' && usableExistingModels.length > 0;
+  const renderSourceTabs = (disabled: boolean) => (
+    showSourceTabs ? (
+      <div className="genesis-model-source-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sourceMode === 'existing'}
+          disabled={disabled}
+          className={`genesis-model-source-tabs__btn${
+            sourceMode === 'existing' ? ' genesis-model-source-tabs__btn--active' : ''
+          }`}
+          onClick={() => {
+            setSourceMode('existing');
+            setExistingError('');
+          }}
+          data-testid="settings-multimodal-source-existing"
+        >
+          {t('genesis.models.sourceModeExisting')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sourceMode === 'manual'}
+          disabled={disabled}
+          className={`genesis-model-source-tabs__btn${
+            sourceMode === 'manual' ? ' genesis-model-source-tabs__btn--active' : ''
+          }`}
+          onClick={() => {
+            setSourceMode('manual');
+            setExistingError('');
+          }}
+          data-testid="settings-multimodal-source-manual"
+        >
+          {t('genesis.models.sourceModeManual')}
+        </button>
+      </div>
+    ) : null
+  );
   const extension = {
     dirty: hasUnsavedChanges, onDraftChange, onModelNameCommit,
     validate: () => form.validate().valid,
     render: (disabled: boolean) => (
       <div className="settings-multimodal-model-metadata" data-testid="settings-multimodal-model-dialog" data-variant={model ? 'edit' : 'add'}>
+        {renderSourceTabs(disabled)}
         {renderMetadata(disabled, ['purpose', 'capabilities'])}
       </div>
     ),
@@ -170,7 +267,54 @@ export function MultimodalModelDialog({
   const confirmsActivation = Boolean(confirmation?.activationTools.length);
   return (
     <>
-      {values.purpose === 'understanding' ? (
+      {values.purpose === 'understanding' && sourceMode === 'existing' && usableExistingModels.length > 0 ? (
+        <FormDialog
+          open
+          title={t(model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add')}
+          confirmLabel={t('common.save')}
+          cancelLabel={t('common.cancel')}
+          confirmLoading={existingSaving}
+          confirmDisabled={existingSaving || !selectedExistingId}
+          onConfirm={() => void saveExistingUnderstandingModel()}
+          onCancel={onClose}
+          testIdPrefix="settings-multimodal-existing"
+        >
+          <div className="settings-multimodal-model-metadata" data-testid="settings-multimodal-model-dialog" data-variant={model ? 'edit' : 'add'}>
+            {renderSourceTabs(existingSaving)}
+            {renderMetadata(existingSaving, ['purpose', 'capabilities'])}
+          </div>
+          <div className="genesis-model-existing-picker">
+            <label className="genesis-model-existing-picker__label">
+              {t('genesis.models.selectExistingModel')}
+            </label>
+            <UnifiedModelSelect
+              value={selectedExistingId}
+              onChange={(id, picked) => {
+                setSelectedExistingId(id);
+                setExistingError('');
+                if (picked) {
+                  const candidateName = (picked.alias || picked.model_name || '').trim();
+                  if (candidateName) onModelNameCommit(candidateName);
+                }
+              }}
+              disabled={existingSaving}
+              testId="settings-multimodal-existing-select"
+              ariaLabel={t('genesis.models.selectExistingModel')}
+            />
+            <p className="genesis-model-existing-picker__hint">
+              {t('genesis.models.existingModelNoKeyHint')}
+            </p>
+          </div>
+          <div className="settings-multimodal-model-display-name" data-testid="settings-multimodal-display-name">
+            {renderMetadata(existingSaving, ['display_name'])}
+          </div>
+          {existingError ? (
+            <p className="settings-page__error" role="alert" data-testid="settings-multimodal-existing-error">
+              {existingError}
+            </p>
+          ) : null}
+        </FormDialog>
+      ) : values.purpose === 'understanding' ? (
         <MediaModelConfigDialog key="understanding" modality="vision" config={config} enableOnSave={false}
           titleKey={model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add'} extension={extension}
           save={save} onSaved={() => undefined} onClose={onClose} />

@@ -42,14 +42,32 @@ def _default_http_client(timeout: float) -> httpx.Client:
     return httpx.Client(timeout=timeout, follow_redirects=False)
 
 
-def _normalize_content(content: Any) -> str | list[dict[str, str]] | None:
+def _normalize_content(content: Any) -> str | list[dict[str, Any]] | None:
     if content is None or isinstance(content, str):
         return content
     if isinstance(content, list):
-        parts: list[dict[str, str]] = []
+        parts: list[dict[str, Any]] = []
         for item in content:
-            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
-                parts.append({"type": "text", "text": item["text"]})
+            if isinstance(item, dict):
+                part_type = item.get("type")
+                if part_type == "text" and isinstance(item.get("text"), str):
+                    parts.append({"type": "text", "text": item["text"]})
+                elif part_type == "image_url":
+                    raw_img = item.get("image_url")
+                    if isinstance(raw_img, dict) and isinstance(raw_img.get("url"), str) and raw_img["url"].strip():
+                        img_payload: dict[str, Any] = {"url": raw_img["url"]}
+                        if isinstance(raw_img.get("detail"), str) and raw_img["detail"].strip():
+                            img_payload["detail"] = raw_img["detail"].strip()
+                        parts.append({"type": "image_url", "image_url": img_payload})
+                    elif isinstance(raw_img, str) and raw_img.strip():
+                        parts.append({"type": "image_url", "image_url": {"url": raw_img.strip()}})
+                elif part_type == "input_audio" and isinstance(item.get("input_audio"), dict):
+                    raw_audio = item["input_audio"]
+                    if isinstance(raw_audio.get("data"), str) and raw_audio["data"].strip():
+                        audio_payload: dict[str, Any] = {"data": raw_audio["data"]}
+                        if isinstance(raw_audio.get("format"), str) and raw_audio["format"].strip():
+                            audio_payload["format"] = raw_audio["format"].strip()
+                        parts.append({"type": "input_audio", "input_audio": audio_payload})
             elif isinstance(item, str):
                 parts.append({"type": "text", "text": item})
         if parts:

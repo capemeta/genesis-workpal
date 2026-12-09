@@ -134,9 +134,9 @@ class ConfiguredModelProvider:
 
     def __init__(self, entries: Callable[[], list[dict[str, Any]]] | None = None) -> None:
         if entries is None:
-            from jiuwenswarm.common.config import get_default_models
+            from jiuwenswarm.common.config import get_available_models
 
-            entries = get_default_models
+            entries = get_available_models
         self._entries = entries
 
     def _catalog(self):
@@ -169,7 +169,16 @@ class ConfiguredModelProvider:
         return self._catalog()[1]
 
     def default_selection(self) -> str | None:
-        _, catalog = self._catalog()
+        from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+        entries, catalog = self._catalog()
+        default_entry = resolve_global_default_model_entry()
+        default_model_id = str((default_entry or {}).get("model_id") or "").strip()
+        if default_model_id:
+            for item in catalog.models:
+                idx = int(item.selection_key.rpartition("#")[2])
+                if 0 <= idx < len(entries) and str(entries[idx].get("model_id") or "").strip() == default_model_id:
+                    return item.selection_key
         return catalog.current_selection or None
 
     def available_selection(self, selection: str) -> str | None:

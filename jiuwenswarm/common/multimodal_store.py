@@ -97,6 +97,25 @@ class MultimodalStore:
                 # Existing catalogues expose the effective connection too. Startup
                 # apply (or the next edit) persists it and removes redundant aliases.
                 state["models"] = [normalize_legacy_model(model) for model in state["models"]]
+                # Keep Genesis Platform proxy entries synced with the active loopback URL/key.
+                try:
+                    from jiuwenswarm.genesis_models.proxy_state import get_local_proxy_config
+
+                    proxy_url, proxy_key = get_local_proxy_config()
+                    if proxy_url and proxy_key:
+                        for model in state["models"]:
+                            conn = model.get("connection") if isinstance(model, dict) else None
+                            if not isinstance(conn, dict):
+                                continue
+                            is_genesis = (
+                                conn.get("vendor_key") == "genesis-platform"
+                                or "/api/genesis/model-proxy/" in str(conn.get("api_base") or "")
+                            )
+                            if is_genesis:
+                                conn["api_base"] = proxy_url
+                                conn["api_key"] = proxy_key
+                except Exception:  # noqa: BLE001
+                    pass
             return raw, state
         except MultimodalError:
             raise

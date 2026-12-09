@@ -1,15 +1,4 @@
-import {
-  File,
-  FileCode2,
-  FileImage,
-  FileSpreadsheet,
-  FileText,
-  FileVideo,
-  Folder,
-  Globe,
-  Music,
-  Presentation,
-} from 'lucide-react';
+import { FileIcon, resolveFileIconType, type FileIconType } from '../../components/FileIcon';
 import { buildRawFileUrl, type LibrarySource } from './libraryApi';
 
 interface FileTypeBadgeProps {
@@ -22,22 +11,53 @@ interface FileTypeBadgeProps {
   name?: string;
 }
 
-const BADGE_CLASS: Record<string, string> = {
-  folder: 'gl-badge--folder',
-  markdown: 'gl-badge--doc',
-  text: 'gl-badge--doc',
-  docx: 'gl-badge--doc',
-  document: 'gl-badge--doc',
-  spreadsheet: 'gl-badge--sheet',
-  presentation: 'gl-badge--slide',
-  pdf: 'gl-badge--pdf',
-  html: 'gl-badge--web',
-  image: 'gl-badge--media',
-  video: 'gl-badge--media',
-  audio: 'gl-badge--media',
-  code: 'gl-badge--code',
-  other: 'gl-badge--other',
+const FILE_TYPE_FALLBACK: Record<string, FileIconType> = {
+  folder: 'folder',
+  markdown: 'md',
+  md: 'md',
+  text: 'document',
+  document: 'document',
+  docx: 'word',
+  word: 'word',
+  spreadsheet: 'xls',
+  xls: 'xls',
+  presentation: 'ppt',
+  ppt: 'ppt',
+  pdf: 'pdf',
+  html: 'html',
+  image: 'image',
+  video: 'video',
+  audio: 'audio',
+  code: 'code',
+  python: 'python',
+  archive: 'archive',
+  other: 'unknown',
 };
+
+const ICON_SIZES: Record<'sm' | 'md' | 'lg', number> = {
+  sm: 22,
+  md: 28,
+  lg: 46,
+};
+
+function resolveLibraryFileIconType(
+  fileType: string,
+  isDir?: boolean,
+  name?: string,
+  path?: string,
+): FileIconType {
+  if (isDir || fileType === 'folder') {
+    return 'folder';
+  }
+  const candidate = name || path;
+  if (candidate) {
+    const byName = resolveFileIconType(candidate);
+    if (byName !== 'unknown') {
+      return byName;
+    }
+  }
+  return FILE_TYPE_FALLBACK[fileType] ?? 'unknown';
+}
 
 export function FileTypeBadge({
   fileType,
@@ -48,8 +68,6 @@ export function FileTypeBadge({
   showThumbnail = false,
   name,
 }: FileTypeBadgeProps) {
-  const iconSize = size === 'sm' ? 15 : size === 'lg' ? 22 : 17;
-
   if (!isDir && showThumbnail && fileType === 'image' && source && path) {
     return (
       <span className={`gl-badge gl-badge--${size} gl-badge--thumb`}>
@@ -58,36 +76,11 @@ export function FileTypeBadge({
     );
   }
 
-  const key = isDir ? 'folder' : fileType || 'other';
-  const variant = BADGE_CLASS[key] || 'gl-badge--other';
+  const iconType = resolveLibraryFileIconType(fileType, isDir, name, path);
 
-  const renderIcon = () => {
-    if (isDir) return <Folder size={iconSize} strokeWidth={1.85} fill="currentColor" fillOpacity={0.18} />;
-    switch (fileType) {
-      case 'markdown':
-      case 'text':
-      case 'docx':
-      case 'document':
-      case 'pdf':
-        return <FileText size={iconSize} strokeWidth={1.8} />;
-      case 'spreadsheet':
-        return <FileSpreadsheet size={iconSize} strokeWidth={1.8} />;
-      case 'presentation':
-        return <Presentation size={iconSize} strokeWidth={1.8} />;
-      case 'html':
-        return <Globe size={iconSize} strokeWidth={1.8} />;
-      case 'image':
-        return <FileImage size={iconSize} strokeWidth={1.8} />;
-      case 'video':
-        return <FileVideo size={iconSize} strokeWidth={1.8} />;
-      case 'audio':
-        return <Music size={iconSize} strokeWidth={1.8} />;
-      case 'code':
-        return <FileCode2 size={iconSize} strokeWidth={1.8} />;
-      default:
-        return <File size={iconSize} strokeWidth={1.8} />;
-    }
-  };
-
-  return <span className={`gl-badge gl-badge--${size} ${variant}`}>{renderIcon()}</span>;
+  return (
+    <span className={`gl-badge gl-badge--${size} gl-badge--file-icon`}>
+      <FileIcon iconType={iconType} size={ICON_SIZES[size]} />
+    </span>
+  );
 }

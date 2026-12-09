@@ -17,6 +17,9 @@ const VENDOR_TRANSLATION_KEYS: Record<string, string> = {
 };
 
 export function getVendorLabel(vendorKey: string, t: ModelTranslate): string {
+  if (vendorKey === 'genesis-platform' || vendorKey === 'genesis') {
+    return t('genesis.models.pickerBadge');
+  }
   const translationKey = VENDOR_TRANSLATION_KEYS[vendorKey];
   return translationKey
     ? t(`settingsPanel.models.vendors.${translationKey}`)

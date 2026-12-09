@@ -29,12 +29,25 @@ function formatContextWindow(tokens: number | null): string | null {
   return String(tokens);
 }
 
-export function GenesisOrgModelsSection({ onSynced }: { onSynced?: () => void }) {
+export function GenesisOrgModelsSection({
+  onSynced,
+  defaultModelId,
+  onSetDefault,
+  settingDefaultId,
+  actionsDisabled = false,
+}: {
+  onSynced?: () => void;
+  defaultModelId?: string;
+  onSetDefault?: (modelId: string) => void;
+  settingDefaultId?: string;
+  actionsDisabled?: boolean;
+}) {
   const { t } = useTranslation();
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const session = useGenesisAuthStore((s) => s.session);
   const studioWebUrl = useGenesisAuthStore((s) => s.config?.studio_web_url ?? '');
   const openLoginDialog = useGenesisAuthStore((s) => s.openLoginDialog);
+  const openEcosystemApp = useGenesisAuthStore((s) => s.openEcosystemApp);
 
   const initialized = useGenesisModelsStore((s) => s.initialized);
   const loading = useGenesisModelsStore((s) => s.loading);
@@ -73,10 +86,15 @@ export function GenesisOrgModelsSection({ onSynced }: { onSynced?: () => void })
     const providerLabel = model.provider_name?.trim() || '';
     const providerIconUrl = getGenesisProviderIconUrl(model.provider_code, model.provider_name);
     const isPersonal = scope === 'user';
+    const runtimeModelId = `genesis_${model.id}`;
+    const isGlobalDefault = Boolean(defaultModelId && defaultModelId === runtimeModelId);
+    const isSettingThis = settingDefaultId === runtimeModelId;
     return (
       <article
         key={model.id}
-        className={`genesis-org-model-card${isPersonal ? ' genesis-org-model-card--personal' : ''}`}
+        className={`genesis-org-model-card${isPersonal ? ' genesis-org-model-card--personal' : ''}${
+          isGlobalDefault ? ' genesis-org-model-card--global-default' : ''
+        }`}
         data-testid={isPersonal ? 'genesis-personal-model-card' : 'genesis-org-model-card'}
       >
         <div className="genesis-org-model-card__badge-icon" aria-hidden>
@@ -89,6 +107,14 @@ export function GenesisOrgModelsSection({ onSynced }: { onSynced?: () => void })
         <div className="genesis-org-model-card__body">
           <div className="genesis-org-model-card__title-row">
             <strong className="genesis-org-model-card__name">{model.display_name}</strong>
+            {isGlobalDefault ? (
+              <span
+                className="genesis-org-model-card__tag genesis-org-model-card__tag--global-default"
+                data-testid="genesis-model-global-default-tag"
+              >
+                {t('genesis.models.globalDefaultBadge')}
+              </span>
+            ) : null}
             {providerLabel ? (
               <span className="genesis-org-model-card__tag genesis-org-model-card__tag--provider">
                 {providerLabel}
@@ -135,13 +161,27 @@ export function GenesisOrgModelsSection({ onSynced }: { onSynced?: () => void })
           </div>
         </div>
         <div className="genesis-org-model-card__status">
-          <span
-            className={`genesis-org-model-card__ready-pill${
-              isPersonal ? ' genesis-org-model-card__ready-pill--personal' : ''
-            }`}
-          >
-            {t('genesis.models.readyInPicker')}
-          </span>
+          {onSetDefault && !isGlobalDefault ? (
+            <button
+              type="button"
+              className="genesis-org-model-card__set-default-btn"
+              disabled={actionsDisabled || isSettingThis}
+              onClick={() => onSetDefault(runtimeModelId)}
+              data-testid="genesis-model-set-default-btn"
+              data-variant={runtimeModelId}
+            >
+              {isSettingThis ? <Loader2 size={12} className="genesis-auth-spin" aria-hidden /> : null}
+              <span>{t('genesis.models.setGlobalDefault')}</span>
+            </button>
+          ) : (
+            <span
+              className={`genesis-org-model-card__ready-pill${
+                isPersonal ? ' genesis-org-model-card__ready-pill--personal' : ''
+              }`}
+            >
+              {isGlobalDefault ? t('genesis.models.globalDefaultBadge') : t('genesis.models.readyInPicker')}
+            </span>
+          )}
         </div>
       </article>
     );
@@ -263,6 +303,10 @@ export function GenesisOrgModelsSection({ onSynced }: { onSynced?: () => void })
                   href={studioWebUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openEcosystemApp('genesis-studio', studioWebUrl);
+                  }}
                 >
                   <span>{t('genesis.models.manageInStudio')}</span>
                   <ExternalLink size={12.5} aria-hidden />

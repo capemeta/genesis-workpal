@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Check, ChevronDown, X } from 'lucide-react';
+import { Check, ChevronDown, X } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CapabilitySection, CollapsibleSection, type CapabilityKind } from '../components/CapabilitySection';
@@ -18,6 +18,7 @@ import {
   type SkillInstallCandidate,
   type TemplateSkillRecommendations,
 } from '../colleagueCapabilities';
+import { ColleagueModelPicker } from '../components/ColleagueModelPicker';
 import { ModelLabel } from '../components/ModelLabel';
 import {
   JIUWENMATE_TEMPLATES,
@@ -206,13 +207,6 @@ function ColleagueRefineForm({
     if (sourceName === 'clawhub') return 'ClawHub';
     if (sourceName === 'skillnet') return 'SkillNet';
     return sourceName;
-  };
-
-  const cycleModel = () => {
-    const { models, defaultModelId } = modelCatalog;
-    if (models.length === 0) return;
-    const index = models.findIndex((item) => item.id === (draft.capabilities.model || defaultModelId));
-    updateCapabilities({ model: models[(index + 1) % models.length].id });
   };
 
   return (
@@ -412,15 +406,15 @@ function ColleagueRefineForm({
             ) : null}
             <CollapsibleSection title={t('jiuwenmate.create.sections.model')} testId="jiuwenmate-capability-section">
               <div className="jiuwenmate-model-card">
-                <ModelLabel catalog={modelCatalog} modelId={draft.capabilities.model} />
-                <button
-                  type="button"
-                  aria-label={t('jiuwenmate.create.switchModel')}
-                  onClick={cycleModel}
-                  disabled={modelCatalog.models.length < 2}
-                >
-                  <ArrowRightLeft aria-hidden />
-                </button>
+                {modelCatalog.models.length > 0 ? (
+                  <ColleagueModelPicker
+                    catalog={modelCatalog}
+                    modelId={draft.capabilities.model || modelCatalog.defaultModelId}
+                    onChange={(nextModelId) => updateCapabilities({ model: nextModelId })}
+                  />
+                ) : (
+                  <ModelLabel catalog={modelCatalog} modelId={draft.capabilities.model} />
+                )}
               </div>
             </CollapsibleSection>
             {CAPABILITY_KINDS.map((kind) => (

@@ -19,6 +19,7 @@ import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { FEATURE_UPSTREAM_FREE_MODELS } from '../../../../featureFlags';
 import { GenesisAccountModelCard } from '../../../../genesis/auth/GenesisAccountModelCard';
 import { GenesisOrgModelsSection } from '../../../../genesis/models/GenesisOrgModelsSection';
+import { GENESIS_MODELS_SYNCED_EVENT } from '../../../../genesis/models/useGenesisModelsStore';
 import { FreeModelsSettings } from './FreeModelsSettings';
 import { ModelDialog } from './ModelDialog';
 import { ModelGroupDialog } from './ModelGroupDialog';
@@ -162,6 +163,7 @@ export function parseModelsPayload(payload: unknown): {
   models: ModelEntry[];
   modelGroups: ModelGroup[];
   activeModel?: string;
+  defaultSelection?: { type: 'model' | 'model_group'; id: string } | null;
 } {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('INVALID_MODELS_LIST');
   const models = (payload as { models?: unknown }).models;
@@ -191,7 +193,15 @@ export function parseModelsPayload(payload: unknown): {
     api_key: typeof model.api_key === 'string' ? model.api_key : '',
     max_tokens: typeof model.max_tokens === 'number' ? model.max_tokens : undefined,
   }));
-  return { models: normalizedModels, modelGroups, activeModel };
+  const rawDefault = (payload as { default_selection?: unknown }).default_selection;
+  const defaultSelection: { type: 'model' | 'model_group'; id: string } | null =
+    isRecord(rawDefault)
+    && (rawDefault.type === 'model' || rawDefault.type === 'model_group')
+    && typeof rawDefault.id === 'string'
+    && rawDefault.id.trim().length > 0
+      ? { type: rawDefault.type, id: rawDefault.id.trim() }
+      : null;
+  return { models: normalizedModels, modelGroups, activeModel, defaultSelection };
 }
 
 export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSettingsProps) {
@@ -202,6 +212,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const setAvailableModelGroups = useSessionStore((state) => state.setAvailableModelGroups);
   const [models, setModels] = useState<ModelEntry[]>([]);
   const [modelGroups, setModelGroups] = useState<ModelGroup[]>([]);
+  const [defaultSelection, setDefaultSelection] = useState<{ type: 'model' | 'model_group'; id: string } | null>(null);
+  const [settingDefaultId, setSettingDefaultId] = useState('');
   const [catalog, setCatalog] = useState<VendorPresetMap>(EMPTY_VENDOR_CATALOG);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -230,9 +242,15 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const modelDialogOpen = dialog !== null;
 
   const applyCatalog = useCallback(
-    (parsed: { models: ModelEntry[]; modelGroups: ModelGroup[]; activeModel?: string }) => {
+    (parsed: {
+      models: ModelEntry[];
+      modelGroups: ModelGroup[];
+      activeModel?: string;
+      defaultSelection?: { type: 'model' | 'model_group'; id: string } | null;
+    }) => {
       setModels(parsed.models);
       setModelGroups(parsed.modelGroups);
+      setDefaultSelection(parsed.defaultSelection ?? null);
       setAvailableModels(parsed.models, parsed.activeModel);
       setAvailableModelGroups(parsed.modelGroups);
     },
@@ -314,6 +332,14 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
     void loadModels();
     checkRefreshStatus();
   }), [loadModels, checkRefreshStatus]);
+
+  useEffect(() => {
+    const onGenesisSynced = () => {
+      void loadModels();
+    };
+    window.addEventListener(GENESIS_MODELS_SYNCED_EVENT, onGenesisSynced);
+    return () => window.removeEventListener(GENESIS_MODELS_SYNCED_EVENT, onGenesisSynced);
+  }, [loadModels]);
 
   const closeModelDialog = useCallback(() => {
     catalogRequestId.current += 1;
@@ -600,12 +626,70 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
     logo: getModelLogoUrl(model),
   });
 
+  const effectiveDefaultGroup = useMemo(() => {
+    if (defaultSelection?.type === 'model_group') {
+      const matched = modelGroups.find(
+        (group) => group.enabled !== false && group.model_group_id === defaultSelection.id,
+      );
+      if (matched) return matched;
+    }
+    return modelGroups.find((group) => group.enabled !== false && group.is_default === true) ?? null;
+  }, [defaultSelection, modelGroups]);
+
+  const effectiveDefaultModelId = useMemo(() => {
+    if (effectiveDefaultGroup) return '';
+    if (defaultSelection?.type === 'model') {
+      const matched = models.find((entry) => entry.model_id === defaultSelection.id);
+      if (matched?.model_id) return matched.model_id;
+    }
+    const marked = models.find((entry) => entry.is_default === true && entry.model_id);
+    if (marked?.model_id) return marked.model_id;
+    const first = models.find((entry) => Boolean(entry.model_id) && Boolean(entry.model_name?.trim()));
+    return first?.model_id ?? '';
+  }, [defaultSelection, effectiveDefaultGroup, models]);
+
+  const setGlobalDefault = useCallback(
+    async (selection: { type: 'model' | 'model_group'; id: string }) => {
+      if (saving || !isConnected || !selection.id) return;
+      setSaveError('');
+      setSaving(true);
+      setSettingDefaultId(selection.id);
+      try {
+        await saveQueue.enqueue<ModelResourceResult>(
+          'model.set_default',
+          () => request('models.set_default', { selection }, { timeoutMs: 600_000 }),
+          { errorScope: 'page' },
+        );
+        window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
+        checkRefreshStatus();
+        const refreshedPayload = await request('models.list');
+        applyCatalog(parseModelsPayload(refreshedPayload));
+        showValidationToast({
+          success: true,
+          message: t(
+            selection.type === 'model_group'
+              ? 'genesis.models.globalDefaultGroupUpdated'
+              : 'genesis.models.globalDefaultUpdated',
+          ),
+        });
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : t('settingsPanel.feedback.saveFailed'));
+      } finally {
+        setSaving(false);
+        setSettingDefaultId('');
+      }
+    },
+    [applyCatalog, checkRefreshStatus, isConnected, request, saveQueue, saving, showValidationToast, t],
+  );
+
   const renderModelCard = (model: ModelEntry, index: number) => {
     if (isRuntimeGrantedModel(model)) return null;
     const key = modelIdentity(model, index);
     const validationState = validationStates[key];
     const presentation = getCardPresentation(model);
     const readOnly = model.is_agentos === true;
+    const isGlobalDefault = Boolean(model.model_id && model.model_id === effectiveDefaultModelId);
+    const canSetDefault = Boolean(model.model_id && model.model_name?.trim()) && !isGlobalDefault;
     return (
       <article
         className={`settings-model-card${presentation.logo ? '' : ' settings-model-card--no-logo'}`}
@@ -625,6 +709,15 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
             >
               {presentation.customName}
             </h3>
+            {isGlobalDefault ? (
+              <Tag
+                variant="info"
+                data-testid="settings-models-card-default-tag"
+                data-variant={model.model_id ?? model.origin_index ?? 'new'}
+              >
+                {t('genesis.models.globalDefaultBadge')}
+              </Tag>
+            ) : null}
             {readOnly ? (
               <Tag
                 variant="neutral"
@@ -644,6 +737,21 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
           </p>
         </div>
         <div className="settings-model-card__actions">
+          {canSetDefault ? (
+            <Button
+              variant="quiet"
+              size="sm"
+              loading={settingDefaultId === model.model_id}
+              disabled={actionsDisabled}
+              onClick={() => {
+                if (model.model_id) void setGlobalDefault({ type: 'model', id: model.model_id });
+              }}
+              data-testid="settings-models-card-set-default-btn"
+              data-variant={model.model_id ?? model.origin_index ?? 'new'}
+            >
+              {t('genesis.models.setGlobalDefault')}
+            </Button>
+          ) : null}
           <Button
             icon={<settingsActionIcons.test aria-hidden />}
             aria-label={t('settingsPanel.models.testConnection')}
@@ -721,12 +829,29 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         testIdPrefix="settings-models"
         renderPanel={(activeTab) => activeTab === 'models' ? (
         <div className={'settings-models__models-pane'}>
+          {effectiveDefaultGroup ? (
+            <div
+              className="settings-models__default-group-notice"
+              role="status"
+              data-testid="settings-models-default-group-notice"
+            >
+              {t('genesis.models.globalDefaultGroupNotice', {
+                name: getModelGroupDisplayName(effectiveDefaultGroup),
+              })}
+            </div>
+          ) : null}
           {FEATURE_UPSTREAM_FREE_MODELS ? (
             <FreeModelsSettings onSaved={checkRefreshStatus} />
           ) : (
             <>
-              <GenesisAccountModelCard onSynced={checkRefreshStatus} />
-              <GenesisOrgModelsSection onSynced={checkRefreshStatus} />
+              <GenesisAccountModelCard onSynced={() => { void loadModels(); checkRefreshStatus(); }} />
+              <GenesisOrgModelsSection
+                onSynced={() => { void loadModels(); checkRefreshStatus(); }}
+                defaultModelId={effectiveDefaultModelId}
+                settingDefaultId={settingDefaultId}
+                actionsDisabled={actionsDisabled}
+                onSetDefault={(modelId) => void setGlobalDefault({ type: 'model', id: modelId })}
+              />
             </>
           )}
           <SettingsSection
@@ -803,6 +928,12 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
           onEdit={(group) => setGroupDialog({ group })}
           onDelete={(group) => void requestDeleteModelGroup(group)}
           onSetDefault={setGroupRouteDefault}
+          onSetDefaultGroup={(group) => {
+            if (group.model_group_id) {
+              void setGlobalDefault({ type: 'model_group', id: group.model_group_id });
+            }
+          }}
+          settingDefaultId={settingDefaultId}
           onTestModel={(model, index) => void testSavedModel(model, index)}
           onRemoveRoute={(group, routeId, modelName) => {
             setConfirmError('');

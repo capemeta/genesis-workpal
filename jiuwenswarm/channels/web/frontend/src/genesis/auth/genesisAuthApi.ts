@@ -32,11 +32,26 @@ export interface GenesisSessionSummary {
   expires_at: number;
   expires_in: number | null;
   obtained_at: number;
+  auth_time?: number;
   has_refresh_token: boolean;
   user: GenesisUserProfile;
   platform_connected: boolean;
   platform_status_message: string;
+  platform_auth_degraded?: boolean;
+  platform_auth_message?: string;
   model_gateway_ready: boolean;
+  credentials_protection?: string;
+}
+
+export interface GenesisSsoLaunchResponse {
+  supported: boolean;
+  mode: 'handoff_redirect' | 'bootstrap_only' | 'direct' | string;
+  reason?: string | null;
+  reauth_required?: boolean;
+  launch_url: string;
+  bootstrap_url?: string | null;
+  expires_in?: number | null;
+  message?: string;
 }
 
 export interface GenesisAuthConfig {
@@ -250,6 +265,17 @@ export function logoutGenesisSession(unified = false): Promise<GenesisLogoutResp
   return requestJson<GenesisLogoutResponse>('/logout', {
     method: 'POST',
     body: JSON.stringify({ unified }),
+  });
+}
+
+export function requestGenesisSsoLaunch(params: {
+  target_app: string;
+  fallback_url?: string;
+  surface?: 'external_browser' | 'workpal_embedded';
+}): Promise<GenesisSsoLaunchResponse> {
+  return requestJson<GenesisSsoLaunchResponse>('/sso/launch', {
+    method: 'POST',
+    body: JSON.stringify(params),
   });
 }
 

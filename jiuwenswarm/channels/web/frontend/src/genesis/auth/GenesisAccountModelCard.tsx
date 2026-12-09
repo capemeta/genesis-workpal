@@ -49,7 +49,8 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
   };
 
   if (authenticated && session) {
-    const isOnline = session.platform_connected;
+    const authDegraded = Boolean(session.platform_auth_degraded);
+    const isOnline = session.platform_connected && !authDegraded;
     const activeLimit = quota?.user_limit_tokens ?? quota?.tenant_limit_tokens ?? null;
     const activeUsed =
       quota?.user_limit_tokens != null
@@ -77,7 +78,11 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
             >
               {isOnline ? <CheckCircle2 size={12} aria-hidden /> : <AlertCircle size={12} aria-hidden />}
               <span>
-                {isOnline ? t('genesis.auth.statusConnected') : t('genesis.auth.statusPlatformPending')}
+                {isOnline
+                  ? t('genesis.auth.statusConnected')
+                  : authDegraded
+                    ? t('genesis.auth.statusAuthDegraded')
+                    : t('genesis.auth.statusPlatformPending')}
               </span>
             </span>
             {gatewayReady && modelsCount > 0 ? (
@@ -89,7 +94,11 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
           <p className="genesis-model-account-card__desc">
             {session.user.display_name}
             {session.user.tenant_name ? ` · ${session.user.tenant_name}` : ''}
-            {session.platform_status_message ? ` · ${session.platform_status_message}` : ''}
+            {authDegraded && session.platform_auth_message
+              ? ` · ${session.platform_auth_message}`
+              : session.platform_status_message
+                ? ` · ${session.platform_status_message}`
+                : ''}
           </p>
           {quota ? (
             <div className="genesis-model-account-card__quota" data-testid="genesis-model-quota">

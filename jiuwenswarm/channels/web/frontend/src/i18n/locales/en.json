@@ -1413,6 +1413,18 @@
         "title": "Developer mode",
         "description": "Off by default. Advanced tools toggle for developers and power users. When enabled, shows the \"More\" menu in the left sidebar with: (1) Reverse Engineering (analyze and reverse-engineer target project architectures); (2) RSI (autonomous agent evaluation and continuous evolution, including Harness and artifact optimization). Turn off to hide the \"More\" menu and keep the sidebar clean. Saved locally on this device."
       },
+      "heartbeat_panel_enabled": {
+        "title": "Heartbeat tasks",
+        "description": "Off by default. When enabled, shows the Heartbeat tasks button in the chat header to schedule recurring check-ins within a conversation. Saved locally on this device.",
+        "helpCard": {
+          "ariaLabel": "Learn what Heartbeat tasks do and how to configure them",
+          "title": "What are Heartbeat tasks?",
+          "badge": "Per-session check-in",
+          "summary": "Heartbeat tasks live inside a single conversation and automatically send a prompt on an interval, one-time schedule, or cron rule. Unlike global Scheduled Tasks, they preserve the current thread's context and workspace—ideal for ongoing status checks, change monitoring, or follow-ups.",
+          "exampleTitle": "Example setup",
+          "example": "1. Turn this switch on, open an existing conversation, and click the pulse icon in the top-right header to create a task;\n2. Name: Daily contract check-in;\n3. Schedule: Every 2 hours, or Cron \"0 9 * * 1-5\" (weekdays at 09:00);\n4. Prompt: Check the workspace contracts folder for new or expiring files within 7 days. Summarize any risks, or reply briefly if everything looks fine."
+        }
+      },
       "max_context_size_mb": {
         "title": "Knowledge capacity (MB)",
         "description": "After collection, trim over-limit content to 60%.",

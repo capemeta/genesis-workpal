@@ -1,0 +1,1084 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>启元AI · 当前阶段优雅折中方案原型（零破坏 Studio 全屏 + 快速上线门户）</title>
+  <style>
+    :root {
+      --brand: #2563EB;
+      --brand-hover: #1D4ED8;
+      --brand-soft: #EFF5FF;
+      --brand-softer: #F5F9FF;
+      --brand-ring: rgba(37, 99, 235, 0.16);
+      --bg-app: #FFFFFF;
+      --bg-sidebar: #F6F9FE;
+      --bg-subtle: #F8FAFC;
+      --bg-pill: #F1F5FB;
+      --border: #E5ECF6;
+      --border-strong: #D4DFEE;
+      --text-main: #0F172A;
+      --text-sub: #475569;
+      --text-muted: #8292A8;
+      --green: #059669;
+      --green-bg: #ECFDF5;
+      --amber: #D97706;
+      --amber-bg: #FFFBEB;
+      --purple: #7C3AED;
+      --purple-bg: #F5F3FF;
+      --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-sm: 0 4px 12px rgba(37, 99, 235, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.14);
+      --font: "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: var(--font);
+      color: var(--text-main);
+      background: #F4F7FC;
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+    button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; border: none; background: transparent; }
+
+    /* Top Prototype Compare Bar */
+    .proto-bar {
+      height: 40px;
+      background: #111827;
+      color: #CBD5E1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: 12px;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .proto-left { display: flex; align-items: center; gap: 10px; }
+    .proto-badge {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6EE7B7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .plan-switch {
+      display: inline-flex;
+      background: #1F2937;
+      border: 1px solid #374151;
+      padding: 2px;
+      border-radius: 8px;
+      gap: 2px;
+    }
+    .plan-btn {
+      padding: 3px 10px;
+      border-radius: 6px;
+      color: #9CA3AF;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .plan-btn.active { background: #2563EB; color: #FFF; font-weight: 600; }
+    .view-tabs { display: flex; gap: 4px; }
+    .view-tab {
+      color: #94A3B8;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .view-tab:hover { color: #FFF; background: rgba(255,255,255,0.08); }
+    .view-tab.active { color: #FFF; background: #334155; font-weight: 600; }
+
+    /* Browser Address Bar Simulation (Shows zero repo split!) */
+    .url-strip {
+      height: 30px;
+      background: #F1F5FA;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: 11.5px;
+      color: var(--text-sub);
+      flex-shrink: 0;
+    }
+    .url-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 14px;
+      min-width: 380px;
+      color: var(--text-main);
+    }
+    .diff-note {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #1E40AF;
+      font-weight: 500;
+    }
+
+    .app-viewport {
+      height: calc(100vh - 70px);
+      display: flex;
+      flex-direction: column;
+      background: #FFF;
+      overflow: hidden;
+    }
+
+    /* Unified Header (Exact Studio Screenshot Style + Just ONE Nine-Dot Button!) */
+    .g-header {
+      height: 58px;
+      background: #FFFFFF;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px 0 14px;
+      flex-shrink: 0;
+    }
+    .g-header-left { display: flex; align-items: center; gap: 10px; }
+    .switcher-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-sub);
+      border: 1px solid transparent;
+      transition: all 0.15s;
+      position: relative;
+    }
+    .switcher-btn:hover, .switcher-btn.open {
+      background: var(--brand-soft);
+      color: var(--brand);
+      border-color: #CFE2FF;
+    }
+    .new-pulse {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #2563EB;
+    }
+    .brand-lockup { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .brand-orb {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 30% 30%, #60A5FA, #2563EB 60%, #1E40AF);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #FFF;
+      font-weight: 700;
+      font-size: 13px;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
+    }
+    .brand-name { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .product-tag {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: var(--brand);
+      border: 1px solid #D7E6FF;
+    }
+    .product-tag.portal { background: #ECFDF5; color: #047857; border-color: #C7F2E2; }
+    .capsule-nav {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: #FFF;
+      border: 1px solid var(--border);
+      padding: 4px;
+      border-radius: 999px;
+      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04);
+    }
+    .capsule-item {
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text-sub);
+    }
+    .capsule-item:hover { background: var(--bg-pill); color: var(--text-main); }
+    .capsule-item.active {
+      background: linear-gradient(135deg, #3B82F6, #2563EB);
+      color: #FFF;
+      font-weight: 600;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.25);
+    }
+    .g-header-right { display: flex; align-items: center; gap: 6px; }
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-sub);
+    }
+    .icon-btn:hover, .icon-btn.active { background: var(--brand-soft); color: var(--brand); }
+    .avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #2563EB, #60A5FA);
+      color: #FFF;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Nine-dot Switcher Popover */
+    .switcher-popover {
+      position: fixed;
+      top: 124px;
+      left: 14px;
+      width: 376px;
+      background: #FFF;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+      padding: 14px;
+      z-index: 80;
+      display: none;
+    }
+    .switcher-popover.open { display: block; }
+    .sw-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: #F0F6FF;
+      border: 1px solid #D5E5FF;
+      color: #1E40AF;
+      font-weight: 600;
+      width: 100%;
+      margin-bottom: 10px;
+    }
+    .sw-banner:hover { background: #E3EEFF; }
+    .sw-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
+    .sw-card {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: #FAFBFD;
+      text-align: left;
+    }
+    .sw-card:hover { background: var(--brand-softer); border-color: #D5E6FF; }
+    .sw-card.active { background: var(--brand-soft); border-color: #BBD4FF; }
+
+    /* Content & Common Components */
+    .page-scroll { flex: 1; overflow-y: auto; padding: 24px 36px 44px; background: #FFF; }
+    .page-inner { max-width: 1300px; margin: 0 auto; }
+    .btn-primary {
+      background: linear-gradient(135deg, #3B82F6, #2563EB);
+      color: #FFF;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.24);
+    }
+    .btn-secondary {
+      background: #FFF;
+      border: 1px solid var(--border-strong);
+      color: var(--text-main);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-secondary:hover { border-color: #B7D0F7; color: var(--brand); background: var(--brand-softer); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-blue { background: var(--brand-soft); color: var(--brand); }
+    .badge-green { background: var(--green-bg); color: var(--green); }
+    .badge-amber { background: var(--amber-bg); color: var(--amber); }
+    .badge-purple { background: var(--purple-bg); color: var(--purple); }
+    .badge-gray { background: #F1F5F9; color: #64748B; }
+
+    /* Comparison Callout Card */
+    .callout {
+      background: linear-gradient(135deg, #F4F8FF, #FFFFFF);
+      border: 1px solid #D4E3FA;
+      border-radius: 14px;
+      padding: 14px 18px;
+      margin-bottom: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .callout strong { color: #1E40AF; }
+
+    /* Portal & Tiles */
+    .suite-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
+    .suite-card {
+      background: #FFF;
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .suite-card:hover { border-color: #B7D0F9; box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+    .tile-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .app-tile {
+      background: #FFF;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .app-tile:hover { border-color: #BDD3F9; background: #FAFDFE; box-shadow: var(--shadow-sm); }
+    .tile-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+
+    /* Studio KB Grid (Exact Screenshot 1!) */
+    .kb-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 14px; }
+    .kb-card {
+      background: #FFF;
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 172px;
+    }
+    .kb-card:hover { border-color: #BDD3F9; box-shadow: var(--shadow-sm); }
+    .enter-btn {
+      padding: 5px 12px;
+      border-radius: 8px;
+      background: #F4F8FF;
+      border: 1px solid #DCE8FD;
+      color: var(--brand);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    /* Settings Page (Exact Screenshot 3 Reuse!) */
+    .split-layout { flex: 1; display: flex; overflow: hidden; }
+    .settings-sidebar {
+      width: 226px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 16px 12px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    .sb-group { font-size: 11.5px; color: var(--text-muted); font-weight: 600; margin: 14px 10px 6px; }
+    .sb-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 11px;
+      border-radius: 10px;
+      color: var(--text-sub);
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 2px;
+      text-align: left;
+    }
+    .sb-item:hover { background: #EAF1FC; color: var(--text-main); }
+    .sb-item.active { background: #E3EEFF; color: var(--brand); font-weight: 600; }
+
+    /* Table */
+    .table-wrap { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; padding: 10px 14px; background: #F8FAFE; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-muted); }
+    td { padding: 11px 14px; border-bottom: 1px solid #F1F5FB; font-size: 13px; }
+    tr:last-child td { border-bottom: none; }
+    .toggle {
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      background: #CBD5E1;
+      position: relative;
+      display: inline-block;
+      vertical-align: middle;
+      cursor: pointer;
+    }
+    .toggle.on { background: #2563EB; }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #FFF;
+      top: 2px;
+      left: 2px;
+      transition: transform 0.15s;
+    }
+    .toggle.on::after { transform: translateX(15px); }
+
+    /* Modal & Toast */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.36);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 120;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-card {
+      width: 460px;
+      max-width: 92vw;
+      background: #FFF;
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    .form-input {
+      width: 100%;
+      height: 36px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 0 11px;
+      outline: none;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0F172A;
+      color: #FFF;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.18s;
+      z-index: 200;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 1080px) {
+      .suite-grid, .tile-grid, .kb-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Prototype Mode & Compare Bar -->
+  <div class="proto-bar">
+    <div class="proto-left">
+      <span class="proto-badge">当前阶段 · 1~2周优雅折中落地原型</span>
+      <div class="plan-switch" title="一键对比两种当前阶段的折中方案">
+        <button class="plan-btn active" id="btnPlanA" onclick="setPlan('A')">推荐方案 A：新增 /portal 独立门户页 + 九宫格</button>
+        <button class="plan-btn" id="btnPlanB" onclick="setPlan('B')">极简方案 B：仅加九宫格 + WorkPal 工作台</button>
+      </div>
+    </div>
+    <div class="view-tabs" id="viewTabs">
+      <button class="view-tab active" data-v="portal">/portal 统一门户</button>
+      <button class="view-tab" data-v="studio">现有 Studio（全屏 0 改动）</button>
+      <button class="view-tab" data-v="settings">复用「设置 → 应用管理」</button>
+      <button class="view-tab" data-v="assistant">现有 Assistant（加九宫格）</button>
+      <button class="view-tab" data-v="workpal">WorkPal 一期工作台</button>
+    </div>
+  </div>
+
+  <!-- Simulated URL Strip showing single frontend repo reuse -->
+  <div class="url-strip">
+    <div class="url-box">
+      <span style="color:var(--green);">🔒</span>
+      <span id="simUrl">http://127.0.0.1:8100/portal</span>
+    </div>
+    <div class="diff-note" id="simDiffNote">
+      ✨ 改动说明：在现有前端内新增一个独立全屏路由 /portal，不拆仓库，不改 Studio 原有全屏布局
+    </div>
+  </div>
+
+  <div class="app-viewport" id="appViewport"></div>
+  <div class="switcher-popover" id="switcherPopover"></div>
+
+  <!-- Add App Modal -->
+  <div class="modal-mask" id="addModal">
+    <div class="modal-card">
+      <div style="padding:15px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-weight:700;">
+        <span id="mTitle">新增门户/工作台应用</span>
+        <button class="icon-btn" onclick="closeAddModal()">✕</button>
+      </div>
+      <div style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+        <div><label style="font-size:12px;font-weight:600;color:var(--text-sub);display:block;margin-bottom:4px;">应用名称</label><input class="form-input" id="mName" placeholder="例如：CRM 客户管理 / 报销系统" /></div>
+        <div><label style="font-size:12px;font-weight:600;color:var(--text-sub);display:block;margin-bottom:4px;">目标 URL</label><input class="form-input" id="mUrl" placeholder="https://crm.company.com" /></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text-sub);display:block;margin-bottom:4px;">应用类型</label>
+            <select class="form-input" id="mType">
+              <option value="external">外部业务系统 (URL)</option>
+              <option value="personal">个人自定义网址</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text-sub);display:block;margin-bottom:4px;">SSO 方式</label>
+            <select class="form-input" id="mSso">
+              <option value="OIDC 免登">启元 OIDC 自动免登</option>
+              <option value="网关中转">Platform 网关中转</option>
+              <option value="独立登录">独立账号 / 记住Cookie</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div style="padding:12px 18px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;background:#FAFBFD;">
+        <button class="btn-secondary" onclick="closeAddModal()">取消</button>
+        <button class="btn-primary" onclick="saveNewApp()">保存并同步至门户 & WorkPal</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const st = {
+  plan: 'A', // A (recommended: /portal + nine-dot + reuse settings) | B (minimal: nine-dot only, no /portal)
+  view: 'portal', // portal | studio | settings | assistant | workpal
+  studioTab: 'kb',
+  settingsTab: 'app_mgmt', // profile | users | roles | app_mgmt
+  switcherOpen: false,
+  apps: [
+    { id: 'oa', name: 'OA 办公审批', desc: '请假、报销与采购流程', url: 'https://oa.company.com', icon: '📋', bg: '#EFF6FF', sso: 'OIDC 免登', scope: '全体员工', openMode: 'WorkPal 内置', enabled: true, type: 'enterprise' },
+    { id: 'jira', name: 'Jira 项目协同', desc: '需求迭代与缺陷追踪', url: 'https://jira.company.com', icon: '⚡', bg: '#F0F9FF', sso: 'OIDC 免登', scope: '研发与产品', openMode: 'WorkPal 内置', enabled: true, type: 'enterprise' },
+    { id: 'gitlab', name: 'GitLab 代码托管', desc: '源码仓库与 CI/CD', url: 'https://git.company.com', icon: '🦊', bg: '#FFF7ED', sso: 'OIDC 免登', scope: '研发与产品', openMode: '系统浏览器', enabled: true, type: 'enterprise' },
+    { id: 'bi', name: '经营数据 BI', desc: '营收与项目进度报表', url: 'https://bi.company.com', icon: '📊', bg: '#ECFDF5', sso: '网关中转', scope: '全体员工', openMode: 'WorkPal 内置', enabled: true, type: 'enterprise' },
+    { id: 'wiki', name: '企业制度 Wiki', desc: '规章规范与知识文档', url: 'https://wiki.company.com', icon: '📘', bg: '#F5F3FF', sso: 'OIDC 免登', scope: '全体员工', openMode: 'WorkPal 内置', enabled: true, type: 'enterprise' },
+    { id: 'p1', name: '我的个人周报表', desc: '个人添加 · 在线表格', url: 'https://docs.company.com/me', icon: '⭐', bg: '#FFFBEB', sso: '独立登录', scope: '仅本人可见', openMode: 'WorkPal 内置', enabled: true, type: 'personal' }
+  ]
+};
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+function setPlan(p) {
+  st.plan = p;
+  document.getElementById('btnPlanA').classList.toggle('active', p === 'A');
+  document.getElementById('btnPlanB').classList.toggle('active', p === 'B');
+  if (p === 'B' && st.view === 'portal') st.view = 'studio';
+  if (p === 'A' && st.view === 'studio') st.view = 'portal';
+  render();
+  toast(p === 'A'
+    ? '已切至【推荐方案 A】：独立 /portal 统一门户 + 九宫格 + 复用应用管理（最契合领导诉求）'
+    : '已切至【极简方案 B】：不做独立门户页，仅在现有 Studio/Assistant 顶栏加装九宫格（工时最低）');
+}
+
+function setView(v) {
+  if (v === 'portal' && st.plan === 'B') {
+    toast('方案 B 不建独立门户页；已为你自动切回方案 A 查看 /portal 门户效果');
+    st.plan = 'A';
+    document.getElementById('btnPlanA').classList.add('active');
+    document.getElementById('btnPlanB').classList.remove('active');
+  }
+  st.view = v;
+  render();
+}
+
+function renderHeader(label, tagCls, centerHtml) {
+  return `
+    <header class="g-header">
+      <div class="g-header-left">
+        <button class="switcher-btn ${st.switcherOpen?'open':''}" onclick="toggleSw(event)" title="新增唯一轻量入口：跨应用九宫格（不占左侧画布）">
+          <span class="new-pulse" title="本次唯一顶栏增量"></span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="5" cy="5" r="2.1"/><circle cx="12" cy="5" r="2.1"/><circle cx="19" cy="5" r="2.1"/>
+            <circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/>
+            <circle cx="5" cy="19" r="2.1"/><circle cx="12" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1"/>
+          </svg>
+        </button>
+        <div class="brand-lockup" onclick="setView(st.plan==='A'?'portal':'studio')">
+          <div class="brand-orb">G</div>
+          <span class="brand-name">启元AI</span>
+          <span class="product-tag ${tagCls}">${label}</span>
+        </div>
+        <span style="font-size:12px;color:var(--text-muted);padding-left:8px;border-left:1px solid var(--border);">默认租户</span>
+      </div>
+      <div>${centerHtml}</div>
+      <div class="g-header-right">
+        <button class="icon-btn" title="通知" onclick="toast('暂无未读通知')">🔔</button>
+        <button class="icon-btn ${st.view==='settings'?'active':''}" title="设置与平台应用管理（复用现有能力）" onclick="setView('settings')">⚙️</button>
+        <span style="font-size:12px;color:var(--text-sub);margin:0 4px;">默认租户</span>
+        <div class="avatar">超</div>
+      </div>
+    </header>
+  `;
+}
+
+function toggleSw(e) {
+  e.stopPropagation();
+  st.switcherOpen = !st.switcherOpen;
+  renderSwitcher();
+  document.getElementById('switcherPopover').classList.toggle('open', st.switcherOpen);
+}
+function closeSw() {
+  st.switcherOpen = false;
+  document.getElementById('switcherPopover').classList.remove('open');
+}
+document.addEventListener('click', (e) => {
+  if (st.switcherOpen && !e.target.closest('#switcherPopover') && !e.target.closest('.switcher-btn')) closeSw();
+});
+
+function renderSwitcher() {
+  const enabled = st.apps.filter(a => a.enabled);
+  document.getElementById('switcherPopover').innerHTML = `
+    ${st.plan === 'A' ? `
+      <button class="sw-banner" onclick="closeSw();setView('portal')">
+        <span>🏠 返回统一门户 (/portal)</span>
+        <span>↗</span>
+      </button>
+    ` : `
+      <div style="padding:8px 10px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;font-size:11.5px;color:#92400E;margin-bottom:10px;">
+        当前为【方案 B】：不建独立门户页，所有应用直接通过此九宫格和 WorkPal 工作台穿梭。
+      </div>
+    `}
+    <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);margin:0 4px 7px;">启元核心产品与后台</div>
+    <div class="sw-grid">
+      <button class="sw-card ${st.view==='studio'?'active':''}" onclick="closeSw();setView('studio')">
+        <span style="font-size:18px;">🧩</span>
+        <div><div style="font-weight:600;font-size:12.5px;">启元 Studio</div><div style="font-size:11px;color:var(--text-muted);">知识库 / 智能体</div></div>
+      </button>
+      <button class="sw-card ${st.view==='assistant'?'active':''}" onclick="closeSw();setView('assistant')">
+        <span style="font-size:18px;">💬</span>
+        <div><div style="font-weight:600;font-size:12.5px;">启元 Assistant</div><div style="font-size:11px;color:var(--text-muted);">企业云端助手</div></div>
+      </button>
+      <button class="sw-card ${st.view==='workpal'?'active':''}" onclick="closeSw();setView('workpal')">
+        <span style="font-size:18px;">💻</span>
+        <div><div style="font-weight:600;font-size:12.5px;">启元 WorkPal</div><div style="font-size:11px;color:var(--text-muted);">桌面超级工作台</div></div>
+      </button>
+      <button class="sw-card ${st.view==='settings'?'active':''}" onclick="closeSw();setView('settings')">
+        <span style="font-size:18px;">⚙️</span>
+        <div><div style="font-weight:600;font-size:12.5px;">应用与权限管理</div><div style="font-size:11px;color:var(--text-muted);">复用现成设置后台</div></div>
+      </button>
+    </div>
+    <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);margin:6px 4px 7px;display:flex;justify-content:space-between;">
+      <span>已纳管业务系统 (${enabled.length})</span>
+      <button style="color:var(--brand);font-size:11px;" onclick="closeSw();setView('settings')">管理 ›</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+      ${enabled.slice(0, 6).map(a => `
+        <button style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 4px;border-radius:9px;" onmouseover="this.style.background='#F1F5FB'" onmouseout="this.style.background='transparent'" onclick="closeSw();toast('打开 ${a.name}（${a.sso}）')">
+          <div class="tile-icon" style="width:32px;height:32px;font-size:15px;background:${a.bg};">${a.icon}</div>
+          <span style="font-size:11px;color:var(--text-sub);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</span>
+        </button>
+      `).join('')}
+    </div>
+  `;
+}
+
+/* 1. Portal (/portal inside existing frontend!) */
+function viewPortal() {
+  const enabled = st.apps.filter(a => a.enabled);
+  return `
+    ${renderHeader('应用门户', 'portal', `<span style="font-size:13px;color:var(--text-sub);">站在 Studio 与 Assistant 之上的统一入口 · 现有工程零拆仓落地</span>`)}
+    <div class="page-scroll">
+      <div class="page-inner">
+        <div class="callout">
+          <div>
+            <strong>为什么推荐「折中方案 A」？</strong>
+            <span style="color:var(--text-sub);margin-left:6px;">只在现有前端新增一个独立全屏路由 <code>/portal</code> 作为统一登录首屏，完全不动 Studio 知识库和智能体的全屏体验；后台直接复用现有的 <code>设置 → 应用管理</code>，1~2 周即可交差，且未来可直接平移拆分！</span>
+          </div>
+          <button class="btn-secondary" onclick="setView('settings')">去「设置 → 应用管理」试改配置 →</button>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+          <h2 style="font-size:16px;font-weight:700;">启元 AI 产品家族（一键免登直达）</h2>
+          <span class="badge badge-blue">同一套账号 · 左上角 ⊞ 随时互切</span>
+        </div>
+        <div class="suite-grid">
+          <div class="suite-card" onclick="setView('assistant')">
+            <div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:26px;">💬</span><span class="badge badge-green">云端助手</span></div>
+            <div><div style="font-weight:700;font-size:15px;">启元 Assistant</div><div style="font-size:12.5px;color:var(--text-sub);margin-top:3px;">企业云端 AI 问答、业务智能体对话与审批协同</div></div>
+          </div>
+          <div class="suite-card" onclick="setView('studio')">
+            <div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:26px;">🧩</span><span class="badge badge-blue">研发工坊</span></div>
+            <div><div style="font-weight:700;font-size:15px;">启元 Studio</div><div style="font-size:12.5px;color:var(--text-sub);margin-top:3px;">保持现有全屏极致体验：知识库、智能体、资源中心</div></div>
+          </div>
+          <div class="suite-card" onclick="setView('workpal')">
+            <div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:26px;">💻</span><span class="badge badge-blue">桌面端</span></div>
+            <div><div style="font-weight:700;font-size:15px;">启元 WorkPal</div><div style="font-size:12.5px;color:var(--text-sub);margin-top:3px;">本地 AI 办公与桌面集中工作台（共享下方应用目录）</div></div>
+          </div>
+          <div class="suite-card" onclick="setView('settings')">
+            <div style="display:flex;justify-content:space-between;align-items:center;"><span style="font-size:26px;">⚙️</span><span class="badge badge-purple">管理员可见</span></div>
+            <div><div style="font-weight:700;font-size:15px;">应用与权限管理</div><div style="font-size:12.5px;color:var(--text-sub);margin-top:3px;">直达现有设置页统一配置用户、角色、门户与工作台应用</div></div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <h2 style="font-size:16px;font-weight:700;">🏢 企业业务系统与个人常用 <span style="font-size:12px;font-weight:400;color:var(--text-muted);margin-left:6px;">数据源与 WorkPal 工作台完全统一</span></h2>
+          <button class="btn-primary" style="padding:6px 14px;font-size:12.5px;" onclick="openAddModal('personal')">+ 添加个人网址</button>
+        </div>
+        <div class="tile-grid">
+          ${enabled.map(a => `
+            <div class="app-tile" onclick="toast('已通过【${a.sso}】打开 ${a.name}（${a.url}）')">
+              <div class="tile-icon" style="background:${a.bg};">${a.icon}</div>
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:5px;">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</span>
+                  <span class="badge ${a.type==='enterprise'?'badge-green':'badge-amber'}" style="font-size:10px;padding:0 5px;">${a.type==='enterprise'?a.sso:'个人'}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.desc}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* 2. Existing Studio (100% Preserved Fullscreen Canvas!) */
+function viewStudio() {
+  const nav = `
+    <nav class="capsule-nav">
+      <button class="capsule-item ${st.studioTab==='home'?'active':''}" onclick="st.studioTab='home';render()">首页</button>
+      <button class="capsule-item ${st.studioTab==='kb'?'active':''}" onclick="st.studioTab='kb';render()">知识库</button>
+      <button class="capsule-item ${st.studioTab==='agents'?'active':''}" onclick="st.studioTab='agents';render()">智能体</button>
+      <button class="capsule-item ${st.studioTab==='rc'?'active':''}" onclick="st.studioTab='rc';render()">资源中心</button>
+      <button class="capsule-item" onclick="toast('探索广场')">探索</button>
+    </nav>
+  `;
+  const kbs = [
+    { name: 'Kubernetes 知识图谱评测', type: '通用文档库', desc: '归档三篇 Kubernetes 中文官方文档，评测跨文档证据召回与知识图谱检索效果。', time: '12月1日更新' },
+    { name: '知识图谱测试', type: '通用文档库', desc: '暂未填写知识库描述', time: '11月23日更新' },
+    { name: '表格测试002', type: '结构化数据表', desc: '暂未填写知识库描述', time: '11月20日更新' },
+    { name: '通用知识库测试003', type: '通用文档库', desc: '暂未填写知识库描述', time: '11月13日更新' },
+    { name: 'csl-知识库', type: '通用文档库 · 仅元数据', desc: '已开启共享，可同时授权给 Assistant 与 WorkPal 检索。', time: '9月18日更新' },
+    { name: '通用文档2', type: '通用文档库', desc: '暂未填写知识库描述', time: '10月2日更新' },
+    { name: 'QA问答对', type: '问答对知识库', desc: '暂未填写知识库描述', time: '4月27日更新' },
+    { name: '网页同步', type: '网页抓取数据源', desc: '暂未填写知识库描述', time: '9月21日更新' }
+  ];
+  return `
+    ${renderHeader('Studio', '', nav)}
+    <div class="page-scroll">
+      <div class="page-inner">
+        <div class="callout" style="padding:11px 16px;">
+          <div style="font-size:12.5px;">
+            <strong>零破坏验证：</strong>这就是你当前的 Studio 知识库页面！<strong>左侧零新增菜单、全屏四列画布 100% 保留</strong>；唯一变化只是左上角多了一个克制的 <strong>⊞ 九宫格图标</strong>（点一下试试）！
+          </div>
+          <button class="btn-secondary" style="padding:4px 12px;font-size:12px;" onclick="toggleSw(event)">点我展开左上角 ⊞ 九宫格</button>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;">
+          <div>
+            <h1 style="font-size:25px;font-weight:700;">${st.studioTab==='agents'?'智能体':st.studioTab==='rc'?'资源中心':'知识库'}</h1>
+            <p style="font-size:13px;color:var(--text-muted);margin-top:2px;">管理 RAG 检索的数据源，组织文档内容，追踪分块数量，监控索引状态</p>
+          </div>
+          <button class="btn-primary" onclick="toast('新建知识库')">+ 新建知识库</button>
+        </div>
+
+        <div class="kb-grid">
+          ${kbs.map(k => `
+            <div class="kb-card">
+              <div>
+                <div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:10px;">
+                  <div class="tile-icon" style="background:#EFF5FF;color:var(--brand);border:none;">📄</div>
+                  <div>
+                    <div style="font-weight:700;font-size:14.5px;">${k.name}</div>
+                    <div style="font-size:11.5px;color:var(--text-muted);">${k.type}</div>
+                  </div>
+                </div>
+                <div style="font-size:12.5px;color:var(--text-sub);line-height:1.55;">${k.desc}</div>
+              </div>
+              <div style="margin-top:12px;">
+                <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">
+                  <span><span style="color:var(--green);">●</span> 已就绪</span>
+                  <span>${k.time}</span>
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button class="enter-btn" onclick="toast('进入：${k.name}')">进入 ↗</button>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* 3. Reused Existing Settings -> App Management (Matches Screenshot 3!) */
+function viewSettings() {
+  const nav = `
+    <nav class="capsule-nav">
+      <button class="capsule-item" onclick="setView('studio')">首页</button>
+      <button class="capsule-item" onclick="st.studioTab='kb';setView('studio')">知识库</button>
+      <button class="capsule-item" onclick="st.studioTab='agents';setView('studio')">智能体</button>
+      <button class="capsule-item" onclick="st.studioTab='rc';setView('studio')">资源中心</button>
+      <button class="capsule-item">探索</button>
+    </nav>
+  `;
+  const entApps = st.apps.filter(a => a.type === 'enterprise');
+  return `
+    ${renderHeader('Studio', '', nav)}
+    <div class="split-layout">
+      <aside class="settings-sidebar">
+        <div style="display:flex;align-items:center;gap:10px;padding:4px 8px 12px;">
+          <div style="width:32px;height:32px;border-radius:9px;background:var(--brand);color:#FFF;display:flex;align-items:center;justify-content:center;">⚙️</div>
+          <strong style="font-size:14px;">设置（复用现有后台）</strong>
+        </div>
+        <button class="sb-item" onclick="toast('个人资料与账号安全（保持原样）')"><span>个人资料</span></button>
+        <div class="sb-group">组织与权限（统一复用）</div>
+        <button class="sb-item" onclick="toast('复用现有用户管理，供 Studio/Assistant/WorkPal 共享')"><span>👥 用户管理</span></button>
+        <button class="sb-item" onclick="toast('复用现有角色管理')"><span>🛡️ 角色管理</span></button>
+        <button class="sb-item" onclick="toast('复用现有权限管理')"><span>🔑 权限管理</span></button>
+        <div class="sb-group">服务与运行</div>
+        <button class="sb-item"><span>⚡ 模型服务</span></button>
+        <button class="sb-item"><span>🔍 搜索服务</span></button>
+        <button class="sb-item"><span>💻 执行环境</span></button>
+        <div class="sb-group">平台治理（本次重点升级）</div>
+        <button class="sb-item active"><span>📦 应用管理</span><span class="badge badge-blue">升级</span></button>
+        <button class="sb-item" onclick="toast('现阶段先在此处轻量挂载 Assistant Admin 快捷入口，二期再合并进独立 Admin')"><span>💬 Assistant 管理 ↗</span></button>
+        <button class="sb-item"><span>🛡️ Agent 治理</span></button>
+        <button class="sb-item"><span>📈 运行观测</span></button>
+        <button class="sb-item"><span>📊 模型用量</span></button>
+        <button class="sb-item"><span>📜 审计日志</span></button>
+      </aside>
+
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div class="callout">
+            <div style="font-size:12.5px;">
+              <strong>低成本核心诀窍：</strong>完全复用了你图 3 现成的 <code>设置 → 平台治理 → 应用管理</code> 与 IAM 权限，不另起新后台！在这里配置的外部 URL、SSO 和可见范围，<strong>一套接口同时喂给 /portal 门户、九宫格 ⊞ 和 WorkPal 桌面端</strong>。
+            </div>
+            <button class="btn-primary" style="white-space:nowrap;" onclick="openAddModal('enterprise')">+ 接入业务系统</button>
+          </div>
+
+          <h1 style="font-size:21px;font-weight:700;">应用管理（门户与 WorkPal 统一配置源）</h1>
+          <p style="font-size:12.5px;color:var(--text-muted);margin-top:3px;">试着点击下方发布开关或“+ 接入业务系统”，切到「/portal 统一门户」或「WorkPal 一期工作台」即可看到实时同步！</p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>应用名称与 URL</th>
+                  <th>SSO 认证模式</th>
+                  <th>可见权限范围（复用 IAM）</th>
+                  <th>WorkPal 打开方式</th>
+                  <th>门户 & 桌面下发</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${entApps.map(a => `
+                  <tr>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        <div class="tile-icon" style="width:32px;height:32px;font-size:15px;background:${a.bg};">${a.icon}</div>
+                        <div><div style="font-weight:600;">${a.name}</div><div style="font-size:11.5px;color:var(--text-muted);">${a.url}</div></div>
+                      </div>
+                    </td>
+                    <td><span class="badge ${a.sso==='OIDC 免登'?'badge-green':'badge-blue'}">${a.sso}</span></td>
+                    <td>${a.scope}</td>
+                    <td><span class="badge badge-gray">${a.openMode}</span></td>
+                    <td>
+                      <span class="toggle ${a.enabled?'on':''}" onclick="toggleEnabled('${a.id}')"></span>
+                      <span style="font-size:12px;margin-left:6px;color:${a.enabled?'var(--green)':'var(--text-muted)'};">${a.enabled?'已上线':'已停用'}</span>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* 4. Existing Assistant with Nine-Dot */
+function viewAssistant() {
+  return `
+    ${renderHeader('Assistant', 'portal', `<span style="font-size:12.5px;color:var(--text-sub);">现有 Assistant 仅在左上角引入同一个 ⊞ 九宫格组件，零侵入融入家族</span>`)}
+    <div class="page-scroll" style="display:flex;align-items:center;justify-content:center;">
+      <div style="max-width:700px;width:100%;text-align:center;">
+        <div class="brand-orb" style="width:46px;height:46px;font-size:20px;margin:0 auto 12px;">G</div>
+        <h2 style="font-size:21px;font-weight:700;">启元 Assistant（现有云端助手）</h2>
+        <p style="color:var(--text-sub);margin:8px 0 22px;">业务页面一行不动，只需在左上角加装同一个 <strong>⊞ 九宫格切换器</strong>，就能一键回到 <code>/portal</code> 门户或切去 Studio / WorkPal。</p>
+        <div style="display:flex;justify-content:center;gap:10px;">
+          <button class="btn-primary" onclick="toggleSw(event)">体验左上角 ⊞ 切换器</button>
+          <button class="btn-secondary" onclick="setView('studio')">一键切回 Studio 全屏知识库</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* 5. WorkPal Phase 1 Workbench */
+function viewWorkPal() {
+  const enabled = st.apps.filter(a => a.enabled);
+  return `
+    <div style="flex:1;display:flex;overflow:hidden;">
+      <aside style="width:210px;background:#F4F7FC;border-right:1px solid var(--border);padding:14px 10px;display:flex;flex-direction:column;">
+        <div style="display:flex;align-items:center;gap:8px;padding:2px 8px 14px;">
+          <div class="brand-orb" style="width:24px;height:24px;font-size:11px;">G</div>
+          <strong style="font-size:14px;">启元AI WorkPal</strong>
+        </div>
+        <button class="sb-item" onclick="toast('任务空间')">💬 任务</button>
+        <button class="sb-item" onclick="toast('本地资料库')">📁 资料库</button>
+        <button class="sb-item" onclick="toast('能力中心')">🧩 能力中心</button>
+        <button class="sb-item active">⊞ 工作台（原应用中心升级）</button>
+        <div style="margin-top:auto;padding:10px;background:#EAF2FF;border-radius:10px;font-size:11.5px;color:#1E40AF;">
+          <strong>已连接启元平台</strong><br/>与 Web 门户消费同一份应用管理 API
+        </div>
+      </aside>
+      <div class="page-scroll" style="padding:24px 30px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+          <div>
+            <h1 style="font-size:21px;font-weight:700;">WorkPal 工作台（一期融合形态）</h1>
+            <p style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">桌面端直接拉取「设置 → 应用管理」发布的企业系统，并与原「AI 应用」清晰分栏共存</p>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn-secondary" onclick="setView('settings')">去后台调整配置 ↗</button>
+            <button class="btn-primary" onclick="openAddModal('personal')">+ 添加个人网址</button>
+          </div>
+        </div>
+        <h3 style="font-size:14px;margin-bottom:10px;">🏢 业务系统（来自启元平台 + 个人添加 · 共 ${enabled.length} 项）</h3>
+        <div class="tile-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:24px;">
+          ${enabled.map(a => `
+            <div class="app-tile" onclick="toast('WorkPal 已按【${a.openMode}】方式打开：${a.name}（${a.sso}）')">
+              <div class="tile-icon" style="background:${a.bg};">${a.icon}</div>
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;font-size:13.5px;">${a.name}</div>
+                <div style="font-size:11.5px;color:var(--text-muted);">${a.openMode} · ${a.sso}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <h3 style="font-size:14px;margin-bottom:10px;">✨ AI 应用（原上游本地应用广场 · 代码隔离零冲突）</h3>
+        <div class="suite-grid" style="grid-template-columns:repeat(3,1fr);">
+          <div class="suite-card" onclick="toast('启动本地应用：微缩生活岛')"><strong>🏝️ 微缩生活岛</strong><span style="font-size:12px;color:var(--text-sub);">本机运行型应用 · v1.2.4</span></div>
+          <div class="suite-card" onclick="toast('启动本地应用：文档排版工坊')"><strong>📑 本地文档排版工坊</strong><span style="font-size:12px;color:var(--text-sub);">本机运行型应用 · v2.0.1</span></div>
+          <div class="suite-card" onclick="toast('安装应用：视觉图表精修器')"><strong>🎨 视觉图表精修器</strong><span style="font-size:12px;color:var(--text-sub);">可安装本地包 · 48MB</span></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function toggleEnabled(id) {
+  const a = st.apps.find(x => x.id === id);
+  if (!a) return;
+  a.enabled = !a.enabled;
+  render();
+  toast(`已${a.enabled ? '发布上线' : '停用下架'}「${a.name}」——/portal 门户、九宫格与 WorkPal 已全部同步！`);
+}
+
+function openAddModal(mode) {
+  document.getElementById('mTitle').textContent = mode === 'enterprise' ? '新增企业公共业务系统（双端下发）' : '添加个人常用网址';
+  document.getElementById('mType').value = mode === 'enterprise' ? 'external' : 'personal';
+  document.getElementById('mName').value = '';
+  document.getElementById('mUrl').value = '';
+  document.getElementById('addModal').classList.add('open');
+}
+function closeAddModal() { document.getElementById('addModal').classList.remove('open'); }
+function saveNewApp() {
+  const name = document.getElementById('mName').value.trim();
+  const url = document.getElementById('mUrl').value.trim() || 'https://app.company.com';
+  const isPersonal = document.getElementById('mType').value === 'personal';
+  if (!name) { toast('请输入应用名称'); return; }
+  st.apps.push({
+    id: 'a_' + Date.now(),
+    name,
+    desc: isPersonal ? '个人自定义网址' : '企业统一纳管业务系统',
+    url,
+    icon: isPersonal ? '⭐' : '🌐',
+    bg: isPersonal ? '#FFFBEB' : '#EFF5FF',
+    sso: document.getElementById('mSso').value,
+    scope: isPersonal ? '仅本人可见' : '全体员工',
+    openMode: 'WorkPal 内置',
+    enabled: true,
+    type: isPersonal ? 'personal' : 'enterprise'
+  });
+  closeAddModal();
+  render();
+  toast(`已添加「${name}」，门户、九宫格与 WorkPal 已即时生效！`);
+}
+
+document.querySelectorAll('#viewTabs .view-tab').forEach(b => {
+  b.addEventListener('click', () => setView(b.dataset.v));
+});
+
+function render() {
+  document.querySelectorAll('#viewTabs .view-tab').forEach(b => {
+    b.classList.toggle('active', b.dataset.v === st.view);
+    if (b.dataset.v === 'portal') b.style.opacity = st.plan === 'B' ? '0.45' : '1';
+  });
+
+  const urlMap = {
+    portal: ['http://127.0.0.1:8100/portal', '✨ 改动点 1：现有工程新增独立 /portal 路由作为登录总门户（未来可直接迁出为独立子应用）'],
+    studio: ['http://127.0.0.1:8100/genesis-studio/knowledge', '✨ 改动点 2：原 Studio 全屏画布 100% 保留，仅在顶栏最左侧增加一个 ⊞ 九宫格按钮'],
+    settings: ['http://127.0.0.1:8100/genesis-studio/settings/apps', '✨ 改动点 3：直接复用现有「设置 → 应用管理 & 权限体系」，一套接口同时喂给门户与 WorkPal'],
+    assistant: ['http://127.0.0.1:8101/assistant', '✨ 改动点 4：Assistant 仅复用同一个 ⊞ 九宫格顶栏组件，实现全家族免登互切'],
+    workpal: ['workpal://desktop/workbench', '✨ 联动验证：WorkPal 桌面工作台实时消费同一份应用目录，与 Web 门户完全不冲突']
+  };
+  document.getElementById('simUrl').textContent = urlMap[st.view][0];
+  document.getElementById('simDiffNote').textContent = urlMap[st.view][1];
+
+  const root = document.getElementById('appViewport');
+  if (st.view === 'portal') root.innerHTML = viewPortal();
+  else if (st.view === 'studio') root.innerHTML = viewStudio();
+  else if (st.view === 'settings') root.innerHTML = viewSettings();
+  else if (st.view === 'assistant') root.innerHTML = viewAssistant();
+  else root.innerHTML = viewWorkPal();
+}
+render();
+</script>
+</body>
+</html>

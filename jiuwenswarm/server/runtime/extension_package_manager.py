@@ -948,6 +948,9 @@ def _build_show_card(
         runtime = manifest.get("runtime")
         if isinstance(runtime, dict):
             card["runtime"] = runtime
+        wb_auto = _sanitize_workbench_automation(manifest.get("workbench_automation"))
+        if wb_auto is not None:
+            card["workbench_automation"] = wb_auto
     return card
 
 
@@ -4096,6 +4099,39 @@ async def read_agent_group_file_with_hub(
     return _read_previewable_file_from_zip(archive.body, archive.package_root, rel_path)
 
 
+def _sanitize_workbench_automation(raw: Any) -> dict[str, Any] | None:
+    """Validate optional Workbench binding metadata stored on an agent_template."""
+    if not isinstance(raw, dict):
+        return None
+    bound_app_ids: list[str] = []
+    if isinstance(raw.get("bound_app_ids"), list):
+        for item in raw["bound_app_ids"][:20]:
+            text = str(item or "").strip()[:120]
+            if text and text not in bound_app_ids:
+                bound_app_ids.append(text)
+    allowed_origins: list[str] = []
+    if isinstance(raw.get("allowed_origins"), list):
+        for item in raw["allowed_origins"][:20]:
+            parsed = urlsplit(str(item or "").strip())
+            if parsed.scheme in {"http", "https"} and parsed.netloc:
+                origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+                if origin not in allowed_origins:
+                    allowed_origins.append(origin)
+    raw_mode = str(raw.get("default_exec_mode") or "").strip().lower()
+    default_exec_mode = raw_mode if raw_mode in {"read_only", "guided_auto"} else None
+    template_library_path = str(raw.get("template_library_path") or "").strip()[:240]
+    cleaned: dict[str, Any] = {}
+    if bound_app_ids:
+        cleaned["bound_app_ids"] = bound_app_ids
+    if allowed_origins:
+        cleaned["allowed_origins"] = allowed_origins
+    if default_exec_mode:
+        cleaned["default_exec_mode"] = default_exec_mode
+    if template_library_path:
+        cleaned["template_library_path"] = template_library_path
+    return cleaned or None
+
+
 def _write_agent_template_package(
     pkg_dir: Path,
     *,
@@ -4108,6 +4144,7 @@ def _write_agent_template_package(
     quick_inputs: list[dict[str, str]],
     tags: list[dict[str, str]],
     runtime: dict[str, Any] | None = None,
+    workbench_automation: dict[str, Any] | None = None,
 ) -> None:
     """(Re)write an agent_template package directory under an existing pkg_dir.
 
@@ -4136,6 +4173,8 @@ def _write_agent_template_package(
         manifest["tags"] = tags
     if runtime is not None:
         manifest["runtime"] = runtime
+    if workbench_automation is not None:
+        manifest["workbench_automation"] = workbench_automation
     _write_json(pkg_dir / "manifest.json", manifest)
 
 
@@ -4153,6 +4192,7 @@ def create_agent_template(params: dict) -> None:
     tags = _require_tags(params)
     runtime = _require_form_runtime(params)
     tags, mcp_names = _apply_form_runtime(tags, mcp_names, runtime)
+    workbench_automation = _sanitize_workbench_automation(params.get("workbench_automation"))
 
     local_root = get_local_root(_AGENT_TEMPLATE_KIND)
     built_in_root = _built_in_root(_AGENT_TEMPLATE_KIND)
@@ -4181,6 +4221,7 @@ def create_agent_template(params: dict) -> None:
             quick_inputs=quick_inputs,
             tags=tags,
             runtime=runtime,
+            workbench_automation=workbench_automation,
         )
     except Exception:
         if pkg_dir.exists():
@@ -4245,6 +4286,13 @@ def update_agent_template(params: dict) -> None:
     if name.strip().casefold() not in own_names:
         _assert_agent_template_name_available(name, exclude_package_id=package_id)
 
+    if "workbench_automation" in params:
+        workbench_automation = _sanitize_workbench_automation(params.get("workbench_automation"))
+    elif own_manifest is not None:
+        workbench_automation = _sanitize_workbench_automation(own_manifest.get("workbench_automation"))
+    else:
+        workbench_automation = None
+
     # Failures in the in-place rewrite propagate to the caller unchanged; there
     # is no partial state to clean up here (unlike create, which removes a
     # freshly created package directory on error).
@@ -4259,6 +4307,7 @@ def update_agent_template(params: dict) -> None:
         quick_inputs=quick_inputs,
         tags=tags,
         runtime=runtime,
+        workbench_automation=workbench_automation,
     )
     # Preserve existing marketplace installed/source state; default local/uninstalled
     # when the entry is missing (e.g. edited before first install).

@@ -61,6 +61,13 @@ import { equipmentListFilter } from '../../features/equipmentMarketplace';
 import { Button, CategoryTabs, CloseButton, Dialog, PageHeader, PageToolbarSearch, Tabs, toast } from '../ui';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { webRequest } from '../../services/webClient';
+import {
+  buildWorkbenchExpertInitialDraft,
+  completeWorkbenchExpertLaunch,
+  resolveDefaultWorkbenchSkillRefs,
+  type WorkbenchExpertLaunchRequest,
+} from '../../genesis/workbench/workbenchExpertBridge';
+import { WorkbenchBindingSection, WorkbenchEditorNotice } from '../../genesis/workbench/WorkbenchBindingSection';
 
 type PanelView = 'catalog' | 'teams' | 'mine' | 'detail' | 'group-detail' | 'create' | 'group-create';
 
@@ -76,6 +83,7 @@ type AgentManagementPanelProps = {
     target: 'agent' | 'group';
     requestId: number;
   } | null;
+  workbenchLaunchRequest?: WorkbenchExpertLaunchRequest | null;
   onViewChange?: (view: PanelView) => void;
 };
 
@@ -130,6 +138,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
     suggestedPrompts: detail.suggestedPrompts,
     useExternalHarness,
     externalHarnessProvider: provider === 'codex' ? 'codex' : 'claudecode',
+    ...(detail.workbenchAutomation ? { workbenchAutomation: detail.workbenchAutomation } : {}),
   };
 }
 
@@ -245,6 +254,7 @@ export function AgentManagementPanel({
   onUseGroupPrompt,
   onCreateGroupViaChat,
   navigationRequest,
+  workbenchLaunchRequest,
   onViewChange,
 }: AgentManagementPanelProps) {
   const { t } = useTranslation();
@@ -279,6 +289,8 @@ export function AgentManagementPanel({
   );
   const [draft, setDraft] = useState<AgentDraft>(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [activeWorkbenchCtx, setActiveWorkbenchCtx] = useState<WorkbenchExpertLaunchRequest | null>(null);
+  const [workbenchBindAsDefault, setWorkbenchBindAsDefault] = useState(true);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -328,6 +340,8 @@ export function AgentManagementPanel({
   const groupFilesRevisionRef = useRef(0);
   const groupFileRevisionRef = useRef(0);
   const lastNavigationRequestIdRef = useRef<number | null>(null);
+  const lastWorkbenchLaunchIdRef = useRef<number | null>(null);
+  const workbenchDefaultsAppliedRef = useRef<number | null>(null);
   const actionNoticeTimerRef = useRef<number | null>(null);
   const pendingInstallQueueRef = useRef(pendingInstallQueue);
   const reconnectFlowTargetRef = useRef<string | null>(null);
@@ -601,6 +615,7 @@ export function AgentManagementPanel({
     const isInitialMount = !panelMountedRef.current;
     panelMountedRef.current = true;
     if (!isActive && prevIsActive && (view === 'create' || view === 'group-create')) {
+      setActiveWorkbenchCtx(null);
       setView('mine');
       setMineKind(view === 'group-create' ? 'group' : 'agent');
     }
@@ -1124,21 +1139,87 @@ export function AgentManagementPanel({
     }
   };
 
-  const openCreate = () => {
+  // Handle launch requests initiated from Personal Workbench (+ 创建 / 编辑专属专家).
+  useEffect(() => {
+    const req = workbenchLaunchRequest;
+    if (!req || req.requestId === lastWorkbenchLaunchIdRef.current) return;
+    lastWorkbenchLaunchIdRef.current = req.requestId;
+    workbenchDefaultsAppliedRef.current = null;
+    setActiveWorkbenchCtx(req);
+    setWorkbenchBindAsDefault(req.bindAsDefault);
+    setCreateMenuOpen(false);
+    setActionNotice(null);
+    setCreateError(null);
+    setGroupCreateError(null);
+
+    if (req.mode === 'edit' && req.editPkgId) {
+      const targetId = req.editPkgId;
+      void (async () => {
+        try {
+          const detail = await client.getDefinition(targetId);
+          setDraft(detailToDraft(detail));
+          setEditingId(targetId);
+          setView('create');
+          void loadSkills();
+          void loadMcps();
+        } catch (error) {
+          setActiveWorkbenchCtx(null);
+          showActionError(formatActionError(error, t('agentManagement.states.detailError')));
+        }
+      })();
+      return;
+    }
+
+    setMineKind('agent');
+    setEditingId(null);
+    setDraft(buildWorkbenchExpertInitialDraft(req, []));
+    setView('create');
+    // Always refresh skills so freshly recorded workbench skills & default browser skill appear.
+    void loadSkills();
+    void loadMcps();
+  }, [client, formatActionError, loadMcps, loadSkills, showActionError, t, workbenchLaunchRequest]);
+
+  // Once skills finish loading for a newly launched Workbench create flow, pre-select
+  // guaranteed-installed default skills once (user can freely add or remove any of them).
+  useEffect(() => {
+    if (!activeWorkbenchCtx || activeWorkbenchCtx.mode !== 'create' || view !== 'create' || editingId) return;
+    if (state.skillsStatus !== 'success') return;
+    if (workbenchDefaultsAppliedRef.current === activeWorkbenchCtx.requestId) return;
+    workbenchDefaultsAppliedRef.current = activeWorkbenchCtx.requestId;
+    const defaultRefs = resolveDefaultWorkbenchSkillRefs(state.skillOptions, activeWorkbenchCtx);
+    if (defaultRefs.length === 0) return;
+    setDraft((current) => {
+      const merged = [...current.skillRefs];
+      for (const id of defaultRefs) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      return merged.length === current.skillRefs.length ? current : { ...current, skillRefs: merged };
+    });
+  }, [activeWorkbenchCtx, editingId, state.skillOptions, state.skillsStatus, view]);
+
+  const openCreate = (preserveWorkbench = false) => {
     setCreateMenuOpen(false);
     setMineKind('agent');
-    setDraft(EMPTY_DRAFT);
+    if (!preserveWorkbench) {
+      setActiveWorkbenchCtx(null);
+      setDraft(EMPTY_DRAFT);
+    } else if (activeWorkbenchCtx) {
+      setDraft(buildWorkbenchExpertInitialDraft(activeWorkbenchCtx, state.skillOptions));
+    }
     setEditingId(null);
     setCreateError(null);
     setActionNotice(null);
     setView('create');
-    if (state.skillsStatus === 'idle') void loadSkills();
+    if (state.skillsStatus === 'idle' || preserveWorkbench) void loadSkills();
     void loadMcps();
   };
 
-  const openGroupCreate = () => {
+  const openGroupCreate = (preserveWorkbench = false) => {
     setCreateMenuOpen(false);
     setMineKind('group');
+    if (!preserveWorkbench) {
+      setActiveWorkbenchCtx(null);
+    }
     setGroupDraft(EMPTY_GROUP_DRAFT);
     setGroupCreateError(null);
     setActionNotice(null);
@@ -1148,6 +1229,7 @@ export function AgentManagementPanel({
   };
 
   const handleEdit = async (id: string) => {
+    setActiveWorkbenchCtx(null);
     setActionNotice(null);
     setCreateError(null);
     try {
@@ -1167,6 +1249,8 @@ export function AgentManagementPanel({
     setCreateError(null);
     setActionNotice(null);
     try {
+      let savedId = editingId;
+      let installOutcome: InstallOutcome = 'installed';
       if (editingId) {
         await client.updateAgent({ ...draft, id: editingId });
       } else {
@@ -1177,13 +1261,24 @@ export function AgentManagementPanel({
           return;
         }
         const id = draft.id || deriveAgentId(draft.name);
+        savedId = id;
         await client.createAgent({ ...draft, id });
-        await handleInstall(id);
+        installOutcome = await handleInstall(id);
       }
       await loadCatalog();
       setEditingId(null);
       setMineQuery('');
       setView('mine');
+      if (activeWorkbenchCtx && savedId && installOutcome === 'installed') {
+        const wbCtx = activeWorkbenchCtx;
+        const shouldBind = workbenchBindAsDefault;
+        setActiveWorkbenchCtx(null);
+        await completeWorkbenchExpertLaunch({
+          ctx: wbCtx,
+          savedAgentId: `expert:${savedId}`,
+          bindAsDefault: shouldBind,
+        });
+      }
     } catch (error) {
       setCreateError(formatActionError(error, t('agentManagement.form.saveError')));
     } finally {
@@ -1212,6 +1307,17 @@ export function AgentManagementPanel({
       setGroupMineQuery('');
       setMineKind('group');
       setView('mine');
+      if (activeWorkbenchCtx) {
+        const wbCtx = activeWorkbenchCtx;
+        const shouldBind = workbenchBindAsDefault;
+        setActiveWorkbenchCtx(null);
+        await completeWorkbenchExpertLaunch({
+          ctx: wbCtx,
+          savedAgentId: `group:${result.id}`,
+          bindAsDefault: shouldBind,
+        });
+        return;
+      }
       // Toast must use the user-facing display name, not package id (#5470).
       showActionNotice(
         t('agentManagement.group.states.createSuccess', {
@@ -1490,7 +1596,7 @@ export function AgentManagementPanel({
                         className="dropdown-menu-item"
                         data-testid="agent-management-create-menu-item"
                         data-variant="create-first"
-                        onClick={isGroupView ? openGroupCreate : openCreate}
+                        onClick={() => (isGroupView ? openGroupCreate(false) : openCreate(false))}
                       >
                         {t(isGroupView ? 'agentManagement.group.actions.createFirst' : 'agentManagement.actions.createFirst')}
                       </button>
@@ -1548,7 +1654,7 @@ export function AgentManagementPanel({
               onOpen={openGroupDetail}
               onUse={handleUseGroup}
               onInstall={handleInstallGroup}
-              onCreate={openGroupCreate}
+              onCreate={() => openGroupCreate(false)}
             />
           ) : (
             <CatalogPage
@@ -1577,7 +1683,7 @@ export function AgentManagementPanel({
               onUse={handleUse}
               onReconnect={handleReconnect}
               onInstall={handleInstall}
-              onCreate={openCreate}
+              onCreate={() => openCreate(false)}
             />
           )}
         </>
@@ -1635,12 +1741,33 @@ export function AgentManagementPanel({
           onReloadMcps={loadMcps}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onCreateGroup={openGroupCreate}
+          onCreateGroup={() => openGroupCreate(Boolean(activeWorkbenchCtx))}
+          topNotice={
+            activeWorkbenchCtx ? (
+              <WorkbenchEditorNotice ctx={activeWorkbenchCtx} mode={editingId ? 'edit' : 'create'} />
+            ) : null
+          }
+          extraSection={
+            activeWorkbenchCtx || draft.workbenchAutomation ? (
+              <WorkbenchBindingSection
+                draft={draft}
+                onChange={setDraft}
+                launchCtx={activeWorkbenchCtx}
+                bindAsDefault={workbenchBindAsDefault}
+                onBindAsDefaultChange={setWorkbenchBindAsDefault}
+              />
+            ) : null
+          }
           onCancel={() => {
+            const wbCtx = activeWorkbenchCtx;
+            setActiveWorkbenchCtx(null);
             setEditingId(null);
             setDraft(EMPTY_DRAFT);
             setActionNotice(null);
             setView('mine');
+            if (wbCtx) {
+              void completeWorkbenchExpertLaunch({ ctx: wbCtx, cancelled: true });
+            }
           }}
           onSave={handleCreate}
         />
@@ -1692,8 +1819,17 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={openCreate}
-          onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
+          onCreateAgent={() => openCreate(Boolean(activeWorkbenchCtx))}
+          onCancel={() => {
+            const wbCtx = activeWorkbenchCtx;
+            setActiveWorkbenchCtx(null);
+            setActionNotice(null);
+            setView('mine');
+            setMineKind('group');
+            if (wbCtx) {
+              void completeWorkbenchExpertLaunch({ ctx: wbCtx, cancelled: true });
+            }
+          }}
           onSave={handleGroupCreate}
         />
       )}

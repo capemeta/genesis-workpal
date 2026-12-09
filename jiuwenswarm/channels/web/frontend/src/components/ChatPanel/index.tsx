@@ -49,6 +49,7 @@ import { MessageList } from './MessageList';
 import { ContextCompressionLines } from './MessageItem';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
+import { GenesisChannelSessionBanner } from '../../genesis/channelSessions';
 import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
 import { WelcomeHeading, WelcomeMascot } from './WelcomeBrand';
 import { OfficeLaunchpad } from '../../genesis/office/OfficeLaunchpad';
@@ -81,6 +82,7 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import './ChatPanel.css';
 import { WorkspaceQuotaBanner } from '../WorkspacePanel/WorkspaceQuotaBanner';
 import { useWorkspaceQuotaEnabled } from '../../features/workspace/useWorkspaceQuotaEnabled';
+import { useHeartbeatPanelEnabled } from '../../genesis/heartbeatSetting';
 import { CodeChangesCard } from '../../features/code-mode/CodeChangesCard';
 import { useCodeTurnDiffHistory } from '../../features/code-mode/useCodeTurnDiffHistory';
 import { turnDiffKey } from '../../features/code-mode/turnChangeState';
@@ -250,6 +252,8 @@ interface ChatPanelProps {
   diagnosisActive?: boolean;
   /** 点击“轨迹分析”入口：打开诊断视图，再次点击回到对话。 */
   onToggleDiagnosis?: () => void;
+  /** 外部渠道会话手动/切回刷新最新记录 */
+  onRefreshChannelSession?: (sessionId: string) => void | Promise<void>;
 }
 
 // 邀请指令只对 human_agent 成员存在（见 upsertHumanShareCommandFromEvent 的
@@ -1215,6 +1219,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   diagnosisEntryAvailable = false,
   diagnosisActive = false,
   onToggleDiagnosis,
+  onRefreshChannelSession,
 }: ChatPanelProps) {
   const { t } = useTranslation();
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
@@ -1448,8 +1453,9 @@ export const ChatPanel = React.memo(function ChatPanel({
       }
     };
   }, []);
-  // 新会话占位符 'new' 还没有真实 session_id，隐藏心跳入口，见接口规格说明 §16.2
-  const heartbeatAvailable = !isEnterprise() && Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
+  // 新会话占位符 'new' 还没有真实 session_id，隐藏心跳入口，见接口规格说明 §16.2；同时受设置页「心跳任务」开关控制（默认关闭）
+  const heartbeatPanelEnabled = useHeartbeatPanelEnabled();
+  const heartbeatAvailable = heartbeatPanelEnabled && !isEnterprise() && Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
   const {
     turnsByMessageId: codeTurnsByMessageId,
     turnCardAnchors: codeTurnCardAnchors,
@@ -2473,6 +2479,13 @@ export const ChatPanel = React.memo(function ChatPanel({
           </div>
         </div>
       )}
+      {activeSessionId ? (
+        <GenesisChannelSessionBanner
+          sessionId={activeSessionId}
+          isProcessing={isProcessing}
+          onSyncSession={onRefreshChannelSession}
+        />
+      ) : null}
       {workspaceQuotaEnabled ? <WorkspaceQuotaBanner /> : null}
       {hasHarnessProgress && (
         <div

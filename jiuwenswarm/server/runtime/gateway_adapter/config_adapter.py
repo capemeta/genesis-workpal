@@ -133,6 +133,7 @@ class ConfigAdapter(GatewayAdapter):
         ReqMethod.MODELS_UPSERT.value,
         ReqMethod.MODELS_DELETE.value,
         ReqMethod.MODELS_REFERENCES.value,
+        ReqMethod.MODELS_SET_DEFAULT.value,
         ReqMethod.MODEL_GROUPS_LIST.value,
         ReqMethod.MODEL_GROUPS_UPSERT.value,
         ReqMethod.MODEL_GROUPS_DELETE.value,
@@ -350,6 +351,7 @@ class ConfigAdapter(GatewayAdapter):
             ReqMethod.MODELS_REPLACE_ALL,
             ReqMethod.MODELS_UPSERT,
             ReqMethod.MODELS_DELETE,
+            ReqMethod.MODELS_SET_DEFAULT,
             ReqMethod.MODEL_GROUPS_UPSERT,
             ReqMethod.MODEL_GROUPS_DELETE,
         }:

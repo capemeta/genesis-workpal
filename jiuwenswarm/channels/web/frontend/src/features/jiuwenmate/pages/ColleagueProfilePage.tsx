@@ -22,18 +22,9 @@ import { useTranslation } from 'react-i18next';
 import feishuIcon from '../../../assets/jiuwenmate/icons/feishu.svg';
 import dingtalkIcon from '../../../assets/settings/channels/dingtalk.svg';
 import welinkIcon from '../../../assets/jiuwenmate/icons/welink.png';
-import autoModelIcon from '../../../assets/jiuwenmate/icons/auto.svg';
-import deepseekProviderIcon from '../../../assets/providers/deepseek.svg';
-import kimiProviderIcon from '../../../assets/providers/kimi.svg';
-import qwenModelIcon from '../../../assets/providers/qwen.svg';
-import minimaxModelIcon from '../../../assets/providers/minimax.svg';
-import doubaoModelIcon from '../../../assets/providers/doubao.svg';
-import openaiModelIcon from '../../../assets/providers/openai.svg';
-import anthropicModelIcon from '../../../assets/providers/anthropic.svg';
-import zhipuModelIcon from '../../../assets/providers/zhipu.svg';
-import baiduModelIcon from '../../../assets/providers/baidu.svg';
-import customModelIcon from '../../../assets/settings/models/custom.svg';
 import { ConnectorPickerDrawer } from '../../../components/ConnectorMarket/ConnectorPickerDrawer';
+import { ModelProviderIcon } from '../../../components/ModelProviderIcon';
+import { GENESIS_PLATFORM_MODEL_SOURCE } from '../../../genesis/models/genesisModelsApi';
 import { PageCard } from '../../../components/ui';
 import { WelinkOfficeCard, type WelinkOfficeActions } from '../components/WelinkOfficeCard';
 import { ActionMenu } from '../components/ActionMenu';
@@ -1522,20 +1513,6 @@ function ProfileSectionDetail({
   const { t } = useTranslation();
   const [resourcePickerOpen, setResourcePickerOpen] = useState(false);
   const title = section === 'model' ? t('jiuwenmate.profile.modelSelection') : t(`jiuwenmate.profile.sections.${section}`);
-  const modelIcon = (provider: string, id: string) => {
-    const key = `${provider} ${id}`.toLowerCase();
-    if (key.includes('auto')) return autoModelIcon;
-    if (key.includes('kimi') || key.includes('moonshot')) return kimiProviderIcon;
-    if (key.includes('deepseek')) return deepseekProviderIcon;
-    if (key.includes('qwen') || key.includes('通义')) return qwenModelIcon;
-    if (key.includes('minimax') || key.includes('abab')) return minimaxModelIcon;
-    if (key.includes('doubao') || key.includes('volcengine') || key.includes('豆包')) return doubaoModelIcon;
-    if (key.includes('openai') || key.includes('gpt')) return openaiModelIcon;
-    if (key.includes('anthropic') || key.includes('claude')) return anthropicModelIcon;
-    if (key.includes('zhipu') || key.includes('智谱') || key.includes('glm')) return zhipuModelIcon;
-    if (key.includes('baidu') || key.includes('文心')) return baiduModelIcon;
-    return customModelIcon;
-  };
 
   useEffect(() => {
     setResourcePickerOpen(false);
@@ -1637,15 +1614,29 @@ function ProfileSectionDetail({
                 data-testid="jiuwenmate-profile-model-radio"
                 data-variant={choice.id}
               />
-              <img
-                className="jiuwenmate-profile__model-icon"
-                src={modelIcon(choice.provider, choice.id)}
-                alt=""
-                aria-hidden
-              />
+              <span className="jiuwenmate-profile__model-icon" aria-hidden>
+                <ModelProviderIcon model={{
+                  model_name: choice.id.split('#')[0] || choice.id,
+                  model_provider: choice.provider,
+                  vendor_key: choice.vendorKey,
+                  source: choice.source,
+                  genesis_meta: choice.genesisMeta,
+                }} />
+              </span>
               <span className="jiuwenmate-profile__model-option-copy">
                 <strong>{choice.label}</strong>
-                {choice.provider ? <small>{choice.provider}</small> : null}
+                {choice.source === GENESIS_PLATFORM_MODEL_SOURCE ? (
+                  <small>
+                    {[
+                      choice.genesisMeta?.resource_scope === 'user'
+                        ? t('genesis.models.badgePersonal')
+                        : t('genesis.models.badgeOrg'),
+                      choice.provider,
+                    ].filter(Boolean).join(' · ')}
+                  </small>
+                ) : choice.provider ? (
+                  <small>{choice.provider}</small>
+                ) : null}
               </span>
             </label>
           ))}

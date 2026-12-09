@@ -22,6 +22,7 @@ import type {
 } from '../../applicationPlugins/types';
 import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
 import { GenesisAccountDock } from '../../genesis/auth/GenesisAccountDock';
+import { WorkbenchRailDock } from '../../genesis/workbench/WorkbenchRailDock';
 import { GenesisModeSwitcher } from '../../genesis/GenesisModeSwitcher';
 import { GenesisMoreMenu, type GenesisMoreMenuItem } from '../../genesis/GenesisMoreMenu';
 import { isCapabilityNavKey, type CapabilityNavKey } from '../../genesis/CapabilityHubBar';
@@ -326,6 +327,8 @@ export function SessionSidebar({
         {primaryVisibleNavItems.map(renderNavButton)}
 
         <GenesisMoreMenu items={advancedMenuItems} />
+
+        <WorkbenchRailDock activeNav={activeNav} />
 
         <WebUINavigationHost
           slotId="application.menu"

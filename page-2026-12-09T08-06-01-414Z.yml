@@ -1,0 +1,20 @@
+- generic [active]:
+  - heading "预约列表 第2页" [level=1]
+  - paragraph: 共3页，5条记录。当前第2页。
+  - table [ref=f1e1]:
+    - rowgroup [ref=f1e2]:
+      - row [ref=f1e3]:
+        - columnheader "预约时间" [ref=f1e4]
+        - columnheader "业务类型" [ref=f1e5]
+      - row [ref=f1e6]:
+        - cell "2026-03-09" [ref=f1e7]
+        - cell "审批" [ref=f1e8]
+      - row [ref=f1e9]:
+        - cell "2026-03-10" [ref=f1e10]
+        - cell "许可" [ref=f1e11]
+  - navigation:
+    - link "第1页" [ref=f1e12] [cursor=pointer]:
+      - /url: /order.jsp?page=1
+    - text: "2"
+    - link "第3页" [ref=f1e13] [cursor=pointer]:
+      - /url: /order.jsp?page=3

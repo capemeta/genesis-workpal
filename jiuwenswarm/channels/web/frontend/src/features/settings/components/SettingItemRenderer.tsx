@@ -8,6 +8,7 @@ import { useSettingsServices } from '../services/SettingsServicesProvider';
 import { formatSettingsSaveError, InlineSaveFeedbackContext } from '../services/settingsSaveFeedback';
 import { SettingsSourceProvider, useSettingsSource, type SettingsSourceOption } from '../services/SettingsSourceProvider';
 import { useUnsavedChanges } from '../services/useUnsavedChanges';
+import { SettingHelpCard } from './SettingHelpCard';
 import { SettingRow } from './SettingRow';
 
 type EditingChange = (id: string, editing: boolean) => void;
@@ -157,6 +158,7 @@ function SimpleSettingItem({
   const controlDisabled = disabled || !isConnected || saving;
   const title = t(settingFieldKey(item.key, 'title'));
   const description = t(settingFieldKey(item.key, 'description'));
+  const helpMeta = item.helpCard ? <SettingHelpCard helpCard={item.helpCard} itemId={item.id} /> : undefined;
   let control;
 
   if (item.component === 'switch') {
@@ -206,6 +208,7 @@ function SimpleSettingItem({
         <SettingRow
           className={item.rowClassName}
           title={title}
+          meta={helpMeta}
           description={<>{switchDescription}{error && <span className="setting-row__error" id={error.id} role="alert" data-testid="settings-item-error" data-variant={item.id}>{error.message}</span>}</>}
           subSettings={
             item.subItems && showSubItems
@@ -277,6 +280,7 @@ function SimpleSettingItem({
     <>
       <SettingRow
         title={title}
+        meta={helpMeta}
         description={description}
         className={item.component === 'select' ? 'setting-row--select' : undefined}
       >

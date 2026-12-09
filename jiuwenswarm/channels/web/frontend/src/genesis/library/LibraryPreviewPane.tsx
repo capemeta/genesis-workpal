@@ -224,7 +224,7 @@ export function LibraryPreviewPane({
                 className={`gl-sibling-item${sib.key === item.key ? ' is-active' : ''}`}
                 onClick={() => onSelectSibling(sib)}
               >
-                <FileTypeBadge fileType={sib.file_type} size="sm" />
+                <FileTypeBadge fileType={sib.file_type} name={sib.name} size="sm" />
                 <span className="gl-sibling-item-name" title={sib.name}>
                   {sib.name}
                 </span>
@@ -242,7 +242,7 @@ export function LibraryPreviewPane({
                 <ArrowLeft size={16} />
               </button>
             )}
-            <FileTypeBadge fileType={item.file_type} size="sm" />
+            <FileTypeBadge fileType={item.file_type} name={item.name} size="sm" />
             <div className="gl-preview-title-meta">
               <div className="gl-preview-filename" title={item.name}>
                 {item.name}

@@ -293,6 +293,7 @@ export const OPEN_SOURCE_SETTINGS_REQUEST_METHODS = [
   'locale.set_conf',
   'models.list',
   'models.replace_all',
+  'models.set_default',
   'vendors.list',
   'vendors.fetch_models',
   'path.get',

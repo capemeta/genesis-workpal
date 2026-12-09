@@ -18,6 +18,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { FileTypeBadge } from './FileTypeBadge';
+import { LibrarySkeleton } from './LibrarySkeleton';
 import { tLib } from './i18n';
 import {
   formatFileSize,
@@ -35,6 +36,7 @@ interface TaskArtifactsViewProps {
   groups: ArtifactGroup[];
   items: LibraryItem[];
   loading: boolean;
+  hasLoaded?: boolean;
   query: string;
   category: LibraryCategory;
   categoryCounts?: CategoryCounts;
@@ -74,6 +76,7 @@ export function TaskArtifactsView({
   groups,
   items,
   loading,
+  hasLoaded = true,
   query,
   category,
   categoryCounts,
@@ -138,7 +141,7 @@ export function TaskArtifactsView({
             aria-label={item.name}
           />
         </div>
-        <FileTypeBadge fileType={item.file_type} size="md" />
+        <FileTypeBadge fileType={item.file_type} name={item.name} size="md" />
         <div className="gl-row-main">
           <div className="gl-row-name-line">
             <span className="gl-row-name" title={item.name}>
@@ -217,6 +220,8 @@ export function TaskArtifactsView({
   };
 
   const hasActiveSearch = Boolean(query.trim());
+  const isInitialLoading = loading && !hasLoaded && items.length === 0 && groups.length === 0;
+  const isRevalidating = loading && !isInitialLoading;
 
   return (
     <div className="gl-browser">
@@ -225,7 +230,20 @@ export function TaskArtifactsView({
           <div className="gl-header-title-group">
             <Sparkles size={18} className="gl-header-accent-icon" />
             <h1 className="gl-page-title">{tLib('taskArtifacts', lang)}</h1>
-            <span className="gl-count-chip">{tLib('itemsCount', lang, { count: items.length })}</span>
+            {isInitialLoading ? (
+              <span className="gl-count-chip gl-count-chip--loading">
+                <span className="gl-skeleton-pulse-dot" aria-hidden="true" />
+                <span>{tLib('loadingShort', lang)}</span>
+              </span>
+            ) : (
+              <span className="gl-count-chip">{tLib('itemsCount', lang, { count: items.length })}</span>
+            )}
+            {isRevalidating && (
+              <span className="gl-sync-chip">
+                <span className="gl-skeleton-pulse-dot" aria-hidden="true" />
+                <span>{tLib('syncingShort', lang)}</span>
+              </span>
+            )}
             {headerSwitch}
           </div>
           <div className="gl-header-controls">
@@ -305,9 +323,15 @@ export function TaskArtifactsView({
           </div>
         </div>
       </header>
+      {isRevalidating && <div className="gl-revalidating-bar" aria-hidden="true" />}
 
       <div className="gl-browser-scroll">
-        {items.length === 0 && groups.length === 0 ? (
+        {isInitialLoading ? (
+          <LibrarySkeleton
+            variant={displayMode === 'flat' ? 'list' : 'grouped'}
+            caption={tLib('loadingTaskArtifacts', lang)}
+          />
+        ) : items.length === 0 && groups.length === 0 ? (
           <div className="gl-empty-state">
             <div className="gl-empty-icon">
               <Sparkles size={26} />

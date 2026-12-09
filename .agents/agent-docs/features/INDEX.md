@@ -35,6 +35,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
+| [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/e2a](#module-jiuwenswarm-common-e2a) |
@@ -45,6 +46,8 @@ generated: true
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
+| [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
@@ -211,6 +214,15 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1106_app-market-containers-and-editing](app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1032_workbench-read-only-first-stage](F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1454_workbench-dual-system-reconciliation](F_20261208_1454_workbench-dual-system-reconciliation.md) | F | 工作台双系统只读采集与 Excel、Word 核对交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1516_workbench-report-handoff-and-skills](F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1542_workbench-write-effect-recovery](F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2010_workbench_composable_analysis](F_20261208_2010_workbench_composable_analysis.md) | F | 工作台可组合的当前页统计与办公交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2116_workbench_runtime_only](F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261209_1609_workbench_tab_instances](F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261209_1634_workbench_multitab_reads](F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 
 <a id="module-jiuwenswarm-channels-tui-frontend"></a>
 
@@ -227,6 +239,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1032_workbench-read-only-first-stage](F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -265,6 +279,20 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261112_1120_goal-assessment-view](F_20261112_1120_goal-assessment-view.md) | F | Goal 评估轨迹独立展示与回放隔离 | alan_cheng | agent-core:D-20261112-1120-goal-assessment-isolation（非本仓或待定位） |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
+
+## jiuwenswarm/channels/web/frontend/src/genesis/workbench
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1454_workbench-dual-system-reconciliation](F_20261208_1454_workbench-dual-system-reconciliation.md) | F | 工作台双系统只读采集与 Excel、Word 核对交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1516_workbench-report-handoff-and-skills](F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1542_workbench-write-effect-recovery](F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2010_workbench_composable_analysis](F_20261208_2010_workbench_composable_analysis.md) | F | 工作台可组合的当前页统计与办公交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2116_workbench_runtime_only](F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261209_1609_workbench_tab_instances](F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261209_1634_workbench_multitab_reads](F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -359,6 +387,36 @@ generated: true
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
 
+<a id="module-jiuwenswarm-genesis_automation"></a>
+
+## jiuwenswarm/genesis_automation
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1032_workbench-read-only-first-stage](F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1044_workbench-session-datasets](F_20261208_1044_workbench-session-datasets.md) | F | 工作台命名数据集与 Excel 来源追溯 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1516_workbench-report-handoff-and-skills](F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1542_workbench-write-effect-recovery](F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261209_1609_workbench_tab_instances](F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+
+<a id="module-jiuwenswarm-genesis_workbench"></a>
+
+## jiuwenswarm/genesis_workbench
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1032_workbench-read-only-first-stage](F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
+| [F_20261208_1044_workbench-session-datasets](F_20261208_1044_workbench-session-datasets.md) | F | 工作台命名数据集与 Excel 来源追溯 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1454_workbench-dual-system-reconciliation](F_20261208_1454_workbench-dual-system-reconciliation.md) | F | 工作台双系统只读采集与 Excel、Word 核对交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1516_workbench-report-handoff-and-skills](F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_1542_workbench-write-effect-recovery](F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2010_workbench_composable_analysis](F_20261208_2010_workbench_composable_analysis.md) | F | 工作台可组合的当前页统计与办公交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261208_2116_workbench_runtime_only](F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [F_20261209_1609_workbench_tab_instances](F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261209_1634_workbench_multitab_reads](F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+
 <a id="module-jiuwenswarm-observability"></a>
 
 ## jiuwenswarm/observability
@@ -420,6 +478,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261119_1624_beta3-extensions-develop-port](F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -450,6 +509,7 @@ generated: true
 | [F_20261117_1752_colleague-swarmchat](F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D-20261120-1701-swarmchat-auto-reply/design.md) |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
+| [F_20261208_0825_workbench-skill-runtime-unification](F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](../designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 

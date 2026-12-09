@@ -11,6 +11,7 @@ import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../deskt
 import { usePersonalContextStore } from '../../../stores/personalContextStore';
 import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
 import { setDeveloperModeEnabled, useDeveloperModeEnabled } from '../../../genesis/developerMode';
+import { setHeartbeatPanelEnabled, useHeartbeatPanelEnabled } from '../../../genesis/heartbeatSetting';
 
 export type SettingsSourceOption = { value: SettingValue; label: string; title?: string };
 
@@ -339,18 +340,25 @@ function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
 function LocalSourceProvider({ children }: { children: ReactNode }) {
   const { saveQueue } = useSettingsServices();
   const developerModeEnabled = useDeveloperModeEnabled();
+  const heartbeatPanelEnabled = useHeartbeatPanelEnabled();
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const save = useCallback(
     async (updates: Record<string, SettingValue>, operation: string) => {
-      if (Object.keys(updates).length !== 1 || typeof updates.developer_mode_enabled !== 'boolean') {
-        throw new Error('Local settings source only accepts developer_mode_enabled');
+      const entries = Object.entries(updates);
+      const valid =
+        entries.length === 1 &&
+        (entries[0][0] === 'developer_mode_enabled' || entries[0][0] === 'heartbeat_panel_enabled') &&
+        typeof entries[0][1] === 'boolean';
+      if (!valid) {
+        throw new Error('Local settings source only accepts developer_mode_enabled or heartbeat_panel_enabled');
       }
-      const next = updates.developer_mode_enabled;
-      setSavingKeys(new Set(['developer_mode_enabled']));
+      const [key, next] = entries[0] as ['developer_mode_enabled' | 'heartbeat_panel_enabled', boolean];
+      setSavingKeys(new Set([key]));
       try {
         return await saveQueue.enqueue(operation, async () => {
-          setDeveloperModeEnabled(next);
+          if (key === 'developer_mode_enabled') setDeveloperModeEnabled(next);
+          else setHeartbeatPanelEnabled(next);
         });
       } finally {
         setSavingKeys(new Set());
@@ -363,16 +371,22 @@ function LocalSourceProvider({ children }: { children: ReactNode }) {
     if (typeof updates.developer_mode_enabled === 'boolean') {
       setDeveloperModeEnabled(updates.developer_mode_enabled);
     }
+    if (typeof updates.heartbeat_panel_enabled === 'boolean') {
+      setHeartbeatPanelEnabled(updates.heartbeat_panel_enabled);
+    }
   }, []);
 
   const value = useMemo<SettingsSourceController>(
     () => ({
-      values: { developer_mode_enabled: developerModeEnabled },
+      values: {
+        developer_mode_enabled: developerModeEnabled,
+        heartbeat_panel_enabled: heartbeatPanelEnabled,
+      },
       savingKeys,
       save,
       patchLocal,
     }),
-    [developerModeEnabled, patchLocal, save, savingKeys],
+    [developerModeEnabled, heartbeatPanelEnabled, patchLocal, save, savingKeys],
   );
 
   return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;

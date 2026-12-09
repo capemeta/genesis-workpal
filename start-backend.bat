@@ -14,6 +14,7 @@ uv run jiuwenswarm-start --stop default >nul 2>&1
 echo [2/2] Starting backend service (app mode)...
 echo Close this window or press Ctrl+C to stop backend.
 echo.
+set "WORKBENCH_LOCAL_RUNTIME=1"
 uv run jiuwenswarm-start app
 
 echo.

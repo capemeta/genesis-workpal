@@ -10,16 +10,19 @@ export interface LibraryChatPayload {
   mode: 'current' | 'new';
   picks: LocalFilePick[];
   initialPrompt?: string;
+  requireNewDraft?: boolean;
 }
 
-type NavigationHandler = (payload: LibraryChatPayload) => void;
-type ComposerConsumer = (payload: { picks: LocalFilePick[]; textToInsert?: string }) => void;
+type NavigationHandler = (payload: LibraryChatPayload) => void | boolean;
+type ComposerPayload = { picks: LocalFilePick[]; textToInsert?: string; targetSessionId?: string };
+type ComposerConsumer = (payload: ComposerPayload) => void;
 type SessionJumpHandler = (sessionId: string) => void;
 
 let navHandler: NavigationHandler | null = null;
 let composerConsumer: ComposerConsumer | null = null;
+let composerSessionId: string | null = null;
 let sessionJumpHandler: SessionJumpHandler | null = null;
-const pendingComposerPayloads: Array<{ picks: LocalFilePick[]; textToInsert?: string }> = [];
+const pendingComposerPayloads: ComposerPayload[] = [];
 
 export function registerLibraryNavigationHandler(handler: NavigationHandler): () => void {
   navHandler = handler;
@@ -35,34 +38,46 @@ export function registerLibrarySessionJumpHandler(handler: SessionJumpHandler): 
   };
 }
 
-export function registerLibraryComposerConsumer(consumer: ComposerConsumer): () => void {
+export function registerLibraryComposerConsumer(consumer: ComposerConsumer, sessionId: string | null = null): () => void {
   composerConsumer = consumer;
+  composerSessionId = sessionId;
   if (pendingComposerPayloads.length > 0) {
     const queued = pendingComposerPayloads.splice(0, pendingComposerPayloads.length);
     for (const item of queued) {
-      consumer(item);
+      if (!item.targetSessionId || item.targetSessionId === sessionId) consumer(item);
+      else pendingComposerPayloads.push(item);
     }
   }
   return () => {
-    if (composerConsumer === consumer) composerConsumer = null;
+    if (composerConsumer === consumer) {
+      composerConsumer = null;
+      composerSessionId = null;
+    }
   };
 }
 
-export function enqueueComposerInjection(payload: { picks: LocalFilePick[]; textToInsert?: string }): void {
+export function enqueueComposerInjection(payload: ComposerPayload): void {
   if (!payload.picks.length && !payload.textToInsert) return;
-  if (composerConsumer) {
+  if (composerConsumer && (!payload.targetSessionId || payload.targetSessionId === composerSessionId)) {
     composerConsumer(payload);
     return;
   }
   pendingComposerPayloads.push(payload);
 }
 
-export function dispatchLibraryToChat(payload: LibraryChatPayload): void {
-  if (navHandler) {
-    navHandler(payload);
-  } else {
-    enqueueComposerInjection({ picks: payload.picks, textToInsert: payload.initialPrompt });
+export function discardComposerInjections(targetSessionId: string): void {
+  for (let index = pendingComposerPayloads.length - 1; index >= 0; index -= 1) {
+    if (pendingComposerPayloads[index].targetSessionId === targetSessionId) pendingComposerPayloads.splice(index, 1);
   }
+}
+
+export function dispatchLibraryToChat(payload: LibraryChatPayload): boolean {
+  if (navHandler) {
+    return navHandler(payload) !== false;
+  }
+  if (payload.requireNewDraft) return false;
+  enqueueComposerInjection({ picks: payload.picks, textToInsert: payload.initialPrompt });
+  return true;
 }
 
 export function dispatchOpenSourceSession(sessionId: string): void {

@@ -512,6 +512,7 @@ SYMPHONY_CONFIG_SPECS: dict[str, tuple[tuple[str, ...], str, Any]] = {
         "bool",
         DEFAULT_EVOLUTION_ENABLED,
     ),
+    "symphony_model_selection": (("model_selection",), "str", ""),
 }
 SYMPHONY_CONFIG_KEYS = tuple(SYMPHONY_CONFIG_SPECS.keys())
 SKILL_RETRIEVAL_CONFIG_SPECS: dict[str, tuple[tuple[str, ...], str, Any]] = {

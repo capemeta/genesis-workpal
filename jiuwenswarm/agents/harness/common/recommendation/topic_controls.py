@@ -19,6 +19,7 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
 )
 from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
+    get_available_models,
     get_config,
     get_default_models,
     update_config,
@@ -374,26 +375,39 @@ def recommendation_model_options(auth_session: str | None) -> dict[str, Any]:
         }
     section = get_config().get("recommendation") or {}
     model_id = str(section.get("model") or "").strip() if isinstance(section, dict) else ""
+    matched_entry = None
     if model_id in ("", FOLLOW_MAIN_MODEL):
         model_id = ""
-    elif not any(
-        str(entry.get("model_id") or "") == model_id
-        for entry in get_default_models(get_config())
-    ):
-        # Stale binding: not selected and not inherited as a chat model.
-        model_id = ""
+    else:
+        matched_entry = next(
+            (
+                entry
+                for entry in get_available_models(get_config())
+                if isinstance(entry, dict) and str(entry.get("model_id") or "") == model_id
+            ),
+            None,
+        )
+        if matched_entry is None:
+            # Stale binding: not selected and not inherited as a chat model.
+            model_id = ""
+    display_name = (
+        str(matched_entry.get("alias") or "").strip() or _model_name(matched_entry)
+        if isinstance(matched_entry, dict)
+        else ""
+    )
     return {
-        "configured_model": model_id,
-        "selected_model": model_id,
+        "configured_model": display_name or model_id,
+        "selected_model": display_name or model_id,
+        "selected_model_id": model_id,
         "model_options": [],
     }
 
 
 def save_recommendation_model(model: str) -> bool:
-    """Keep a model id, or clear the binding and disable topics for an empty id."""
+    """Keep a model id (including Genesis Platform models), or clear the binding and disable topics."""
     # Clearing a binding must not depend on the old model still being available or usable.
     if model:
-        entries = [entry for entry in get_default_models(get_config()) if _model_name(entry)]
+        entries = [entry for entry in get_available_models(get_config()) if _model_name(entry)]
         entry = next((entry for entry in entries if str(entry.get("model_id") or "") == model), None)
         if entry is None or _unusable_reason(entry) is not None:
             return False
@@ -403,8 +417,8 @@ def save_recommendation_model(model: str) -> bool:
         if not isinstance(section, dict):
             section = config["recommendation"] = {}
         section["model"] = model
+        section.pop("model_config", None)
         if not model:
-            section.pop("model_config", None)
             section["topic_enabled"] = False
         return config
     update_config(mutate)
@@ -412,22 +426,59 @@ def save_recommendation_model(model: str) -> bool:
 
 
 def recommendation_model_configuration(*, include_api_key: bool = False) -> dict[str, Any]:
-    """Return dedicated configuration, optionally including the key for editing."""
-    section = get_config().get("recommendation") or {}
+    """Return dedicated configuration or resolved catalog binding, optionally including key."""
+    config = get_config()
+    section = config.get("recommendation") or {}
     stored = section.get("model_config") if isinstance(section, dict) else None
-    if not isinstance(stored, dict):
+    if isinstance(stored, dict):
+        payload = {
+            key: value
+            for key, value in stored.items()
+            if key != "api_key" or include_api_key
+        }
+        payload["has_api_key"] = bool(stored.get("api_key"))
+        # Settings always edits an explicit window; legacy rows fall back here.
+        payload["context_window_tokens"] = (
+            parse_positive_int(stored.get("context_window_tokens"))
+            or RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+        )
+        return payload
+
+    model_id = str(section.get("model") or "").strip() if isinstance(section, dict) else ""
+    if not model_id or model_id == FOLLOW_MAIN_MODEL:
+        return {}
+    entry = next(
+        (
+            item
+            for item in get_available_models(config)
+            if isinstance(item, dict) and str(item.get("model_id") or "") == model_id
+        ),
+        None,
+    )
+    if not isinstance(entry, dict):
+        return {}
+    client = entry.get("model_client_config") or {}
+    mco = entry.get("model_config_obj") or {}
+    model_name = _model_name(entry)
+    if not model_name:
         return {}
     payload = {
-        key: value
-        for key, value in stored.items()
-        if key != "api_key" or include_api_key
+        "model": model_name,
+        "display_name": str(entry.get("alias") or "").strip() or model_name,
+        "source_model_id": model_id,
+        "provider": str(client.get("client_provider") or "OpenAI"),
+        "api_base": str(client.get("api_base") or "").strip(),
+        "vendor_key": str(client.get("vendor_key") or "").strip(),
+        "plan": str(client.get("plan") or "").strip(),
+        "endpoint_profile": str(client.get("endpoint_profile") or "").strip(),
+        "has_api_key": bool(client.get("api_key")),
+        "context_window_tokens": (
+            parse_positive_int(mco.get("context_window"))
+            or RECOMMENDATION_CONTEXT_WINDOW_TOKENS
+        ),
     }
-    payload["has_api_key"] = bool(stored.get("api_key"))
-    # Settings always edits an explicit window; legacy rows fall back here.
-    payload["context_window_tokens"] = (
-        parse_positive_int(stored.get("context_window_tokens"))
-        or RECOMMENDATION_CONTEXT_WINDOW_TOKENS
-    )
+    if include_api_key:
+        payload["api_key"] = str(client.get("api_key") or "")
     return payload
 
 
@@ -501,7 +552,7 @@ def recommendation_model_config(environ: Any = None) -> ArkBackgroundConfig | No
             client_provider=str(dedicated.get("provider") or "OpenAI"),
             endpoint_profile=str(dedicated.get("endpoint_profile") or "").strip() or None,
         )
-    entries = [entry for entry in get_default_models(config) if _model_name(entry)]
+    entries = [entry for entry in get_available_models(config) if _model_name(entry)]
     entry = _chosen_entry(config, entries)
     if entry is None or _unusable_reason(entry) is not None:
         return None

@@ -318,6 +318,30 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
                     errors.append(f"{source}[{index}].model_client_config: {reason}")
             _validate_model_detail(entry, f"{source}[{index}]", errors)
 
+    # Allow model groups to reference cached Genesis Platform enterprise models.
+    genesis_model_ids: set[str] = set()
+    try:
+        from jiuwenswarm.genesis_models.catalog import list_genesis_model_entries
+
+        for entry in list_genesis_model_entries(allow_network=False):
+            if isinstance(entry, dict):
+                gid = str(entry.get("model_id") or "").strip()
+                if gid:
+                    genesis_model_ids.add(gid)
+    except Exception:  # noqa: BLE001
+        pass
+    allowed_route_model_ids = model_ids | genesis_model_ids
+
+    default_selection = models.get("default_selection")
+    if default_selection is not None:
+        if not isinstance(default_selection, dict):
+            errors.append("models.default_selection must be an object")
+        else:
+            sel_type = default_selection.get("type")
+            sel_id = str(default_selection.get("id") or "").strip()
+            if sel_type not in {"model", "model_group"} or not sel_id:
+                errors.append("models.default_selection must specify type ('model' or 'model_group') and id")
+
     group_ids: set[str] = set()
     default_groups = 0
     for index, group in enumerate(groups):
@@ -353,7 +377,7 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
             elif route_id in route_ids:
                 errors.append(f"group {group_id!r} has duplicate route_id {route_id!r}")
             route_ids.add(route_id)
-            if model_id not in model_ids:
+            if model_id not in allowed_route_model_ids and not model_id.startswith("genesis_"):
                 errors.append(f"group {group_id!r} references missing model_id {model_id!r}")
             _validate_patch(route.get("request_overrides"), f"group {group_id!r} route {route_id!r}", errors)
         _validate_patch(group.get("request_config"), f"group {group_id!r}.request_config", errors)

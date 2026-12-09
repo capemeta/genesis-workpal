@@ -55,7 +55,350 @@ export interface ElectronBubbleAnchorRect {
   height: number;
 }
 
+export interface ElectronWorkbenchTabState {
+  tabId: string;
+  appId?: string | null;
+  title: string;
+  url: string;
+  loading: boolean;
+  embedded: boolean;
+  visible: boolean;
+  hibernated: boolean;
+  sandbox: boolean;
+  source: 'org' | 'personal';
+  canGoBack: boolean;
+  canGoForward: boolean;
+  lastActiveAt: number;
+  closed?: boolean;
+}
+
+export interface ElectronWorkbenchOpenOptions {
+  appId?: string | null;
+  embedded?: boolean;
+  sandbox?: boolean;
+  source?: 'org' | 'personal';
+  forceReload?: boolean;
+  navigateIfDifferent?: boolean;
+  pinOrigin?: boolean;
+}
+
+export interface ElectronWorkbenchCdpTarget {
+  tabId: string;
+  targetId: string;
+  url: string;
+  title: string;
+}
+
+export interface ElectronWorkbenchFormField {
+  fieldId: string;
+  tag: string;
+  inputType: string;
+  name: string;
+  label: string;
+  placeholder: string;
+  required: boolean;
+  disabled: boolean;
+  currentValue: string;
+  options: Array<{ value: string; text: string }>;
+}
+
+export interface ElectronWorkbenchSubmitButton {
+  buttonId: string;
+  text: string;
+  highRisk: boolean;
+}
+
+export interface ElectronWorkbenchInteractiveElement {
+  elementId: string;
+  tag: string;
+  role: string;
+  text: string;
+  ariaLabel?: string;
+  href?: string;
+  highRisk: boolean;
+  inNav?: boolean;
+  containerText?: string;
+}
+
+export interface ElectronWorkbenchPageSnapshot {
+  url: string;
+  title: string;
+  textExcerpt: string;
+  forms: ElectronWorkbenchFormField[];
+  submitButtons: ElectronWorkbenchSubmitButton[];
+  interactiveElements?: ElectronWorkbenchInteractiveElement[];
+  passwordFieldCount: number;
+  frameCount?: number;
+  canvasCount?: number;
+  hasRichText?: boolean;
+  screenshotDataUrl?: string | null;
+  fillGuard?: string | null;
+}
+
+export interface ElectronWorkbenchRecordedStep {
+  kind: 'click' | 'input' | 'select';
+  tag: string;
+  role?: string;
+  testId?: string;
+  cssHint?: string;
+  ariaLabel?: string;
+  text?: string;
+  href?: string;
+  containerText?: string;
+  label: string;
+  valuePreview: string;
+  frameUrl: string;
+  timestamp: number;
+  recentApi?: {
+    method: string;
+    urlPath: string;
+    itemsPath: string;
+    totalCount: number | null;
+  } | null;
+}
+
+export interface ElectronWorkbenchActionPayload {
+  type: 'click' | 'navigate' | 'fill' | 'scroll' | 'go_back' | 'wait';
+  elementId?: string;
+  label?: string;
+  ariaLabel?: string;
+  text?: string;
+  testId?: string;
+  cssHint?: string;
+  href?: string;
+  containerText?: string;
+  waitTimeoutMs?: number;
+  url?: string;
+  allowedOrigins?: string[];
+  fillItems?: ElectronWorkbenchFillItem[];
+  direction?: 'down' | 'up' | 'top' | 'bottom';
+  amount?: number;
+  ms?: number;
+  humanApproved?: boolean;
+  requireApprovalGuard?: boolean;
+  approvalGuard?: string;
+  fillGuard?: string;
+}
+
+export interface ElectronWorkbenchActionResult {
+  ok: boolean;
+  status: 'executed' | 'requires_human_confirmation' | 'not_found' | 'disabled' | 'noop' | 'approval_stale' | 'outcome_unknown';
+  actionType: string;
+  elementId?: string;
+  targetText?: string;
+  locator?: {
+    role?: string;
+    testId?: string;
+    cssHint?: string;
+    ariaLabel?: string;
+    text?: string;
+    href?: string;
+    containerText?: string;
+  } | null;
+  highRisk?: boolean;
+  approvalGuard?: string;
+  appliedCount?: number;
+  skipped?: Array<{ fieldId: string; reason: string }>;
+  undoAvailable?: boolean;
+  submitGuardHighlighted?: number;
+  url?: string;
+  title?: string;
+}
+
+export interface ElectronWorkbenchPickTargetResult {
+  ok: boolean;
+  picked?: boolean;
+  cancelled?: boolean;
+  timeout?: boolean;
+  label?: string;
+  url?: string;
+  locator?: {
+    role: string;
+    name: string;
+    text: string;
+    aria_label: string;
+    test_id: string;
+    css_hint: string;
+    href: string;
+    container_text: string;
+  };
+}
+
+export interface ElectronWorkbenchAutomationInterrupt {
+  tabId: string;
+  reason: 'escape_key' | string;
+  timestamp: number;
+}
+
+export interface ElectronWorkbenchCapturedApiSummary {
+  reqId: string;
+  method: string;
+  urlPath: string;
+  status: number;
+  kind?: 'list' | 'object';
+  itemsPath: string;
+  itemCount: number;
+  totalCount: number | null;
+  sampleKeys: string[];
+  capturedAt: number;
+}
+
+export interface ElectronWorkbenchPaginatedApiResult {
+  ok: boolean;
+  status:
+    | 'completed'
+    | 'requires_post_approval'
+    | 'SESSION_EXPIRED'
+    | 'RATE_LIMITED'
+    | 'template_not_found'
+    | 'method_not_allowed'
+    | 'origin_mismatch'
+    | 'HTTP_ERROR';
+  method?: string;
+  urlPath?: string;
+  pageParam?: string;
+  httpStatus?: number;
+  pagesFetched: number;
+  totalCount?: number | null;
+  itemCount?: number;
+  rawJsonPath?: string;
+  runId?: string;
+  offloaded?: boolean;
+  sampleItems?: Array<Record<string, unknown>>;
+  items: Array<Record<string, unknown>>;
+}
+
+export interface ElectronWorkbenchLeaseResult {
+  ok: boolean;
+  reason?: string;
+  tabId?: string;
+  leaseId?: string;
+  mode?: 'exclusive' | 'shared_read';
+}
+
+export interface ElectronWorkbenchSelectionAction {
+  tabId: string;
+  action: 'ask_ai' | 'fill_with_selection' | 'escalate_task';
+  selectionText: string;
+  pageUrl: string;
+}
+
+export interface ElectronWorkbenchFillItem {
+  fieldId: string;
+  value: string;
+  sourceReason?: string;
+}
+
+export interface ElectronWorkbenchFillResult {
+  appliedCount: number;
+  skipped: Array<{ fieldId: string; reason: string }>;
+  undoAvailable: boolean;
+  submitGuardHighlighted: number;
+}
+
+export interface ElectronWorkbenchUndoResult {
+  restoredCount: number;
+  undoAvailable: boolean;
+}
+
+export interface ElectronWorkbenchDownloadCompleted {
+  filename: string;
+  path: string;
+  url: string;
+  totalBytes: number;
+  completedAt: number;
+}
+
+export interface ElectronWorkbenchApi {
+  open: (
+    tabId: string,
+    url: string,
+    title?: string,
+    options?: ElectronWorkbenchOpenOptions,
+  ) => Promise<ElectronWorkbenchTabState>;
+  setViewport: (
+    tabId: string,
+    bounds: ElectronBrowserBounds | null,
+    focus?: boolean,
+    options?: { layoutBounds?: { width: number; height: number } },
+  ) => Promise<boolean>;
+  hideAll: () => Promise<boolean>;
+  captureThumbnail: (tabId: string) => Promise<string | null>;
+  navigate: (tabId: string, url: string) => Promise<ElectronWorkbenchTabState>;
+  goBack: (tabId: string) => Promise<boolean>;
+  goForward: (tabId: string) => Promise<boolean>;
+  reload: (tabId: string) => Promise<boolean>;
+  popout: (tabId: string) => Promise<boolean>;
+  dock: (tabId: string) => Promise<boolean>;
+  openExternal: (url: string) => Promise<boolean>;
+  close: (tabId: string) => Promise<boolean>;
+  clearSessionData: () => Promise<boolean>;
+  listTabs: () => Promise<ElectronWorkbenchTabState[]>;
+  registerCatalogApps?: (apps: Array<{ app_id: string; url: string; name?: string }>) => Promise<number>;
+  getCdpTarget?: (tabId: string) => Promise<ElectronWorkbenchCdpTarget | null>;
+  inspectPage?: (
+    tabId: string,
+    options?: { includeVisualFallback?: boolean; disableAutoVisual?: boolean; sameOriginOnly?: boolean },
+  ) => Promise<ElectronWorkbenchPageSnapshot>;
+  applyFillPlan?: (
+    tabId: string,
+    items: ElectronWorkbenchFillItem[],
+    policy: 'read_only' | 'guided_auto',
+    guardId?: string,
+  ) => Promise<ElectronWorkbenchFillResult>;
+  executeAction?: (
+    tabId: string,
+    action: ElectronWorkbenchActionPayload,
+    policy: 'read_only' | 'guided_auto',
+  ) => Promise<ElectronWorkbenchActionResult>;
+  setAiActive?: (tabId: string, active: boolean) => Promise<boolean>;
+  listApis?: (tabId: string, keyword?: string) => Promise<{ apis: ElectronWorkbenchCapturedApiSummary[] }>;
+  getApiData?: (tabId: string, reqId: string) => Promise<Record<string, unknown> | null>;
+  fetchPaginatedApi?: (
+    tabId: string,
+    options: {
+      templateReqId: string;
+      pageParam?: string;
+      maxPages?: number;
+      delayMs?: number;
+      postApproved?: boolean;
+    },
+  ) => Promise<ElectronWorkbenchPaginatedApiResult>;
+  acquireLease?: (
+    tabId: string,
+    options: { leaseId: string; mode?: 'exclusive' | 'shared_read'; ownerType?: string },
+  ) => Promise<ElectronWorkbenchLeaseResult>;
+  releaseLease?: (tabId: string, leaseId: string) => Promise<boolean>;
+  acquireMultiLease?: (
+    requests: Array<{ tabId: string; mode?: 'exclusive' | 'shared_read' }>,
+    options: { leaseId: string; ownerType?: string },
+  ) => Promise<{ ok: boolean; reason?: string; failedTabId?: string; acquired: ElectronWorkbenchLeaseResult[] }>;
+  undoLastFill?: (tabId: string) => Promise<ElectronWorkbenchUndoResult>;
+  clearHighlights?: (tabId: string) => Promise<boolean>;
+  startRecording?: (tabId: string) => Promise<{ recording: boolean; tabId: string }>;
+  stopRecording?: (tabId: string) => Promise<{
+    recording: boolean;
+    steps: ElectronWorkbenchRecordedStep[];
+    pageUrl: string;
+    pageTitle: string;
+  }>;
+  getRecordingStatus?: (tabId: string) => Promise<{ recording: boolean; stepCount: number }>;
+  pickTargetElement?: (
+    tabId: string,
+    options?: { stepLabel?: string; timeoutMs?: number },
+  ) => Promise<ElectronWorkbenchPickTargetResult>;
+  cancelPickTarget?: (tabId: string) => Promise<boolean>;
+  onTabStateChanged: (callback: (state: ElectronWorkbenchTabState) => void) => () => void;
+  onDownloadCompleted?: (callback: (payload: ElectronWorkbenchDownloadCompleted) => void) => () => void;
+  onSelectionAction?: (callback: (payload: ElectronWorkbenchSelectionAction) => void) => () => void;
+  onQuickLauncherToggle?: (callback: () => void) => () => void;
+  onAutomationInterrupt?: (callback: (payload: ElectronWorkbenchAutomationInterrupt) => void) => () => void;
+  onViewFocused?: (callback: (payload: { tabId: string; timestamp: number }) => void) => () => void;
+  onToggleDrawerShortcut?: (callback: (payload: { tabId: string; timestamp: number }) => void) => () => void;
+}
+
 export interface JiuwenElectronDesktopApi {
+  workbench?: ElectronWorkbenchApi;
   openMarketApp?: (appId: string, url: string, title: string, embedded?: boolean) => Promise<boolean>;
   closeMarketApp?: (appId: string) => Promise<boolean>;
   setMarketAppViewport?: (appId: string, bounds: ElectronBrowserBounds | null, focus?: boolean) => Promise<boolean>;

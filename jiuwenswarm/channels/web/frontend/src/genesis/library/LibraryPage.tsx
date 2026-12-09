@@ -25,10 +25,6 @@ import {
   archiveTaskArtifact,
   createLibraryFolder,
   createLibraryTextFile,
-  fetchColleagueArtifacts,
-  fetchLibraryList,
-  fetchLibraryTree,
-  fetchTaskArtifacts,
   moveLibraryEntries,
   prepareLibraryAttachments,
   purgeLibraryTrash,
@@ -54,6 +50,21 @@ import {
   type LibraryViewMode,
   type TrashItem,
 } from './libraryApi';
+import {
+  invalidateLibraryCaches,
+  isCacheFresh,
+  loadColleagueArtifactsCached,
+  loadLibraryListCached,
+  loadTaskArtifactsCached,
+  loadTreeCached,
+  makeColleagueArtifactsKey,
+  makeLibraryListKey,
+  makeTaskArtifactsKey,
+  peekColleagueArtifactsCache,
+  peekLibraryListCache,
+  peekTaskArtifactsCache,
+  peekTreeCache,
+} from './libraryCache';
 import { dispatchLibraryToChat } from './libraryChatBridge';
 import './library.css';
 
@@ -75,6 +86,7 @@ interface NameDialogState {
   mode: 'folder' | 'markdown' | 'rename';
   parentPath?: string;
   targetPath?: string;
+  isDir?: boolean;
   initialValue: string;
 }
 
@@ -121,40 +133,85 @@ export function LibraryPage({
   const lang = i18n.language || 'zh';
   const isDigitalEmployeeMode = mode === 'digital_employee';
 
+  const initialTree = peekTreeCache()?.data;
+  const initialDefaultTask = peekTaskArtifactsCache(makeTaskArtifactsKey({}))?.data;
+  const initialDefaultColleague = peekColleagueArtifactsCache(
+    makeColleagueArtifactsKey({ flow: 'output' }),
+  )?.data;
+  const initialDefaultFolder = peekLibraryListCache(
+    makeLibraryListKey({ view: 'folder', path: '', category: 'all', origin: 'all' }),
+  )?.data;
+
   const [view, setView] = useState<LibraryViewMode>('folder');
   const [artifactScope, setArtifactScope] = useState<'tasks' | 'colleagues'>(
     isDigitalEmployeeMode ? 'colleagues' : 'tasks',
   );
   const [currentFolder, setCurrentFolder] = useState('');
-  const [folders, setFolders] = useState<LibraryFolderNode[]>([]);
-  const [stats, setStats] = useState<LibraryStats>(DEFAULT_STATS);
-  const [items, setItems] = useState<LibraryItem[]>([]);
+  const [folders, setFolders] = useState<LibraryFolderNode[]>(() => initialTree?.folders ?? []);
+  const [stats, setStats] = useState<LibraryStats>(() => initialTree?.stats ?? DEFAULT_STATS);
+  const [items, setItems] = useState<LibraryItem[]>(
+    () => (initialDefaultFolder?.items as LibraryItem[]) ?? [],
+  );
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
 
   // Task artifacts state (personal mode).
-  const [artifactGroups, setArtifactGroups] = useState<ArtifactGroup[]>([]);
-  const [artifactItems, setArtifactItems] = useState<LibraryItem[]>([]);
-  const [taskArtifactsTotal, setTaskArtifactsTotal] = useState(0);
-  const [taskIntermediateTotal, setTaskIntermediateTotal] = useState(0);
+  const [artifactGroups, setArtifactGroups] = useState<ArtifactGroup[]>(
+    () => initialDefaultTask?.groups ?? [],
+  );
+  const [artifactItems, setArtifactItems] = useState<LibraryItem[]>(
+    () => initialDefaultTask?.items ?? [],
+  );
+  const [taskArtifactsTotal, setTaskArtifactsTotal] = useState(
+    () => initialDefaultTask?.deliverable_count ?? initialDefaultTask?.total_count ?? 0,
+  );
+  const [taskIntermediateTotal, setTaskIntermediateTotal] = useState(
+    () => initialDefaultTask?.intermediate_count ?? 0,
+  );
   const [includeIntermediate, setIncludeIntermediate] = useState(false);
 
   // Colleague artifacts state (digital employee mode).
-  const [colleagues, setColleagues] = useState<ColleagueSummary[]>([]);
-  const [colleagueGroups, setColleagueGroups] = useState<ColleagueGroup[]>([]);
-  const [channelGroups, setChannelGroups] = useState<ChannelGroup[]>([]);
-  const [colleagueItems, setColleagueItems] = useState<ColleagueArtifactItem[]>([]);
-  const [colleagueArtifactsTotal, setColleagueArtifactsTotal] = useState(0);
+  const [colleagues, setColleagues] = useState<ColleagueSummary[]>(
+    () => initialDefaultColleague?.colleagues ?? [],
+  );
+  const [colleagueGroups, setColleagueGroups] = useState<ColleagueGroup[]>(
+    () => initialDefaultColleague?.by_colleague ?? [],
+  );
+  const [channelGroups, setChannelGroups] = useState<ChannelGroup[]>(
+    () => initialDefaultColleague?.by_channel ?? [],
+  );
+  const [colleagueItems, setColleagueItems] = useState<ColleagueArtifactItem[]>(
+    () => initialDefaultColleague?.items ?? [],
+  );
+  const [colleagueArtifactsTotal, setColleagueArtifactsTotal] = useState(
+    () => initialDefaultColleague?.total_count ?? 0,
+  );
   const [colleagueFilter, setColleagueFilter] = useState('');
   const [channelFilter, setChannelFilter] = useState('all');
   const [includeImports, setIncludeImports] = useState(false);
 
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
+  const [loadingList, setLoadingList] = useState(false);
+  const [hasLoadedTaskArtifacts, setHasLoadedTaskArtifacts] = useState(() => Boolean(initialDefaultTask));
+  const [hasLoadedColleagueArtifacts, setHasLoadedColleagueArtifacts] = useState(
+    () => Boolean(initialDefaultColleague),
+  );
+  const [hasLoadedList, setHasLoadedList] = useState(() => Boolean(initialDefaultFolder));
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<LibraryCategory>('all');
-  const [categoryCounts, setCategoryCounts] = useState<CategoryCounts | undefined>(undefined);
+  const [listCategoryCounts, setListCategoryCounts] = useState<CategoryCounts | undefined>(
+    () => initialDefaultFolder?.category_counts,
+  );
+  const [taskCategoryCounts, setTaskCategoryCounts] = useState<CategoryCounts | undefined>(
+    () => initialDefaultTask?.category_counts,
+  );
+  const [colleagueCategoryCounts, setColleagueCategoryCounts] = useState<CategoryCounts | undefined>(
+    () => initialDefaultColleague?.category_counts,
+  );
   const [originFilter, setOriginFilter] = useState<LibraryOrigin>('all');
   const [artifactFavoritesOnly, setArtifactFavoritesOnly] = useState(false);
+
+  const listRequestSeqRef = useRef(0);
 
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
@@ -200,9 +257,9 @@ export function LibraryPage({
     }, undoTrashIds ? 5500 : 3000);
   }, []);
 
-  const refreshTree = useCallback(async () => {
+  const refreshTree = useCallback(async (options: { force?: boolean } = {}) => {
     try {
-      const res = await fetchLibraryTree();
+      const res = await loadTreeCached(options);
       setFolders(res.folders);
       setStats(res.stats);
     } catch {
@@ -210,73 +267,159 @@ export function LibraryPage({
     }
   }, []);
 
-  const refreshCurrentList = useCallback(async () => {
+  const refreshCurrentList = useCallback(async (options: { force?: boolean } = {}) => {
+    const force = options.force === true;
+    const reqSeq = ++listRequestSeqRef.current;
+
     if (view === 'artifacts') {
-      setLoadingArtifacts(true);
-      try {
-        if (artifactScope === 'colleagues') {
-          const res = await fetchColleagueArtifacts({
-            colleagueId: colleagueFilter,
-            channel: channelFilter,
-            flow: includeImports ? 'all' : 'output',
-            category,
-            q: query,
-            favoritesOnly: artifactFavoritesOnly,
-          });
+      if (artifactScope === 'colleagues') {
+        const params = {
+          colleagueId: colleagueFilter,
+          channel: channelFilter,
+          flow: (includeImports ? 'all' : 'output') as 'all' | 'output',
+          category,
+          q: query,
+          favoritesOnly: artifactFavoritesOnly,
+        };
+        const cacheKey = makeColleagueArtifactsKey(params);
+        const cached = peekColleagueArtifactsCache(cacheKey);
+        if (cached) {
+          setColleagues(cached.data.colleagues);
+          setColleagueGroups(cached.data.by_colleague);
+          setChannelGroups(cached.data.by_channel);
+          setColleagueItems(cached.data.items);
+          setColleagueArtifactsTotal(cached.data.total_count);
+          setColleagueCategoryCounts(cached.data.category_counts);
+          setHasLoadedColleagueArtifacts(true);
+          if (!force && isCacheFresh(cached)) {
+            setLoadingArtifacts(false);
+            return;
+          }
+        }
+        setLoadingArtifacts(true);
+        try {
+          const res = await loadColleagueArtifactsCached(params, { force });
+          if (reqSeq !== listRequestSeqRef.current) return;
           setColleagues(res.colleagues);
           setColleagueGroups(res.by_colleague);
           setChannelGroups(res.by_channel);
           setColleagueItems(res.items);
           setColleagueArtifactsTotal(res.total_count);
-          setCategoryCounts(res.category_counts);
-        } else {
-          const res = await fetchTaskArtifacts({
-            q: query,
-            category,
-            favoritesOnly: artifactFavoritesOnly,
-            includeIntermediate,
-          });
-          setArtifactGroups(res.groups);
-          setArtifactItems(res.items);
-          setTaskArtifactsTotal(res.deliverable_count ?? res.total_count);
-          setTaskIntermediateTotal(res.intermediate_count ?? 0);
-          setCategoryCounts(res.category_counts);
+          setColleagueCategoryCounts(res.category_counts);
+          setHasLoadedColleagueArtifacts(true);
+        } catch {
+          if (reqSeq !== listRequestSeqRef.current) return;
+          if (!cached) {
+            setColleagueCategoryCounts(undefined);
+            setColleagueGroups([]);
+            setChannelGroups([]);
+            setColleagueItems([]);
+            setHasLoadedColleagueArtifacts(true);
+          }
+        } finally {
+          if (reqSeq === listRequestSeqRef.current) {
+            setLoadingArtifacts(false);
+          }
         }
+        return;
+      }
+
+      const params = {
+        q: query,
+        category,
+        favoritesOnly: artifactFavoritesOnly,
+        includeIntermediate,
+      };
+      const cacheKey = makeTaskArtifactsKey(params);
+      const cached = peekTaskArtifactsCache(cacheKey);
+      if (cached) {
+        setArtifactGroups(cached.data.groups);
+        setArtifactItems(cached.data.items);
+        setTaskArtifactsTotal(cached.data.deliverable_count ?? cached.data.total_count);
+        setTaskIntermediateTotal(cached.data.intermediate_count ?? 0);
+        setTaskCategoryCounts(cached.data.category_counts);
+        setHasLoadedTaskArtifacts(true);
+        if (!force && isCacheFresh(cached)) {
+          setLoadingArtifacts(false);
+          return;
+        }
+      }
+      setLoadingArtifacts(true);
+      try {
+        const res = await loadTaskArtifactsCached(params, { force });
+        if (reqSeq !== listRequestSeqRef.current) return;
+        setArtifactGroups(res.groups);
+        setArtifactItems(res.items);
+        setTaskArtifactsTotal(res.deliverable_count ?? res.total_count);
+        setTaskIntermediateTotal(res.intermediate_count ?? 0);
+        setTaskCategoryCounts(res.category_counts);
+        setHasLoadedTaskArtifacts(true);
       } catch {
-        setCategoryCounts(undefined);
-        if (artifactScope === 'colleagues') {
-          setColleagueGroups([]);
-          setChannelGroups([]);
-          setColleagueItems([]);
-        } else {
+        if (reqSeq !== listRequestSeqRef.current) return;
+        if (!cached) {
+          setTaskCategoryCounts(undefined);
           setArtifactGroups([]);
           setArtifactItems([]);
+          setHasLoadedTaskArtifacts(true);
         }
       } finally {
-        setLoadingArtifacts(false);
+        if (reqSeq === listRequestSeqRef.current) {
+          setLoadingArtifacts(false);
+        }
       }
       return;
     }
 
+    const listParams = {
+      view,
+      path: view === 'folder' ? currentFolder : '',
+      q: query,
+      category,
+      origin: (view === 'recent' || view === 'favorites' ? originFilter : 'all') as LibraryOrigin,
+    };
+    const cacheKey = makeLibraryListKey(listParams);
+    const cached = peekLibraryListCache(cacheKey);
+    if (cached) {
+      if (view === 'trash') {
+        setTrashItems(cached.data.items as TrashItem[]);
+        setListCategoryCounts(undefined);
+      } else {
+        setItems(cached.data.items as LibraryItem[]);
+        setListCategoryCounts(cached.data.category_counts);
+      }
+      setHasLoadedList(true);
+      if (!force && isCacheFresh(cached)) {
+        setLoadingList(false);
+        return;
+      }
+    } else {
+      setHasLoadedList(false);
+    }
+
+    setLoadingList(true);
     try {
-      const res = await fetchLibraryList({
-        view,
-        path: view === 'folder' ? currentFolder : '',
-        q: query,
-        category,
-        origin: view === 'recent' || view === 'favorites' ? originFilter : 'all',
-      });
+      const res = await loadLibraryListCached(listParams, { force });
+      if (reqSeq !== listRequestSeqRef.current) return;
       if (view === 'trash') {
         setTrashItems(res.items as TrashItem[]);
-        setCategoryCounts(undefined);
+        setListCategoryCounts(undefined);
       } else {
         setItems(res.items as LibraryItem[]);
-        setCategoryCounts(res.category_counts);
+        setListCategoryCounts(res.category_counts);
       }
+      setHasLoadedList(true);
     } catch {
-      setItems([]);
-      setTrashItems([]);
-      setCategoryCounts(undefined);
+      if (reqSeq !== listRequestSeqRef.current) return;
+      if (!cached) {
+        setItems([]);
+        setTrashItems([]);
+        setListCategoryCounts(undefined);
+        setHasLoadedList(true);
+      }
+    } finally {
+      if (reqSeq === listRequestSeqRef.current) {
+        setLoadingList(false);
+      }
     }
   }, [
     view,
@@ -293,20 +436,35 @@ export function LibraryPage({
   ]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshTree(), refreshCurrentList()]);
+    invalidateLibraryCaches('all');
+    await Promise.all([refreshTree({ force: true }), refreshCurrentList({ force: true })]);
   }, [refreshTree, refreshCurrentList]);
 
   useEffect(() => {
     if (!isActive) return;
     void refreshTree();
-    void fetchTaskArtifacts({})
+    // Pre-warm default task & colleague artifact caches and hydrate state immediately
+    // so switching to the Artifacts tab opens instantaneously without re-scanning.
+    void loadTaskArtifactsCached({})
       .then((res) => {
         setTaskArtifactsTotal(res.deliverable_count ?? res.total_count);
         setTaskIntermediateTotal(res.intermediate_count ?? 0);
+        setArtifactGroups((prev) => (prev.length === 0 ? res.groups : prev));
+        setArtifactItems((prev) => (prev.length === 0 ? res.items : prev));
+        setTaskCategoryCounts((prev) => prev ?? res.category_counts);
+        setHasLoadedTaskArtifacts(true);
       })
       .catch(() => {});
-    void fetchColleagueArtifacts({ flow: 'output' })
-      .then((res) => setColleagueArtifactsTotal(res.total_count))
+    void loadColleagueArtifactsCached({ flow: 'output' })
+      .then((res) => {
+        setColleagueArtifactsTotal(res.total_count);
+        setColleagues((prev) => (prev.length === 0 ? res.colleagues : prev));
+        setColleagueGroups((prev) => (prev.length === 0 ? res.by_colleague : prev));
+        setChannelGroups((prev) => (prev.length === 0 ? res.by_channel : prev));
+        setColleagueItems((prev) => (prev.length === 0 ? res.items : prev));
+        setColleagueCategoryCounts((prev) => prev ?? res.category_counts);
+        setHasLoadedColleagueArtifacts(true);
+      })
       .catch(() => {});
   }, [isActive, refreshTree]);
 
@@ -665,9 +823,11 @@ export function LibraryPage({
     setCurrentFolder(parent);
     setSelectedKeys(new Set());
     try {
-      const res = await fetchLibraryList({ view: 'folder', path: parent });
+      const res = await loadLibraryListCached({ view: 'folder', path: parent });
       const list = res.items as LibraryItem[];
       setItems(list);
+      setListCategoryCounts(res.category_counts);
+      setHasLoadedList(true);
       const match = list.find((i) => i.path === relPath);
       if (match) setPreviewItem(match);
     } catch {
@@ -801,7 +961,7 @@ export function LibraryPage({
             onTriggerUpload={handleTriggerUpload}
             onChatWithFolder={(fp) => void handleChatWithFolder(fp)}
             onRenameFolder={(fp, currentName) => {
-              openNameDialog({ mode: 'rename', targetPath: fp, initialValue: currentName });
+              openNameDialog({ mode: 'rename', targetPath: fp, isDir: true, initialValue: currentName });
             }}
             onTrashFolder={(fp) => void handleMoveToTrash([fp])}
             onDropEntriesToFolder={(paths, target) => void handleDropEntriesToFolder(paths, target)}
@@ -819,11 +979,12 @@ export function LibraryPage({
                   byChannel={channelGroups}
                   items={colleagueItems}
                   loading={loadingArtifacts}
+                  hasLoaded={hasLoadedColleagueArtifacts}
                   query={query}
                   colleagueFilter={colleagueFilter}
                   channelFilter={channelFilter}
                   category={category}
-                  categoryCounts={categoryCounts}
+                  categoryCounts={colleagueCategoryCounts}
                   includeImports={includeImports}
                   favoritesOnly={artifactFavoritesOnly}
                   selectedKeys={selectedKeys}
@@ -834,7 +995,10 @@ export function LibraryPage({
                   onCategoryChange={setCategory}
                   onIncludeImportsChange={setIncludeImports}
                   onFavoritesOnlyChange={setArtifactFavoritesOnly}
-                  onRefresh={() => void refreshCurrentList()}
+                  onRefresh={() => {
+                    invalidateLibraryCaches('colleagueArtifacts');
+                    void refreshCurrentList({ force: true });
+                  }}
                   onToggleSelect={handleToggleSelect}
                   onOpenPreview={handleOpenItem}
                   onPrimaryAction={(list) => void handleAddToChat(list, 'current')}
@@ -852,9 +1016,10 @@ export function LibraryPage({
                   groups={artifactGroups}
                   items={artifactItems}
                   loading={loadingArtifacts}
+                  hasLoaded={hasLoadedTaskArtifacts}
                   query={query}
                   category={category}
-                  categoryCounts={categoryCounts}
+                  categoryCounts={taskCategoryCounts}
                   includeIntermediate={includeIntermediate}
                   intermediateTotal={taskIntermediateTotal}
                   favoritesOnly={artifactFavoritesOnly}
@@ -864,7 +1029,10 @@ export function LibraryPage({
                   onCategoryChange={setCategory}
                   onIncludeIntermediateChange={setIncludeIntermediate}
                   onFavoritesOnlyChange={setArtifactFavoritesOnly}
-                  onRefresh={() => void refreshCurrentList()}
+                  onRefresh={() => {
+                    invalidateLibraryCaches('taskArtifacts');
+                    void refreshCurrentList({ force: true });
+                  }}
                   onToggleSelect={handleToggleSelect}
                   onOpenPreview={handleOpenItem}
                   onAddToChat={(list, targetMode) => void handleAddToChat(list, targetMode)}
@@ -884,9 +1052,11 @@ export function LibraryPage({
                 currentFolder={currentFolder}
                 items={items}
                 trashItems={trashItems}
+                loading={loadingList}
+                hasLoaded={hasLoadedList}
                 query={query}
                 category={category}
-                categoryCounts={categoryCounts}
+                categoryCounts={listCategoryCounts}
                 originFilter={originFilter}
                 selectedKeys={selectedKeys}
                 onQueryChange={setQuery}
@@ -900,7 +1070,12 @@ export function LibraryPage({
                 onOpenItem={handleOpenItem}
                 onTriggerUpload={handleTriggerUpload}
                 onStartRename={(p, currentName) =>
-                  openNameDialog({ mode: 'rename', targetPath: p, initialValue: currentName })
+                  openNameDialog({
+                    mode: 'rename',
+                    targetPath: p,
+                    isDir: items.find((it) => it.path === p)?.is_dir,
+                    initialValue: currentName,
+                  })
                 }
                 onRequestChangeCategory={(item) => setCategoryDialog(item)}
                 onAddToChat={(list, targetMode) => void handleAddToChat(list, targetMode)}
@@ -1010,8 +1185,15 @@ export function LibraryPage({
             <header className="gl-modal-header">
               <div className="gl-modal-title-with-icon">
                 <FileTypeBadge
-                  fileType={nameDialog.mode === 'folder' ? 'folder' : 'markdown'}
-                  isDir={nameDialog.mode === 'folder'}
+                  fileType={
+                    nameDialog.mode === 'folder' || nameDialog.isDir
+                      ? 'folder'
+                      : nameDialog.mode === 'markdown'
+                        ? 'markdown'
+                        : 'other'
+                  }
+                  isDir={nameDialog.mode === 'folder' || Boolean(nameDialog.isDir)}
+                  name={nameDialog.mode === 'rename' ? nameDialog.initialValue : undefined}
                   size="sm"
                 />
                 <h3 className="gl-modal-title">
@@ -1138,7 +1320,7 @@ export function LibraryPage({
             </header>
             <div className="gl-category-modal-body">
               <div className="gl-category-modal-file" title={categoryDialog.name}>
-                <FileTypeBadge fileType={categoryDialog.file_type} size="sm" />
+                <FileTypeBadge fileType={categoryDialog.file_type} name={categoryDialog.name} size="sm" />
                 <span>{categoryDialog.name}</span>
               </div>
               <div className="gl-category-options">

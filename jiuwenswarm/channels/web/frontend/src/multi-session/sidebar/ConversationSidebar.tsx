@@ -51,6 +51,13 @@ import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
 import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+import {
+  ChannelBadge,
+  GenesisChannelSessionsSection,
+  GenesisProjectChannelLinks,
+  isExternalChannelSession,
+  resolveSessionExternalPlatform,
+} from '../../genesis/channelSessions';
 
 const pluginTaskStyles: WebUIStyleOverrides = {
   Button: {
@@ -297,6 +304,9 @@ function ConversationListItem({
         onClick={onSelect}
         data-testid="multi-session-conversation-list-item-main"
       >
+        {isExternalChannelSession(session) ? (
+          <ChannelBadge platform={resolveSessionExternalPlatform(session)} size="xs" />
+        ) : null}
         <span
           className="conversation-list-item__title"
           data-testid="multi-session-conversation-list-item-title"
@@ -1261,6 +1271,13 @@ export function ConversationSidebar({
               </div>
             ) : null}
             {renderSessionPagination(project.project_id, true)}
+            {workMode !== 'design' ? (
+              <GenesisProjectChannelLinks
+                projectId={project.project_id}
+                activeSessionId={viewedSessionId}
+                onSelectSession={openListedSession}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1493,6 +1510,16 @@ export function ConversationSidebar({
               </div>
             </div>
             )}
+            {workMode !== 'design' ? (
+              <GenesisChannelSessionsSection
+                activeSessionId={viewedSessionId}
+                unreadSessions={unreadSessions}
+                now={relativeTimeNow}
+                projects={projects}
+                onSelectSession={openListedSession}
+                onLeaveActiveSession={leaveActiveSession}
+              />
+            ) : null}
             <div
               className="conversation-sidebar__group conversation-sidebar__group--conversations"
               data-testid="multi-session-conversations-group"

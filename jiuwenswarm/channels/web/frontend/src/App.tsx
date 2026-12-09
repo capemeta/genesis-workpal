@@ -26,7 +26,6 @@ import { isTeamSessionLive, retainBubblesArrivedDuringHistory } from './services
 
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, Component, ReactNode, useMemo, lazy, Suspense, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { AppMarketEditorAction } from './components/AppMarketPanel/AppMarketEditorAction';
-import { AppMarketPage } from './components/AppMarketPanel/AppMarketPage';
 import type { AppMarketEditTarget } from './components/AppMarketPanel';
 import { ChatPanel } from './components/ChatPanel';
 import { usePromptSuggestionBox } from './hooks/usePromptSuggestionBox';
@@ -35,7 +34,16 @@ import { SessionSidebar } from './components/SessionSidebar';
 import { CapabilityHubBar, isCapabilityNavKey } from './genesis/CapabilityHubBar';
 import { useDeveloperModeEnabled } from './genesis/developerMode';
 import { LibraryPage } from './genesis/library/LibraryPage';
+import { WorkbenchPage } from './genesis/workbench/WorkbenchPage';
+import { WorkbenchQuickLauncher } from './genesis/workbench/WorkbenchQuickLauncher';
+import { registerWorkbenchNavigationHandler, useWorkbenchStore } from './genesis/workbench/useWorkbenchStore';
 import {
+  registerWorkbenchExpertLauncher,
+  registerWorkbenchExpertReturnHandler,
+  type WorkbenchExpertLaunchRequest,
+} from './genesis/workbench/workbenchExpertBridge';
+import {
+  discardComposerInjections,
   enqueueComposerInjection,
   registerLibraryNavigationHandler,
   registerLibrarySessionJumpHandler,
@@ -95,6 +103,7 @@ import { ConnectorMarketPanel } from './components/ConnectorMarket';
 import { LoginDialog } from './components/LoginDialog';
 import { GenesisLoginDialog } from './genesis/auth/GenesisLoginDialog';
 import { GENESIS_MODELS_SYNCED_EVENT } from './genesis/models/useGenesisModelsStore';
+import { useHeartbeatPanelEnabled } from './genesis/heartbeatSetting';
 import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
 import type { CodeReviewTarget } from './features/code-mode/types';
@@ -163,6 +172,7 @@ import { parseModelGroups, parseModelSelection } from './features/settings/modul
 import { isModelCatalogPending, resolveAvailableModelSelection } from './stores/sessionStore';
 import type { ProjectInfo, WorkMode } from './features/workspace/projectTypes';
 import { isDefaultInputProject } from './components/ChatPanel/projectSelection';
+import { isExternalChannelSession } from './genesis/channelSessions/catalog';
 import {
   EXTERNAL_CLI_AGENT_KINDS,
   type ExternalCliAgentKind,
@@ -212,7 +222,7 @@ import {
   resetNewConversationRuntime,
 } from './multi-session/state/newConversationLifecycle';
 import { resolveNewConversationProjectDir } from './multi-session/state/newConversationProject';
-import { clearAttachmentDrafts } from './features/sessionAssets/attachmentDraftRegistry';
+import { attachmentDraftsBySession, clearAttachmentDrafts } from './features/sessionAssets/attachmentDraftRegistry';
 import { clearQueuedDesktopLocalFiles } from './features/workspace/localFilePicker';
 import { toDisplaySessionTitle } from './utils/documentMessage';
 import {
@@ -711,6 +721,8 @@ function AppContent({
     target: 'agent' | 'group';
     requestId: number;
   } | null>(null);
+  const [workbenchExpertLaunchRequest, setWorkbenchExpertLaunchRequest] =
+    useState<WorkbenchExpertLaunchRequest | null>(null);
   // Deferred CLI agent choices held here (not inside Settings) so they survive
   // leaving/returning to Settings and a full page refresh while an install runs.
   const [externalCliPendingChoices, setExternalCliPendingChoices] =
@@ -1163,19 +1175,24 @@ function AppContent({
   const chatPanelResizeDragRef = useRef<ChatPanelResizeDrag | null>(null);
   const [codeReviewTarget, setCodeReviewTarget] = useState<CodeReviewTarget | null>(null);
   const [heartbeatPanelOpen, setHeartbeatPanelOpen] = useState(false);
+  const heartbeatPanelEnabled = useHeartbeatPanelEnabled();
 
   useEffect(() => {
     setCodeReviewTarget(null);
   }, [sessionId]);
 
-  // 心跳面板是会话级功能，切换会话时收起，避免带着上一个会话的任务列表进入新会话
+  // 心跳面板是会话级功能，切换会话或关闭设置开关时收起，避免带着上一个会话的任务列表进入新会话
   useEffect(() => {
     setHeartbeatPanelOpen(false);
   }, [sessionId]);
 
+  useEffect(() => {
+    if (!heartbeatPanelEnabled) setHeartbeatPanelOpen(false);
+  }, [heartbeatPanelEnabled]);
+
   const handleToggleHeartbeatPanel = useCallback(() => {
-    if (!isEnterprise()) setHeartbeatPanelOpen((v) => !v);
-  }, []);
+    if (!isEnterprise() && heartbeatPanelEnabled) setHeartbeatPanelOpen((v) => !v);
+  }, [heartbeatPanelEnabled]);
 
   const handleToggleDetailPanel = useCallback((expanded: boolean | null) => {
     // 团队/代码审核面板和心跳面板互斥，共用右侧工作区同一栏
@@ -3661,6 +3678,7 @@ function AppContent({
     options: NewConversationOptions = {},
     lifecycle: { clearPreviousSession?: boolean } = {},
   ) => {
+    discardComposerInjections(NEW_CONVERSATION_ID);
     const currentSessionId = sessionIdRef.current;
     const currentRuntime = useSessionStore.getState().getRuntime(currentSessionId);
     const pendingNewRuntime = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID);
@@ -4485,7 +4503,13 @@ function AppContent({
   ]);
 
   const performSessionRestore = useCallback(
-    async (targetSessionId: string, targetMode?: string, targetSession?: Session, seedUserMessage?: string, options?: { canActivate?: () => boolean }) => {
+    async (
+      targetSessionId: string,
+      targetMode?: string,
+      targetSession?: Session,
+      seedUserMessage?: string,
+      options?: { canActivate?: () => boolean; forceRefresh?: boolean },
+    ) => {
       if (options?.canActivate && !options.canActivate()) return;
       for (const sid of pendingSessionEventReleasesRef.current.keys()) {
         if (sid !== targetSessionId) releasePendingSessionEvents(sid);
@@ -4538,6 +4562,20 @@ function AppContent({
       if (seedUserMessage?.trim()) {
         pendingCronUserSeedsRef.current.set(targetSessionId, seedUserMessage);
         forcedHistoryRefreshRef.current.add(targetSessionId);
+      }
+
+      const existingTargetRuntime = useChatStore.getState().getRuntime(targetSessionId);
+      const shouldForceExternalRefresh =
+        options?.forceRefresh === true
+        || (
+          isExternalChannelSession(targetSession ?? { session_id: targetSessionId })
+          && !existingTargetRuntime?.isProcessing
+        );
+      if (shouldForceExternalRefresh) {
+        forcedHistoryRefreshRef.current.add(targetSessionId);
+        if (existingTargetRuntime && existingTargetRuntime.messages.length > 0) {
+          recoveryHistoryRefreshRef.current.add(targetSessionId);
+        }
       }
 
       // 与上方元数据加载失败/会话缺失/team switch 失败路径保持同一释放纪律:
@@ -4638,7 +4676,7 @@ function AppContent({
       targetMode?: string,
       targetSession?: Session,
       seedUserMessage?: string,
-      options?: { canActivate?: () => boolean },
+      options?: { canActivate?: () => boolean; forceRefresh?: boolean },
     ): Promise<void> => {
       // WebSocket requests are processed concurrently by AgentServer. Queue
       // navigation here so rapid A -> B -> C clicks cannot race and let an
@@ -4656,6 +4694,30 @@ function AppContent({
       return queuedRestore;
     },
     [performSessionRestore],
+  );
+
+  const handleRefreshChannelSession = useCallback(
+    async (targetSessionId: string): Promise<void> => {
+      if (!targetSessionId || targetSessionId === NEW_CONVERSATION_ID) return;
+      if (sessionIdRef.current !== targetSessionId) {
+        await handleRestoreSession(targetSessionId, undefined, undefined, undefined, { forceRefresh: true });
+        return;
+      }
+      const runtime = useChatStore.getState().getRuntime(targetSessionId);
+      if (runtime?.isProcessing || runtime?.isLoadingHistory) return;
+      recoveryHistoryRefreshRef.current.add(targetSessionId);
+      disposeInFlightHistoryHandles(targetSessionId);
+      setHistoryPagerMeta(targetSessionId, null);
+      forcedHistoryRefreshRef.current.add(targetSessionId);
+      setHistoryBootstrapKey((key) => key + 1);
+      void loadSessionMetadata(targetSessionId);
+    },
+    [
+      disposeInFlightHistoryHandles,
+      handleRestoreSession,
+      loadSessionMetadata,
+      setHistoryPagerMeta,
+    ],
   );
 
   const preparePresentationConversation = useCallback(async (conversation: PresentationConversation | null) => {
@@ -4800,7 +4862,7 @@ function AppContent({
     (target: Session | 'new', options?: NewConversationOptions) => {
       // 会话切换同样尊重未保存守卫：非设置页恒放行，设置页（仅 peek 入口可达）弹确认框
       if (!confirmLeaveSettings()) {
-        return;
+        return false;
       }
       closeSidebarPeek();
       if (target !== 'new' && target.type === 'group_chat') {
@@ -4809,7 +4871,7 @@ function AppContent({
       }
       if (target === 'new') {
         enterNewConversation(mode, options, { clearPreviousSession: options?.clearPreviousSession });
-        return;
+        return true;
       }
       if (isToolPanelAutoHideViewport) {
         setTeamAreaExpanded(false);
@@ -5013,11 +5075,16 @@ function AppContent({
   );
 
   useEffect(() => {
-    const offNav = registerLibraryNavigationHandler(({ mode: targetMode, picks, initialPrompt }) => {
+    const offNav = registerLibraryNavigationHandler(({ mode: targetMode, picks, initialPrompt, requireNewDraft }) => {
       if (targetMode === 'new') {
-        requestSessionNavigation('new', initialPrompt ? { initialInputValue: initialPrompt } : undefined);
+        if (requireNewDraft && (
+          useChatStore.getState().getRuntime(NEW_CONVERSATION_ID)?.inputValue?.trim()
+          || attachmentDraftsBySession.get(NEW_CONVERSATION_ID)?.length
+        )) return false;
+        const opened = requestSessionNavigation('new', initialPrompt ? { initialInputValue: initialPrompt } : undefined);
+        if (requireNewDraft && !opened) return false;
         if (picks.length > 0) {
-          enqueueComposerInjection({ picks });
+          enqueueComposerInjection({ picks, ...(requireNewDraft ? { targetSessionId: NEW_CONVERSATION_ID } : {}) });
         }
       } else {
         handleNavigate('chat');
@@ -5028,9 +5095,40 @@ function AppContent({
       handleNavigate('chat');
       void handleRestoreSession(targetSessionId);
     });
+    const offWorkbench = registerWorkbenchNavigationHandler(() => {
+      handleNavigate('appMarket');
+    });
+    const offWbExpertLaunch = registerWorkbenchExpertLauncher((req) => {
+      void useWorkbenchStore.getState().hideAllEmbeddedViews();
+      setIsJiuwenMate(false);
+      setWorkbenchExpertLaunchRequest(req);
+      handleNavigate('agents');
+    });
+    const offWbExpertReturn = registerWorkbenchExpertReturnHandler(async ({ ctx, cancelled, savedAgentId, bindAsDefault }) => {
+      setWorkbenchExpertLaunchRequest(null);
+      handleNavigate('appMarket');
+      const wbStore = useWorkbenchStore.getState();
+      if (ctx.returnTabId) {
+        wbStore.setActiveTabId(ctx.returnTabId);
+        wbStore.setAiDrawerOpen(true);
+      }
+      if (!cancelled && savedAgentId) {
+        await wbStore.loadAgents(true);
+        if (ctx.returnTabId) {
+          wbStore.setTabAgent(ctx.returnTabId, savedAgentId);
+        }
+        if (bindAsDefault && ctx.app) {
+          await wbStore.bindDefaultAgentForApp(ctx.app, savedAgentId);
+        }
+        toast.open({ content: '已保存专属专家并在工作台启用', variant: 'success' });
+      }
+    });
     return () => {
       offNav();
       offJump();
+      offWorkbench();
+      offWbExpertLaunch();
+      offWbExpertReturn();
     };
   }, [handleNavigate, handleRestoreSession, requestSessionNavigation]);
 
@@ -5796,6 +5894,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         composerDocked={composerDocked}
                         composerCollapsed={composerCollapsed || composerHeldClosed}
                         composerToggleDisabled={composerHeldClosed}
+                        onRefreshChannelSession={handleRefreshChannelSession}
                         onToggleComposerCollapsed={toggleTrajectoryComposer}
                         onComposerHeightChange={setTrajectoryComposerHeight}
                         onContinueQueuedSessionMessages={handleContinueQueuedSessionMessages}
@@ -5886,7 +5985,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 )}
 
                 {/* 心跳面板：跟 ToolPanel 一样占用右侧工作区一栏，而不是浮在页面上方的浮层 */}
-                {!isEnterprise() && heartbeatPanelOpen && sessionId && sessionId !== NEW_CONVERSATION_ID && !showConversationNotFound && (
+                {heartbeatPanelEnabled && !isEnterprise() && heartbeatPanelOpen && sessionId && sessionId !== NEW_CONVERSATION_ID && !showConversationNotFound && (
                   <HeartbeatPanel sessionId={sessionId} onClose={() => setHeartbeatPanelOpen(false)} />
                 )}
               </div>
@@ -5936,6 +6035,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 forceMode: 'agent',
               })}
               navigationRequest={agentManagementNavigationRequest}
+              workbenchLaunchRequest={workbenchExpertLaunchRequest}
             />
           </div>
         )}
@@ -6119,16 +6219,15 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           </div>
         )}
         {activeNav === 'appMarket' && (
-          <div className="app-page-body">
-            <div className="page-content">
-              <AppMarketPage onEditApp={handleEditApp} />
-            </div>
+          <div className="app-section flex-1 flex min-h-0 overflow-hidden">
+            <WorkbenchPage isActive={activeNav === 'appMarket'} onEditApp={handleEditApp} />
           </div>
         )}
       </main>
 
       {/* 全局命令式 toast 渲染出口（toast.open） */}
       <ToastStack />
+      <WorkbenchQuickLauncher />
 
       {saveToastVisible && (
         <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="app-save-toast">

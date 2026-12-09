@@ -4017,6 +4017,19 @@
   color: inherit;
 }
 
+button.chat-msg-file-card {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+button.chat-msg-file-card:hover {
+  border-color: rgba(var(--color-action-primary-rgb), 0.45);
+  background-image: linear-gradient(rgba(var(--color-action-primary-rgb), 0.04),
+      rgba(var(--color-action-primary-rgb), 0.04));
+}
+
 .chat-msg-file-card__icon {
   display: flex;
   align-items: center;
@@ -4115,6 +4128,15 @@
   border-radius: 8px;
   color: var(--color-text-primary);
   text-decoration: none;
+}
+
+button.chat-msg-file-more__item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .chat-msg-file-more__item:hover {

@@ -1,0 +1,166 @@
+/* ==========================================================================
+   AutoGrowTextarea — Spacious, long-text-friendly multiline field
+   100% semantic theme tokens — Chrome 107+ compatible.
+   ========================================================================== */
+
+.genesis-ag-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.genesis-ag-field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.genesis-ag-field__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--color-text-strong);
+  line-height: 1.4;
+}
+
+.genesis-ag-field__required {
+  color: var(--color-feedback-danger);
+  font-weight: 600;
+}
+
+.genesis-ag-field__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.genesis-ag-field__expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-page);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.genesis-ag-field__expand-btn:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+  color: var(--color-action-primary);
+}
+
+.genesis-ag-field__expand-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
+}
+
+.genesis-ag-field__counter {
+  font-size: var(--font-size-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-meta);
+  line-height: 1.4;
+}
+
+.genesis-ag-field__counter.is-near {
+  color: var(--color-feedback-warning);
+  font-weight: 500;
+}
+
+.genesis-ag-field__counter.is-limit {
+  color: var(--color-feedback-danger);
+  font-weight: 600;
+}
+
+.genesis-ag-field__box {
+  position: relative;
+  border: 1px solid var(--color-border-input-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.genesis-ag-field__box:hover:not(.is-disabled):not(.is-invalid) {
+  border-color: var(--color-border-strong);
+}
+
+.genesis-ag-field__box:focus-within:not(.is-invalid) {
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px var(--color-action-primary-subtle);
+}
+
+.genesis-ag-field__box.is-invalid {
+  border-color: var(--color-field-invalid-border);
+}
+
+.genesis-ag-field__box.is-invalid:focus-within {
+  box-shadow: 0 0 0 3px var(--color-feedback-danger-subtle);
+}
+
+.genesis-ag-field__box.is-disabled {
+  background: var(--color-surface-muted);
+  opacity: var(--opacity-disabled);
+}
+
+.genesis-ag-field__textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  outline: none;
+  resize: vertical;
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-text-primary);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.genesis-ag-field__textarea::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.genesis-ag-field__textarea:disabled {
+  cursor: not-allowed;
+  color: var(--color-text-tertiary);
+}
+
+.genesis-ag-field__textarea::-webkit-scrollbar {
+  width: 6px;
+}
+
+.genesis-ag-field__textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.genesis-ag-field__textarea::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-full);
+  background: var(--color-scrollbar-thumb);
+}
+
+.genesis-ag-field__hint {
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}

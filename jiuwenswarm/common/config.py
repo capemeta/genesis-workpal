@@ -2176,6 +2176,12 @@ def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
         logger.debug("Skip Genesis enterprise models in load_models_config: %s", exc)
         genesis = []
     groups = [deepcopy(group) for group in models.get("groups") or [] if isinstance(group, dict)]
+    default_selection = get_default_model_selection(config)
+    if default_selection and default_selection.get("type") == "model":
+        default_model_id = default_selection.get("id")
+        for entry in genesis:
+            if isinstance(entry, dict) and str(entry.get("model_id") or "").strip() == default_model_id:
+                entry["is_default"] = True
     by_id: dict[str, dict[str, Any]] = {}
     for source, entries in (("defaults", defaults), ("agentos", agentos), ("genesis-platform", genesis)):
         for entry in entries:
@@ -2193,6 +2199,7 @@ def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "agentos": agentos,
         "genesis": genesis,
         "groups": groups,
+        "default_selection": default_selection,
         "by_id": by_id,
     }
 
@@ -2662,6 +2669,13 @@ def delete_model_resource(resource_type: str, resource_id: str, *, cron_referenc
                 next_groups.append(next_group)
             candidate["groups"] = next_groups
         candidate[key] = filtered
+        current_default_selection = candidate.get("default_selection")
+        if (
+            isinstance(current_default_selection, dict)
+            and current_default_selection.get("type") == resource_type
+            and str(current_default_selection.get("id") or "").strip() == resource_id
+        ):
+            candidate.pop("default_selection", None)
         _validate_model_candidate(candidate)
         reconcile_model_affinity(data)
         deleted = True
@@ -2669,6 +2683,200 @@ def delete_model_resource(resource_type: str, resource_id: str, *, cron_referenc
 
     update_config(_mutate)
     return deleted
+
+
+def get_default_model_selection(config: dict[str, Any] | None = None) -> dict[str, str] | None:
+    """Return the persisted global default selection ({type, id}) if configured."""
+    if config is None:
+        config = get_config()
+    models = config.get("models") if isinstance(config, dict) else None
+    raw = models.get("default_selection") if isinstance(models, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    sel_type = str(raw.get("type") or "").strip()
+    sel_id = str(raw.get("id") or "").strip()
+    if sel_type in {"model", "model_group"} and sel_id:
+        return {"type": sel_type, "id": sel_id}
+    return None
+
+
+def set_default_model_selection(selection: dict[str, Any] | None) -> dict[str, str] | None:
+    """Persist the global default model or model group selection.
+
+    Supports local custom models, AgentOS models, Genesis Platform enterprise
+    models (``genesis_*``), and enabled model groups. Keeps ``is_default`` flags
+    on ``models.defaults`` and ``models.groups`` synchronized for legacy readers.
+    """
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+    from jiuwenswarm.common.model_errors import (
+        MODEL_GROUP_INVALID,
+        MODEL_SELECTION_DISABLED,
+        MODEL_SELECTION_NOT_FOUND,
+        ModelSelectionError,
+    )
+
+    normalized: dict[str, str] | None = None
+    if selection is not None:
+        if not isinstance(selection, dict):
+            raise ModelSelectionError(MODEL_GROUP_INVALID, "default_selection must be an object")
+        sel_type = str(selection.get("type") or "").strip()
+        sel_id = str(selection.get("id") or "").strip()
+        if sel_type not in {"model", "model_group"} or not sel_id:
+            raise ModelSelectionError(
+                MODEL_GROUP_INVALID,
+                "default_selection must specify type ('model' or 'model_group') and id",
+            )
+        catalog = ModelCatalog()
+        if sel_type == "model":
+            hit = catalog.get_model(sel_id)
+            mcc = (hit.get("entry") or {}).get("model_client_config") or {}
+            if not str(mcc.get("model_name") or "").strip():
+                raise ModelSelectionError(MODEL_SELECTION_DISABLED, f"model {sel_id!r} is disabled")
+        else:
+            group = catalog.get_group(sel_id)
+            if group.get("enabled") is False:
+                raise ModelSelectionError(MODEL_SELECTION_DISABLED, f"model group {sel_id!r} is disabled")
+        normalized = {"type": sel_type, "id": sel_id}
+
+    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+        candidate = _models_for_write(data)
+        defaults = candidate.get("defaults") or []
+        groups = candidate.get("groups") or []
+        if normalized is None:
+            candidate.pop("default_selection", None)
+        else:
+            candidate["default_selection"] = dict(normalized)
+            if normalized["type"] == "model":
+                for group in groups:
+                    if isinstance(group, dict):
+                        group["is_default"] = False
+                is_local = any(
+                    isinstance(item, dict) and str(item.get("model_id") or "").strip() == normalized["id"]
+                    for item in defaults
+                )
+                for item in defaults:
+                    if isinstance(item, dict):
+                        item["is_default"] = (
+                            is_local and str(item.get("model_id") or "").strip() == normalized["id"]
+                        )
+            else:
+                for group in groups:
+                    if isinstance(group, dict):
+                        group["is_default"] = str(group.get("model_group_id") or "").strip() == normalized["id"]
+        _validate_model_candidate(candidate)
+        return data
+
+    update_config(_mutate)
+    return normalized
+
+
+def _is_usable_model_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    mcc = entry.get("model_client_config") or {}
+    if not isinstance(mcc, dict):
+        return False
+    model_name = str(mcc.get("model_name") or "").strip()
+    if not model_name:
+        return False
+    from jiuwenswarm.common.model_config_validation import is_placeholder_model_entry
+
+    return not is_placeholder_model_entry(mcc)
+
+
+def resolve_global_default_model_entry(
+    config: dict[str, Any] | None = None,
+    *,
+    allow_env_fallback: bool = False,
+) -> dict[str, Any] | None:
+    """Resolve the effective single-model entry for the global default model.
+
+    Resolution order:
+    1. ``models.default_selection`` (single model — including Genesis Platform models —
+       or the first enabled route of the selected model group).
+    2. First enabled route of an enabled ``models.groups`` entry with ``is_default=True``.
+    3. Configured ``models.defaults`` / ``models.default`` entries (respecting ``is_default=True``
+       and honoring monkeypatched ``get_default_models`` in tests).
+    4. Cached Genesis Platform enterprise models (and AgentOS models).
+    5. Environment-variable fallback only when ``allow_env_fallback=True``.
+    """
+    if config is None:
+        config = get_config()
+    models_section = config.get("models") if isinstance(config, dict) else None
+    if not isinstance(models_section, dict):
+        models_section = {}
+    has_configured_defaults = (
+        isinstance(models_section.get("defaults"), list) and bool(models_section.get("defaults"))
+    ) or isinstance(models_section.get("default"), dict)
+
+    snapshot = load_models_config(config)
+    by_id = snapshot.get("by_id") or {}
+    groups = snapshot.get("groups") or []
+
+    def _entry_for_model_id(model_id: str) -> dict[str, Any] | None:
+        hit = by_id.get(model_id)
+        if not isinstance(hit, dict):
+            return None
+        entry = hit.get("entry")
+        return deepcopy(entry) if _is_usable_model_entry(entry) else None
+
+    def _entry_for_group(group: Any) -> dict[str, Any] | None:
+        if not isinstance(group, dict) or group.get("enabled") is False:
+            return None
+        for route in group.get("routes") or []:
+            if not isinstance(route, dict) or route.get("enabled") is False:
+                continue
+            mid = str(route.get("model_id") or "").strip()
+            resolved = _entry_for_model_id(mid)
+            if resolved is not None:
+                return resolved
+        return None
+
+    default_selection = snapshot.get("default_selection")
+    if isinstance(default_selection, dict):
+        sel_type = default_selection.get("type")
+        sel_id = str(default_selection.get("id") or "").strip()
+        if sel_type == "model" and sel_id:
+            resolved = _entry_for_model_id(sel_id)
+            if resolved is not None:
+                return resolved
+        elif sel_type == "model_group" and sel_id:
+            group = next(
+                (g for g in groups if isinstance(g, dict) and str(g.get("model_group_id") or "").strip() == sel_id),
+                None,
+            )
+            resolved = _entry_for_group(group)
+            if resolved is not None:
+                return resolved
+
+    for group in groups:
+        if isinstance(group, dict) and group.get("enabled", True) and group.get("is_default"):
+            resolved = _entry_for_group(group)
+            if resolved is not None:
+                return resolved
+
+    if has_configured_defaults:
+        defaults = get_default_models(config)
+        for entry in defaults:
+            if isinstance(entry, dict) and entry.get("is_default") is True and _is_usable_model_entry(entry):
+                return deepcopy(entry)
+        for entry in defaults:
+            if _is_usable_model_entry(entry):
+                return deepcopy(entry)
+        for entry in defaults:
+            if isinstance(entry, dict) and str((entry.get("model_client_config") or {}).get("model_name") or "").strip():
+                return deepcopy(entry)
+
+    for source_key in ("genesis", "agentos"):
+        for entry in snapshot.get(source_key) or []:
+            if _is_usable_model_entry(entry):
+                return deepcopy(entry)
+
+    if allow_env_fallback:
+        for entry in get_available_models(config):
+            if _is_usable_model_entry(entry):
+                return deepcopy(entry)
+    return None
 
 
 def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:

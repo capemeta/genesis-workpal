@@ -13,6 +13,8 @@ interface MediaRendererProps {
   align?: 'start' | 'end';
   /** Place attachments above the bubble (chat message layout) */
   variant?: 'inline' | 'above';
+  /** Open a file attachment card in the right-side preview panel */
+  onPreviewItem?: (item: MediaItem) => void;
 }
 
 const VISIBLE_FILE_COUNT = 2;
@@ -50,7 +52,16 @@ function mediaSrc(item: MediaItem): string | undefined {
   return undefined;
 }
 
-function FileCard({ item }: { item: MediaItem }) {
+function hasPreviewResource(item: MediaItem): boolean {
+  return Boolean(
+    item.path?.trim() ||
+    item.url?.trim() ||
+    item.base64Data?.trim() ||
+    item.base64_data?.trim(),
+  );
+}
+
+function FileCard({ item, onPreviewItem }: { item: MediaItem; onPreviewItem?: (item: MediaItem) => void }) {
   const filename = item.filename || 'file';
   // 素材改过名的话（比如上传后在卡片上重命名过），这里显示新名字；图标类型、下载文件名
   // 仍然按真实文件名走，重命名只影响这一处展示文字。displayName 本身不带扩展名（素材引用
@@ -59,6 +70,7 @@ function FileCard({ item }: { item: MediaItem }) {
   const extLabel = getFileExtensionLabel(filename);
   const src = mediaSrc(item);
   const showThumb = isImageItem(item) && Boolean(src);
+  const canPreview = Boolean(onPreviewItem && hasPreviewResource(item));
 
   const body = (
     <>
@@ -77,6 +89,22 @@ function FileCard({ item }: { item: MediaItem }) {
       </span>
     </>
   );
+
+  if (canPreview) {
+    return (
+      <button
+        type="button"
+        className="chat-msg-file-card"
+        data-testid="chat-panel-msg-file-card"
+        data-variant={filename}
+        title={displayLabel}
+        aria-label={displayLabel}
+        onClick={() => onPreviewItem?.(item)}
+      >
+        {body}
+      </button>
+    );
+  }
 
   if (src) {
     return (
@@ -100,7 +128,7 @@ function FileCard({ item }: { item: MediaItem }) {
   );
 }
 
-function OverflowMenu({ items }: { items: MediaItem[] }) {
+function OverflowMenu({ items, onPreviewItem }: { items: MediaItem[]; onPreviewItem?: (item: MediaItem) => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -153,6 +181,25 @@ function OverflowMenu({ items }: { items: MediaItem[] }) {
                 </span>
               </>
             );
+            const canPreview = Boolean(onPreviewItem && hasPreviewResource(item));
+            if (canPreview) {
+              return (
+                <button
+                  key={`${filename}-${index}`}
+                  type="button"
+                  className="chat-msg-file-more__item"
+                  data-testid="chat-panel-msg-file-more-item"
+                  data-variant={filename}
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onPreviewItem?.(item);
+                  }}
+                >
+                  {content}
+                </button>
+              );
+            }
             if (src) {
               return (
                 <a
@@ -187,7 +234,15 @@ function OverflowMenu({ items }: { items: MediaItem[] }) {
   );
 }
 
-function FileAttachmentBar({ items, align = 'end' }: { items: MediaItem[]; align?: 'start' | 'end' }) {
+function FileAttachmentBar({
+  items,
+  align = 'end',
+  onPreviewItem,
+}: {
+  items: MediaItem[];
+  align?: 'start' | 'end';
+  onPreviewItem?: (item: MediaItem) => void;
+}) {
   if (!items.length) return null;
   const visible = items.slice(0, VISIBLE_FILE_COUNT);
   const overflow = items.slice(VISIBLE_FILE_COUNT);
@@ -195,9 +250,9 @@ function FileAttachmentBar({ items, align = 'end' }: { items: MediaItem[]; align
   return (
     <div className={`chat-msg-file-row chat-msg-file-row--${align}`} data-testid="chat-panel-msg-file-row">
       {visible.map((item, index) => (
-        <FileCard key={`${item.filename}-${index}`} item={item} />
+        <FileCard key={`${item.filename}-${index}`} item={item} onPreviewItem={onPreviewItem} />
       ))}
-      {overflow.length > 0 ? <OverflowMenu items={overflow} /> : null}
+      {overflow.length > 0 ? <OverflowMenu items={overflow} onPreviewItem={onPreviewItem} /> : null}
     </div>
   );
 }
@@ -240,7 +295,7 @@ function MediaItemView({ item }: { item: MediaItem }) {
 function dedupeMediaItems(items: MediaItem[]): MediaItem[] {
   if (items.length < 2) return items;
   const seenPaths = new Set<string>();
-  const seenLooseNames = new Set<string>();
+  const looseNameIndex = new Map<string, number>();
   const deduped: MediaItem[] = [];
   for (const item of items) {
     const label = item.displayName || item.filename || '';
@@ -255,18 +310,31 @@ function dedupeMediaItems(items: MediaItem[]): MediaItem[] {
     // 所以只比路径或只比 src 都认不出是同一张卡片——名字才是两边都有的身份。
     // 两条都带路径时只认路径，避免把两个不同目录下的同名文件并成一张。
     if (path) {
-      if (seenPaths.has(path) || (nameKey && seenLooseNames.has(nameKey))) continue;
+      if (seenPaths.has(path)) continue;
+      if (nameKey && looseNameIndex.has(nameKey)) {
+        const existingIdx = looseNameIndex.get(nameKey)!;
+        const existing = deduped[existingIdx];
+        if (existing && !existing.path) {
+          deduped[existingIdx] = {
+            ...existing,
+            path: item.path,
+            ...(existing.displayName ? {} : item.displayName ? { displayName: item.displayName } : {}),
+          };
+          seenPaths.add(path);
+        }
+        continue;
+      }
       seenPaths.add(path);
     } else {
-      if (nameKey && seenLooseNames.has(nameKey)) continue;
-      if (nameKey) seenLooseNames.add(nameKey);
+      if (nameKey && looseNameIndex.has(nameKey)) continue;
+      if (nameKey) looseNameIndex.set(nameKey, deduped.length);
     }
     deduped.push(item);
   }
-  return deduped.length === items.length ? items : deduped;
+  return deduped.length === items.length && deduped.every((entry, idx) => entry === items[idx]) ? items : deduped;
 }
 
-export function MediaRenderer({ items, align = 'end', variant = 'inline' }: MediaRendererProps) {
+export function MediaRenderer({ items, align = 'end', variant = 'inline', onPreviewItem }: MediaRendererProps) {
   if (!items.length) {
     return null;
   }
@@ -280,7 +348,7 @@ export function MediaRenderer({ items, align = 'end', variant = 'inline' }: Medi
       className={variant === 'above' ? 'chat-msg-attachments chat-msg-attachments--above' : 'chat-msg-attachments'}
       data-testid="chat-panel-msg-attachments"
     >
-      {cardItems.length > 0 && <FileAttachmentBar items={cardItems} align={align} />}
+      {cardItems.length > 0 && <FileAttachmentBar items={cardItems} align={align} onPreviewItem={onPreviewItem} />}
       {richItems.length > 0 && (
         <div className={`chat-msg-media-rich chat-msg-media-rich--${align}`} data-testid="chat-panel-msg-media-rich">
           {richItems.map((item, index) => (

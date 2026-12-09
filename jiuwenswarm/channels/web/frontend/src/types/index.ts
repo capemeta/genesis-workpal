@@ -74,6 +74,8 @@ export interface Session {
   team_group_identity?: unknown;
   // ---- session.list 扩展字段 ----
   channel_id?: string; // 渠道ID
+  channel_meta?: import('../genesis/channelSessions/types').ChannelMeta; // 外部渠道展示元数据
+  project_name?: string; // 关联项目展示名
   user_id?: string; // 创建人ID
   last_message_at?: number; // 最近对话时间(Unix时间戳)
   last_user_message_at?: number; // 最后一条用户消息时间(Unix时间戳)

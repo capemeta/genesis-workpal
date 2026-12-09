@@ -1,0 +1,1287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>启元AI WorkPal · 方案二（右缘通高浮层抽屉）深度体验优化原型</title>
+  <style>
+    :root {
+      --bg-shell: #F3F5F9;
+      --bg-surface: #FFFFFF;
+      --ink-primary: #141B2D;
+      --ink-secondary: #5B667D;
+      --ink-muted: #8C96AA;
+      --brand-blue: #3454F5;
+      --brand-blue-deep: #243CD1;
+      --brand-blue-soft: #EEF2FF;
+      --border-hairline: #E3E8F2;
+      --border-strong: #CFD7E6;
+      --status-live: #12B76A;
+      --status-warn: #F79009;
+      --gov-nav-bg: #1E293B;
+      --gov-accent: #2563EB;
+      --drawer-w: 390px;
+      --shadow-drawer: -14px 0 38px rgba(15, 23, 42, 0.14), -2px 0 8px rgba(15, 23, 42, 0.05);
+      --font-sans: 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+      --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      color: var(--ink-primary);
+      background: #0F172A;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ============================================================
+       TOP INTERACTIVE DEMO CONTROL BAR
+       ============================================================ */
+    .demo-bar {
+      height: 44px;
+      background: #0F172A;
+      color: #E2E8F0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      gap: 10px;
+      user-select: none;
+      z-index: 900;
+    }
+    .demo-bar__left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      white-space: nowrap;
+    }
+    .demo-badge {
+      font-size: 11px;
+      font-weight: 600;
+      color: #93C5FD;
+      background: rgba(52, 84, 245, 0.24);
+      border: 1px solid rgba(147, 197, 253, 0.3);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .demo-title { font-size: 12.5px; font-weight: 600; color: #F8FAFC; }
+
+    .demo-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .demo-actions::-webkit-scrollbar { display: none; }
+    .demo-pill-btn {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #E2E8F0;
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .demo-pill-btn:hover { background: rgba(255, 255, 255, 0.14); color: #FFF; }
+    .demo-pill-btn.is-active {
+      background: var(--brand-blue);
+      border-color: var(--brand-blue);
+      color: #FFF;
+      font-weight: 600;
+    }
+    .demo-pill-btn--run {
+      background: rgba(18, 183, 106, 0.18);
+      border-color: rgba(18, 183, 106, 0.42);
+      color: #6CE9A6;
+    }
+    .demo-pill-btn--run:hover { background: rgba(18, 183, 106, 0.28); color: #A6F4C5; }
+
+    .demo-metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      background: rgba(18, 183, 106, 0.14);
+      color: #6CE9A6;
+      border: 1px solid rgba(18, 183, 106, 0.3);
+      white-space: nowrap;
+    }
+    .demo-metric.is-split {
+      background: rgba(247, 144, 9, 0.16);
+      color: #FEC84B;
+      border-color: rgba(247, 144, 9, 0.35);
+    }
+
+    /* ============================================================
+       WORKPAL SHELL
+       ============================================================ */
+    .app-frame {
+      height: calc(100vh - 44px);
+      width: 100%;
+      background: var(--bg-shell);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .win-titlebar {
+      height: 28px;
+      background: #F6F8FC;
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px 0 12px;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+    .win-titlebar__brand { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink-primary); }
+    .win-logo-dot {
+      width: 15px; height: 15px; border-radius: 4px;
+      background: linear-gradient(135deg, #3B5BFF, #1D4ED8);
+      color: #FFF; font-size: 9.5px; font-weight: 700; display: grid; place-items: center; font-family: Georgia, serif;
+    }
+    .app-body { flex: 1; display: flex; min-height: 0; min-width: 0; }
+
+    .wp-rail {
+      width: 60px;
+      background: #F8FAFD;
+      border-right: 1px solid var(--border-hairline);
+      display: flex; flex-direction: column; align-items: center;
+      padding: 8px 4px 10px; gap: 3px; flex-shrink: 0; user-select: none;
+    }
+    .wp-rail__logo {
+      width: 32px; height: 32px; border-radius: 9px;
+      background: linear-gradient(135deg, #4768FF, #2544E8);
+      color: #FFF; font-family: Georgia, serif; font-size: 17px; display: grid; place-items: center; margin-bottom: 6px;
+    }
+    .wp-rail__item {
+      width: 48px; padding: 5px 2px; border-radius: 9px;
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      color: var(--ink-secondary); font-size: 10px; cursor: pointer;
+    }
+    .wp-rail__item.is-active { background: #E8EEFF; color: var(--brand-blue); font-weight: 600; }
+    .wp-rail__sep { width: 28px; height: 1px; background: var(--border-hairline); margin: 5px 0; }
+    .wp-dock-app {
+      width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+      font-size: 11px; font-weight: 700; cursor: pointer; margin-bottom: 3px;
+    }
+    .wp-dock-app--baidu { background: #EEF2FF; color: #2932E1; border: 1px solid #DBE3FF; }
+    .wp-dock-app--gov { background: linear-gradient(135deg, #3B82F6, #2563EB); color: #FFF; box-shadow: 0 0 0 2px #FFF, 0 0 0 3.5px var(--brand-blue); }
+    .wp-rail__spacer { flex: 1; }
+    .wp-avatar { width: 28px; height: 28px; border-radius: 999px; background: #1E293B; color: #FFF; font-size: 10px; font-weight: 600; display: grid; place-items: center; }
+
+    .wb-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #FFF; }
+    .wb-tabs {
+      height: 34px; background: #F4F6FA; border-bottom: 1px solid var(--border-hairline);
+      display: flex; align-items: flex-end; padding: 0 10px; gap: 4px; flex-shrink: 0;
+    }
+    .wb-tab {
+      height: 28px; padding: 0 11px; border-radius: 7px 7px 0 0; font-size: 12px;
+      color: var(--ink-secondary); display: flex; align-items: center; gap: 6px; cursor: pointer; border: 1px solid transparent; border-bottom: none;
+    }
+    .wb-tab.is-active { background: #FFF; color: var(--ink-primary); font-weight: 600; border-color: var(--border-hairline); position: relative; top: 1px; }
+    .wb-tab__badge { width: 15px; height: 15px; border-radius: 4px; background: #2563EB; color: #FFF; font-size: 9px; display: grid; place-items: center; font-weight: 700; }
+
+    .wb-toolbar {
+      height: 40px; background: #FFF; border-bottom: 1px solid var(--border-hairline);
+      display: flex; align-items: center; padding: 0 10px; gap: 8px; flex-shrink: 0;
+    }
+    .wb-nav-btns { display: flex; align-items: center; gap: 2px; }
+    .icon-btn {
+      width: 26px; height: 26px; border: none; background: transparent; border-radius: 6px;
+      color: var(--ink-secondary); display: grid; place-items: center; cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .icon-btn:hover { background: #F1F4FA; color: var(--ink-primary); }
+    .icon-btn.is-active { background: var(--brand-blue-soft); color: var(--brand-blue); }
+
+    .wb-address {
+      flex: 1; height: 28px; background: #F5F7FB; border: 1px solid var(--border-hairline);
+      border-radius: 999px; display: flex; align-items: center; padding: 0 8px 0 11px; gap: 7px; min-width: 0;
+    }
+    .wb-address__url { flex: 1; font-size: 11.5px; font-family: var(--font-mono); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wb-session-pill {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 500;
+      color: #067647; background: #ECFDF3; border: 1px solid #ABEFC6; padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+    }
+    .wb-actions { display: flex; align-items: center; gap: 5px; }
+    .tb-btn {
+      height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--border-hairline);
+      background: #FFF; color: var(--ink-primary); font-family: inherit; font-size: 11.5px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap;
+    }
+    .tb-btn--ai { background: var(--brand-blue-soft); border-color: #C7D4FF; color: var(--brand-blue); font-weight: 600; }
+    .tb-btn--ai.is-active { background: var(--brand-blue); border-color: var(--brand-blue); color: #FFF; box-shadow: 0 2px 8px rgba(52, 84, 245, 0.28); }
+
+    /* ============================================================
+       STAGE & GOVERNMENT SYSTEM PAGE (100% WIDTH IN OVERLAY MODE)
+       ============================================================ */
+    .wb-stage {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      min-width: 0;
+      position: relative;
+      overflow: hidden;
+      background: #EEF2F7;
+    }
+    .gov-viewport {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      background: #F0F2F5;
+      position: relative;
+    }
+    /* Visual highlight ring when AI is actively automating the page */
+    .gov-viewport.is-ai-operating::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border: 2.5px solid rgba(52, 84, 245, 0.65);
+      box-shadow: inset 0 0 24px rgba(52, 84, 245, 0.14);
+      pointer-events: none;
+      z-index: 20;
+      animation: ai-frame-pulse 1.8s ease-in-out infinite;
+    }
+    @keyframes ai-frame-pulse {
+      0%, 100% { border-color: rgba(52, 84, 245, 0.72); }
+      50% { border-color: rgba(52, 84, 245, 0.28); }
+    }
+
+    .gov-sidebar {
+      width: 204px; background: var(--gov-nav-bg); color: #CBD5E1;
+      display: flex; flex-direction: column; flex-shrink: 0;
+      transition: width 0.22s var(--ease-spring); overflow: hidden;
+    }
+    .wb-stage.is-split-squeezed .gov-sidebar { width: 52px; }
+    .wb-stage.is-split-squeezed .gov-sidebar__text,
+    .wb-stage.is-split-squeezed .gov-sidebar__brand-text,
+    .wb-stage.is-split-squeezed .gov-sidebar__caret { display: none; }
+    .wb-stage.is-split-squeezed .gov-menu-item { justify-content: center; padding: 9px 0; }
+
+    .gov-sidebar__brand {
+      height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+      background: #162032; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 12.5px; font-weight: 600; color: #F8FAFC; white-space: nowrap;
+    }
+    .gov-emblem { width: 22px; height: 22px; border-radius: 5px; background: linear-gradient(135deg, #3B82F6, #1D4ED8); display: grid; place-items: center; font-size: 10.5px; font-weight: 700; flex-shrink: 0; }
+    .gov-menu { padding: 6px 0; flex: 1; overflow-y: auto; }
+    .gov-menu-item { display: flex; align-items: center; gap: 9px; padding: 9px 14px; font-size: 12px; color: #B8C4D8; cursor: pointer; white-space: nowrap; }
+    .gov-menu-item:hover { background: rgba(255, 255, 255, 0.06); color: #FFF; }
+    .gov-menu-item.is-parent { color: #FFF; font-weight: 500; }
+    .gov-menu-item.is-child { padding-left: 34px; font-size: 11.5px; }
+    .gov-menu-item.is-current { background: var(--gov-accent); color: #FFF; font-weight: 600; }
+    .gov-sidebar__caret { margin-left: auto; opacity: 0.6; font-size: 10px; }
+
+    .gov-content { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .gov-header { height: 44px; background: #FFF; border-bottom: 1px solid #E5E7EB; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; flex-shrink: 0; }
+    .gov-breadcrumb { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #64748B; }
+    .gov-breadcrumb strong { color: #0F172A; font-weight: 600; }
+    .gov-page-body { flex: 1; padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+    .gov-card { background: #FFF; border-radius: 7px; border: 1px solid #E5E7EB; padding: 12px 14px; }
+    .gov-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; }
+    .gov-field { display: flex; align-items: center; gap: 6px; color: #475569; }
+    .gov-input { height: 28px; padding: 0 9px; border: 1px solid #D1D5DB; border-radius: 5px; font-size: 11.5px; color: #1E293B; width: 136px; background: #FFF; }
+    .gov-btn { height: 28px; padding: 0 11px; border-radius: 5px; border: 1px solid #D1D5DB; background: #FFF; color: #334155; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+    .gov-btn--primary { background: #2563EB; border-color: #2563EB; color: #FFF; font-weight: 500; }
+    .gov-table-card { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .gov-table-actions { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; }
+    .gov-table-wrap { flex: 1; overflow: auto; border: 1px solid #E5E7EB; border-radius: 6px; }
+    .gov-table { width: 100%; border-collapse: collapse; font-size: 11.5px; min-width: 760px; }
+    .gov-table th { background: #F8FAFC; color: #475569; font-weight: 600; text-align: left; padding: 8px 11px; border-bottom: 1px solid #E5E7EB; white-space: nowrap; }
+    .gov-table td { padding: 8px 11px; border-bottom: 1px solid #F1F5F9; color: #1E293B; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .gov-table tr.is-ai-focus td { background: #EFF6FF !important; outline: 1px solid #93C5FD; }
+    .gov-tag { display: inline-flex; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 500; }
+    .gov-tag--ok { background: #ECFDF3; color: #067647; }
+    .gov-tag--wait { background: #EFF6FF; color: #1D4ED8; }
+    .gov-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 10px; font-size: 11.5px; color: #475569; font-variant-numeric: tabular-nums; }
+    .gov-page-btn { min-width: 24px; height: 24px; border-radius: 5px; border: 1px solid #D1D5DB; background: #FFF; color: #334155; font-size: 11.5px; cursor: pointer; }
+    .gov-page-btn.is-active { background: #2563EB; border-color: #2563EB; color: #FFF; font-weight: 600; }
+
+    /* ============================================================
+       ENHANCEMENT 1: ULTRA-SLIM DRAGGABLE MAGNETIC RIGHT-EDGE HANDLE
+       - Resting: Whisper-thin 12px glowing indigo tab (doesn't cover scrollbar/buttons)
+       - Hover: Smoothly expands to 30px showing ✦ AI 助手
+       - Drag vertically up/down to avoid any button!
+       - Running AI: Morphs into live compact status pill!
+       ============================================================ */
+    .edge-handle {
+      position: absolute;
+      right: 0;
+      top: 46%;
+      transform: translateY(-50%);
+      z-index: 42;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 4px;
+      width: 14px;
+      min-height: 74px;
+      padding: 10px 0;
+      border-radius: 10px 0 0 10px;
+      background: linear-gradient(180deg, rgba(61, 93, 247, 0.82) 0%, rgba(36, 60, 209, 0.9) 100%);
+      color: #FFFFFF;
+      box-shadow: -2px 6px 18px rgba(36, 60, 209, 0.25);
+      cursor: pointer;
+      user-select: none;
+      transition: width 0.2s var(--ease-spring), padding 0.2s var(--ease-spring), opacity 0.18s ease, background 0.16s ease;
+      overflow: hidden;
+    }
+    .edge-handle:hover {
+      width: 32px;
+      padding: 12px 0;
+      background: linear-gradient(180deg, #4364FF 0%, #243CD1 100%);
+      box-shadow: -4px 8px 24px rgba(36, 60, 209, 0.36);
+    }
+    .edge-handle.is-hidden { opacity: 0; pointer-events: none; transform: translateY(-50%) translateX(18px); }
+    .edge-handle__grip {
+      width: 3px;
+      height: 18px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.72);
+      transition: opacity 0.14s ease, height 0.14s ease;
+    }
+    .edge-handle:hover .edge-handle__grip { opacity: 0; height: 0; }
+    .edge-handle__content {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      opacity: 0;
+      max-height: 0;
+      transition: opacity 0.16s ease 0.04s, max-height 0.16s ease;
+    }
+    .edge-handle:hover .edge-handle__content { opacity: 1; max-height: 120px; }
+    .edge-handle__text {
+      writing-mode: vertical-rl;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+    }
+    .edge-handle__drag-hint {
+      font-size: 9px;
+      opacity: 0.72;
+    }
+
+    /* ============================================================
+       ENHANCEMENT 2: AI LIVE EXECUTION AUTO-YIELD FLOATING PILL
+       When AI runs steps, drawer smoothly yields into a slim top-right monitor pill
+       so user sees 100% of the business page while AI clicks & scrolls!
+       ============================================================ */
+    .live-yield-pill {
+      position: absolute;
+      top: 10px;
+      right: 14px;
+      z-index: 55;
+      height: 36px;
+      padding: 0 8px 0 12px;
+      border-radius: 999px;
+      background: rgba(20, 27, 45, 0.93);
+      backdrop-filter: blur(12px);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      transition: opacity 0.2s ease, transform 0.22s var(--ease-spring);
+    }
+    .live-yield-pill.is-hidden {
+      opacity: 0;
+      transform: translateY(-12px) scale(0.95);
+      pointer-events: none;
+    }
+    .live-pulse {
+      width: 8px; height: 8px; border-radius: 999px; background: #38BDF8;
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: pulse-ring 1.4s infinite;
+    }
+    @keyframes pulse-ring {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.75); }
+      70% { box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+    .live-yield-btn {
+      border: none;
+      background: rgba(255, 255, 255, 0.14);
+      color: #FFF;
+      font-family: inherit;
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .live-yield-btn:hover { background: rgba(255, 255, 255, 0.24); }
+    .live-yield-btn--stop { background: #E11D48; }
+    .live-yield-btn--stop:hover { background: #BE123C; }
+
+    /* ============================================================
+       ENHANCEMENT 3: FULL-HEIGHT OVERLAY / SPLIT HYBRID DRAWER
+       - Default: 390px, overlay with crisp left corner radius (12px 0 0 12px)
+         & elevated shadow -> unmistakably floating over page!
+       - Left-edge drag resize (340px ~ 560px), double-click resets to 390px!
+       - Pin vs Auto-Hide (click outside on business page to auto-collapse!)
+       - Ghost Peek (hold Alt or click Eye -> 18% transparent click-through!)
+       - Dual Mode: Overlay (default 100% page width) vs Split (side-by-side)
+       ============================================================ */
+    .ai-drawer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: var(--drawer-w);
+      z-index: 48;
+      background: var(--bg-surface);
+      border-left: 1px solid rgba(20, 27, 45, 0.1);
+      border-radius: 12px 0 0 12px;
+      box-shadow: var(--shadow-drawer);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transform: translateX(0);
+      transition: transform 0.24s var(--ease-spring), opacity 0.18s ease, box-shadow 0.2s ease, border-radius 0.2s ease;
+    }
+    .ai-drawer.is-hidden {
+      transform: translateX(104%);
+      pointer-events: none;
+    }
+    .ai-drawer.is-split {
+      position: relative;
+      border-radius: 0;
+      box-shadow: none;
+      border-left: 1px solid var(--border-hairline);
+      flex-shrink: 0;
+    }
+    .ai-drawer.is-peek {
+      opacity: 0.18;
+      pointer-events: none;
+    }
+
+    /* Left-Edge Resize Sash */
+    .drawer-resizer {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 7px;
+      cursor: ew-resize;
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .drawer-resizer::after {
+      content: '';
+      width: 3px;
+      height: 36px;
+      border-radius: 99px;
+      background: transparent;
+      transition: background 0.15s ease, height 0.15s ease;
+    }
+    .drawer-resizer:hover::after,
+    .drawer-resizer.is-dragging::after {
+      background: var(--brand-blue);
+      height: 54px;
+    }
+
+    /* Drawer Header (38px slim) */
+    .ai-head {
+      height: 38px;
+      padding: 0 8px 0 12px;
+      border-bottom: 1px solid var(--border-hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+      background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
+    }
+    .ai-brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .ai-brand__icon {
+      width: 20px; height: 20px; border-radius: 6px;
+      background: linear-gradient(135deg, #4B6BFF, #243CD1);
+      color: #FFF; display: grid; place-items: center; flex-shrink: 0;
+    }
+    .ai-brand__title { font-size: 12.5px; font-weight: 700; color: var(--ink-primary); white-space: nowrap; }
+    .ai-status-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--status-live); box-shadow: 0 0 0 2.5px rgba(18, 183, 106, 0.16); }
+    .ai-width-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--ink-muted);
+      background: #F1F4FA;
+      padding: 1px 5px;
+      border-radius: 4px;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    .ai-width-tag.is-visible { opacity: 1; }
+
+    .ai-head-actions { display: flex; align-items: center; gap: 2px; }
+    .ai-chip-btn {
+      height: 23px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border-hairline);
+      background: #FFF;
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 11px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s ease;
+    }
+    .ai-chip-btn:hover { background: #F4F7FC; color: var(--ink-primary); border-color: var(--border-strong); }
+    .ai-chip-btn.is-active { background: var(--brand-blue-soft); border-color: #C7D4FF; color: var(--brand-blue); font-weight: 600; }
+
+    /* Merged Single-Row Subbar (34px) */
+    .ai-subbar-slim {
+      height: 34px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border-hairline);
+      background: #FFF;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .ai-tabs { display: flex; align-items: center; gap: 12px; height: 100%; }
+    .ai-tab {
+      border: none; background: transparent; font-family: inherit; font-size: 11.5px; font-weight: 500;
+      color: var(--ink-secondary); height: 100%; padding: 0 1px; cursor: pointer; position: relative; display: inline-flex; align-items: center;
+    }
+    .ai-tab.is-active { color: var(--brand-blue); font-weight: 600; }
+    .ai-tab.is-active::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: var(--brand-blue); }
+    .ai-subbar-right { display: flex; align-items: center; gap: 6px; }
+    .ai-agent-pill {
+      display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px;
+      border-radius: 999px; background: #F4F7FC; border: 1px solid var(--border-hairline);
+      font-size: 10.5px; color: var(--ink-secondary); cursor: pointer;
+    }
+    .ai-mini-link { border: none; background: none; color: var(--ink-secondary); font-family: inherit; font-size: 11px; cursor: pointer; }
+    .ai-mini-link:hover { color: var(--brand-blue); }
+
+    /* Auto-Hide Hint Strip (Only shown when Auto-Hide mode is active) */
+    .autohide-banner {
+      padding: 4px 12px;
+      background: #F5F8FF;
+      border-bottom: 1px solid #DCE6FF;
+      font-size: 11px;
+      color: #3454F5;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .autohide-banner.is-show { display: flex; }
+
+    /* Spacious Q&A Area */
+    .ai-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: #FAFBFE;
+    }
+    .ai-msg-user {
+      align-self: flex-end; max-width: 88%;
+      background: linear-gradient(135deg, #3D5DF7, #2B48DF); color: #FFF;
+      padding: 8px 12px; border-radius: 13px 13px 4px 13px; font-size: 12px; line-height: 1.5;
+      box-shadow: 0 3px 10px rgba(52, 84, 245, 0.2);
+    }
+    .ai-msg-bot {
+      align-self: stretch; background: #FFF; border: 1px solid var(--border-hairline);
+      border-radius: 12px; padding: 10px 11px; font-size: 12px; line-height: 1.55; color: var(--ink-primary);
+    }
+    .ai-step-card {
+      display: flex; align-items: center; justify-content: space-between; padding: 5px 9px;
+      border-radius: 8px; background: #F4FAF6; border: 1px solid #D1FADF; color: #067647;
+      font-size: 11.5px; font-weight: 600; margin-bottom: 8px;
+    }
+    .ai-md-table { width: 100%; border-collapse: collapse; margin-top: 7px; font-size: 11px; }
+    .ai-md-table th, .ai-md-table td { border: 1px solid var(--border-hairline); padding: 4px 6px; text-align: left; }
+    .ai-md-table th { background: #F7F9FC; color: var(--ink-secondary); font-weight: 600; }
+
+    /* Compact Composer */
+    .ai-composer { padding: 8px 10px 9px; background: #FFF; border-top: 1px solid var(--border-hairline); flex-shrink: 0; }
+    .ai-composer__box { border: 1px solid var(--border-strong); border-radius: 10px; padding: 6px 8px 5px; background: #FFF; }
+    .ai-composer__box:focus-within { border-color: var(--brand-blue); box-shadow: 0 0 0 2.5px rgba(52, 84, 245, 0.12); }
+    .ai-composer__input { width: 100%; border: none; outline: none; resize: none; font-family: inherit; font-size: 12px; line-height: 1.4; min-height: 28px; max-height: 76px; background: transparent; }
+    .ai-composer__foot { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+    .ai-composer__tools { display: flex; align-items: center; gap: 3px; color: var(--ink-secondary); font-size: 11px; }
+    .ai-tool-tag { padding: 2px 6px; border-radius: 5px; cursor: pointer; }
+    .ai-tool-tag:hover { background: #F2F5FA; color: var(--ink-primary); }
+    .ai-composer__right { display: flex; align-items: center; gap: 5px; }
+    .ai-mode-seg { display: inline-flex; background: #F1F4FA; padding: 2px; border-radius: 7px; }
+    .ai-mode-seg button { border: none; background: transparent; color: var(--ink-secondary); font-family: inherit; font-size: 10.5px; padding: 2px 7px; border-radius: 5px; cursor: pointer; }
+    .ai-mode-seg button.is-active { background: var(--brand-blue); color: #FFF; font-weight: 600; }
+    .ai-send-btn { width: 24px; height: 24px; border-radius: 7px; border: none; background: var(--brand-blue); color: #FFF; display: grid; place-items: center; cursor: pointer; font-size: 12px; }
+
+    /* Floating Peek Toast */
+    .peek-toast {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 70;
+      background: rgba(15, 23, 42, 0.9);
+      color: #FFF;
+      font-size: 11.5px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.25);
+    }
+    .peek-toast.is-show { display: inline-flex; }
+    .peek-toast button { border: none; background: var(--brand-blue); color: #FFF; font-size: 11px; padding: 2px 8px; border-radius: 999px; cursor: pointer; }
+
+    /* UX Highlights Drawer */
+    .guide-backdrop {
+      position: fixed; inset: 44px 0 0 0; background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(4px);
+      z-index: 800; display: none; place-items: center; padding: 20px;
+    }
+    .guide-backdrop.is-open { display: grid; }
+    .guide-modal {
+      width: min(860px, 100%); max-height: 82vh; background: #FFF; border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; display: flex; flex-direction: column;
+    }
+    .guide-head { padding: 14px 18px; border-bottom: 1px solid var(--border-hairline); display: flex; justify-content: space-between; align-items: center; }
+    .guide-head h2 { font-size: 15px; font-weight: 700; }
+    .guide-grid { padding: 16px 18px 20px; overflow-y: auto; display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .g-card { border: 1px solid var(--border-hairline); border-radius: 12px; padding: 13px; background: #FAFBFD; }
+    .g-card h3 { font-size: 13px; font-weight: 700; margin-bottom: 5px; color: var(--ink-primary); }
+    .g-card p { font-size: 11.5px; color: var(--ink-secondary); line-height: 1.6; }
+  </style>
+</head>
+<body>
+
+  <!-- INTERACTIVE DEMO BAR -->
+  <header class="demo-bar">
+    <div class="demo-bar__left">
+      <span class="demo-badge">方案二 · 深度优化版</span>
+      <span class="demo-title">右缘通高浮层抽屉（可逐项试玩以下 5 项进阶体验）</span>
+    </div>
+
+    <div class="demo-actions">
+      <button type="button" class="demo-pill-btn demo-pill-btn--run" id="simAutoBtn">▶ 模拟 AI 执行自动避让</button>
+      <button type="button" class="demo-pill-btn" id="toggleAutoHideBtn">失焦自动收起：关</button>
+      <button type="button" class="demo-pill-btn" id="togglePeekBtn">👁 透视背后 (或按住 Alt)</button>
+      <button type="button" class="demo-pill-btn" id="toggleSplitBtn">当前：浮层覆盖（点此切并排）</button>
+      <button type="button" class="demo-pill-btn" id="openGuideBtn">5 项优化说明</button>
+    </div>
+
+    <span id="metricPill" class="demo-metric">页面 100% · 抽屉 390px</span>
+  </header>
+
+  <div class="app-frame">
+    <div class="win-titlebar">
+      <div class="win-titlebar__brand"><span class="win-logo-dot">G</span><span>启元AI WorkPal</span></div>
+      <div style="display:flex;gap:14px;font-size:12px;"><span>—</span><span>□</span><span>✕</span></div>
+    </div>
+
+    <div class="app-body">
+      <aside class="wp-rail">
+        <div class="wp-rail__logo">G</div>
+        <div class="wp-rail__item"><span>☰</span><span>任务</span></div>
+        <div class="wp-rail__item"><span>▤</span><span>资料库</span></div>
+        <div class="wp-rail__item"><span>◷</span><span>定时</span></div>
+        <div class="wp-rail__item"><span>⊞</span><span>能力</span></div>
+        <div class="wp-rail__item is-active"><span>▣</span><span>工作台</span></div>
+        <div class="wp-rail__sep"></div>
+        <div style="font-size:9.5px;color:var(--ink-muted);margin-bottom:2px;">速达</div>
+        <div class="wp-dock-app wp-dock-app--baidu">du</div>
+        <div class="wp-dock-app wp-dock-app--gov">协同</div>
+        <div class="wp-rail__spacer"></div>
+        <div class="wp-rail__item"><span>⚙</span><span>设置</span></div>
+        <div class="wp-avatar">超管</div>
+      </aside>
+
+      <main class="wb-main">
+        <div class="wb-tabs">
+          <div class="wb-tab">工作台总览</div>
+          <div class="wb-tab is-active"><span class="wb-tab__badge">协</span><span>政务数据协同平台</span><span style="opacity:.45;font-size:10px;">✕</span></div>
+          <div class="wb-tab"><span style="color:#2932E1;font-weight:700;">du</span><span>百度</span></div>
+        </div>
+
+        <div class="wb-toolbar">
+          <div class="wb-nav-btns">
+            <button class="icon-btn">⊞</button>
+            <button class="icon-btn">←</button>
+            <button class="icon-btn">→</button>
+            <button class="icon-btn">↻</button>
+          </div>
+          <div class="wb-address">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#12B76A" stroke-width="2.4"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span class="wb-address__url">https://cloudcertify.remoteinquest.com:8443/person/standard-import</span>
+            <span class="wb-session-pill">● 持久会话 · 免重复登录</span>
+          </div>
+          <div class="wb-actions">
+            <button type="button" class="tb-btn tb-btn--ai is-active" id="toolbarAiBtn">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg>
+              AI 助手
+            </button>
+            <button type="button" class="tb-btn">独立窗</button>
+            <button type="button" class="tb-btn">浏览器</button>
+          </div>
+        </div>
+
+        <div class="wb-stage" id="wbStage">
+          <!-- Third-party Business System (Click anywhere on it when Auto-Hide is ON to collapse drawer!) -->
+          <section class="gov-viewport" id="govViewport">
+            <aside class="gov-sidebar">
+              <div class="gov-sidebar__brand"><span class="gov-emblem">政</span><span class="gov-sidebar__brand-text">上犹县政务数据协同平台</span></div>
+              <div class="gov-menu">
+                <div class="gov-menu-item"><span>⌂</span><span class="gov-sidebar__text">工作首页</span></div>
+                <div class="gov-menu-item is-parent"><span>▤</span><span class="gov-sidebar__text">人员导入管理</span><span class="gov-sidebar__caret">▾</span></div>
+                <div class="gov-menu-item is-child is-current"><span class="gov-sidebar__text">标准导入</span></div>
+                <div class="gov-menu-item is-child"><span class="gov-sidebar__text">批量核验台账</span></div>
+                <div class="gov-menu-item is-child"><span class="gov-sidebar__text">异常数据回退</span></div>
+                <div class="gov-menu-item"><span>◈</span><span class="gov-sidebar__text">协同审批中心</span><span class="gov-sidebar__caret">▸</span></div>
+                <div class="gov-menu-item"><span>❖</span><span class="gov-sidebar__text">跨部门数据共享</span><span class="gov-sidebar__caret">▸</span></div>
+                <div class="gov-menu-item"><span>☰</span><span class="gov-sidebar__text">统计报表导出</span><span class="gov-sidebar__caret">▸</span></div>
+                <div class="gov-menu-item"><span>⚙</span><span class="gov-sidebar__text">系统权限配置</span><span class="gov-sidebar__caret">▸</span></div>
+              </div>
+            </aside>
+
+            <div class="gov-content">
+              <div class="gov-header">
+                <div class="gov-breadcrumb"><span>首页</span><span>/</span><span>人员导入管理</span><span>/</span><strong>标准导入</strong></div>
+                <div style="font-size:11.5px;color:#475569;">数据协同科 · 张明</div>
+              </div>
+              <div class="gov-page-body">
+                <div class="gov-card gov-filters">
+                  <label class="gov-field">姓名 <input class="gov-input" placeholder="请输入人员姓名" /></label>
+                  <label class="gov-field">所属乡镇 <input class="gov-input" value="东山镇" /></label>
+                  <label class="gov-field">校验状态 <select class="gov-input" style="width:110px;"><option>全部状态</option><option>已核验</option><option>待复核</option></select></label>
+                  <button class="gov-btn gov-btn--primary">查询</button>
+                  <button class="gov-btn">重置</button>
+                </div>
+                <div class="gov-card gov-table-card">
+                  <div class="gov-table-actions">
+                    <div style="display:flex;gap:6px;">
+                      <button class="gov-btn gov-btn--primary">+ 批量导入</button>
+                      <button class="gov-btn">导出台账</button>
+                      <button class="gov-btn">下载模板</button>
+                    </div>
+                    <span style="font-size:11.5px;color:#64748B;">提示：收起抽屉后可上下拖动右缘蓝条；展开后可拖动抽屉左边缘自由调宽（双击复位 390px）</span>
+                  </div>
+                  <div class="gov-table-wrap">
+                    <table class="gov-table">
+                      <thead>
+                        <tr><th>序号</th><th>人员姓名</th><th>证件编号</th><th>所属乡镇 / 社区</th><th>导入批次</th><th>状态</th><th>上报时间</th><th>操作</th></tr>
+                      </thead>
+                      <tbody id="govTableBody"></tbody>
+                    </table>
+                  </div>
+                  <div class="gov-pagination">
+                    <span>共 11 条</span>
+                    <select class="gov-input" style="width:88px;height:24px;"><option>10条/页</option></select>
+                    <button class="gov-page-btn is-active" data-page="1">1</button>
+                    <button class="gov-page-btn" data-page="2">2</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Ghost Peek Banner -->
+          <div class="peek-toast" id="peekToast">
+            <span>透视态：背后表格「操作」列与按钮清晰可见（松开 Alt 或点右侧恢复）</span>
+            <button type="button" id="exitPeekBtn">恢复抽屉</button>
+          </div>
+
+          <!-- AI Running Auto-Yield Compact Monitor Pill -->
+          <div class="live-yield-pill is-hidden" id="liveYieldPill">
+            <span class="live-pulse"></span>
+            <span id="liveYieldText">AI 助手执行中 · 第 1/4 步：定位第 1 页待复核记录…</span>
+            <button type="button" class="live-yield-btn" id="expandFromYieldBtn">展开对话</button>
+            <button type="button" class="live-yield-btn live-yield-btn--stop" id="stopAutoBtn">中止</button>
+          </div>
+
+          <!-- Draggable Whisper-Thin Right Edge Handle -->
+          <div class="edge-handle is-hidden" id="edgeHandle" title="点击展开 AI 助手（上下拖动可调整停靠高度 · Alt+K）">
+            <div class="edge-handle__grip"></div>
+            <div class="edge-handle__content">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>
+              </svg>
+              <span class="edge-handle__text">AI 助手</span>
+              <span class="edge-handle__drag-hint">⋮</span>
+            </div>
+          </div>
+
+          <!-- Full-Height Overlay / Split Hybrid Drawer -->
+          <aside class="ai-drawer" id="aiDrawer">
+            <div class="drawer-resizer" id="drawerResizer" title="左右拖动调节宽度（340~560px），双击复位 390px"></div>
+
+            <div class="ai-head">
+              <div class="ai-brand">
+                <span class="ai-brand__icon">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                    <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>
+                  </svg>
+                </span>
+                <span class="ai-brand__title">AI 助手</span>
+                <span class="ai-status-dot" title="已连接当前业务页面"></span>
+                <span class="ai-width-tag" id="widthTag">390px</span>
+              </div>
+
+              <div class="ai-head-actions">
+                <button type="button" class="ai-chip-btn" id="drawerAutoHideBtn" title="开启后点击左侧业务页面自动收起抽屉">自动隐</button>
+                <button type="button" class="ai-chip-btn" id="drawerPeekBtn" title="透视背后被遮挡的按钮（也可长按 Alt 键）">透视</button>
+                <button type="button" class="ai-chip-btn" id="drawerSplitBtn" title="切换浮层覆盖（不挤压）或并排分屏">切并排</button>
+                <button type="button" class="icon-btn" id="drawerCloseBtn" title="收起至右缘 (Esc / Alt+K)">✕</button>
+              </div>
+            </div>
+
+            <div class="autohide-banner" id="autohideBanner">
+              <span>已开启失焦自动收起：点击左侧页面即自动滑回右缘</span>
+              <button type="button" class="ai-mini-link" id="pinBackBtn" style="color:#3454F5;font-weight:600;">钉住</button>
+            </div>
+
+            <div class="ai-subbar-slim">
+              <div class="ai-tabs">
+                <button type="button" class="ai-tab is-active" data-subtab="chat">对话</button>
+                <button type="button" class="ai-tab" data-subtab="skills">技能</button>
+              </div>
+              <div class="ai-subbar-right">
+                <span class="ai-agent-pill">🤖 通用 AI 助手 ▾</span>
+                <button type="button" class="ai-mini-link">● 录制</button>
+                <button type="button" class="ai-mini-link" id="newChatBtn">+新</button>
+              </div>
+            </div>
+
+            <div class="ai-messages" id="aiMessages"></div>
+
+            <div class="ai-composer">
+              <div class="ai-composer__box">
+                <textarea class="ai-composer__input" id="composerInput" rows="2" placeholder="输入 / 调用技能，@ 引用系统，或描述要完成的操作…"></textarea>
+                <div class="ai-composer__foot">
+                  <div class="ai-composer__tools">
+                    <span class="ai-tool-tag">⚡ 技能</span>
+                    <span class="ai-tool-tag">📎 本地</span>
+                    <span class="ai-tool-tag">📁 资料库</span>
+                  </div>
+                  <div class="ai-composer__right">
+                    <div class="ai-mode-seg">
+                      <button type="button" data-exec="read">仅查看</button>
+                      <button type="button" class="is-active" data-exec="auto">操作</button>
+                    </div>
+                    <button type="button" class="ai-send-btn" id="sendBtn" title="发送">↑</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- 5 ENHANCEMENTS EXPLANATION MODAL -->
+  <div class="guide-backdrop" id="guideBackdrop">
+    <div class="guide-modal">
+      <div class="guide-head">
+        <h2>基于方案二的 5 项深度体验升级</h2>
+        <button type="button" class="icon-btn" id="closeGuideBtn" style="font-size:15px;">✕</button>
+      </div>
+      <div class="guide-grid">
+        <div class="g-card">
+          <h3>1. 右缘拉手「极细半隐 + 上下可拖」</h3>
+          <p>收起态默认仅 14px 极细呼吸条（几乎不占宽度、不挡滚轮条），鼠标移入才平滑展开为 32px「AI 助手」标签；按住可沿右缘上下自由拖动停靠高度。</p>
+        </div>
+        <div class="g-card">
+          <h3>2. 失焦自动收起 vs 钉住（Auto-Hide / Pin）</h3>
+          <p>默认「钉住」便于多轮对话；打开「自动隐」后，只要点击左侧业务页面任意按钮，AI 浮层立刻优雅退回右缘让出全屏，干完活碰右缘或按 Alt+K 秒回。</p>
+        </div>
+        <div class="g-card">
+          <h3>3. AI 执行时自动「微缩避让胶囊」</h3>
+          <p>点击顶部绿色「模拟 AI 执行自动避让」体验：当 AI 自动操作页面时，抽屉自动缩成顶部迷你监控胶囊（显示步骤+急停），让您 100% 看清 AI 点击表格的全过程，完成后自动弹回结果！</p>
+        </div>
+        <div class="g-card">
+          <h3>4. 按住 Alt 瞬时「透视」背后按钮</h3>
+          <p>浮层恰好盖住了表格最右侧的「详情 / 编辑」按钮？长按键盘 Alt 键（或点顶栏「透视」），抽屉瞬间变 18% 半透明且鼠标穿透，看完松手即恢复。</p>
+        </div>
+        <div class="g-card" style="grid-column: span 2;">
+          <h3>5. 左缘拖拽自由调宽（默认 390px · 双击秒复位）+ 浮层/并排双模</h3>
+          <p>平时严格保持最顺手的 390px；遇到宽统计表时，拖动抽屉左边缘可在 340px~560px 间丝滑微调，双击左缘瞬间复位 390px。同时保留「切并排」满足外接大屏用户的左右对照需求。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const RECORDS = [
+      ['01', '林志华', '3607241988****1214', '东山镇 · 滨江社区', '202612-STD-01', '已核验', '2026-12-09 09:14'],
+      ['02', '陈淑芳', '3607241991****082X', '东山镇 · 城南网格', '202612-STD-01', '已核验', '2026-12-09 09:18'],
+      ['03', '黄建军', '3607241985****3317', '营前镇 · 象牙村', '202612-STD-01', '待复核', '2026-12-09 09:26'],
+      ['04', '刘晓燕', '3607241994****4521', '陡水镇 · 长坑村', '202612-STD-01', '已核验', '2026-12-09 09:42'],
+      ['05', '周文涛', '3607241983****1938', '梅水乡 · 园村网格', '202612-STD-01', '已核验', '2026-12-09 10:05'],
+      ['06', '吴丽萍', '3607241996****7742', '东山镇 · 南河社区', '202612-STD-01', '已核验', '2026-12-09 10:19'],
+      ['07', '赖明辉', '3607241989****6155', '黄埠镇 · 上丰村', '202612-STD-01', '待复核', '2026-12-09 10:33'],
+      ['08', '曾秀梅', '3607241992****2860', '社溪镇 · 龙口网格', '202612-STD-01', '已核验', '2026-12-09 10:48'],
+      ['09', '谢国强', '3607241980****5019', '紫阳乡 · 秀罗村', '202612-STD-01', '已核验', '2026-12-09 11:02'],
+      ['10', '钟小琴', '3607241995****9423', '东山镇 · 和平社区', '202612-STD-01', '已核验', '2026-12-09 11:15'],
+      ['11', '彭志勇', '3607241987****3611', '油石乡 · 清溪村', '202612-STD-02', '已核验', '2026-12-09 11:28'],
+    ];
+    let currentPage = 1;
+    let highlightRowIdx = -1;
+
+    function renderTable() {
+      const tbody = document.getElementById('govTableBody');
+      const slice = currentPage === 1 ? RECORDS.slice(0, 10) : RECORDS.slice(10);
+      tbody.innerHTML = slice.map((r, idx) => `
+        <tr class="${idx === highlightRowIdx ? 'is-ai-focus' : ''}">
+          <td>${r[0]}</td>
+          <td style="font-weight:500;">${r[1]}</td>
+          <td style="font-family:var(--font-mono);color:#475569;">${r[2]}</td>
+          <td>${r[3]}</td>
+          <td style="font-family:var(--font-mono);font-size:11px;">${r[4]}</td>
+          <td><span class="gov-tag ${r[5] === '已核验' ? 'gov-tag--ok' : 'gov-tag--wait'}">${r[5]}</span></td>
+          <td>${r[6]}</td>
+          <td><a href="javascript:void(0)" style="color:#2563EB;text-decoration:none;margin-right:8px;">详情</a><a href="javascript:void(0)" style="color:#64748B;text-decoration:none;">编辑</a></td>
+        </tr>
+      `).join('');
+      document.querySelectorAll('.gov-page-btn').forEach(b => b.classList.toggle('is-active', Number(b.dataset.page) === currentPage));
+    }
+    document.querySelectorAll('.gov-page-btn').forEach(b => b.addEventListener('click', () => { currentPage = Number(b.dataset.page); renderTable(); }));
+
+    const messages = [
+      { role: 'user', text: '统计下当前查询的数据，有多少页，统计每一页的数量和总数量' },
+      {
+        role: 'bot',
+        steps: '已完成 6/6 步',
+        intro: '已完成当前「人员导入管理 → 标准导入」列表的统计，结果如下：',
+        table: [
+          ['每页条数', '10', '页面“10条/页” + pageSize=10'],
+          ['总记录数', '11 条', '页面“共 11 条” + total=11'],
+          ['总页数', '2 页', '分页控件显示 1、2 两页'],
+          ['第 1 页', '10 条', '8 条已核验，2 条待复核'],
+          ['第 2 页', '1 条', '第 11 条：彭志勇（油石乡）'],
+        ],
+      },
+    ];
+
+    const state = {
+      open: true,
+      split: false,
+      autoHide: false,
+      peek: false,
+      width: 390,
+      subTab: 'chat',
+      execMode: 'auto',
+      simRunning: false,
+      simYielded: false,
+    };
+    let simTimer = null;
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function renderMessages() {
+      const box = document.getElementById('aiMessages');
+      if (state.subTab === 'skills') {
+        box.innerHTML = `
+          <div class="ai-msg-bot">
+            <div style="font-weight:600;margin-bottom:6px;">本系统已沉淀技能（2）</div>
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              <div style="padding:8px 9px;border:1px solid var(--border-hairline);border-radius:9px;display:flex;justify-content:space-between;align-items:center;">
+                <div><div style="font-weight:600;font-size:12px;">标准导入分页汇总导出</div><div style="font-size:10.5px;color:var(--ink-secondary);">自动翻页统计总条数并生成 Excel</div></div>
+                <button type="button" class="ai-chip-btn is-active" onclick="startAutomationSim()">运行</button>
+              </div>
+              <div style="padding:8px 9px;border:1px solid var(--border-hairline);border-radius:9px;display:flex;justify-content:space-between;align-items:center;">
+                <div><div style="font-weight:600;font-size:12px;">待复核人员异常核查</div><div style="font-size:10.5px;color:var(--ink-secondary);">逐行定位待复核记录并检查证件</div></div>
+                <button type="button" class="ai-chip-btn is-active" onclick="startAutomationSim()">运行</button>
+              </div>
+            </div>
+          </div>`;
+        return;
+      }
+      box.innerHTML = messages.map(m => {
+        if (m.role === 'user') return `<div class="ai-msg-user">${escapeHtml(m.text)}</div>`;
+        const tableHtml = m.table
+          ? `<table class="ai-md-table"><thead><tr><th>项目</th><th>数值</th><th>依据</th></tr></thead><tbody>${m.table
+              .map(r => `<tr><td>${r[0]}</td><td style="font-weight:600;white-space:nowrap;">${r[1]}</td><td>${r[2]}</td></tr>`)
+              .join('')}</tbody></table>`
+          : '';
+        return `<div class="ai-msg-bot">${m.steps ? `<div class="ai-step-card"><span>✓ ${m.steps}</span><span>详情 ›</span></div>` : ''}<div>${escapeHtml(m.intro || '')}</div>${tableHtml}</div>`;
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function renderUI() {
+      const stage = document.getElementById('wbStage');
+      const drawer = document.getElementById('aiDrawer');
+      const handle = document.getElementById('edgeHandle');
+      const toolbarBtn = document.getElementById('toolbarAiBtn');
+      const livePill = document.getElementById('liveYieldPill');
+      const gov = document.getElementById('govViewport');
+
+      drawer.style.setProperty('--drawer-w', `${state.width}px`);
+      document.getElementById('widthTag').textContent = `${state.width}px`;
+
+      const drawerVisible = state.open && !state.simYielded;
+      drawer.classList.toggle('is-hidden', !drawerVisible);
+      drawer.classList.toggle('is-split', drawerVisible && state.split);
+      drawer.classList.toggle('is-peek', drawerVisible && !state.split && state.peek);
+      stage.classList.toggle('is-split-squeezed', drawerVisible && state.split);
+
+      handle.classList.toggle('is-hidden', drawerVisible || state.simYielded);
+      livePill.classList.toggle('is-hidden', !state.simYielded);
+      gov.classList.toggle('is-ai-operating', state.simRunning);
+
+      toolbarBtn.classList.toggle('is-active', drawerVisible);
+      document.getElementById('peekToast').classList.toggle('is-show', drawerVisible && !state.split && state.peek);
+      document.getElementById('autohideBanner').classList.toggle('is-show', state.autoHide && !state.split);
+
+      // Sync buttons
+      document.getElementById('toggleAutoHideBtn').textContent = `失焦自动收起：${state.autoHide ? '开' : '关'}`;
+      document.getElementById('toggleAutoHideBtn').classList.toggle('is-active', state.autoHide);
+      document.getElementById('drawerAutoHideBtn').classList.toggle('is-active', state.autoHide);
+
+      document.getElementById('togglePeekBtn').classList.toggle('is-active', state.peek);
+      document.getElementById('drawerPeekBtn').classList.toggle('is-active', state.peek);
+
+      document.getElementById('toggleSplitBtn').textContent = state.split ? '当前：并排分屏（点此切回浮层）' : '当前：浮层覆盖（点此切并排）';
+      document.getElementById('toggleSplitBtn').classList.toggle('is-active', state.split);
+      document.getElementById('drawerSplitBtn').textContent = state.split ? '切浮层' : '切并排';
+      document.getElementById('drawerSplitBtn').classList.toggle('is-active', state.split);
+
+      document.querySelectorAll('.ai-tab').forEach(t => t.classList.toggle('is-active', t.dataset.subtab === state.subTab));
+      document.querySelectorAll('.ai-mode-seg button').forEach(b => b.classList.toggle('is-active', b.dataset.exec === state.execMode));
+
+      requestAnimationFrame(() => {
+        const gw = Math.round(gov.getBoundingClientRect().width);
+        const sw = Math.round(stage.getBoundingClientRect().width);
+        const pct = sw > 0 ? Math.round((gw / sw) * 100) : 100;
+        const mh = Math.round(document.getElementById('aiMessages').getBoundingClientRect().height);
+        const pill = document.getElementById('metricPill');
+        pill.classList.toggle('is-split', drawerVisible && state.split);
+        pill.textContent = drawerVisible && state.split
+          ? `并排态：页面 ${pct}% (${gw}px) · 抽屉 ${state.width}px`
+          : `浮层态：页面 100% (${gw}px) · 抽屉 ${state.width}px · 问答高 ${mh}px`;
+      });
+    }
+
+    // 1. Auto-Hide on clicking business page
+    document.getElementById('govViewport').addEventListener('mousedown', () => {
+      if (state.autoHide && state.open && !state.split && !state.simYielded) {
+        state.open = false;
+        state.peek = false;
+        renderUI();
+      }
+    });
+
+    // 2. Left-Edge Resize + Double-Click Reset to 390px
+    const resizer = document.getElementById('drawerResizer');
+    const widthTag = document.getElementById('widthTag');
+    resizer.addEventListener('dblclick', () => {
+      state.width = 390;
+      widthTag.classList.add('is-visible');
+      renderUI();
+      setTimeout(() => widthTag.classList.remove('is-visible'), 900);
+    });
+    resizer.addEventListener('mousedown', e => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = state.width;
+      resizer.classList.add('is-dragging');
+      widthTag.classList.add('is-visible');
+      const onMove = ev => {
+        const delta = startX - ev.clientX;
+        state.width = Math.max(340, Math.min(560, Math.round(startW + delta)));
+        renderUI();
+      };
+      const onUp = () => {
+        resizer.classList.remove('is-dragging');
+        setTimeout(() => widthTag.classList.remove('is-visible'), 600);
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // 3. Draggable Right Edge Handle (Vertical Reposition vs Click)
+    const edgeHandle = document.getElementById('edgeHandle');
+    edgeHandle.addEventListener('mousedown', e => {
+      const stage = document.getElementById('wbStage');
+      const sRect = stage.getBoundingClientRect();
+      const startY = e.clientY;
+      let moved = false;
+      const onMove = ev => {
+        if (Math.abs(ev.clientY - startY) > 4) moved = true;
+        if (!moved) return;
+        const pct = Math.max(12, Math.min(88, ((ev.clientY - sRect.top) / sRect.height) * 100));
+        edgeHandle.style.top = `${pct}%`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (!moved) {
+          state.open = true;
+          state.simYielded = false;
+          renderUI();
+        }
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // 4. Simulate AI Execution with Auto-Yield Monitor Pill
+    function stopAutomationSim(completed = false) {
+      if (simTimer) { clearTimeout(simTimer); simTimer = null; }
+      state.simRunning = false;
+      state.simYielded = false;
+      highlightRowIdx = -1;
+      currentPage = 1;
+      renderTable();
+      if (completed) {
+        state.open = true;
+        messages.push({
+          role: 'bot',
+          steps: '已完成 4/4 步（执行期间已自动避让）',
+          intro: '已核查第 1~2 页全部记录：共发现 2 条「待复核」记录（第 03 行 黄建军、第 07 行 赖明辉），其余 9 条均已核验通过。',
+        });
+        renderMessages();
+      }
+      renderUI();
+    }
+
+    function startAutomationSim() {
+      if (state.simRunning) { stopAutomationSim(false); return; }
+      state.simRunning = true;
+      state.simYielded = true;
+      state.peek = false;
+      const steps = [
+        { text: 'AI 助手执行中 · 第 1/4 步：定位第 03 行「黄建军」（待复核）', page: 1, row: 2 },
+        { text: 'AI 助手执行中 · 第 2/4 步：定位第 07 行「赖明辉」（待复核）', page: 1, row: 6 },
+        { text: 'AI 助手执行中 · 第 3/4 步：翻页核查第 2 页「彭志勇」', page: 2, row: 0 },
+        { text: 'AI 助手执行中 · 第 4/4 步：汇总结果并自动展开报告…', page: 1, row: -1 },
+      ];
+      let idx = 0;
+      const runNext = () => {
+        if (!state.simRunning) return;
+        if (idx >= steps.length) { stopAutomationSim(true); return; }
+        const s = steps[idx++];
+        document.getElementById('liveYieldText').textContent = s.text;
+        currentPage = s.page;
+        highlightRowIdx = s.row;
+        renderTable();
+        renderUI();
+        simTimer = setTimeout(runNext, 1250);
+      };
+      runNext();
+    }
+    window.startAutomationSim = startAutomationSim;
+
+    // 5. Hold Alt to Ghost-Peek!
+    let altPeeking = false;
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Alt' && !e.repeat && state.open && !state.split && !state.peek && !state.simYielded) {
+        altPeeking = true;
+        state.peek = true;
+        renderUI();
+      }
+      if (e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        altPeeking = false;
+        state.peek = false;
+        state.open = !state.open;
+        state.simYielded = false;
+        renderUI();
+      }
+      if (e.key === 'Escape' && state.open && !state.simRunning) {
+        state.open = false;
+        state.peek = false;
+        renderUI();
+      }
+    });
+    window.addEventListener('keyup', e => {
+      if (e.key === 'Alt' && altPeeking) {
+        altPeeking = false;
+        state.peek = false;
+        renderUI();
+      }
+    });
+
+    // Button bindings
+    document.getElementById('simAutoBtn').addEventListener('click', startAutomationSim);
+    document.getElementById('stopAutoBtn').addEventListener('click', () => stopAutomationSim(false));
+    document.getElementById('expandFromYieldBtn').addEventListener('click', () => { state.simYielded = false; state.open = true; renderUI(); });
+    document.getElementById('toolbarAiBtn').addEventListener('click', () => { state.open = !state.open; state.simYielded = false; state.peek = false; renderUI(); });
+    document.getElementById('drawerCloseBtn').addEventListener('click', () => { state.open = false; state.peek = false; renderUI(); });
+    document.getElementById('exitPeekBtn').addEventListener('click', () => { state.peek = false; renderUI(); });
+
+    const toggleAutoHide = () => { state.autoHide = !state.autoHide; if (state.autoHide) state.split = false; renderUI(); };
+    document.getElementById('toggleAutoHideBtn').addEventListener('click', toggleAutoHide);
+    document.getElementById('drawerAutoHideBtn').addEventListener('click', toggleAutoHide);
+    document.getElementById('pinBackBtn').addEventListener('click', () => { state.autoHide = false; renderUI(); });
+
+    const togglePeek = () => { if (!state.open) state.open = true; state.split = false; state.peek = !state.peek; renderUI(); };
+    document.getElementById('togglePeekBtn').addEventListener('click', togglePeek);
+    document.getElementById('drawerPeekBtn').addEventListener('click', togglePeek);
+
+    const toggleSplit = () => { state.open = true; state.simYielded = false; state.peek = false; state.split = !state.split; if (state.split) state.autoHide = false; renderUI(); };
+    document.getElementById('toggleSplitBtn').addEventListener('click', toggleSplit);
+    document.getElementById('drawerSplitBtn').addEventListener('click', toggleSplit);
+
+    document.querySelectorAll('.ai-tab').forEach(t => t.addEventListener('click', () => { state.subTab = t.dataset.subtab; renderMessages(); renderUI(); }));
+    document.querySelectorAll('.ai-mode-seg button').forEach(b => b.addEventListener('click', () => { state.execMode = b.dataset.exec; renderUI(); }));
+
+    const sendFromInput = () => {
+      const inp = document.getElementById('composerInput');
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = '';
+      state.subTab = 'chat';
+      messages.push({ role: 'user', text });
+      messages.push({ role: 'bot', steps: '已完成页面理解', intro: `收到指令「${text}」。您可以点顶部绿色「模拟 AI 执行自动避让」按钮，预览 AI 操作页面时的自动微缩监控效果。` });
+      renderMessages();
+      renderUI();
+    };
+    document.getElementById('sendBtn').addEventListener('click', sendFromInput);
+    document.getElementById('composerInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendFromInput(); } });
+    document.getElementById('newChatBtn').addEventListener('click', () => {
+      messages.splice(0, messages.length, { role: 'bot', intro: '已开启新对话，当前页面 100% 全宽无挤压，随时吩咐。' });
+      renderMessages();
+    });
+
+    const gBackdrop = document.getElementById('guideBackdrop');
+    document.getElementById('openGuideBtn').addEventListener('click', () => gBackdrop.classList.add('is-open'));
+    document.getElementById('closeGuideBtn').addEventListener('click', () => gBackdrop.classList.remove('is-open'));
+    gBackdrop.addEventListener('click', e => { if (e.target === gBackdrop) gBackdrop.classList.remove('is-open'); });
+    window.addEventListener('resize', renderUI);
+
+    renderTable();
+    renderMessages();
+    renderUI();
+  </script>
+</body>
+</html>

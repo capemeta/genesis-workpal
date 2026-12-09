@@ -135,6 +135,76 @@ const desktopApi = Object.freeze({
       return () => ipcRenderer.removeListener('browser:state-changed', listener);
     },
   }),
+  workbench: Object.freeze({
+    open: (tabId, url, title, options) => invoke('workbench:open', tabId, url, title, options),
+    setViewport: (tabId, bounds, focus, options) => invoke('workbench:set-viewport', tabId, bounds, focus === true, options),
+    hideAll: () => invoke('workbench:hide-all'),
+    captureThumbnail: tabId => invoke('workbench:capture-thumbnail', tabId),
+    navigate: (tabId, url) => invoke('workbench:navigate', tabId, url),
+    goBack: tabId => invoke('workbench:go-back', tabId),
+    goForward: tabId => invoke('workbench:go-forward', tabId),
+    reload: tabId => invoke('workbench:reload', tabId),
+    popout: tabId => invoke('workbench:popout', tabId),
+    dock: tabId => invoke('workbench:dock', tabId),
+    openExternal: url => invoke('workbench:open-external', url),
+    close: tabId => invoke('workbench:close', tabId),
+    clearSessionData: () => invoke('workbench:clear-session-data'),
+    listTabs: () => invoke('workbench:list-tabs'),
+    registerCatalogApps: apps => invoke('workbench:register-catalog-apps', apps),
+    getCdpTarget: tabId => invoke('workbench:get-cdp-target', tabId),
+    inspectPage: (tabId, options) => invoke('workbench:inspect-page', tabId, options),
+    applyFillPlan: (tabId, items, policy, guardId) => invoke('workbench:apply-fill-plan', tabId, items, policy, guardId),
+    executeAction: (tabId, action, policy) => invoke('workbench:execute-action', tabId, action, policy),
+    setAiActive: (tabId, active) => invoke('workbench:set-ai-active', tabId, Boolean(active)),
+    listApis: (tabId, keyword) => invoke('workbench:list-apis', tabId, keyword),
+    getApiData: (tabId, reqId) => invoke('workbench:get-api-data', tabId, reqId),
+    fetchPaginatedApi: (tabId, options) => invoke('workbench:fetch-paginated-api', tabId, options),
+    acquireLease: (tabId, options) => invoke('workbench:acquire-lease', tabId, options),
+    releaseLease: (tabId, leaseId) => invoke('workbench:release-lease', tabId, leaseId),
+    acquireMultiLease: (requests, options) => invoke('workbench:acquire-multi-lease', requests, options),
+    undoLastFill: tabId => invoke('workbench:undo-last-fill', tabId),
+    clearHighlights: tabId => invoke('workbench:clear-highlights', tabId),
+    startRecording: tabId => invoke('workbench:start-recording', tabId),
+    stopRecording: tabId => invoke('workbench:stop-recording', tabId),
+    getRecordingStatus: tabId => invoke('workbench:get-recording-status', tabId),
+    pickTargetElement: (tabId, options) => invoke('workbench:pick-target', tabId, options),
+    cancelPickTarget: tabId => invoke('workbench:cancel-pick-target', tabId),
+    onTabStateChanged: callback => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('workbench:tab-state', listener);
+      return () => ipcRenderer.removeListener('workbench:tab-state', listener);
+    },
+    onDownloadCompleted: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('workbench:download-completed', listener);
+      return () => ipcRenderer.removeListener('workbench:download-completed', listener);
+    },
+    onSelectionAction: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('workbench:selection-action', listener);
+      return () => ipcRenderer.removeListener('workbench:selection-action', listener);
+    },
+    onQuickLauncherToggle: callback => {
+      const listener = () => callback();
+      ipcRenderer.on('workbench:quick-launcher-toggle', listener);
+      return () => ipcRenderer.removeListener('workbench:quick-launcher-toggle', listener);
+    },
+    onAutomationInterrupt: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('workbench:automation-interrupt', listener);
+      return () => ipcRenderer.removeListener('workbench:automation-interrupt', listener);
+    },
+    onViewFocused: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('workbench:view-focused', listener);
+      return () => ipcRenderer.removeListener('workbench:view-focused', listener);
+    },
+    onToggleDrawerShortcut: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('workbench:toggle-drawer-shortcut', listener);
+      return () => ipcRenderer.removeListener('workbench:toggle-drawer-shortcut', listener);
+    },
+  }),
 });
 
 contextBridge.exposeInMainWorld('jiuwenDesktop', desktopApi);

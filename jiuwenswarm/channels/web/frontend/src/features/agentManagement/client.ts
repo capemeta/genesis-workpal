@@ -47,6 +47,20 @@ function agentTemplateWritePayload(draft: AgentDraft) {
     ...(draft.useExternalHarness
       ? { runtime: { provider_name: draft.externalHarnessProvider, config: {} } }
       : {}),
+    ...(draft.workbenchAutomation
+      ? {
+          workbench_automation: {
+            bound_app_ids: draft.workbenchAutomation.boundAppIds,
+            allowed_origins: draft.workbenchAutomation.allowedOrigins,
+            ...(draft.workbenchAutomation.defaultExecMode
+              ? { default_exec_mode: draft.workbenchAutomation.defaultExecMode }
+              : {}),
+            ...(draft.workbenchAutomation.templateLibraryPath
+              ? { template_library_path: draft.workbenchAutomation.templateLibraryPath }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
