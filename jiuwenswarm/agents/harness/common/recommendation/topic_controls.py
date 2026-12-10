@@ -21,7 +21,6 @@ from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     get_available_models,
     get_config,
-    get_default_models,
     update_config,
 )
 from jiuwenswarm.common.context_window import parse_positive_int
@@ -346,6 +345,19 @@ def _unusable_reason(entry: dict[str, Any]) -> str | None:
     return None
 
 
+def _runtime_config() -> dict[str, Any]:
+    """企业本轮快照优先，否则进程 yaml。选题模型必须和开关读同一份。"""
+
+    from jiuwenswarm.common.recommendation_config_source import (
+        get_current_recommendation_config,
+    )
+
+    snapshot = get_current_recommendation_config()
+    if isinstance(snapshot, dict):
+        return snapshot
+    return get_config() or {}
+
+
 def _chosen_entry(config: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return only the explicitly chosen entry, never an implicit chat model."""
     section = config.get("recommendation")
@@ -359,45 +371,18 @@ def recommendation_model_options(auth_session: str | None) -> dict[str, Any]:
     """Status fields for the active topic model only; do not list the chat catalog.
 
     Dedicated ``model_config`` is the product path. A legacy ``recommendation.model``
-    binding reports its id only when that entry still exists in the chat catalog.
+    binding reports its display name and stable ID when the entry still exists.
     ``model_options`` stays empty so status no longer ships every configured chat
     model to the UI.
     """
 
     del auth_session
-    dedicated = recommendation_model_configuration()
-    dedicated_name = str(dedicated.get("model") or "").strip()
-    if dedicated_name:
-        return {
-            "configured_model": dedicated_name,
-            "selected_model": dedicated_name,
-            "model_options": [],
-        }
-    section = get_config().get("recommendation") or {}
-    model_id = str(section.get("model") or "").strip() if isinstance(section, dict) else ""
-    matched_entry = None
-    if model_id in ("", FOLLOW_MAIN_MODEL):
-        model_id = ""
-    else:
-        matched_entry = next(
-            (
-                entry
-                for entry in get_available_models(get_config())
-                if isinstance(entry, dict) and str(entry.get("model_id") or "") == model_id
-            ),
-            None,
-        )
-        if matched_entry is None:
-            # Stale binding: not selected and not inherited as a chat model.
-            model_id = ""
-    display_name = (
-        str(matched_entry.get("alias") or "").strip() or _model_name(matched_entry)
-        if isinstance(matched_entry, dict)
-        else ""
-    )
+    configuration = recommendation_model_configuration()
+    model_id = str(configuration.get("source_model_id") or "").strip()
+    display_name = str(configuration.get("display_name") or configuration.get("model") or "").strip()
     return {
-        "configured_model": display_name or model_id,
-        "selected_model": display_name or model_id,
+        "configured_model": display_name,
+        "selected_model": display_name,
         "selected_model_id": model_id,
         "model_options": [],
     }
@@ -427,7 +412,7 @@ def save_recommendation_model(model: str) -> bool:
 
 def recommendation_model_configuration(*, include_api_key: bool = False) -> dict[str, Any]:
     """Return dedicated configuration or resolved catalog binding, optionally including key."""
-    config = get_config()
+    config = _runtime_config()
     section = config.get("recommendation") or {}
     stored = section.get("model_config") if isinstance(section, dict) else None
     if isinstance(stored, dict):
@@ -530,7 +515,8 @@ def recommendation_model_config(environ: Any = None) -> ArkBackgroundConfig | No
     override = ArkBackgroundConfig.from_environ(environ)
     if override is not None:
         return override
-    config = get_config()
+    # 企业路径：快照里已有模板 model id + 合并后的模型表；勿再读裸 yaml。
+    config = _runtime_config()
     section = config.get("recommendation") or {}
     dedicated = section.get("model_config") if isinstance(section, dict) else None
     if isinstance(dedicated, dict):

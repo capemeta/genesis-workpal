@@ -158,15 +158,16 @@ class FakeTeamManager:
 
 
 class FakeContextProcessorRail:
-    def __init__(self, *, processors=None, preset=None, session_memory=None):
+    def __init__(self, *, processors=None, preset=None, session_memory=None, continuation=""):
         self.processors = processors
         self.preset = preset
         self.session_memory = session_memory
+        self.continuation = continuation
 
 
 class FakeContextAssembleRail:
-    def __init__(self):
-        pass
+    def __init__(self, *, include_tools=True):
+        self.include_tools = include_tools
 
 
 class FakeJiuwenBoxRunner:
@@ -345,6 +346,40 @@ def test_interface_deep_parse_stream_chunk_preserves_tool_update():
         "tool_name": "read_file",
         "status": "in_progress",
     }
+
+
+def test_parse_stream_chunk_preserves_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={
+            "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+            "session_id": "sess-1",
+        },
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    expected = {
+        "event_type": "todo.updated",
+        "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+        "session_id": "sess-1",
+    }
+    assert shared == expected
+    assert deep == expected
+
+
+def test_parse_stream_chunk_omits_blank_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={"todos": [], "session_id": "  "},
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    assert shared == {"event_type": "todo.updated", "todos": []}
+    assert deep == {"event_type": "todo.updated", "todos": []}
 
 
 def test_parse_stream_chunk_converts_session_budget_exhaustion_to_chat_error():

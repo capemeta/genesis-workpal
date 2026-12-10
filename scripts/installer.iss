@@ -23,6 +23,9 @@
 #define MyAppVersion BuildVersion
 #define MyAppPublisher "启元AI"
 #define MyAppExeName BuildExecutableNameWindows
+#if FileExists(ExtractFileDir(RemoveBackslashUnlessRoot(SourcePath)) + "\dist\" + BuildDistDirName + "\runtime\node-runtime\node.exe")
+  #define BundledPythonNode
+#endif
 
 [Setup]
 AppId={{A7F3C2D1-8E4B-4F19-9A62-3E8D5B1C4F20}
@@ -56,6 +59,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Keep the legacy and current mutexes stable across installer AppId transitions.
 ; New frozen processes also create the product-derived mutexes.
 AppMutex=JiuwenSwarm.App,Global\JiuwenSwarm.App,WorkSwarm.App,Global\WorkSwarm.App,{#MyAppName}.App,Global\{#MyAppName}.App
+SetupMutex=Global\{#MyAppName}.Setup
 CloseApplications=yes
 RestartApplications=no
 ChangesEnvironment=yes
@@ -80,8 +84,8 @@ Source: "..\jiuwenswarm\channels\web\frontend\public\genesis\logo.ico"; DestDir:
 
 [InstallDelete]
 ; Remove application-owned Electron leftovers when replacing an Electron build.
-Type: filesandordirs; Name: "{app}\resources"
-Type: files; Name: "{app}\logo-*.ico"
+Type: filesandordirs; Name: "{app}\resources"; Check: IsExistingPerUserInstallDir
+Type: files; Name: "{app}\logo-*.ico"; Check: IsExistingPerUserInstallDir
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--desktop-reset-external-cli-config"; Flags: runhidden waituntilterminated; RunOnceId: "ResetExternalCliConfig"
@@ -234,10 +238,10 @@ begin
 
   { The current per-user installation directory is writable by Setup. }
   CleanupStaleOpenJiuwenDescriptions();
-  if not PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize') then
-    RaiseException('External CLI initialization failed. Preserved files remain in the user data directory.');
+  { CLI initialization reports failures in the setup log. }
+  PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize');
   if not RestoreWindowsCliConfiguration(ExpandConstant('{app}\{#MyAppExeName}')) then
-    RaiseException('External CLI configuration recovery failed.');
+    RaiseException('Legacy agent configuration could not be restored. See the setup log for the recovery result.');
   FinishCliProgress;
 end;
 
@@ -253,6 +257,11 @@ const
 
 var
   WebView2DownloadPage: TDownloadWizardPage;
+
+function IsExistingPerUserInstallDir(): Boolean;
+begin
+  Result := MatchesRegisteredPerUserInstall(LegacyUninstallNativeSubkey, LegacyUninstallWowSubkey);
+end;
 
 function WebView2DownloadProgress(const Url, FileName: String;
   const Progress, ProgressMax: Int64): Boolean;
@@ -404,6 +413,7 @@ var
   DownloadFailureReason: String;
 begin
   Result := '';
+  LegacyMigrationFailure := '';
   if not PreserveWindowsCli(ExpandConstant('{app}'), 'Preserve') then
   begin
     Result := 'External CLI preservation failed; installation stopped before cleanup.';
@@ -412,7 +422,10 @@ begin
   end;
   if not MigrateLegacyAdminInstall() then
   begin
-    Result := 'Legacy administrator installation migration failed.';
+    if LegacyMigrationFailure <> '' then
+      Result := LegacyMigrationFailure
+    else
+      Result := 'Legacy administrator installation migration failed.';
     AbortCliProgress;
     exit;
   end;
@@ -577,56 +590,23 @@ end;
 function MigrateLegacyAdminInstall(): Boolean;
 var
   LegacyUninstaller: String;
-  ErrorCode: Integer;
-  Attempt: Integer;
 begin
   Result := True;
   // No old admin install: clean per-user install, no UAC at all.
   if not GetLegacyAdminUninstaller(LegacyUninstaller) then
     Exit;
-  // Old admin install detected. Removing Program Files + HKLM requires admin,
-  // so we drive the old uninstaller with runas (one UAC during migration).
-  if MsgBox('检测到旧版本（管理员安装，位于 Program Files）。' + #13#10 +
-            '安装新版前将卸载旧版本，期间会弹出权限确认，请点击“是”。' + #13#10 +
-            '若应用正在运行，请先关闭后再继续。' + #13#10 + #13#10 +
-            '是否现在卸载旧版本？',
-            mbConfirmation, MB_YESNO) <> IDYES then
+  if CompareText(LegacyUninstaller, ConfirmedLegacyUninstaller) <> 0 then
   begin
+    LegacyMigrationFailure := 'An unconfirmed administrator installation was detected. Restart Setup to review the uninstall prompt.';
     Result := False;
     Exit;
   end;
+  // Old admin install detected. Removing Program Files + HKLM requires admin,
+  // so we drive the old uninstaller with runas (one UAC during migration).
   if not PreserveWindowsCli(ExtractFileDir(LegacyUninstaller), 'Preserve') then
   begin
     Result := False;
     Exit;
   end;
-  if not PreserveWindowsCli(ExtractFileDir(LegacyUninstaller), 'PreserveConfig') then
-  begin
-    Result := False;
-    Exit;
-  end;
-  // The old unins000.exe carries an admin manifest; runas lets it remove its
-  // own Program Files tree + HKLM entry. /VERYSILENT keeps it headless.
-  if not ShellExec('runas', LegacyUninstaller,
-                   '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '',
-                   SW_HIDE, ewWaitUntilTerminated, ErrorCode) then
-  begin
-    MsgBox('启动旧版本卸载程序失败（错误码：' + IntToStr(ErrorCode) + '）。' + #13#10 +
-           '请手动卸载旧版本后再运行本安装程序。', mbError, MB_OK);
-    Result := False;
-    Exit;
-  end;
-  // Wait for the TEMP copy to finish before restoring agent configuration.
-  for Attempt := 1 to 480 do
-  begin
-    if (not FileExists(LegacyUninstaller)) and
-       (not RegKeyExists(HKLM, LegacyUninstallNativeSubkey)) and
-       (not RegKeyExists(HKLM, LegacyUninstallWowSubkey)) then
-    begin
-      Result := True;
-      Exit;
-    end;
-    Sleep(250);
-  end;
-  Result := False;
+  Result := RunBoundedLegacyUninstall(LegacyUninstaller, LegacyUninstallNativeSubkey, LegacyUninstallWowSubkey);
 end;

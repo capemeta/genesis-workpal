@@ -59,6 +59,22 @@ class McpManagement:
     def __init__(self, host):
         self.host = host
 
+    def _enterprise_connector_manager(self) -> Any | None:
+        """Enterprise WebSocket list/show need the facade ConnectorSourceManager.
+
+        Personal edition ignores ``manager`` in marketplace list/show, so this
+        stays ``None`` outside enterprise.
+        """
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not is_enterprise():
+            return None
+        agent_manager = getattr(self.host, "_agent_manager", None)
+        ensure = getattr(agent_manager, "_ensure_connector_source_manager", None)
+        if not callable(ensure):
+            return None
+        return ensure()
+
     @staticmethod
     def _mask_sensitive_fields(payload: Any) -> Any:
         if isinstance(payload, dict):
@@ -134,6 +150,8 @@ class McpManagement:
                 return (True, "skipped: no url")
             payload["server_path"] = url
             params = {}
+            if server_payload.get("server_tls_verify") is False:
+                params["server_tls_verify"] = False
             if isinstance(server_payload.get("headers"), dict):
                 params["headers"] = {
                     str(k): str(v) for k, v in server_payload["headers"].items()
@@ -255,6 +273,8 @@ class McpManagement:
             headers = merged.get("headers")
             if isinstance(headers, dict):
                 payload["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if "server_tls_verify" in merged:
+                payload["server_tls_verify"] = merged["server_tls_verify"] is not False
             timeout_s = merged.get("timeout_s")
             if isinstance(timeout_s, (int, float)):
                 payload["timeout_s"] = int(timeout_s)
@@ -339,12 +359,20 @@ class McpManagement:
             )
         if not probe_ok:
             logger.warning("[command.mcp] live-probe failed: %s", probe_reason)
+            from jiuwenswarm.common.mcp_config import (
+                PROBE_AUTH_REJECTED,
+                classify_probe_failure,
+            )
+
+            failure = classify_probe_failure(probe_reason)
             try:
                 from jiuwenswarm.server.runtime.mcp.registry import (
                     rollback_failed_connect,
                 )
 
-                rollback_failed_connect(name)
+                rollback_failed_connect(
+                    name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                )
             except Exception as rollback_exc:
                 logger.warning(
                     "[command.mcp] rollback '%s' failed: %s", name, rollback_exc
@@ -353,12 +381,7 @@ class McpManagement:
                 request_id=request.request_id,
                 channel_id=request.channel_id,
                 ok=False,
-                payload={
-                    "type": types.fail,
-                    "name": payload["name"],
-                    "error": probe_reason or "MCP live-connect probe failed",
-                    "code": "MCP_UNREACHABLE",
-                },
+                payload={**failure, "type": types.fail, "name": payload["name"]},
             )
         if not is_config_yaml:
             try:
@@ -759,38 +782,58 @@ class McpManagement:
     async def _handle_mcp_list(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only).
-
-        filter: builtin(单机广场) | hub(企业远端广场) | local(我的)。
-        单机省略时由 marketplace 默认 builtin；企业必须显式 hub|local。
-        web 不转发此入口（网关本地已处理），保留只为语义对齐。
-        """
+        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only)."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import list_mcps_with_hub
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            params = request.params or {}
-            filter_val = str(params.get("filter") or "").strip().lower() or None
-            items = await list_mcps_with_hub(
-                filter_val,
-                cache_mode=params.get("cache_mode"),
-                refresh=params.get("refresh") is True,
-                query=str(params.get("query") or ""),
-                source_id=str(params.get("source_id") or "").strip() or None,
+            ok, payload = await marketplace_ops.execute_list(
+                request.params or {},
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=True,
-                payload={
-                    "type": "list",
-                    "items": items,
-                    **({"cache": items.cache} if hasattr(items, "cache") else {}),
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.list failed: %s", exc)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                },
+            )
+        wire = host.services.encode_response(resp, response_id=request.request_id)
+        async with send_lock:
+            await host.services.send(ws, wire)
+
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        """Handle ``mcp.import_local``: validate and copy a connector package."""
+        host = self.host
+        try:
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
+
+            ok, payload = await marketplace_ops.execute_import_local(
+                request.params or {}
+            )
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.exception("[AgentWebSocketServer] mcp.import_local failed: %s", exc)
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -821,6 +864,8 @@ class McpManagement:
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
+                manager=self._enterprise_connector_manager(),
+                request=request,
             )
             if item is None:
                 raise KeyError(f"mcp '{name}' not found")
@@ -951,76 +996,19 @@ class McpManagement:
     async def _handle_mcp_uninstall(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Disconnect and remove an installed Hub MCP package."""
+        """Disconnect and remove one or more connector packages."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import uninstall_hub_mcp
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            asset_id = str((request.params or {}).get("id") or "").strip()
-            item = await asyncio.to_thread(uninstall_hub_mcp, asset_id)
-            name = str(item.get("name") or "").strip()
-            applied = True
-            error_message = ""
-            agent_manager = getattr(host, "_agent_manager", None)
-            if item.get("removed", True) and agent_manager is not None and name:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(agent_manager.apply_mcp_change(name, "remove")),
-                        timeout=15.0,
-                    )
-                except asyncio.TimeoutError:
-                    applied = False
-                    error_message = "MCP unregister timed out (package removed; server will clear on next reload)"
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall timed out for '%s'",
-                        name,
-                    )
-                except asyncio.CancelledError:
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall CancelledError for '%s'",
-                        name,
-                    )
-                    raise
-                except Exception as reload_exc:
-                    applied = False
-                    error_message = str(reload_exc)
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall failed: %s",
-                        reload_exc,
-                    )
-                try:
-                    agent_manager.clear_mcp_credentials(name)
-                except Exception as clear_exc:
-                    logger.warning(
-                        "[mcp] clear_mcp_credentials after Hub uninstall failed: %s",
-                        clear_exc,
-                    )
-                try:
-                    await agent_manager.refresh_skill_rails()
-                except Exception as skill_exc:
-                    logger.warning(
-                        "[mcp] refresh_skill_rails after Hub uninstall failed: %s",
-                        skill_exc,
-                    )
-            payload = {"type": "uninstalled", "item": item, "applied": applied}
-            if error_message:
-                payload["error"] = error_message
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=True,
-                payload=payload,
+            ok, payload = await marketplace_ops.execute_uninstall(
+                host, request.params or {}, request=request
             )
-        except (KeyError, ValueError) as exc:
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "type": "uninstall_failed",
-                    "error": str(exc),
-                    "code": "MCP_NOT_FOUND",
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.uninstall failed: %s", exc)
@@ -1043,7 +1031,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Run the shared connect flow and return a frontend payload."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.registry import (
             connect_mcp,
             was_connect_cancelled,
@@ -1067,25 +1059,23 @@ class McpManagement:
             return {"type": "cancelled", "name": name}
         if not probe_ok:
             logger.warning("[mcp] probe failed for '%s': %s", name, probe_reason)
+            failure = classify_probe_failure(probe_reason)
             if rollback_on_probe_failure:
                 try:
                     from jiuwenswarm.server.runtime.mcp.registry import (
                         rollback_failed_connect,
                     )
 
-                    rollback_failed_connect(name)
+                    rollback_failed_connect(
+                        name, wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED
+                    )
                 except Exception as rollback_exc:
                     logger.warning(
                         "[mcp] rollback failed-probe entry '%s' failed: %s",
                         name,
                         rollback_exc,
                     )
-            return {
-                "type": "connect_failed",
-                "error": "MCP live-connect probe failed",
-                "code": "MCP_UNREACHABLE",
-                "name": name,
-            }
+            return {"type": "connect_failed", **failure, "name": name}
         try:
             from jiuwenswarm.server.runtime.mcp.state_store import set_mcp_state
 
@@ -1281,7 +1271,7 @@ class McpManagement:
                         "type": "connect_failed",
                         "name": name,
                         "error": str(result.get("error", "")),
-                        "code": "MCP_AUTH_FAILED",
+                        "code": result.get("code") or "MCP_AUTH_FAILED",
                     },
                 )
             else:
@@ -1813,7 +1803,11 @@ class McpManagement:
     ) -> dict[str, Any]:
         """Poll locally stored OAuth credentials until the loopback callback lands."""
         host = self.host
-        from jiuwenswarm.common.mcp_config import discard_probed_mcp
+        from jiuwenswarm.common.mcp_config import (
+            PROBE_AUTH_REJECTED,
+            classify_probe_failure,
+            discard_probed_mcp,
+        )
         from jiuwenswarm.server.runtime.mcp.oauth_flow import load_oauth_credentials
         from jiuwenswarm.server.runtime.mcp.registry import (
             complete_host_oauth_auth,
@@ -1838,11 +1832,15 @@ class McpManagement:
                     logger.warning(
                         "[mcp] host OAuth probe failed for '%s': %s", name, probe_reason,
                     )
+                    failure = classify_probe_failure(probe_reason)
                     try:
                         from jiuwenswarm.server.runtime.mcp.registry import (
                             rollback_failed_connect,
                         )
-                        rollback_failed_connect(name)
+                        rollback_failed_connect(
+                            name,
+                            wipe_credentials=failure["code"] == PROBE_AUTH_REJECTED,
+                        )
                     except Exception as rollback_exc:  # noqa: BLE001
                         logger.warning(
                             "[mcp] rollback failed host-OAuth probe '%s': %s",
@@ -1851,7 +1849,8 @@ class McpManagement:
                     return {
                         "type": "auth_failed",
                         "name": name,
-                        "error": f"MCP '{name}' rejected the authorization token",
+                        "error": failure["error"],
+                        "code": failure["code"],
                     }
                 try:
                     from jiuwenswarm.server.runtime.mcp.state_store import (

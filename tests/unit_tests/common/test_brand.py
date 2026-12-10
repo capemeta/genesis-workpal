@@ -66,7 +66,7 @@ def test_code_system_prompt_uses_genesis_workpal_branding(monkeypatch) -> None:
     prompt = build_code_system_prompt()
 
     assert f"You are {PRODUCT_NAME_EN} (Code Mode)" in prompt
-    assert f"/help: Get help with using {PRODUCT_NAME_EN}" in prompt
+    assert f"by {BRAND_FAMILY_EN} that helps users" in prompt
     assert "You are JiuwenSwarm" not in prompt
 
 

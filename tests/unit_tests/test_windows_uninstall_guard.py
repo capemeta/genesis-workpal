@@ -156,10 +156,7 @@ def test_main_keeps_mutex_until_process_exit_after_failure(exe_entry, monkeypatc
     monkeypatch.setattr(exe_entry, "_dispatch", fail_dispatch)
     monkeypatch.setattr(exe_entry, "_write_child_error", lambda exc: None)
 
-    with pytest.raises(SystemExit) as exc_info:
-        exe_entry.main()
-
-    assert exc_info.value.code == 1
+    assert exe_entry.main() == 1
     assert events == ["acquire", "dispatch"]
 
 
@@ -262,8 +259,8 @@ def test_installer_blocks_running_app_and_preserves_user_data(exe_entry):
     assert exe_entry._WINDOWS_APP_MUTEX_NAMES == (
         "JiuwenSwarm.App",
         r"Global\JiuwenSwarm.App",
-        "WorkSwarm.App",
-        r"Global\WorkSwarm.App",
+        "WorkPal.App",
+        r"Global\WorkPal.App",
     )
     app_mutex = next(
         line.removeprefix("AppMutex=")

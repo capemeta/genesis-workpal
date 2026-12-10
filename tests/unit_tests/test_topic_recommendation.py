@@ -738,7 +738,9 @@ def test_clearing_topic_model_turns_off_topics_and_preserves_chat_models(chat_co
     assert save_recommendation_model("mdl_long")
     switches.save_recommendation_switches(topic_enabled=True, now=1234.0)
     assert load_recommendation_controls()["enabled"] is True
-    assert recommendation_model_options(None)["configured_model"] == "mdl_long"
+    selected = recommendation_model_options(None)
+    assert selected["selected_model_id"] == "mdl_long"
+    assert selected["configured_model"] == "long-model"
     assert save_recommendation_model("")
     assert load_recommendation_controls()["enabled"] is False
     options = recommendation_model_options(None)
@@ -770,7 +772,7 @@ def test_clearing_topic_model_does_not_validate_the_model_catalog(settings, monk
     def unavailable_catalog(config):
         raise AssertionError("Clearing a binding must not read the model catalog")
 
-    monkeypatch.setattr(controls, "get_default_models", unavailable_catalog)
+    monkeypatch.setattr(controls, "get_available_models", unavailable_catalog)
     assert controls.save_recommendation_model("")
     assert settings["recommendation"] == {"model": "", "topic_enabled": False}
 

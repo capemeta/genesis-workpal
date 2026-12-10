@@ -9,10 +9,17 @@ import pytest
 from jiuwenswarm.common import paths
 
 
+@pytest.fixture
+def without_compat_symlink_setup(monkeypatch):
+    """Exercise data moves with real file locks and junctions without requesting elevation."""
+    monkeypatch.setattr(paths, "_win32_ensure_symlink_capability", lambda _root: None)
+    monkeypatch.setattr(paths, "_ensure_legacy_compat_symlinks", lambda _root: None)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Real Windows directory junctions")
 @pytest.mark.parametrize("alias_kind", ["agent-child", "workspace"])
 def test_profile_migration_preserves_data_reached_through_junction(
-    tmp_path, monkeypatch, alias_kind,
+    tmp_path, monkeypatch, alias_kind, without_compat_symlink_setup,
 ):
     import _winapi
 
@@ -101,7 +108,7 @@ def test_file_absorption_skips_windows_sharing_violation_and_keeps_other_errors(
 
 @pytest.mark.skipif(os.name != "nt", reason="Real Windows file sharing lock")
 def test_profile_migration_continues_when_legacy_core_log_is_in_use(
-    tmp_path, monkeypatch, caplog,
+    tmp_path, monkeypatch, caplog, without_compat_symlink_setup,
 ):
     root = tmp_path / "data"
     legacy_interface = root / "logs" / "logs" / "interface" / "jiuwen_interface.log"
@@ -176,3 +183,30 @@ def test_symphony_config_import_pins_core_logs_without_creating_logs_logs(tmp_pa
     assert result.returncode == 0
     assert not (data_dir / "logs" / "logs").exists()
     assert (data_dir / "logs" / "core").is_dir()
+
+
+def test_profile_migration_preserves_prepared_log_directories(
+    tmp_path, monkeypatch, without_compat_symlink_setup,
+):
+    import logging
+
+    root = tmp_path / "data"
+    agent_logs = root / "logs" / "agent"
+    gateway_logs = root / "logs" / "gateway"
+    for directory in (agent_logs, gateway_logs):
+        directory.mkdir(parents=True)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(root))
+    monkeypatch.setattr(paths, "_workspace_base_dir", root)
+    monkeypatch.setattr(paths, "_partition_migration_done", False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    # Compatibility aliases must not be needed to recreate another process's
+    # already prepared logging directories after migration.
+    paths.migrate_profile_data_root_layout()
+
+    for directory in (agent_logs, gateway_logs):
+        handler = logging.FileHandler(directory / "gateway.log", encoding="utf-8")
+        try:
+            handler.emit(logging.makeLogRecord({"msg": "gateway ready", "levelno": logging.INFO}))
+        finally:
+            handler.close()
+        assert "gateway ready" in (directory / "gateway.log").read_text(encoding="utf-8")

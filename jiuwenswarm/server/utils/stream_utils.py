@@ -49,6 +49,43 @@ def _finite_number(value: Any) -> int | float | None:
         return None
 
 
+def build_manual_compact_state(
+    state: dict[str, Any],
+    summary: str,
+    stats: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build a completed manual compaction event with optional token statistics."""
+    processor = state.get("processor")
+    if not processor:
+        for line in summary.splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "processor":
+                processor = value.strip()
+                break
+    payload = {
+        **state,
+        "event_type": "context.compression_state",
+        "status": state.get("status") or "completed",
+        "phase": state.get("phase") or "active_compress",
+        "processor": processor or "",
+        "summary": "✓ Context compacted",
+        "compact_summary": summary,
+    }
+    if stats:
+        before = _finite_number(stats.get("raw_total_tokens"))
+        after = _finite_number(stats.get("total_tokens"))
+        if before is not None and after is not None:
+            saved = before - after
+            rate = round(saved / before * 100, 1) if before > 0 else 0
+            payload.update({
+                "before": state.get("before") or {"tokens": before},
+                "after": state.get("after") or {"tokens": after},
+                "saved": state.get("saved") or {"tokens": saved, "percent": rate},
+                "summary": f"✓ Context compacted: {after / 1000:.1f}K/{before / 1000:.1f}K tokens ({rate:.1f}% saved)",
+            })
+    return payload
+
+
 def normalize_occupancy_rate(value: Any) -> float | None:
     """Normalize ratio or percentage values to a ``[0, 1]`` ratio."""
     numeric_value = _finite_number(value)
@@ -343,6 +380,20 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
         return parse_ask_user_question_payload(payload)
 
     if isinstance(chunk_type, str) and "." in chunk_type:
+        # Dotted types are projected generically below; todo.updated must keep a
+        # narrow whitelist so blank/missing session_id is not blindly re-spread.
+        if chunk_type == "todo.updated":
+            todos = (
+                payload.get("todos", [])
+                if isinstance(payload, dict)
+                else []
+            )
+            projected = {"event_type": "todo.updated", "todos": todos}
+            if isinstance(payload, dict):
+                session_id = payload.get("session_id")
+                if isinstance(session_id, str) and session_id.strip():
+                    projected["session_id"] = session_id.strip()
+            return projected
         if chunk_type == "context.usage":
             usage_payload = normalize_context_usage_payload(payload)
             if usage_payload is not None:
@@ -528,6 +579,7 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
                     "status",
                     "is_error",
                     "summary",
+                    "reviewer_metadata",
                     "graph_status",
                     "graph_build",
                     "direct_display",
@@ -557,14 +609,6 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
             "is_processing": True,
             "current_task": "thinking",
         }
-
-    if chunk_type == "todo.updated":
-        todos = (
-            payload.get("todos", [])
-            if isinstance(payload, dict)
-            else []
-        )
-        return {"event_type": "todo.updated", "todos": todos}
 
     if chunk_type == "chat.retract":
         if isinstance(payload, dict):
