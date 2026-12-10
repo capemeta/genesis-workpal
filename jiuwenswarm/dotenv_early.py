@@ -78,6 +78,7 @@ DESKTOP_PRESERVED_ENV_KEYS = (
     "AGENT_PORT",
     "FRONTEND_PORT",
     "OFFICE_TLS_PORT",
+    "WORKBENCH_LOCAL_RUNTIME",
 )
 
 # Electron owns these values for the lifetime of a desktop launch.  Its CDP

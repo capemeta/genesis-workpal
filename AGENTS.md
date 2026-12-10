@@ -135,4 +135,5 @@ python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新�
 - **存放目录**：本项目（`genesis-workpal`）二次开发过程中沉淀的自有项目文档、协作规范、运维与环境指南等（不属于 `.agents/agent-docs/` 下 D/F/B/S 研发过程资产的文档），统一放入 `docs/workpal/`，不要混入上游 `docs/zh/` 或 `docs/en/`，以减少后续同步官方更新时的冲突。
 - **命名规范**：`docs/workpal/` 下的文档统一使用**中文文件名**，并以当前日期（`YYYY-MM-DD`）结尾，例如 `docs/workpal/Git协作与官方同步指南_2026-11-30.md`。
 - **引用同步**：移动或更新 `docs/workpal/` 下的文档时，同步检查并更新 `README.md`、`README_CN.md` 等入口文件中的对应链接。
+- **应用 AI 接入**：[WorkPal 应用 AI 接入与选型指南](docs/workpal/WorkPal应用AI接入与选型指南_2026-12-10.md)说明轻量角色会话和普通执行会话的接入方式、能力边界与适用场景。
 

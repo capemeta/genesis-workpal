@@ -170,6 +170,10 @@ def main() -> None:
         for key, value in child_env.items()
         if key != "JIUWENSWARM_GATEWAY_CONFIG_DIR"
     }
+    # The workbench runtime proxy needs the loopback HTTP listener on the agent
+    # child; set the flag here so app-mode launches work without relying on the
+    # parent shell (start-backend.bat) to export it.
+    agent_env["WORKBENCH_LOCAL_RUNTIME"] = "1"
     _popen_kwargs: dict = {"env": child_env}
     if os.name != "nt":
         # Own process group per child so a crash respawn can killpg the dead

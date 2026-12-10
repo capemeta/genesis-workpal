@@ -40,12 +40,14 @@ def desktop_app(monkeypatch):
 def test_load_dotenv_runtime_preserves_desktop_ports(tmp_path: Path, monkeypatch):
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "WEB_PORT=11111\nGATEWAY_PORT=22222\nAGENT_SERVER_PORT=33333\nFRONTEND_PORT=44444\n",
+        "WEB_PORT=11111\nGATEWAY_PORT=22222\nAGENT_SERVER_PORT=33333\nFRONTEND_PORT=44444\n"
+        "WORKBENCH_LOCAL_RUNTIME=0\n",
         encoding="utf-8",
     )
 
     monkeypatch.setenv("JIUWENSWARM_DESKTOP", "1")
     monkeypatch.delenv(CLI_PORTS_ENV_FLAG, raising=False)
+    monkeypatch.setenv("WORKBENCH_LOCAL_RUNTIME", "1")
     monkeypatch.setenv("WEB_PORT", "20000")
     monkeypatch.setenv("GATEWAY_PORT", "20001")
     monkeypatch.setenv("AGENT_SERVER_PORT", "19092")
@@ -59,6 +61,7 @@ def test_load_dotenv_runtime_preserves_desktop_ports(tmp_path: Path, monkeypatch
     assert os.environ["AGENT_SERVER_PORT"] == "19092"
     assert os.environ["AGENT_PORT"] == "19092"
     assert os.environ["FRONTEND_PORT"] == "6173"
+    assert os.environ["WORKBENCH_LOCAL_RUNTIME"] == "1"
 
 
 def test_load_dotenv_runtime_drops_stale_agent_server_url(tmp_path: Path, monkeypatch):
@@ -269,6 +272,17 @@ def test_build_child_env_injects_full_port_group(desktop_app, monkeypatch):
     # Keys we rely on for dotenv preservation stay in sync with the helper.
     for key in DESKTOP_PRESERVED_ENV_KEYS:
         assert key in env
+
+
+def test_build_child_env_enables_workbench_runtime_only_for_agent(desktop_app, monkeypatch):
+    monkeypatch.delenv("WORKBENCH_LOCAL_RUNTIME", raising=False)
+    ports = calculate_instance_ports(0)
+
+    agent_env = desktop_app._build_child_env("agent", ports)
+    gateway_env = desktop_app._build_child_env("gateway", ports)
+
+    assert agent_env["WORKBENCH_LOCAL_RUNTIME"] == "1"
+    assert gateway_env.get("WORKBENCH_LOCAL_RUNTIME") is None
 
 
 def test_cleanup_stale_update_artifacts_preserves_completed_installers(

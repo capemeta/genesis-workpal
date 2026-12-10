@@ -102,6 +102,14 @@ function fixture(platform, frontendOnly = false) {
   };
 }
 
+test('Electron enables the workbench runtime listener on the agent child only', () => {
+  const f = fixture('win32');
+  const agent = f.context.spawnService('agent', ports);
+  assert.equal(agent.spawnEnvironment.WORKBENCH_LOCAL_RUNTIME, '1');
+  const web = f.context.spawnService('web', ports);
+  assert.equal(web.spawnEnvironment.WORKBENCH_LOCAL_RUNTIME, undefined);
+});
+
 test('Electron selects the Swarm Gateway entry for development and packaged starts', () => {
   const { context } = fixture('win32');
   assert.deepEqual(Array.from(context.serviceCommand('gateway').args), ['--desktop-run-gateway']);

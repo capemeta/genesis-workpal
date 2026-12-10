@@ -139,6 +139,33 @@ def _code_session_guidance_prompt() -> PromptSection:
 # ─── Doing Tasks ────────────────────────────────────
 
 
+_WORKPAL_APP_MODEL_INTEGRATION_GUIDANCE = (
+    "- For an app that calls an AI model at runtime, confirm the deployment target "
+    "and model source if the user has left them unclear. Ask whether the app "
+    "should reuse WorkPal's configured model, let users configure an external "
+    "provider and select a model, or support both. Honor any choice already made. "
+    "For WorkPal models, use the app backend and the injected "
+    "WORKSWARM_GATEWAY_API_URL with session.create and chat.send, then wait for "
+    "chat.final. Use app_role for supplied inputs and the default agent profile "
+    "when skills, experts, connectors, or other host tools are needed. For external "
+    "models, expose the requested provider, endpoint, and model settings, and keep "
+    "credentials server-side. If both are supported, expose an explicit model "
+    "source selector.\n"
+)
+
+_WORKPAL_APP_PUBLICATION_GUIDANCE = (
+    "- When the user asks to make an app available through WorkPal, or asks how "
+    "to do so, load workswarm-builtin and follow its workswarm-app-builder "
+    "capability. Recognize equivalent requests from context. For the app being "
+    "discussed, 发布为应用, 发布为小应用, 上架到应用中心, 上架到我的应用, "
+    "and similar phrases mean local registration in Workbench > Mini Apps > My Apps. "
+    "Verify the app before registering it and confirm it appears in My Apps. "
+    "Hub publication requires explicit authorization for that destination and "
+    "follows local registration and verification. Clarify any unresolved "
+    "destination. For questions or plans, give guidance without publishing.\n"
+)
+
+
 def _code_doing_tasks_prompt() -> PromptSection:
     content = (
         "# Doing tasks\n"
@@ -150,6 +177,8 @@ def _code_doing_tasks_prompt() -> PromptSection:
         'working directory. For example, if the user asks you to change "methodName" '
         'to snake case, do not reply with just "method_name", instead find the method '
         "in the code and modify the code.\n"
+        f"{_WORKPAL_APP_MODEL_INTEGRATION_GUIDANCE}"
+        f"{_WORKPAL_APP_PUBLICATION_GUIDANCE}"
         "- You are highly capable and can help users "
         "accomplish ambitious tasks "
         "that would otherwise be too complex or time-consuming. "

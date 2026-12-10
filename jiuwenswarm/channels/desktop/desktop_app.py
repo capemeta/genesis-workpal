@@ -578,6 +578,12 @@ def _build_child_env(
     else:
         env.pop("JIUWENSWARM_DESKTOP_TOKEN", None)
     env["JIUWENSWARM_RUNTIME_WORKSPACE_READY"] = "1"
+    # AgentServer only opens the loopback HTTP listener used by the workbench
+    # runtime proxy when this flag is set (or http_server.enabled is true).
+    # Dev scripts set it in the parent shell; the Python desktop launcher must
+    # inject it into the agent child or the runtime turn proxy returns HTTP 502.
+    if name in {"agent", "app"}:
+        env["WORKBENCH_LOCAL_RUNTIME"] = "1"
     # Desktop now starts Gateway directly, so preserve the original launcher
     # command here instead of relying on jiuwenswarm.app to add it. The
     # updater inherits this value from Gateway when it constructs a restart.

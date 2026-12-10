@@ -76,6 +76,16 @@ def test_code_prompt_does_not_discourage_compatibility():
     assert "Avoid backwards-compatibility hacks" not in text
 
 
+def test_code_prompt_includes_workpal_app_publication_guidance():
+    text = build_code_system_prompt()
+
+    assert "load workswarm-builtin and follow its workswarm-app-builder capability" in text
+    assert "发布为应用, 发布为小应用, 上架到应用中心, 上架到我的应用" in text
+    assert "similar phrases mean local registration in Workbench > Mini Apps > My Apps" in text
+    assert "Hub publication requires explicit authorization for that destination" in text
+    assert "For questions or plans, give guidance without publishing" in text
+
+
 def test_code_prompt_contains_cc_search_routing_wording_verbatim():
     text = build_code_system_prompt()
 

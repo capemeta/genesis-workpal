@@ -6,7 +6,6 @@ import {
   BookmarkPlus,
   Download,
   ExternalLink,
-  Eye,
   FolderPlus,
   Globe,
   LayoutGrid,
@@ -751,22 +750,6 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               <span className="gwb-record-live-bar__text">
                 正在录制操作流程（跨页跳转自动保持 · 密码字段自动跳过），操作完成后在右侧点击「停止」即可沉淀为技能
               </span>
-            </div>
-          ) : null}
-
-          {aiDrawerOpen && isOverlayMode && aiDrawerPeek ? (
-            <div className="gwb-ai-peek-bar" role="status">
-              <div className="gwb-ai-peek-bar__info">
-                <Eye size={13} />
-                <span>透视模式：已让出右侧业务页面，可直接查看或点击操作（松开 Alt 键或点击右侧恢复）</span>
-              </div>
-              <button
-                type="button"
-                className="gwb-btn-primary gwb-btn-sm"
-                onClick={() => setAiDrawerPeek(false)}
-              >
-                恢复 AI 助手
-              </button>
             </div>
           ) : null}
 

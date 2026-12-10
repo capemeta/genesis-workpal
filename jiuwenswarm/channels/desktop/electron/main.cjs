@@ -316,6 +316,14 @@ function spawnService(name, ports, extraArgs = []) {
     JIUWENSWARM_DESKTOP: '1',
     JIUWENSWARM_ELECTRON: '1',
   };
+  // AgentServer only opens the loopback HTTP listener consumed by the workbench
+  // runtime proxy when this flag is set (or http_server.enabled is true). The
+  // dev start-backend.bat sets it, but packaged launches go straight through
+  // here, so without it /api/genesis/workbench/runtime/turn proxies to a dead
+  // port and the drawer reports HTTP 502.
+  if (name === 'agent' || name === 'app') {
+    env.WORKBENCH_LOCAL_RUNTIME = '1';
+  }
   if (hasCdp && browserTargetResolver && !forceManagedBrowser) {
     const targetMcpDiagnosticLog = path.join(
       app.getPath('home'),
