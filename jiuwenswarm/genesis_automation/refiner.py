@@ -17,6 +17,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -577,18 +578,39 @@ def _invoke_llm_caller(
     return llm_caller(messages)
 
 
+class _RefineCancelledError(Exception):
+    """Internal signal raised when the client aborts an in-flight skill refine request."""
+
+
 def _call_llm_with_timeout(
     llm_caller: Callable[..., tuple[str, str]],
     messages: list[dict[str, str]],
     timeout_s: float,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[str, str]:
     effective_timeout = max(1.0, float(timeout_s))
-    pool = ThreadPoolExecutor(max_workers=1)
+    if cancel_event is not None and cancel_event.is_set():
+        raise _RefineCancelledError("客户端已取消提纯")
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workbench-skill-refine-llm")
     future = pool.submit(_invoke_llm_caller, llm_caller, messages, effective_timeout)
+    deadline = time.monotonic() + effective_timeout
     try:
-        return future.result(timeout=effective_timeout)
+        if cancel_event is None:
+            return future.result(timeout=effective_timeout)
+        while True:
+            if cancel_event.is_set():
+                future.cancel()
+                raise _RefineCancelledError("客户端已取消提纯")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                future.cancel()
+                raise FutureTimeoutError()
+            try:
+                return future.result(timeout=min(0.25, remaining))
+            except FutureTimeoutError:
+                continue
     finally:
-        # Never block caller waiting on a hung HTTP socket after timeout.
+        # Never block caller waiting on a hung HTTP socket after timeout or client cancel.
         pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -635,8 +657,29 @@ def refine_automation_skill_draft(
     *,
     llm_caller: Callable[..., tuple[str, str]] | None = None,
     timeout_s: float = DEFAULT_REFINE_TIMEOUT_S,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Refine a chat step trace or recorded steps into a skill-creator-aligned draft."""
+    started_at = time.monotonic()
+
+    def _is_cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    def _emit(stage: str, **extra: Any) -> None:
+        if on_progress is None or _is_cancelled():
+            return
+        try:
+            on_progress(
+                {
+                    "stage": stage,
+                    "elapsed_s": round(max(0.0, time.monotonic() - started_at), 1),
+                    **extra,
+                },
+            )
+        except Exception:
+            pass
+
     source_type = str(payload.get("source_type") or "chat_trace").strip().lower()
     if source_type not in {"chat_trace", "recording"}:
         source_type = "chat_trace"
@@ -650,7 +693,9 @@ def refine_automation_skill_draft(
     previous_draft = _sanitize_previous_draft(payload.get("previous_draft"))
     export_config = payload.get("export_config") if isinstance(payload.get("export_config"), dict) else None
 
-    cleaned_steps = _preclean_raw_steps(payload.get("steps"))
+    raw_step_list = payload.get("steps") if isinstance(payload.get("steps"), list) else []
+    _emit("cleaning", raw_step_count=len(raw_step_list))
+    cleaned_steps = _preclean_raw_steps(raw_step_list)
     if not cleaned_steps and export_config:
         cleaned_steps = [
             {
@@ -737,12 +782,39 @@ def refine_automation_skill_draft(
         {"role": "user", "content": "\n\n".join(user_sections)},
     ]
 
-    started_at = time.monotonic()
     total_budget = max(1.0, float(timeout_s))
+    if _is_cancelled():
+        return _build_failure_result(
+            fallback,
+            error_code="REFINE_CANCELLED",
+            error_message="已取消本次技能提纯。",
+            fallback_reason="已取消提纯",
+        )
+    _emit("authoring", cleaned_step_count=len(cleaned_steps))
     try:
-        raw_reply, _ = _call_llm_with_timeout(llm_caller, messages, timeout_s=total_budget)
+        raw_reply, model_used = _call_llm_with_timeout(
+            llm_caller,
+            messages,
+            timeout_s=total_budget,
+            cancel_event=cancel_event,
+        )
+        if _is_cancelled():
+            return _build_failure_result(
+                fallback,
+                error_code="REFINE_CANCELLED",
+                error_message="已取消本次技能提纯。",
+                fallback_reason="已取消提纯",
+            )
+        _emit("validating", cleaned_step_count=len(cleaned_steps), model_used=str(model_used or ""))
         parsed = _parse_json_object(raw_reply)
         result, steps_fell_back = _merge_llm_refined_draft(parsed, cleaned_steps, fallback)
+    except _RefineCancelledError:
+        return _build_failure_result(
+            fallback,
+            error_code="REFINE_CANCELLED",
+            error_message="已取消本次技能提纯。",
+            fallback_reason="已取消提纯",
+        )
     except FutureTimeoutError:
         logger.warning("[genesis_automation] Skill refine LLM timed out after %.1fs", total_budget)
         timeout_desc = f"{int(total_budget // 60)} 分钟" if total_budget >= 60 else f"{int(total_budget)} 秒"
@@ -772,7 +844,12 @@ def refine_automation_skill_draft(
     # Automatic Quality Gate + 1-shot targeted self-repair within remaining time budget.
     quality_issues = _assess_draft_quality(result["draft"], steps_fell_back=steps_fell_back)
     remaining_budget = total_budget - (time.monotonic() - started_at)
-    if quality_issues and remaining_budget >= _MIN_REPAIR_BUDGET_S:
+    if quality_issues and remaining_budget >= _MIN_REPAIR_BUDGET_S and not _is_cancelled():
+        _emit(
+            "repairing",
+            cleaned_step_count=len(cleaned_steps),
+            issue_count=len(quality_issues),
+        )
         repair_user = (
             "<untrusted_trace_data>\n"
             + json.dumps(trace_payload, ensure_ascii=False, indent=2)
@@ -793,7 +870,19 @@ def refine_automation_skill_draft(
             {"role": "user", "content": repair_user},
         ]
         try:
-            repair_reply, _ = _call_llm_with_timeout(llm_caller, repair_messages, timeout_s=remaining_budget)
+            repair_reply, _ = _call_llm_with_timeout(
+                llm_caller,
+                repair_messages,
+                timeout_s=remaining_budget,
+                cancel_event=cancel_event,
+            )
+            if _is_cancelled():
+                return _build_failure_result(
+                    fallback,
+                    error_code="REFINE_CANCELLED",
+                    error_message="已取消本次技能提纯。",
+                    fallback_reason="已取消提纯",
+                )
             repaired_parsed = _parse_json_object(repair_reply)
             repaired_result, repaired_steps_fell_back = _merge_llm_refined_draft(
                 repaired_parsed,
@@ -808,6 +897,13 @@ def refine_automation_skill_draft(
                 result = repaired_result
                 quality_issues = repaired_issues
                 result["repaired"] = True
+        except _RefineCancelledError:
+            return _build_failure_result(
+                fallback,
+                error_code="REFINE_CANCELLED",
+                error_message="已取消本次技能提纯。",
+                fallback_reason="已取消提纯",
+            )
         except Exception as exc:
             logger.info("[genesis_automation] Skill refine quality self-repair skipped (%s)", exc)
 

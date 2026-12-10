@@ -2,7 +2,7 @@ import json
 from docx import Document
 import pytest
 
-from jiuwenswarm.genesis_workbench.analysis import aggregate_counts, build_count_chart
+from jiuwenswarm.genesis_workbench.analysis import analyze_dataset, build_chart_spec
 from jiuwenswarm.genesis_workbench.datasets import load_dataset, save_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.workbench_context_rail import WorkbenchContextRail
@@ -37,7 +37,7 @@ async def test_browser_capture_counts_chart_and_word_share_committed_records(tmp
     source = json.loads(await capture.invoke({"dataset_name": "当前预约", "required_headers": ["预约时间"]}))
     assert source["total_records"] == 4 and source["pages_fetched"] == 1
     assert calls == [{"required_headers": ["预约时间"]}]
-    stats = json.loads(await tools["workbench_count_dataset"].invoke({
+    stats = json.loads(await tools["workbench_analyze_dataset"].invoke({
         "dataset_id": source["dataset_id"], "name": "预约周统计",
         "group_column": "业务类型", "date_column": "预约时间", "time_bucket": "week",
     }))
@@ -51,7 +51,7 @@ async def test_browser_capture_counts_chart_and_word_share_committed_records(tmp
         {"period": "2026-03-09", "group": "审批", "count": 1},
     ]
 
-    chart_tool = tools["workbench_render_count_chart"]
+    chart_tool = tools["workbench_render_chart"]
     assert json.loads(await chart_tool.invoke({"dataset_id": result_id}))["records_included"] == 3
     chart_event = next(payload for kind, payload in events if kind == "ui.trend")
     assert chart_event["dataset_id"] == result_id
@@ -62,12 +62,14 @@ async def test_browser_capture_counts_chart_and_word_share_committed_records(tmp
         {"label": "审批", "counts": [1, 1]}, {"label": "许可", "counts": [1, 0]},
     ]
 
-    word_tool = tools["workbench_generate_word_summary"]
-    assert json.loads(await word_tool.invoke({"dataset_id": result_id}))["ok"]
+    word_tool = tools["workbench_generate_word_report"]
+    assert json.loads(await word_tool.invoke({
+        "title": "预约周统计报告",
+        "sections": [{"dataset_id": result_id, "heading": "按周预约分布"}],
+    }))["ok"]
     word_event = next(payload for kind, payload in events if kind == "ui.artifact")
     document = Document(word_event["file_path"])
-    assert any("排除 1 条" in paragraph.text for paragraph in document.paragraphs)
-    assert any("周一开始" in paragraph.text for paragraph in document.paragraphs)
+    assert any("预约周统计报告" in paragraph.text for paragraph in document.paragraphs)
     assert sum(int(row.cells[-1].text) for row in document.tables[0].rows[1:]) == 3
 
 
@@ -77,10 +79,10 @@ def test_unknown_buckets_and_foreign_datasets_are_rejected(tmp_path):
         source_url="", pages_fetched=1,
     )
     with pytest.raises(WorkbenchError) as invalid:
-        aggregate_counts(tmp_path, source["dataset_id"], "test", date_column="日期", time_bucket="year")
+        analyze_dataset(tmp_path, source["dataset_id"], "test", date_column="日期", time_bucket="year")
     assert invalid.value.code == "INVALID_TIME_BUCKET"
     with pytest.raises(WorkbenchError) as missing:
-        build_count_chart(tmp_path / "other-session", source["dataset_id"])
+        build_chart_spec(tmp_path / "other-session", source["dataset_id"])
     assert missing.value.code == "DATASET_UNAVAILABLE"
 
 

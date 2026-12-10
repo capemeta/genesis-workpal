@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 import re
 import time
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 from urllib.parse import urlsplit
 import uuid
 
@@ -19,7 +19,10 @@ from anyio import CancelScope
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from openjiuwen.core.foundation.tool import MCPTool, McpServerConfig
+from openjiuwen.core.foundation.llm import AssistantMessage, UserMessage
+from openjiuwen.core.foundation.tool import MCPTool, McpServerConfig, McpToolResult
+from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT
+from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.rails import SkillUseRail
@@ -41,6 +44,7 @@ from jiuwenswarm.genesis_workbench.agents import (
 )
 from jiuwenswarm.genesis_workbench.automation_skill_storage import compiled_skill_root, list_workbench_compiled_skills
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.file_parser import is_ocr_image
 from jiuwenswarm.genesis_workbench.history_store import (
     claim_session_activity,
     ensure_session_binding,
@@ -53,7 +57,13 @@ from jiuwenswarm.genesis_workbench.platform_client import get_workbench_platform
 from jiuwenswarm.genesis_workbench.reconciliation import REPORT_MIME_TYPES, find_report
 from jiuwenswarm.genesis_workbench.reconciliation_skills import save_reconciliation_skill
 from jiuwenswarm.genesis_workbench.store import get_workbench_store
-from jiuwenswarm.genesis_workbench.tab_opening import TAB_ID_PATTERN, PendingTabOpen, TabOpenReceipt, explicit_web_urls
+from jiuwenswarm.genesis_workbench.tab_opening import (
+    TAB_ID_PATTERN,
+    PendingTabOpen,
+    TabOpenReceipt,
+    compatible_temporary_origins,
+    validate_open_url,
+)
 from jiuwenswarm.genesis_workbench.workbench_context_rail import WorkbenchContextRail
 from jiuwenswarm.genesis_workbench.workbench_toolset import (
     WorkbenchTurnEventCollector,
@@ -72,13 +82,15 @@ _SESSION_IDLE_TTL_S = 30 * 60
 _APPROVAL_TIMEOUT_S = 180.0
 _TAB_OPEN_TIMEOUT_S = 45.0
 _SSE_HEARTBEAT_S = 15.0
-_MAX_TURN_ITERATIONS = 50
+_MAX_TURN_ITERATIONS = 100
 _BROWSER_CONNECT_TIMEOUT_S = 30
 _BROWSER_LIST_TOOLS_TIMEOUT_S = 15
 _INTERNAL_BROWSER_TOOLS = frozenset({
+    "workbench_switch_target",
     "workbench_follow_visible_link",
     "workbench_list_visible_links",
     "workbench_read_visible_table",
+    "workbench_list_apis",
     "workbench_export_api_data",
     "workbench_page_profile",
     "workbench_frame_snapshot",
@@ -89,6 +101,198 @@ _INTERNAL_BROWSER_TOOLS = frozenset({
 })
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _TAB_ID_RE = re.compile(TAB_ID_PATTERN)
+_PRIOR_HISTORY_LIMIT = 12
+_TOOL_FRIENDLY_LABELS: dict[str, str] = {
+    "browser_snapshot": "读取页面快照",
+    "browser_click": "点击页面控件",
+    "browser_type": "输入文本",
+    "browser_fill_form": "填写表单",
+    "browser_find": "定位页面元素",
+    "browser_navigate": "打开页面",
+    "browser_navigate_back": "返回上一页",
+    "browser_press_key": "按键操作",
+    "browser_hover": "悬停控件",
+    "browser_select_option": "选择下拉项",
+    "browser_scroll": "滚动页面",
+    "browser_wait_for": "等待页面加载",
+    "browser_resize": "调整视口尺寸",
+    "browser_network_requests": "查看接口请求列表",
+    "browser_network_request": "查看接口请求详情",
+    "browser_take_screenshot": "截取当前页面",
+    "workbench_inspect_page": "侦察页面结构与接口",
+    "workbench_visual_inspect": "视觉观察当前页面",
+    "workbench_capture_api_dataset": "采集接口数据集",
+    "workbench_capture_visible_table": "采集页面表格",
+    "workbench_combine_datasets": "合并多页数据集",
+    "workbench_analyze_dataset": "统计分析数据集",
+    "workbench_count_dataset": "汇总统计数据集",
+    "workbench_query_dataset": "查询数据集",
+    "workbench_inspect_dataset": "检视数据集样本",
+    "workbench_list_datasets": "查看已采集数据集",
+    "workbench_render_chart": "生成可视化图表",
+    "workbench_reconcile_datasets": "双系统数据核对",
+    "workbench_generate_reconciliation_reports": "生成核对报告",
+    "workbench_deliver_file": "交付生成文件",
+    "workbench_open_tab": "打开联动标签页",
+    "workbench_list_page_links": "提取页面链接",
+    "workbench_follow_link": "进入页面链接",
+    "workbench_frame_click": "点击子框架控件",
+    "workbench_list_read_targets": "查看已授权目标",
+    "workbench_import_downloaded_file": "解析下载表格文件",
+    "workbench_ocr_image_attachment": "识别图片文字",
+    "run_workbench_automation_skill": "执行自动化技能",
+    "skill_tool": "加载技能说明",
+}
+_PAGE_ACTIVITY_TOOLS = frozenset({
+    "workbench_inspect_page",
+    "workbench_visual_inspect",
+    "workbench_capture_api_dataset",
+    "workbench_capture_visible_table",
+    "workbench_open_tab",
+    "workbench_list_page_links",
+    "workbench_follow_link",
+    "workbench_frame_click",
+    "run_workbench_automation_skill",
+})
+
+
+def _classify_tool_span(raw_tool_name: str) -> tuple[str, str, str]:
+    """Classify a tool call into (kind, short_name, friendly_label) for UI span display."""
+    raw = str(raw_tool_name or "").strip()
+    has_namespace = "__" in raw
+    short_name = raw.rsplit("__", 1)[-1] if has_namespace else raw
+    if short_name.startswith("browser_"):
+        kind = "browser"
+    elif has_namespace and not raw.startswith("workbench_browser"):
+        kind = "mcp"
+    else:
+        kind = "tool"
+    label = _TOOL_FRIENDLY_LABELS.get(short_name) or short_name or "执行工具"
+    return kind, short_name, label
+
+
+def _parse_tool_args_obj(raw_args: Any) -> Any:
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            return None
+        try:
+            return json.loads(stripped)
+        except ValueError:
+            return stripped
+    return raw_args
+
+
+def _summarize_tool_args(raw_args: Any) -> tuple[str, str]:
+    """Build (compact_preview, bounded_detail) strings for tool span display."""
+    parsed = _parse_tool_args_obj(raw_args)
+    if parsed is None or parsed == {} or parsed == []:
+        return "", ""
+    if isinstance(parsed, dict):
+        pairs: list[str] = []
+        for key, value in parsed.items():
+            if value is None or value == "" or value == [] or value == {}:
+                continue
+            val_str = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            if "base64," in val_str and len(val_str) > 120:
+                val_str = "<binary>"
+            compact_val = re.sub(r"\s+", " ", val_str).strip()
+            if len(compact_val) > 48:
+                compact_val = compact_val[:47] + "…"
+            pairs.append(f"{key}={compact_val}")
+            if len(pairs) >= 3:
+                break
+        preview = " · ".join(pairs)[:110]
+        try:
+            full = json.dumps(parsed, ensure_ascii=False, indent=2)
+        except (TypeError, ValueError):
+            full = str(parsed)
+        if len(full) > 900:
+            full = full[:899] + "…"
+        return preview, full
+    text = re.sub(r"\s+", " ", str(parsed)).strip()
+    return text[:110], text[:900]
+
+
+def _summarize_tool_result(raw_result: Any) -> tuple[bool, str, str]:
+    """Extract (succeeded, compact_preview, bounded_detail) from a tool execution result."""
+    succeeded = True
+    text = ""
+    if isinstance(raw_result, dict):
+        if raw_result.get("ok") is False or raw_result.get("success") is False or raw_result.get("error"):
+            succeeded = False
+        inner = raw_result.get("result") if "result" in raw_result else raw_result
+        if isinstance(inner, str):
+            text = inner
+        else:
+            try:
+                text = json.dumps(inner, ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = str(inner)
+    elif raw_result is not None:
+        if getattr(raw_result, "success", None) is False or getattr(raw_result, "isError", False) is True:
+            succeeded = False
+        for attr in ("content", "result", "output", "data", "error"):
+            val = getattr(raw_result, attr, None)
+            if val is not None and val != "":
+                text = val if isinstance(val, str) else str(val)
+                break
+        if not text:
+            text = str(raw_result)
+    cleaned = re.sub(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+", "<image>", text).strip()
+    compact = re.sub(r"\s+", " ", cleaned)
+    preview = (compact[:139] + "…") if len(compact) > 140 else compact
+    detail = (cleaned[:1199] + "…") if len(cleaned) > 1200 else cleaned
+    return succeeded, preview, detail
+
+
+def _format_prior_history_turn(turn: dict[str, Any]) -> str:
+    """Format a compact persisted turn into plain text for ContextEngine seeding."""
+    parts: list[str] = []
+    content = str(turn.get("content") or "").strip()[:1600]
+    if content:
+        parts.append(content)
+    steps = str(turn.get("steps") or "").strip()[:320]
+    if steps:
+        parts.append(f"[执行步骤: {steps}]")
+    raw_files = turn.get("files")
+    if isinstance(raw_files, list):
+        files = [str(f).strip() for f in raw_files[:6] if str(f).strip()]
+        if files:
+            parts.append(f"[文件: {', '.join(files)}]")
+    return "\n".join(parts)
+
+
+def _build_seed_messages_from_history(
+    prior_history: list[dict[str, Any]],
+) -> list[UserMessage | AssistantMessage]:
+    """Convert persisted disk turns into strictly alternating chat messages for cold-start seeding."""
+    normalized: list[tuple[str, str]] = []
+    for turn in prior_history:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role") or "").strip()
+        if role not in {"user", "assistant"}:
+            continue
+        text = _format_prior_history_turn(turn)
+        if not text:
+            continue
+        if not normalized and role != "user":
+            # Drop leading assistant turns sliced from the middle of a longer session.
+            continue
+        if normalized and normalized[-1][0] == role:
+            prev_role, prev_text = normalized[-1]
+            normalized[-1] = (prev_role, f"{prev_text}\n\n{text}")
+        else:
+            normalized.append((role, text))
+    if not normalized:
+        return []
+    if normalized[-1][0] == "user":
+        normalized.append(("assistant", "（上一轮未完成回复）"))
+    return [
+        UserMessage(content=text) if role == "user" else AssistantMessage(content=text)
+        for role, text in normalized
+    ]
 
 
 def _sanitize_session_id(raw: str) -> str:
@@ -153,6 +357,47 @@ def _resolve_read_targets(
     return targets
 
 
+def _list_catalog_apps(
+    agent: WorkbenchAgentOption,
+) -> tuple[list[dict[str, str]], dict[str, list[str]], dict[str, str]]:
+    """List accessible personal and org catalog apps filtered by expert allowed_origins."""
+    allowed = {_web_origin(url) for url in agent.allowed_origins or []}
+    entries: list[dict[str, str]] = []
+    origins_map: dict[str, list[str]] = {}
+    titles_map: dict[str, str] = {}
+
+    def _register(app_id: Any, title: Any, url: Any) -> None:
+        if not isinstance(app_id, str) or not 0 < len(app_id) <= 80 or app_id in origins_map:
+            return
+        target_origin = _web_origin(url)
+        if not target_origin or (allowed and target_origin not in allowed):
+            return
+        clean_title = str(title or app_id).strip()[:80] or app_id
+        origins_map[app_id] = [target_origin]
+        titles_map[app_id] = clean_title
+        if len(entries) < 40:
+            entries.append({"app_id": app_id, "title": clean_title, "origin": target_origin})
+
+    try:
+        for app in get_workbench_store().list_personal_apps():
+            _register(
+                getattr(app, "app_id", None),
+                getattr(app, "name", None) or getattr(app, "title", None),
+                getattr(app, "url", None),
+            )
+    except (OSError, ValueError):
+        pass
+    try:
+        catalog = get_workbench_platform_client().get_org_apps()
+        if isinstance(catalog, dict) and catalog.get("authenticated"):
+            for item in catalog.get("apps") or []:
+                if isinstance(item, dict):
+                    _register(item.get("app_id"), item.get("name") or item.get("title"), item.get("url"))
+    except Exception as exc:
+        logger.debug("[workbench] Organization catalog unavailable (%s)", type(exc).__name__)
+    return entries, origins_map, titles_map
+
+
 def _load_explicit_skill_body(skill_slug: str, skills_dir: Path) -> str:
     clean = str(skill_slug or "").strip()
     if not clean or ".." in clean or "/" in clean or "\\" in clean:
@@ -205,6 +450,65 @@ class _PendingApproval:
     created_at: float = field(default_factory=time.monotonic)
 
 
+class _WorkbenchBrowserRouter:
+    """Route browser tools to an exact authorized tab without changing desktop focus."""
+
+    def __init__(
+        self,
+        primary: BrowserMoveStdioClient,
+        collector: WorkbenchTurnEventCollector,
+        build_config: Callable[[str, str, list[str]], McpServerConfig | None],
+    ) -> None:
+        self.primary = primary
+        self.collector = collector
+        self.build_config = build_config
+        self.secondary: tuple[str, McpServerConfig, BrowserMoveStdioClient] | None = None
+
+    async def close_secondary(self) -> None:
+        if self.secondary is not None:
+            _, _, client = self.secondary
+            self.secondary = None
+            with CancelScope(shield=True):
+                await client.disconnect(timeout=5)
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any], *, timeout: float = NO_TIMEOUT) -> Any:
+        from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
+
+        args = dict(arguments)
+        tab_id = args.pop("tab_id", None)
+        async with self.collector.browser_read_lock:
+            if tab_id is None:
+                return await self.primary.call_tool(tool_name, args, timeout=timeout)
+            app_id = self.collector.read_target_tabs.get(tab_id, "")
+            origins = self.collector.origins_for_tab(app_id, tab_id)
+            if not origins:
+                return self._error("TARGET_NOT_AUTHORIZED", "请使用本轮已授权的工作台 tab_id。")
+            if tab_id == self.collector.context_tab_id:
+                return await self.primary.call_tool(tool_name, args, timeout=timeout)
+            config = self.build_config(tab_id, app_id, origins)
+            if config is None:
+                return self._error("WORKBENCH_BROWSER_UNAVAILABLE", "目标标签的浏览器连接不可用。")
+            if self.secondary is None or self.secondary[:2] != (tab_id, config):
+                await self.close_secondary()
+                client = BrowserMoveStdioClient(config)
+                connected = False
+                try:
+                    connected = await client.connect(timeout=_BROWSER_CONNECT_TIMEOUT_S)
+                finally:
+                    if not connected:
+                        with CancelScope(shield=True):
+                            await client.disconnect(timeout=5)
+                if not connected:
+                    return self._error("WORKBENCH_BROWSER_UNAVAILABLE", "无法连接目标标签，请确认它仍然打开且空闲。")
+                self.secondary = (tab_id, config, client)
+            return await self.secondary[2].call_tool(tool_name, args, timeout=timeout)
+
+    @staticmethod
+    def _error(code: str, message: str) -> McpToolResult:
+        error = f"{code}: {message}"
+        return McpToolResult(success=False, data={"result": error}, error=error)
+
+
 @dataclass
 class _WorkbenchSessionEntry:
     wb_session_id: str
@@ -226,7 +530,9 @@ class _WorkbenchSessionEntry:
     loaded_capabilities: dict[str, int] = field(default_factory=dict)
     browser_mcp: McpServerConfig | None = None
     browser_client: BrowserMoveStdioClient | None = None
+    browser_router: _WorkbenchBrowserRouter | None = None
     context_tab_id: str | None = None
+    fallback_prior_history: list[dict[str, Any]] = field(default_factory=list)
 
 
 class WorkbenchRuntimeBridge:
@@ -344,10 +650,17 @@ class WorkbenchRuntimeBridge:
         finally:
             self._retiring_sessions.discard(entry.wb_session_id)
 
-    async def _close_agent(self, entry: _WorkbenchSessionEntry) -> None:
+    @staticmethod
+    async def _release_browser_turn(entry: _WorkbenchSessionEntry) -> None:
+        if entry.browser_router is not None:
+            await entry.browser_router.close_secondary()
         if entry.browser_client is not None:
             await entry.browser_client.disconnect(timeout=5)
-            entry.browser_client = None
+
+    async def _close_agent(self, entry: _WorkbenchSessionEntry) -> None:
+        await self._release_browser_turn(entry)
+        entry.browser_router = None
+        entry.browser_client = None
         if entry.deep_agent is not None:
             close_fn = getattr(entry.deep_agent, "aclose", None) or getattr(entry.deep_agent, "close", None)
             if callable(close_fn):
@@ -360,6 +673,7 @@ class WorkbenchRuntimeBridge:
         entry.deep_agent = None
         entry.context_rail = WorkbenchContextRail()
         entry.collector = None
+        entry.fallback_prior_history = []
 
     def _build_browser_mcp_config(
         self,
@@ -467,7 +781,7 @@ class WorkbenchRuntimeBridge:
         model = self._build_model()
 
         mcps: list[McpServerConfig] = []
-        browser_tools: dict[str, MCPTool] = {}
+        browser_tools: list[MCPTool] = []
         collector.browser_snapshot_available = resolve_workbench_browser_launch(
             app_id=entry.app_id,
             tab_id=entry.context_tab_id,
@@ -489,24 +803,65 @@ class WorkbenchRuntimeBridge:
                 entry.browser_client = client
                 if not await client.connect(timeout=_BROWSER_CONNECT_TIMEOUT_S):
                     raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器连接未能就绪。请确认目标页仍打开后重试。")
-                for card in await client.list_tools(timeout=_BROWSER_LIST_TOOLS_TIMEOUT_S):
-                    card.id = f"{browser_mcp.server_id}.{card.name}"
-                    browser_tools[card.name] = MCPTool(mcp_client=client, tool_info=card)
-                if not {"browser_snapshot", "browser_click"}.issubset(browser_tools):
+                cards = {
+                    card.name: card.model_copy(update={"id": f"{browser_mcp.server_id}.{card.name}"})
+                    for card in await client.list_tools(timeout=_BROWSER_LIST_TOOLS_TIMEOUT_S)
+                }
+                if not {"browser_snapshot", "browser_click"}.issubset(cards):
                     raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器缺少页面读取或操作工具。请重新打开工作台页签后重试。")
-                collector.browser_snapshot_available = "workbench_read_visible_table" in browser_tools
+                collector.browser_snapshot_available = "workbench_read_visible_table" in cards
 
-                async def read_browser(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
-                    tool = browser_tools.get(tool_name)
-                    if tool is None:
+                def build_tab_config(tab_id: str, app_id: str, origins: list[str]) -> McpServerConfig | None:
+                    config = self._build_browser_mcp_config(
+                        app_id=app_id, wb_session_id=entry.wb_session_id, exec_mode=entry.exec_mode,
+                        allowed_origins=origins, tab_id=tab_id,
+                    )
+                    if config is None:
+                        return None
+                    return config.model_copy(update={"params": {**config.params, "cwd": str(entry.session_dir)}})
+
+                router = _WorkbenchBrowserRouter(client, collector, build_tab_config)
+                entry.browser_router = router
+                for name, card in cards.items():
+                    if name in _INTERNAL_BROWSER_TOOLS:
+                        continue
+                    schema = card.input_params or {"type": "object"}
+                    properties = {
+                        **schema.get("properties", {}),
+                        "tab_id": {
+                            "type": "string",
+                            "description": "操作工作台指定标签时，传入打开或授权后返回的 tab_id。省略时操作本轮起始标签。",
+                        },
+                    }
+                    browser_tools.append(MCPTool(
+                        mcp_client=router,
+                        tool_info=card.model_copy(update={"input_params": {**schema, "properties": properties}}),
+                    ))
+
+                async def read_browser(
+                    browser_client: BrowserMoveStdioClient, tool_name: str, args: dict[str, Any],
+                ) -> tuple[bool, str]:
+                    card = cards.get(tool_name)
+                    if card is None:
                         return False, ""
+                    tool = MCPTool(mcp_client=browser_client, tool_info=card)
                     result = await tool.invoke(args)
                     return bool(getattr(result, "success", True)), tool.render_for_llm(result)
+
+                async def read_primary(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+                    return await read_browser(client, tool_name, args)
+
+                async def read_secondary(tab_id: str, tool_name: str, args: dict[str, Any]) -> tuple[bool, str] | None:
+                    secondary = router.secondary
+                    if secondary is not None and secondary[0] == tab_id:
+                        return await read_browser(secondary[2], tool_name, args)
+                    return None
 
                 async def release_browser() -> None:
                     await client.disconnect(timeout=5)
 
-                collector.read_registered_browser = read_browser
+                collector.read_registered_browser = read_primary
+                collector.read_secondary_browser = read_secondary
                 collector.release_registered_browser = release_browser
             mcps.extend(await self._build_expert_mcp_configs(agent, wb_session_id=entry.wb_session_id))
         host_tools = build_workbench_host_tools(collector)
@@ -535,7 +890,7 @@ class WorkbenchRuntimeBridge:
             model,
             card=card,
             system_prompt=agent.system_prompt,
-            tools=[*host_tools, *(tool for name, tool in browser_tools.items() if name not in _INTERNAL_BROWSER_TOOLS)],
+            tools=[*host_tools, *browser_tools],
             mcps=mcps or None,
             rails=[entry.context_rail, skill_rail],
             workspace=str(entry.session_dir),
@@ -554,6 +909,57 @@ class WorkbenchRuntimeBridge:
             "host_tools": len(host_tools),
         }
         return deep_agent
+
+    async def _seed_agent_history(
+        self,
+        entry: _WorkbenchSessionEntry,
+        prior_history: list[dict[str, Any]],
+    ) -> bool:
+        """Seed cold-start disk history into DeepAgent's ContextEngine without duplicating live state.
+
+        Returns True when the agent's ContextEngine now owns the history (either restored from
+        the in-memory checkpointer or freshly seeded from disk), and False when the caller should
+        fall back to prompt-rail injection.
+        """
+        deep_agent = entry.deep_agent
+        react_agent = getattr(deep_agent, "_react_agent", None)
+        context_engine = getattr(react_agent, "context_engine", None)
+        if context_engine is None or not callable(getattr(context_engine, "create_context", None)):
+            return False
+
+        conversation_id = f"workbench-{entry.wb_session_id}"
+        card = getattr(deep_agent, "card", None)
+        processors = getattr(getattr(react_agent, "_config", None), "context_processors", None)
+        try:
+            session = create_agent_session(session_id=conversation_id, card=card)
+            await session.pre_run()
+            if processors:
+                context = await context_engine.create_context(session=session, processors=processors)
+            else:
+                context = await context_engine.create_context(session=session)
+            if context.get_messages():
+                # Checkpointer already restored lossless conversation history in this process.
+                close_stream = getattr(session, "close_stream", None)
+                if callable(close_stream):
+                    await close_stream()
+                return True
+            seed_messages = _build_seed_messages_from_history(prior_history)
+            if seed_messages:
+                await context.add_messages(seed_messages)
+                await context_engine.save_contexts(session)
+                await session.post_run()
+            else:
+                close_stream = getattr(session, "close_stream", None)
+                if callable(close_stream):
+                    await close_stream()
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[workbench_runtime] Failed to seed ContextEngine history for %s (%s); falling back to prompt rail",
+                entry.wb_session_id,
+                type(exc).__name__,
+            )
+            return False
 
     async def wait_for_approval(
         self,
@@ -706,15 +1112,14 @@ class WorkbenchRuntimeBridge:
             if isinstance(item, dict) and isinstance(item.get("app_id"), str) and 0 < len(item["app_id"]) <= 80
             and isinstance(item.get("title"), str)
         }
-        open_app_targets = await asyncio.to_thread(
-            _resolve_read_targets, app_id, [{"app_id": target} for target in selected_apps], agent,
-        ) if selected_apps and exec_mode == "guided_auto" else {}
-        open_app_targets = {target: origins for target, origins in open_app_targets.items() if target in selected_apps}
+        if exec_mode == "guided_auto":
+            catalog_entries, open_app_targets, catalog_titles = await asyncio.to_thread(_list_catalog_apps, agent)
+            for app_key, app_title in selected_apps.items():
+                if app_key in open_app_targets and app_title:
+                    catalog_titles[app_key] = app_title
+        else:
+            catalog_entries, open_app_targets, catalog_titles = [], {}, {}
         expert_origins = {_web_origin(url) for url in agent.allowed_origins or []}
-        open_url_targets = {
-            url: origin for url, origin in explicit_web_urls(user_prompt).items()
-            if not expert_origins or origin in expert_origins
-        } if exec_mode == "guided_auto" else {}
         allowed_origins = read_targets.get(app_id, [])
         if _web_origin(page_snapshot.get("url")) not in allowed_origins:
             page_snapshot = {}
@@ -866,18 +1271,53 @@ class WorkbenchRuntimeBridge:
                 collector.read_target_tabs[context_tab_id] = app_id
             collector.temporary_tab_origins.clear()
             collector.captured_pages.clear()
+            collector.image_attachments = {
+                att["attachment_id"]: att["filename"]
+                for att in attachments[:5]
+                if isinstance(att, dict) and att.get("image_ocr_pending") is True
+                and isinstance(att.get("attachment_id"), str) and re.fullmatch(r"att-[a-f0-9]{10}", att["attachment_id"])
+                and isinstance(att.get("filename"), str) and len(att["filename"]) <= 255
+                and Path(att["filename"]).name == att["filename"] and is_ocr_image(att["filename"])
+            }
             collector.emit = _emit
             collector.request_approval = _request_approval_async
 
-            async def _open_tab(target: dict[str, str], new_tab: bool) -> dict[str, Any]:
+            async def _open_tab(target: dict[str, str], new_tab: bool, activate: bool = False) -> dict[str, Any]:
+                if exec_mode != "guided_auto":
+                    raise WorkbenchError(403, "TARGET_NOT_AUTHORIZED", "当前处于仅查看模式，无法自动打开新标签。")
                 kind = target.get("kind")
                 app_target = target.get("app_id") if kind == "app" else None
                 url_target = target.get("url") if kind == "url" else None
-                origins = open_app_targets.get(app_target or "") if app_target is not None else (
-                    [open_url_targets[url_target]] if url_target in open_url_targets else None
-                )
-                if exec_mode != "guided_auto" or not origins:
-                    raise WorkbenchError(403, "TARGET_NOT_AUTHORIZED", "请通过 @ 选择目录应用，或在这次请求中明确给出目标网址。")
+                if app_target is not None:
+                    origins = open_app_targets.get(app_target)
+                    if not origins:
+                        raise WorkbenchError(
+                            403,
+                            "TARGET_NOT_AUTHORIZED",
+                            "目标应用不在当前账号可访问的工作台目录中，或超出当前专家允许范围。",
+                        )
+                elif url_target is not None:
+                    validated = validate_open_url(url_target)
+                    if validated is None:
+                        raise WorkbenchError(
+                            403,
+                            "TARGET_NOT_AUTHORIZED",
+                            "目标网址无效或命中安全拦截规则（仅支持公网或内网 HTTP/HTTPS 地址，禁止本机回环与元数据地址）。",
+                        )
+                    url_target, origin = validated
+                    if expert_origins and origin not in expert_origins:
+                        raise WorkbenchError(
+                            403,
+                            "TARGET_NOT_AUTHORIZED",
+                            "目标网址超出当前专家助手允许访问的来源范围。",
+                        )
+                    origins = [
+                        candidate
+                        for candidate in compatible_temporary_origins(origin)
+                        if not expert_origins or candidate in expert_origins
+                    ] or [origin]
+                else:
+                    raise WorkbenchError(400, "INVALID_TAB_TARGET", "无效的标签打开目标。")
                 if entry.pending_tab_open is not None:
                     raise WorkbenchError(409, "TAB_OPEN_IN_PROGRESS", "已有工作台标签正在打开。")
                 target_key = (kind, app_target or url_target, bool(app_target and new_tab))
@@ -897,6 +1337,7 @@ class WorkbenchRuntimeBridge:
                         "kind": "url", "url": url_target, "origin": origins[0],
                     },
                     "new_tab": new_tab,
+                    "activate": bool(activate),
                     "timeout_ms": int(_TAB_OPEN_TIMEOUT_S * 1000),
                 })
                 try:
@@ -923,6 +1364,7 @@ class WorkbenchRuntimeBridge:
 
             opened_targets: dict[tuple[str | None, str | None, bool], dict[str, Any] | None] = {}
             collector.open_tab = _open_tab if exec_mode == "guided_auto" else None
+            collector.open_app_titles = dict(catalog_titles)
             collector.step_counter = 0
             collector.delivered_artifacts.clear()
             collector.report_failures.clear()
@@ -933,15 +1375,86 @@ class WorkbenchRuntimeBridge:
             collector.requires_human_submit = False
             replayable_steps = 0
             replay_incomplete = False
+            reasoning_span_seq = 0
+            active_reasoning_span_id: str | None = None
+            tool_span_seq = 0
+            active_tool_spans: dict[str, tuple[str, float]] = {}
+            tool_span_stack: list[tuple[str, float]] = []
+
+            def _tool_call_key(call: Any) -> str:
+                raw_call = getattr(call, "tool_call", None)
+                call_id = getattr(raw_call, "id", None) if raw_call is not None else None
+                if isinstance(call_id, str) and call_id:
+                    return call_id
+                return ""
+
+            def observe_tool_start(call: Any) -> None:
+                nonlocal active_reasoning_span_id, tool_span_seq
+                active_reasoning_span_id = None
+                tool_span_seq += 1
+                span_id = f"tool_{tool_span_seq}"
+                started = time.monotonic()
+                call_key = _tool_call_key(call)
+                if call_key:
+                    active_tool_spans[call_key] = (span_id, started)
+                else:
+                    tool_span_stack.append((span_id, started))
+                kind, short_name, label = _classify_tool_span(getattr(call, "tool_name", ""))
+                args_preview, args_detail = _summarize_tool_args(getattr(call, "tool_args", None))
+                is_page_tool = short_name.startswith("browser_") or short_name in _PAGE_ACTIVITY_TOOLS
+                _emit(
+                    "tool.start",
+                    {
+                        "span_id": span_id,
+                        "tool_name": short_name,
+                        "kind": kind,
+                        "label": label,
+                        "args_preview": args_preview,
+                        "args": args_detail,
+                        "page_activity": is_page_tool,
+                    },
+                )
+
+            def _pop_tool_span(call: Any) -> tuple[str, int]:
+                call_key = _tool_call_key(call)
+                pair = active_tool_spans.pop(call_key, None) if call_key else None
+                if pair is None and tool_span_stack:
+                    pair = tool_span_stack.pop()
+                if pair is None:
+                    return "", 0
+                span_id, started = pair
+                return span_id, max(0, int((time.monotonic() - started) * 1000))
 
             def observe_tool(call: Any) -> None:
                 nonlocal replayable_steps, replay_incomplete
-                name = call.tool_name.rsplit("__", 1)[-1]
+                raw_name = getattr(call, "tool_name", "")
+                kind, name, label = _classify_tool_span(raw_name)
+                span_id, duration_ms = _pop_tool_span(call)
+                result = getattr(call, "tool_result", None)
+                result_ok, result_preview, result_detail = _summarize_tool_result(result)
+                succeeded = (
+                    (isinstance(result, dict) and "result" in result and result_ok)
+                    or getattr(result, "success", False) is True
+                    or (result_ok and result is not None)
+                )
+                if span_id:
+                    _emit(
+                        "tool.end",
+                        {
+                            "span_id": span_id,
+                            "tool_name": name,
+                            "kind": kind,
+                            "label": label,
+                            "status": "done" if succeeded else "error",
+                            "duration_ms": duration_ms,
+                            "result_preview": result_preview,
+                            "result": result_detail,
+                        },
+                    )
                 if name in {
                     "browser_snapshot",
-                    "workbench_browser_snapshot",
                     "workbench_inspect_page",
-                    "workbench_list_apis",
+                    "workbench_inspect_dataset",
                     "workbench_list_read_targets",
                     "workbench_list_datasets",
                     "workbench_list_page_links",
@@ -950,55 +1463,47 @@ class WorkbenchRuntimeBridge:
                 if name in {"workbench_open_tab", "workbench_follow_link"}:
                     replay_incomplete = True
                     return
-                args = call.tool_args
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except ValueError:
-                        args = None
-                result = call.tool_result
-                succeeded = (isinstance(result, dict) and "result" in result) or getattr(result, "success", False) is True
+                args = _parse_tool_args_obj(getattr(call, "tool_args", None))
+                browser_ok = (isinstance(result, dict) and "result" in result) or getattr(result, "success", False) is True
                 url = args.get("url") if name == "browser_navigate" and isinstance(args, dict) else None
-                if succeeded and _web_origin(url) in allowed_origins and "?" not in url and "#" not in url:
+                on_primary_tab = isinstance(args, dict) and args.get("tab_id") in (None, context_tab_id)
+                if browser_ok and on_primary_tab and _web_origin(url) in allowed_origins and "?" not in url and "#" not in url:
                     replayable_steps += 1
                     collector.emit_step(tool_op=name, label="打开已授权页面", locator={"url": url})
                     return
                 replay_incomplete = True
                 if name.startswith("browser_"):
-                    collector.emit_step(tool_op=name, label=name, status="done" if succeeded else "error",
-                                        summary="浏览器工具执行成功" if succeeded else "浏览器未确认执行成功")
+                    collector.emit_step(tool_op=name, label=name, status="done" if browser_ok else "error",
+                                        summary="浏览器工具执行成功" if browser_ok else "浏览器未确认执行成功")
 
+            def observe_tool_error(call: Any) -> None:
+                raw_name = getattr(call, "tool_name", "")
+                kind, name, label = _classify_tool_span(raw_name)
+                span_id, duration_ms = _pop_tool_span(call)
+                if span_id:
+                    _emit(
+                        "tool.end",
+                        {
+                            "span_id": span_id,
+                            "tool_name": name,
+                            "kind": kind,
+                            "label": label,
+                            "status": "error",
+                            "duration_ms": duration_ms,
+                            "result_preview": "工具执行异常",
+                            "result": "工具执行异常",
+                        },
+                    )
+
+            entry.context_rail.tool_start_observer = observe_tool_start
             entry.context_rail.tool_observer = observe_tool
+            entry.context_rail.tool_error_observer = observe_tool_error
 
-            # Refresh transient page context & catalog for this turn.
-            explicit_body = _load_explicit_skill_body(
-                explicit_skill_slug, compiled_skill_root(explicit_skill_slug, self._skills_dir),
-            ) if explicit_skill_slug else ""
-            app_catalog = _list_app_skills_catalog(app_id, app_name, str(page_snapshot.get("url") or ""), self._skills_dir)
-            prior_history = (
-                await asyncio.to_thread(load_recent_history_turns, entry.session_dir, limit=8)
-                if entry.deep_agent is None
-                else []
-            )
-            entry.context_rail.set_turn_context(
-                app_id=app_id,
-                app_name=app_name,
-                exec_mode=exec_mode,
-                browser_unavailable=browser_unavailable,
-                page_snapshot=page_snapshot,
-                captured_apis=captured_apis,
-                referenced_tabs=referenced_tabs,
-                mentioned_tabs=mentioned_tabs,
-                open_apps=[{"app_id": target, "title": selected_apps[target]} for target in open_app_targets],
-                attachments=attachments,
-                prior_history=prior_history,
-                explicit_skill_slug=explicit_skill_slug,
-                explicit_skill_body=explicit_body,
-                app_skills_catalog=app_catalog,
-            )
-
+            # Build/reuse DeepAgent before configuring transient prompt context so cold-start
+            # history can be seeded natively into ContextEngine without duplicating into the prompt.
+            needs_build = entry.deep_agent is None
             try:
-                if entry.deep_agent is None:
+                if needs_build:
                     entry.deep_agent = await self._build_deep_agent(
                         entry=entry,
                         agent=agent,
@@ -1028,22 +1533,61 @@ class WorkbenchRuntimeBridge:
                 )
                 return
 
+            if needs_build:
+                loaded_history = await asyncio.to_thread(
+                    load_recent_history_turns,
+                    entry.session_dir,
+                    limit=_PRIOR_HISTORY_LIMIT,
+                )
+                if loaded_history:
+                    seeded = await self._seed_agent_history(entry, loaded_history)
+                    entry.fallback_prior_history = [] if seeded else loaded_history
+                else:
+                    entry.fallback_prior_history = []
+
+            # Refresh transient page context & catalog for this turn.
+            explicit_body = _load_explicit_skill_body(
+                explicit_skill_slug, compiled_skill_root(explicit_skill_slug, self._skills_dir),
+            ) if explicit_skill_slug else ""
+            app_catalog = _list_app_skills_catalog(app_id, app_name, str(page_snapshot.get("url") or ""), self._skills_dir)
+            entry.context_rail.set_turn_context(
+                app_id=app_id,
+                app_name=app_name,
+                exec_mode=exec_mode,
+                browser_unavailable=browser_unavailable,
+                page_snapshot=page_snapshot,
+                captured_apis=captured_apis,
+                referenced_tabs=referenced_tabs,
+                mentioned_tabs=mentioned_tabs,
+                open_apps=[{"app_id": target, "title": selected_apps[target]} for target in selected_apps if target in open_app_targets],
+                catalog_apps=catalog_entries,
+                attachments=attachments,
+                image_attachments=collector.image_attachments,
+                prior_history=entry.fallback_prior_history,
+                explicit_skill_slug=explicit_skill_slug,
+                explicit_skill_body=explicit_body,
+                app_skills_catalog=app_catalog,
+            )
+
             effective_query = (
                 user_prompt
                 or f"请执行显式选定的技能 `{explicit_skill_slug}` 并汇报结果。"
             )
 
             async def _run_agent() -> None:
+                nonlocal reasoning_span_seq, active_reasoning_span_id
                 try:
                     inputs = {"query": effective_query, "conversation_id": f"workbench-{wb_session_id}"}
                     received_answer = False
                     hit_iteration_limit = False
                     async for chunk in entry.deep_agent.stream(inputs):
                         chunk_type = str(getattr(chunk, "type", "") or (chunk.get("type") if isinstance(chunk, dict) else ""))
+                        chunk_type_lower = chunk_type.lower()
                         payload_obj = getattr(chunk, "payload", None) if not isinstance(chunk, dict) else chunk.get("payload", chunk)
                         if isinstance(payload_obj, dict):
                             delta = payload_obj.get("content") or payload_obj.get("delta") or payload_obj.get("output")
                             if chunk_type == "answer":
+                                active_reasoning_span_id = None
                                 hit_iteration_limit = (
                                     payload_obj.get("termination_reason") == "max_iterations"
                                     or payload_obj.get("truncated_by_max_iterations") is True
@@ -1056,9 +1600,25 @@ class WorkbenchRuntimeBridge:
                                     if hit_iteration_limit and payload_obj.get("finalization_succeeded") is not True:
                                         final_text = ""
                                     _emit("text.final", {"text": final_text})
-                            elif "tool" not in chunk_type.lower() and isinstance(delta, str) and delta:
+                            elif chunk_type_lower in {"llm_reasoning", "reasoning"}:
+                                if isinstance(delta, str) and delta:
+                                    if active_reasoning_span_id is None:
+                                        reasoning_span_seq += 1
+                                        active_reasoning_span_id = f"reason_{reasoning_span_seq}"
+                                    _emit(
+                                        "reasoning.delta",
+                                        {"span_id": active_reasoning_span_id, "delta": delta},
+                                    )
+                            elif (
+                                chunk_type_lower not in {"llm_usage", "context.usage"}
+                                and "tool" not in chunk_type_lower
+                                and isinstance(delta, str)
+                                and delta
+                            ):
+                                active_reasoning_span_id = None
                                 _emit("text.delta", {"delta": delta})
                         elif isinstance(payload_obj, str) and payload_obj:
+                            active_reasoning_span_id = None
                             _emit("text.delta", {"delta": payload_obj})
                     if not received_answer:
                         raise RuntimeError("工作台执行流缺少最终结果")
@@ -1151,8 +1711,7 @@ class WorkbenchRuntimeBridge:
                         continue
                     if item is None:
                         if task.cancelled() and terminal_event == "turn.disconnected":
-                            if entry.browser_client is not None:
-                                await entry.browser_client.disconnect(timeout=5)
+                            await self._release_browser_turn(entry)
                             terminal_event = "turn.cancelled"
                             await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, terminal_event, exec_mode)
                             yield _sse_frame("turn.error", {"code": "TURN_CANCELLED", "message": "已取消本次协同执行"})
@@ -1160,8 +1719,7 @@ class WorkbenchRuntimeBridge:
                     ev_type, ev_data = item
                     if ev_type in {"turn.done", "turn.incomplete", "turn.error"}:
                         await asyncio.gather(task, return_exceptions=True)
-                        if entry.browser_client is not None:
-                            await entry.browser_client.disconnect(timeout=5)
+                        await self._release_browser_turn(entry)
                         terminal_event = "turn.cancelled" if ev_data.get("code") == "TURN_CANCELLED" else ev_type
                         await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, terminal_event, exec_mode)
                     yield _sse_frame(ev_type, ev_data)
@@ -1175,13 +1733,14 @@ class WorkbenchRuntimeBridge:
                         if not task.done():
                             task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
-                    if entry.browser_client is not None and terminal_event == "turn.disconnected":
-                        await entry.browser_client.disconnect(timeout=5)
+                    if terminal_event == "turn.disconnected":
+                        await self._release_browser_turn(entry)
                     collector.emit = None
                     collector.request_approval = None
                     collector.open_tab = None
                     collector.temporary_tab_origins.clear()
                     collector.captured_pages.clear()
+                    collector.image_attachments.clear()
                     entry.context_rail.clear_turn_context()
                     if task is not None and terminal_event == "turn.disconnected":
                         await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, terminal_event, exec_mode)

@@ -427,6 +427,8 @@ generated: true
 | [B_20261208_1919_current_page_trend_closure](workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [B_20261210_1041_workbench_history_switch_timeout](workbench/B_20261210_1041_workbench_history_switch_timeout.md) | B | 工作台历史切换等待和超时 | caoshouling | 无独立 D：现有历史读取的客户端响应修正，沿用原会话详情和持久化接口。 |
+| [B_20261210_1114_workbench_execution_timeline_outcome](workbench/B_20261210_1114_workbench_execution_timeline_outcome.md) | B | 工作台执行详情裁切与回合状态误判 | caoshouling | 无独立 D：沿用工作台回合终态事件与对话抽屉布局，修正前端呈现。 |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -566,6 +568,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261208_2212_workbench_long_turn_completion](workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
+| [B_20261210_1056_workbench_opened_tab_interaction](workbench/B_20261210_1056_workbench_opened_tab_interaction.md) | B | 工作台聊天打开应用后浏览器操作落在起始标签 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 
 <a id="module-jiuwenswarm-observability"></a>
 

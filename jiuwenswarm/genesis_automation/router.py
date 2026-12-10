@@ -6,6 +6,9 @@ import json
 import logging
 import mimetypes
 from pathlib import Path
+import queue
+import threading
+import time
 from typing import Any
 from urllib.parse import ParseResult, parse_qs, quote, unquote
 from uuid import uuid4
@@ -52,6 +55,11 @@ logger = logging.getLogger(__name__)
 
 GENESIS_AUTOMATION_PREFIX = "/api/genesis/automation"
 _MAX_EXPORT_BODY_BYTES = 16 * 1024 * 1024
+_MAX_CONCURRENT_REFINE_STREAMS = 4
+_REFINE_SSE_HEARTBEAT_INTERVAL_S = 2.5
+_REFINE_SSE_MAX_QUEUE_SIZE = 64
+_REFINE_SSE_HARD_GRACE_S = 15.0
+_REFINE_STREAM_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_REFINE_STREAMS)
 
 
 def _notify_workbench_runtime_skills_changed() -> None:
@@ -73,6 +81,191 @@ def _notify_workbench_runtime_skills_changed() -> None:
             pass
     except Exception:
         pass
+
+
+def _write_sse_frame(handler: Any, event: str, payload: dict[str, Any]) -> bool:
+    """Write a single Server-Sent Event frame and flush immediately; returns False if client disconnected."""
+    data = json.dumps(payload, ensure_ascii=False)
+    frame = f"event: {event}\ndata: {data}\n\n".encode("utf-8")
+    try:
+        handler.wfile.write(frame)
+        handler.wfile.flush()
+        return True
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
+        return False
+
+
+def _stream_skill_refine_sse(
+    handler: Any,
+    body: dict[str, Any],
+    *,
+    timeout_s: float = DEFAULT_REFINE_TIMEOUT_S,
+    heartbeat_interval_s: float = _REFINE_SSE_HEARTBEAT_INTERVAL_S,
+) -> None:
+    """Stream real-time stage transitions and liveness heartbeats with strict leak protection."""
+    raw_steps = body.get("steps") if isinstance(body.get("steps"), list) else []
+    export_config = body.get("export_config") if isinstance(body.get("export_config"), dict) else None
+    if not raw_steps and not export_config:
+        raise WorkbenchError(400, "EMPTY_STEPS", "未找到可提纯的有效操作步骤")
+
+    if not _REFINE_STREAM_SEMAPHORE.acquire(blocking=False):
+        raise WorkbenchError(429, "REFINE_BUSY", "当前技能提纯任务较多，请稍候片刻再试")
+
+    slot_lock = threading.Lock()
+    slot_released = False
+
+    def _release_slot_once() -> None:
+        nonlocal slot_released
+        with slot_lock:
+            if slot_released:
+                return
+            slot_released = True
+        _REFINE_STREAM_SEMAPHORE.release()
+
+    use_llm = body.get("use_llm", True) is not False
+    effective_timeout_s = max(1.0, float(timeout_s))
+    effective_heartbeat_s = max(0.05, float(heartbeat_interval_s))
+
+    # Close HTTP connection cleanly when SSE ends so keep-alive sockets are never left half-open.
+    if hasattr(handler, "close_connection"):
+        try:
+            handler.close_connection = True
+        except Exception:
+            pass
+
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store, no-cache")
+        handler.send_header("Connection", "close")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
+        _release_slot_once()
+        return
+
+    events: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=_REFINE_SSE_MAX_QUEUE_SIZE)
+    cancel_event = threading.Event()
+    stage_lock = threading.Lock()
+    current_stage = "cleaning"
+    started_at = time.monotonic()
+    hard_deadline = started_at + effective_timeout_s + _REFINE_SSE_HARD_GRACE_S
+
+    def _put_event(event_name: str, payload: dict[str, Any], *, critical: bool = False) -> None:
+        if cancel_event.is_set() and not critical:
+            return
+        try:
+            events.put_nowait((event_name, payload))
+            return
+        except queue.Full:
+            if not critical:
+                return
+            # Evict one oldest non-terminal frame so terminal done/error always lands without blocking.
+            try:
+                events.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                events.put_nowait((event_name, payload))
+            except queue.Full:
+                pass
+
+    def _on_progress(progress: dict[str, Any]) -> None:
+        nonlocal current_stage
+        if cancel_event.is_set():
+            return
+        stage = str(progress.get("stage") or "").strip()
+        if stage:
+            with stage_lock:
+                current_stage = stage
+        _put_event("progress", progress)
+
+    def _worker() -> None:
+        terminal_sent = False
+        try:
+            refined = refine_automation_skill_draft(
+                body,
+                llm_caller=_default_llm_caller if use_llm else None,
+                timeout_s=effective_timeout_s,
+                on_progress=_on_progress,
+                cancel_event=cancel_event,
+            )
+            if not cancel_event.is_set():
+                _put_event("done", refined, critical=True)
+                terminal_sent = True
+        except WorkbenchError as exc:
+            if not cancel_event.is_set():
+                _put_event("error", {"code": exc.code, "message": exc.message}, critical=True)
+                terminal_sent = True
+        except Exception as exc:
+            logger.exception("[genesis_automation] Stream skill refine failed")
+            if not cancel_event.is_set():
+                _put_event(
+                    "error",
+                    {"code": "REFINE_STREAM_ERROR", "message": str(exc) or "技能提纯服务异常"},
+                    critical=True,
+                )
+                terminal_sent = True
+        finally:
+            if not terminal_sent:
+                _put_event(
+                    "error",
+                    {"code": "REFINE_STREAM_ENDED", "message": "技能提纯流程已结束"},
+                    critical=True,
+                )
+            _release_slot_once()
+
+    worker = threading.Thread(target=_worker, name="workbench-skill-refine-sse", daemon=True)
+    try:
+        worker.start()
+    except Exception:
+        _release_slot_once()
+        raise
+
+    try:
+        while True:
+            now = time.monotonic()
+            if now >= hard_deadline:
+                cancel_event.set()
+                _write_sse_frame(
+                    handler,
+                    "error",
+                    {"code": "LLM_TIMEOUT", "message": "技能提纯超出最大等待时长，请重试。"},
+                )
+                return
+            wait_s = min(effective_heartbeat_s, max(0.05, hard_deadline - now))
+            try:
+                event_name, payload = events.get(timeout=wait_s)
+            except queue.Empty:
+                if not worker.is_alive() and events.empty():
+                    _write_sse_frame(
+                        handler,
+                        "error",
+                        {"code": "REFINE_STREAM_ENDED", "message": "技能提纯工作线程已结束，请重试。"},
+                    )
+                    return
+                with stage_lock:
+                    stage_snapshot = current_stage
+                if not _write_sse_frame(
+                    handler,
+                    "heartbeat",
+                    {
+                        "stage": stage_snapshot,
+                        "elapsed_s": round(max(0.0, time.monotonic() - started_at), 1),
+                    },
+                ):
+                    cancel_event.set()
+                    return
+                continue
+            if not _write_sse_frame(handler, event_name, payload):
+                cancel_event.set()
+                return
+            if event_name in {"done", "error"}:
+                return
+    finally:
+        cancel_event.set()
+        if not worker.is_alive():
+            _release_slot_once()
 
 
 def dispatch_genesis_automation_request(
@@ -197,6 +390,12 @@ def dispatch_genesis_automation_request(
                 timeout_s=DEFAULT_REFINE_TIMEOUT_S,
             )
             _write_json(handler, 200, refined)
+            return True
+
+        # POST /api/genesis/automation/skills/refine-stream (SSE real-time stage & heartbeat stream)
+        if method == "POST" and subpath == "/skills/refine-stream":
+            body = _read_json_body(handler)
+            _stream_skill_refine_sse(handler, body)
             return True
 
         # POST /api/genesis/automation/skills/prepare-creator-handoff (export blueprint for Task Space skill-creator)

@@ -458,3 +458,388 @@ def test_archive_and_download_workbench_session_artifacts_enforces_owner_boundar
         )
     assert exc_foreign.value.status == 403
 
+
+def test_load_recent_history_turns_summarizes_step_trace_and_normalizes_seed_messages(tmp_path: Path) -> None:
+    from jiuwenswarm.genesis_workbench.runtime_bridge import _build_seed_messages_from_history
+
+    base_dir = tmp_path / "workbench_sessions"
+    sid = "wb_step_summary_01"
+    save_session_snapshot(
+        wb_session_id=sid,
+        app_id="app-gov",
+        app_name="政务数据协同平台",
+        owner_key="owner-a",
+        base_dir=base_dir,
+        messages=[
+            {"id": "a0", "role": "assistant", "content": "孤立开头助手消息"},
+            {"id": "u1", "role": "user", "content": "统计当前页数据"},
+            {
+                "id": "a1",
+                "role": "assistant",
+                "content": "已统计完毕，共 46 行。",
+                "stepTrace": [
+                    {"step": 1, "type": "click", "label": "browser_click", "status": "done", "result": "浏览器工具执行成功"},
+                    {"step": 2, "type": "visual", "label": "视觉观察当前页面", "status": "done", "result": "46行"},
+                    {"step": 3, "type": "click", "label": "导出按钮", "status": "error", "result": ""},
+                ],
+            },
+            {"id": "u2", "role": "user", "content": "继续导出"},
+        ],
+    )
+
+    turns = load_recent_history_turns(base_dir / sid, limit=12)
+    assert len(turns) == 4
+    assistant_turn = turns[2]
+    assert "steps" in assistant_turn
+    assert "视觉观察当前页面(46行)" in assistant_turn["steps"]
+    assert "导出按钮(失败)" in assistant_turn["steps"]
+    assert "浏览器工具执行成功" not in assistant_turn["steps"]
+
+    seeded = _build_seed_messages_from_history(turns)
+    # Leading orphan assistant dropped; trailing orphan user closed with placeholder assistant.
+    assert [m.role for m in seeded] == ["user", "assistant", "user", "assistant"]
+    assert seeded[0].content == "统计当前页数据"
+    assert "视觉观察当前页面(46行)" in seeded[1].content
+    assert seeded[2].content == "继续导出"
+    assert "未完成" in seeded[3].content
+
+
+@pytest.mark.parametrize("from_library", [False, True])
+async def test_workbench_defers_attachment_ocr_until_the_agent_requests_it(tmp_path, monkeypatch, from_library):
+    from jiuwenswarm.genesis_workbench import file_parser, history_store, runtime_bridge as wb, vision_ocr
+
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(history_store, "get_workspace_root_dir", lambda: workspace)
+    monkeypatch.setattr(history_store, "resolve_active_owner_key", lambda: "test-owner")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: workspace)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "test-owner")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {})
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(wb, "resolve_workbench_browser_launch", lambda **_: None)
+    vision_calls = []
+
+    def recognize(messages):
+        vision_calls.append(messages)
+        return "测试图片内容"
+
+    monkeypatch.setattr(vision_ocr, "_default_vision_caller", recognize)
+    sid = "wb_deferred_attachment"
+    upload = {"filename": "picture.png", "content_base64": _SAMPLE_PNG_DATA_URL}
+    if from_library:
+        library = tmp_path / "library"
+        library.mkdir()
+        (library / "picture.png").write_bytes(_SAMPLE_PNG_BYTES)
+        monkeypatch.setattr(file_parser, "get_library_root", lambda: library)
+        upload = {"local_path": "picture.png", "source": "library"}
+    handler = _FakeHandler("POST", "/api/genesis/workbench/assistant/parse-file", {
+        **upload, "wb_session_id": sid, "app_id": "app-demo", "defer_image_ocr": True,
+    })
+    assert dispatch_genesis_workbench_request(
+        handler, urlparse(handler.path), store=WorkbenchStore(base_dir=tmp_path / "workbench"),
+        platform_client=SimpleNamespace(),
+    )
+    assert handler.status == 200
+    attachment = handler.json_body()["attachment"]
+    assert attachment["image_ocr_pending"] is True
+    assert not attachment["ocr_used"] and attachment["text_excerpt"] == ""
+    assert Path(attachment["local_path"]).read_bytes() == _SAMPLE_PNG_BYTES
+    assert vision_calls == []
+
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(bridge, "_build_model", object)
+    observed = {}
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        ocr_tool = next(tool for tool in tools if tool.card.name == "workbench_ocr_image_attachment")
+
+        async def stream(inputs):
+            query = inputs["query"]
+            observed[query] = rails[0]._turn_context_text
+            if query != "只把图片作为附件":
+                observed[query + "_result"] = json.loads(await ocr_tool.invoke({"attachment_id": attachment["attachment_id"]}))
+            yield {"type": "answer", "payload": {"content": "完成"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    request = {"wb_session_id": sid, "app_id": "app-demo", "mode": "read_only"}
+    try:
+        _ = [frame async for frame in bridge.stream_turn({
+            **request, "user_prompt": "只把图片作为附件", "attachments": [attachment],
+        })]
+        assert attachment["attachment_id"] in observed["只把图片作为附件"]
+        assert _SAMPLE_PNG_DATA_URL not in observed["只把图片作为附件"]
+        assert vision_calls == []
+        _ = [frame async for frame in bridge.stream_turn({
+            **request, "user_prompt": "识别图片文字", "attachments": [attachment],
+        })]
+        assert observed["识别图片文字_result"]["text_excerpt"] == "测试图片内容"
+        assert len(vision_calls) == 1
+        _ = [frame async for frame in bridge.stream_turn({**request, "user_prompt": "没有附件"})]
+        assert observed["没有附件_result"]["code"] == "IMAGE_ATTACHMENT_NOT_AVAILABLE"
+        assert len(vision_calls) == 1
+    finally:
+        await bridge._destroy_session(sid)
+
+
+async def test_runtime_bridge_seeds_cold_history_into_context_engine_across_turns_without_duplication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.core.context_engine import ContextEngine
+    from openjiuwen.core.foundation.llm import AssistantMessage, UserMessage
+    from openjiuwen.core.session.agent import create_agent_session
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    from jiuwenswarm.genesis_workbench import runtime_bridge as wb
+
+    workspace_root = tmp_path / "workspace"
+    sessions_root = workspace_root / "workbench_sessions"
+    sid = f"wb_seed_persist_{tmp_path.name}"
+    save_session_snapshot(
+        wb_session_id=sid,
+        app_id="app-gov",
+        app_name="政务数据协同平台",
+        owner_key="owner-seed",
+        base_dir=sessions_root,
+        messages=[
+            {"id": "u1", "role": "user", "content": "先查第一页有几行"},
+            {
+                "id": "a1",
+                "role": "assistant",
+                "content": "当前页有 10 行数据。",
+                "stepTrace": [
+                    {"step": 1, "type": "visual", "label": "视觉观察当前页面", "status": "done", "result": "10行"},
+                ],
+            },
+        ],
+    )
+
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: workspace_root)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "owner-seed")
+    monkeypatch.setattr(
+        wb,
+        "get_workbench_store",
+        lambda: SimpleNamespace(list_personal_apps=lambda: [
+            SimpleNamespace(app_id="app-gov", url="https://gov.example.test"),
+        ]),
+    )
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(wb, "resolve_workbench_browser_launch", lambda **_: None)
+
+    observed_turns: list[dict[str, Any]] = []
+    build_count = 0
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        nonlocal build_count
+        build_count += 1
+        engine = ContextEngine()
+        card = AgentCard(id=f"workbench:{entry.wb_session_id}", name="test", description="test")
+        react_agent = SimpleNamespace(context_engine=engine, _config=SimpleNamespace(context_processors=None))
+
+        async def stream(inputs):
+            session = create_agent_session(session_id=inputs["conversation_id"], card=card)
+            await session.pre_run()
+            context = await engine.create_context(session=session)
+            before_msgs = [(m.role, m.content) for m in context.get_messages()]
+            observed_turns.append({
+                "query": inputs["query"],
+                "before_msgs": before_msgs,
+                "prompt_has_prior_history": "<previous_conversation_history>" in entry.context_rail._turn_context_text,
+            })
+            await context.add_messages([
+                UserMessage(content=inputs["query"]),
+                AssistantMessage(content=f"已回复:{inputs['query']}"),
+            ])
+            await engine.save_contexts(session)
+            await session.post_run()
+            yield {"type": "answer", "payload": {"content": f"已回复:{inputs['query']}"}}
+
+        return SimpleNamespace(card=card, _react_agent=react_agent, stream=stream)
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    # Turn 1 (cold start from disk): seeds ContextEngine cleanly and does not duplicate into prompt rail.
+    frames_1 = [
+        frame async for frame in bridge.stream_turn({
+            "wb_session_id": sid,
+            "app_id": "app-gov",
+            "mode": "read_only",
+            "user_prompt": "第二轮追问",
+        })
+    ]
+    assert any("turn.done" in f for f in frames_1)
+
+    # Turn 2 (hot follow-up): seeded history MUST still be present alongside Turn 1.
+    frames_2 = [
+        frame async for frame in bridge.stream_turn({
+            "wb_session_id": sid,
+            "app_id": "app-gov",
+            "mode": "read_only",
+            "user_prompt": "第三轮追问",
+        })
+    ]
+    assert any("turn.done" in f for f in frames_2)
+
+    # Turn 3 (mode switch rebuilds DeepAgent in same process): checkpointer restores without duplicating.
+    frames_3 = [
+        frame async for frame in bridge.stream_turn({
+            "wb_session_id": sid,
+            "app_id": "app-gov",
+            "mode": "guided_auto",
+            "user_prompt": "切协同后继续",
+        })
+    ]
+    assert any("turn.done" in f for f in frames_3)
+
+    assert build_count == 2
+    assert observed_turns[0]["prompt_has_prior_history"] is False
+    assert [role for role, _ in observed_turns[0]["before_msgs"]] == ["user", "assistant"]
+    assert "先查第一页有几行" in observed_turns[0]["before_msgs"][0][1]
+    assert "视觉观察当前页面(10行)" in observed_turns[0]["before_msgs"][1][1]
+
+    # Turn 2 retains BOTH cold-seeded Turn 0 AND live Turn 1!
+    assert observed_turns[1]["prompt_has_prior_history"] is False
+    assert [role for role, _ in observed_turns[1]["before_msgs"]] == ["user", "assistant", "user", "assistant"]
+    assert observed_turns[1]["before_msgs"][2] == ("user", "第二轮追问")
+
+    # Turn 3 (rebuilt DeepAgent after mode switch) retains all 3 prior turns with ZERO duplication!
+    assert observed_turns[2]["prompt_has_prior_history"] is False
+    assert [role for role, _ in observed_turns[2]["before_msgs"]] == [
+        "user", "assistant", "user", "assistant", "user", "assistant",
+    ]
+    assert observed_turns[2]["before_msgs"][4] == ("user", "第三轮追问")
+
+
+async def test_runtime_bridge_fallback_retains_prior_history_when_context_engine_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.genesis_workbench import runtime_bridge as wb
+
+    workspace_root = tmp_path / "workspace"
+    sessions_root = workspace_root / "workbench_sessions"
+    sid = "wb_fallback_history_01"
+    save_session_snapshot(
+        wb_session_id=sid,
+        app_id="app-gov",
+        app_name="政务数据协同平台",
+        owner_key="owner-fb",
+        base_dir=sessions_root,
+        messages=[
+            {"id": "u1", "role": "user", "content": "冷启动历史问题"},
+            {"id": "a1", "role": "assistant", "content": "冷启动历史回答"},
+        ],
+    )
+
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: workspace_root)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "owner-fb")
+    monkeypatch.setattr(wb, "get_workbench_store", lambda: SimpleNamespace(list_personal_apps=lambda: []))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+
+    seen_prompts: list[str] = []
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        async def stream(_inputs):
+            seen_prompts.append(entry.context_rail._turn_context_text)
+            yield {"type": "answer", "payload": {"content": "ok"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    for q in ("第一轮", "第二轮"):
+        frames = [
+            frame async for frame in bridge.stream_turn({
+                "wb_session_id": sid,
+                "app_id": "app-gov",
+                "mode": "read_only",
+                "user_prompt": q,
+            })
+        ]
+        assert any("turn.done" in f for f in frames)
+
+    assert len(seen_prompts) == 2
+    assert "<previous_conversation_history>" in seen_prompts[0]
+    assert "冷启动历史问题" in seen_prompts[0]
+    assert "<previous_conversation_history>" in seen_prompts[1]
+    assert "冷启动历史问题" in seen_prompts[1]
+
+
+async def test_runtime_bridge_emits_structured_reasoning_and_tool_span_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
+
+    from jiuwenswarm.genesis_workbench import runtime_bridge as wb
+
+    workspace_root = tmp_path / "workspace"
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: workspace_root)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "owner-span")
+    monkeypatch.setattr(wb, "get_workbench_store", lambda: SimpleNamespace(list_personal_apps=lambda: []))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        async def stream(_inputs):
+            yield {"type": "llm_reasoning", "payload": {"content": "First let me inspect the menu."}}
+            yield {"type": "llm_output", "payload": {"content": "先点击左侧菜单查看证明申请。"}}
+            call = ToolCallInputs(
+                tool_call=SimpleNamespace(id="call_1"),
+                tool_name="workbench_browser_wb1__browser_click",
+                tool_args={"element": "e19"},
+            )
+            await entry.context_rail.before_tool_call(AgentCallbackContext(agent=None, inputs=call))
+            call.tool_result = {"result": "Clicked menu item"}
+            await entry.context_rail.after_tool_call(AgentCallbackContext(agent=None, inputs=call))
+            yield {"type": "llm_reasoning", "payload": {"content": "Menu opened, now summarizing."}}
+            yield {"type": "llm_usage", "payload": {"content": "ignored usage"}}
+            yield {"type": "answer", "payload": {"content": "共统计到 46 条证明申请。"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    parsed_frames: list[tuple[str, dict[str, Any]]] = []
+    async for raw_frame in bridge.stream_turn({
+        "wb_session_id": "wb_span_events_01",
+        "app_id": "app-gov",
+        "mode": "read_only",
+        "user_prompt": "统计证明申请",
+    }):
+        lines = [line for line in raw_frame.splitlines() if line.strip()]
+        ev = lines[0].removeprefix("event: ").strip()
+        data = json.loads(lines[1].removeprefix("data: ").strip())
+        parsed_frames.append((ev, data))
+
+    event_names = [ev for ev, _ in parsed_frames]
+    reasoning_frames = [data for ev, data in parsed_frames if ev == "reasoning.delta"]
+    text_deltas = [data["delta"] for ev, data in parsed_frames if ev == "text.delta"]
+    tool_starts = [data for ev, data in parsed_frames if ev == "tool.start"]
+    tool_ends = [data for ev, data in parsed_frames if ev == "tool.end"]
+    text_finals = [data["text"] for ev, data in parsed_frames if ev == "text.final"]
+
+    # Reasoning never leaks into text.delta and gets distinct span IDs across tool calls.
+    assert len(reasoning_frames) == 2
+    assert reasoning_frames[0]["span_id"] != reasoning_frames[1]["span_id"]
+    assert all("First let me inspect" not in delta for delta in text_deltas)
+    assert all("ignored usage" not in delta for delta in text_deltas)
+    assert text_deltas == ["先点击左侧菜单查看证明申请。"]
+
+    # Tool start/end spans pair cleanly with friendly Chinese label & arg preview.
+    assert len(tool_starts) == 1
+    assert tool_starts[0]["kind"] == "browser"
+    assert tool_starts[0]["label"] == "点击页面控件"
+    assert "element=e19" in tool_starts[0]["args_preview"]
+    assert len(tool_ends) == 1
+    assert tool_ends[0]["span_id"] == tool_starts[0]["span_id"]
+    assert tool_ends[0]["status"] == "done"
+    assert "Clicked menu item" in tool_ends[0]["result_preview"]
+    assert text_finals == ["共统计到 46 条证明申请。"]
+    assert event_names.index("reasoning.delta") < event_names.index("tool.start") < event_names.index("tool.end")
+
+
+

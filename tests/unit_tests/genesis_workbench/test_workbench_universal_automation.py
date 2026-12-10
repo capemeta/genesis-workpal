@@ -117,13 +117,6 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
     assert chart_event["chart"]["categories"][0]["label"] == "已通过"
     assert chart_event["chart"]["categories"][0]["percent"] == 50.0
 
-    # Legacy workbench_render_count_chart also gracefully renders categorical charts.
-    legacy_rendered = json.loads(await tools["workbench_render_count_chart"].invoke({
-        "dataset_id": agg["dataset_id"],
-    }))
-    assert legacy_rendered["ok"] is True
-    assert legacy_rendered["chart_type"] == "donut"
-
     # Numeric sum aggregation + horizontal bar when explicit or >6 categories.
     sum_agg = json.loads(await tools["workbench_analyze_dataset"].invoke({
         "dataset_id": captured["dataset_id"],
@@ -137,8 +130,9 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
     assert sum_agg["summary"]["groups"][0]["value"] == 500
 
     # Word report works on categorical & sum aggregations too.
-    word_res = json.loads(await tools["workbench_generate_word_summary"].invoke({
-        "dataset_id": sum_agg["dataset_id"],
+    word_res = json.loads(await tools["workbench_generate_word_report"].invoke({
+        "title": "证明申请金额统计报告",
+        "sections": [{"dataset_id": sum_agg["dataset_id"], "heading": "各状态金额合计"}],
     }))
     assert word_res["ok"] is True
     word_event = next(payload for kind, payload in events if kind == "ui.artifact")

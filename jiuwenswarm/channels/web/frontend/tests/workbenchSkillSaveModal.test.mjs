@@ -114,4 +114,33 @@ test('SkillSavePreviewModal two-column panes scroll independently without flex-s
   assert.match(css, /\.gwb-skill-save__main\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /\.gwb-skill-save__aside\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /\.gwb-skill-save__advanced-wrap\s*\{[^}]*flex-shrink:\s*0;/s);
+  assert.match(css, /\.gwb-skill-save-modal\s*\{[^}]*width:\s*min\(1160px/s);
+});
+
+test('Workbench AI drawer UX safeguards: no auto-hide on send, history preview, copy icon, live refine & collapsible warnings', () => {
+  const storeSrc = readFileSync(
+    path.join(ROOT, 'src', 'genesis', 'workbench', 'useWorkbenchStore.ts'),
+    'utf8',
+  );
+  assert.match(storeSrc, /autoYieldOnRun:\s*false/);
+  assert.match(storeSrc, /historyListNonceByTab\s*=\s*new Map/);
+  assert.match(storeSrc, /previewHistorySessionByTab/);
+
+  const drawerSrc = readFileSync(
+    path.join(ROOT, 'src', 'genesis', 'workbench', 'WorkbenchAiDrawer.tsx'),
+    'utf8',
+  );
+  assert.match(drawerSrc, /workbench-user-msg-copy/);
+  assert.match(drawerSrc, /workbench-history-preview-banner/);
+  assert.match(drawerSrc, /workbench-skillize-live-card/);
+  assert.match(drawerSrc, /streamRefineAutomationSkillApi/);
+
+  const cardSrc = readFileSync(
+    path.join(ROOT, 'src', 'genesis', 'workbench', 'SkillSavePreviewCard.tsx'),
+    'utf8',
+  );
+  assert.match(cardSrc, /skill-save-warnings-toggle/);
+  assert.match(cardSrc, /skill-save-modal-minimize/);
+  assert.match(cardSrc, /skill-save-tab-steps/);
+  assert.match(cardSrc, /skill-save-tab-params/);
 });

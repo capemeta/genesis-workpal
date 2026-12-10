@@ -31,6 +31,7 @@ VALID_SOURCE_KINDS = frozenset({
     "exported_file",
     "reconciliation",
     "aggregation",
+    "sql_query",
     "combined",
 })
 _VALID_COVERAGE_STATUSES = frozenset({"complete", "partial", "unknown"})
@@ -154,6 +155,21 @@ def _read_metadata(directory: Path) -> dict[str, Any]:
             agg_summary["metric"] = metric
             agg_summary["value_column"] = value_column
         summary["aggregation"] = agg_summary
+    if source_kind == "sql_query":
+        qmeta = metadata.get("query_meta")
+        if isinstance(qmeta, dict):
+            tables = qmeta.get("tables")
+            sql_preview = qmeta.get("sql_preview")
+            clean_qmeta: dict[str, Any] = {}
+            if isinstance(tables, dict) and all(
+                isinstance(k, str) and isinstance(v, str) and _DATASET_ID.fullmatch(v)
+                for k, v in tables.items()
+            ):
+                clean_qmeta["tables"] = dict(tables)
+            if isinstance(sql_preview, str) and sql_preview.strip():
+                clean_qmeta["sql_preview"] = sql_preview.strip()[:400]
+            if clean_qmeta:
+                summary["query_meta"] = clean_qmeta
     return summary
 
 
@@ -219,6 +235,7 @@ def save_dataset(
     join_fields: tuple[str, ...] = (),
     cardinality: str = "",
     aggregation: dict[str, Any] | None = None,
+    query_meta: dict[str, Any] | None = None,
     page_fingerprint: str | None = None,
     source_tab_id: str | None = None,
     page_evidence: dict[str, Any] | None = None,
@@ -265,6 +282,8 @@ def save_dataset(
         metadata.update(join_fields=list(join_fields), cardinality=cardinality)
     if aggregation is not None:
         metadata["aggregation"] = aggregation
+    if query_meta is not None and source_kind == "sql_query":
+        metadata["query_meta"] = query_meta
     if source_kind == "visible_table" and page_fingerprint and re.fullmatch(r"[0-9a-f]{64}", page_fingerprint):
         metadata["page_fingerprint"] = page_fingerprint
     if source_kind in {"visible_table", "api_capture", "vision_extract"} and source_tab_id and re.fullmatch(r"tab_[a-f0-9]{32}", source_tab_id):
@@ -412,3 +431,339 @@ def combine_datasets(
         verified_coverage=verify_pagination,
     )
     return metadata
+
+
+def resolve_field_path(row: dict[str, Any], path: str) -> tuple[bool, Any]:
+    """Resolve either a top-level column or a dot-separated nested path inside a record.
+
+    Literal top-level keys always take precedence so flat columns containing dots remain intact.
+    Integer path segments (e.g. ``cerUser.0.deptId``) index into lists safely.
+    """
+    if not isinstance(row, dict) or not path:
+        return False, None
+    if path in row:
+        return True, row[path]
+    if "." not in path:
+        return False, None
+    cur: Any = row
+    for segment in path.split("."):
+        if isinstance(cur, dict):
+            if segment in cur:
+                cur = cur[segment]
+            else:
+                return False, None
+        elif isinstance(cur, list) and segment.isascii() and segment.isdigit():
+            idx = int(segment)
+            if 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return False, None
+        else:
+            return False, None
+    return True, cur
+
+
+def sql_column_name_for_path(path: str) -> str:
+    """Convert a field path into a clean SQLite column identifier preserving CJK characters."""
+    cleaned = str(path or "").strip().replace(".", "__").replace('"', "_").replace("\x00", "")
+    cleaned = re.sub(r"[\r\n\t]+", "_", cleaned)
+    if not cleaned:
+        return "col"
+    return cleaned[:120]
+
+
+def _scalar_type_label(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    return "str"
+
+
+def _walk_nested_scalar_paths(
+    obj: Any,
+    prefix: str,
+    depth: int,
+    max_depth: int,
+    top_level_keys: set[str],
+    out: list[tuple[str, Any]],
+) -> None:
+    if depth > max_depth:
+        return
+    if isinstance(obj, dict):
+        for key, val in obj.items():
+            if not isinstance(key, str) or not key or len(key) > 120:
+                continue
+            child_path = f"{prefix}.{key}"
+            if len(child_path) > 120 or child_path in top_level_keys:
+                continue
+            if isinstance(val, dict):
+                _walk_nested_scalar_paths(val, child_path, depth + 1, max_depth, top_level_keys, out)
+            elif isinstance(val, list):
+                if val and isinstance(val[0], dict) and depth < max_depth:
+                    _walk_nested_scalar_paths(val[0], f"{child_path}.0", depth + 1, max_depth, top_level_keys, out)
+            else:
+                out.append((child_path, val))
+
+
+def project_dataset_sql_schema(
+    metadata: dict[str, Any] | None,
+    records: list[dict[str, Any]],
+    *,
+    max_depth: int = 4,
+    max_top_columns: int = 80,
+    max_nested_columns: int = 60,
+    scan_limit: int = 250,
+) -> list[dict[str, Any]]:
+    """Single source of truth mapping dataset top-level & nested fields to SQLite columns.
+
+    Both ``build_field_catalog`` / ``inspect_dataset`` and ``sql_query`` consume this
+    function so reported SQL column names always match the actual SQLite table schema.
+    """
+    sample_rows = records[:scan_limit]
+    top_keys: list[str] = []
+    seen_top: set[str] = set()
+    for key in (metadata or {}).get("columns") or []:
+        if isinstance(key, str) and key and len(key) <= 120 and key not in seen_top:
+            top_keys.append(key)
+            seen_top.add(key)
+            if len(top_keys) >= max_top_columns:
+                break
+    if len(top_keys) < max_top_columns:
+        for row in sample_rows:
+            if not isinstance(row, dict):
+                continue
+            for key in row:
+                if isinstance(key, str) and key and len(key) <= 120 and key not in seen_top:
+                    top_keys.append(key)
+                    seen_top.add(key)
+                    if len(top_keys) >= max_top_columns:
+                        break
+            if len(top_keys) >= max_top_columns:
+                break
+
+    top_stats: dict[str, dict[str, Any]] = {
+        key: {
+            "path": key,
+            "nested": False,
+            "is_container": False,
+            "non_null": 0,
+            "types": set(),
+            "samples": [],
+            "distinct": set(),
+            "distinct_capped": False,
+        }
+        for key in top_keys
+    }
+    nested_stats: dict[str, dict[str, Any]] = {}
+
+    def _record_value(entry: dict[str, Any], val: Any) -> None:
+        if isinstance(val, (dict, list)):
+            entry["is_container"] = True
+            return
+        if val is not None and (not isinstance(val, str) or val.strip() != ""):
+            entry["non_null"] += 1
+            entry["types"].add(_scalar_type_label(val))
+            text_val = str(val).strip()
+            if len(text_val) > 60:
+                text_val = text_val[:57] + "..."
+            if not entry["distinct_capped"]:
+                entry["distinct"].add(text_val)
+                if len(entry["distinct"]) > 200:
+                    entry["distinct_capped"] = True
+            if text_val not in entry["samples"] and len(entry["samples"]) < 4:
+                entry["samples"].append(text_val)
+
+    for row in sample_rows:
+        if not isinstance(row, dict):
+            continue
+        row_top_keys = set(row.keys())
+        for key in top_keys:
+            if key in row:
+                _record_value(top_stats[key], row[key])
+        for key, val in row.items():
+            if not isinstance(key, str) or not key or len(key) > 120:
+                continue
+            nested_pairs: list[tuple[str, Any]] = []
+            if isinstance(val, dict):
+                _walk_nested_scalar_paths(val, key, 1, max_depth, row_top_keys, nested_pairs)
+            elif isinstance(val, list) and val and isinstance(val[0], dict):
+                _walk_nested_scalar_paths(val[0], f"{key}.0", 1, max_depth, row_top_keys, nested_pairs)
+            for path, nval in nested_pairs:
+                entry = nested_stats.get(path)
+                if entry is None:
+                    if len(nested_stats) >= max_nested_columns * 2:
+                        continue
+                    entry = {
+                        "path": path,
+                        "nested": True,
+                        "is_container": False,
+                        "non_null": 0,
+                        "types": set(),
+                        "samples": [],
+                        "distinct": set(),
+                        "distinct_capped": False,
+                    }
+                    nested_stats[path] = entry
+                _record_value(entry, nval)
+
+    projected: list[dict[str, Any]] = []
+    used_sql_lower: set[str] = set()
+
+    def _assign_sql_name(raw_path: str) -> str:
+        base_sql = sql_column_name_for_path(raw_path)
+        sql_col = base_sql
+        suffix = 2
+        while sql_col.casefold() in used_sql_lower or sql_col.casefold() == "_raw_json":
+            sql_col = f"{base_sql}_{suffix}"
+            suffix += 1
+        used_sql_lower.add(sql_col.casefold())
+        return sql_col
+
+    # 1. Assign SQL column names to all top-level columns in deterministic insertion order.
+    for key in top_keys:
+        entry = top_stats[key]
+        projected.append(
+            {
+                "path": key,
+                "sql_column": _assign_sql_name(key),
+                "nested": False,
+                "is_top_level": True,
+                "is_container": entry["is_container"] and entry["non_null"] == 0,
+                "non_null": entry["non_null"],
+                "scanned_rows": len(sample_rows),
+                "types": (
+                    ["json"]
+                    if entry["is_container"] and not entry["types"]
+                    else (sorted(entry["types"]) if entry["types"] else ["null"])
+                ),
+                "distinct_count": "200+" if entry["distinct_capped"] else len(entry["distinct"]),
+                "samples": entry["samples"],
+            },
+        )
+
+    # 2. Assign SQL column names to non-empty nested scalar paths in deterministic discovery order.
+    nested_added = 0
+    for path, entry in nested_stats.items():
+        if entry["non_null"] == 0:
+            continue
+        projected.append(
+            {
+                "path": path,
+                "sql_column": _assign_sql_name(path),
+                "nested": True,
+                "is_top_level": False,
+                "is_container": False,
+                "non_null": entry["non_null"],
+                "scanned_rows": len(sample_rows),
+                "types": sorted(entry["types"]) if entry["types"] else ["null"],
+                "distinct_count": "200+" if entry["distinct_capped"] else len(entry["distinct"]),
+                "samples": entry["samples"],
+            },
+        )
+        nested_added += 1
+        if nested_added >= max_nested_columns:
+            break
+
+    return projected
+
+
+def build_field_catalog(
+    records: list[dict[str, Any]],
+    *,
+    metadata: dict[str, Any] | None = None,
+    max_depth: int = 4,
+    max_fields: int = 80,
+    scan_limit: int = 250,
+) -> list[dict[str, Any]]:
+    """Build a compact catalog of scalar field paths with SQL column names guaranteed to match sql_query."""
+    if not records:
+        return []
+    projected = project_dataset_sql_schema(
+        metadata,
+        records,
+        max_depth=max_depth,
+        scan_limit=scan_limit,
+    )
+    catalog: list[dict[str, Any]] = []
+    for item in projected:
+        if item.get("is_container"):
+            continue
+        catalog.append(
+            {
+                "path": item["path"],
+                "sql_column": item["sql_column"],
+                "nested": item["nested"],
+                "non_null": item["non_null"],
+                "scanned_rows": item["scanned_rows"],
+                "types": item["types"],
+                "distinct_count": item["distinct_count"],
+                "samples": item["samples"],
+            },
+        )
+        if len(catalog) >= max_fields:
+            break
+    return catalog
+
+
+def discover_nested_scalar_paths(records: list[dict[str, Any]], *, limit: int = 24) -> list[str]:
+    """Return discovered nested dot-paths (e.g. certification.dept.deptName) that hold non-null scalar values."""
+    if not isinstance(records, list):
+        return []
+    catalog = build_field_catalog(records, max_fields=max(limit * 2, 80))
+    return [item["path"] for item in catalog if item["nested"]][:limit]
+
+
+def _trim_record_for_preview(value: Any, *, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 240 else value[:237] + "..."
+    if isinstance(value, dict):
+        if depth >= 4:
+            return "{...}"
+        return {k: _trim_record_for_preview(v, depth=depth + 1) for k, v in list(value.items())[:30]}
+    if isinstance(value, list):
+        if depth >= 4:
+            return f"[{len(value)} items]"
+        trimmed = [_trim_record_for_preview(v, depth=depth + 1) for v in value[:5]]
+        if len(value) > 5:
+            trimmed.append(f"...(+{len(value) - 5} more)")
+        return trimmed
+    return value
+
+
+def inspect_dataset(
+    session_dir: Path,
+    dataset_id: str,
+    *,
+    offset: int = 0,
+    limit: int = 20,
+    include_fields: bool = True,
+) -> dict[str, Any]:
+    """Read-only inspection of a saved dataset's schema (including nested paths) and paginated rows."""
+    if type(offset) is not int or offset < 0:
+        raise WorkbenchError(400, "INVALID_OFFSET", "offset 须为大于等于 0 的整数")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise WorkbenchError(400, "INVALID_LIMIT", "limit 须为 1 至 100 的整数")
+    metadata, records = load_dataset(session_dir, dataset_id)
+    total = len(records)
+    page_rows = [_trim_record_for_preview(row) for row in records[offset : offset + limit]]
+    result: dict[str, Any] = {
+        "dataset_id": metadata["dataset_id"],
+        "name": metadata["name"],
+        "source_kind": metadata["source_kind"],
+        "total_records": total,
+        "offset": offset,
+        "limit": limit,
+        "returned_records": len(page_rows),
+        "has_more": (offset + len(page_rows)) < total,
+        "columns": metadata.get("columns", []),
+        **({"coverage": metadata["coverage"]} if metadata.get("coverage") else {}),
+        "records": page_rows,
+    }
+    if include_fields:
+        result["field_catalog"] = build_field_catalog(records, metadata=metadata)
+    return result

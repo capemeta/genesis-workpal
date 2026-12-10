@@ -31,8 +31,44 @@ from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 logger = logging.getLogger(__name__)
 
 
+_WORKBENCH_BUILTIN_SKILL_IDS = frozenset({"workbench-browser-automation"})
+
+
+def _workbench_builtin_skill_names(skill_dir: Path) -> set[str]:
+    names: set[str] = set()
+    is_builtin = skill_dir.name in _WORKBENCH_BUILTIN_SKILL_IDS
+    frontmatter_name = ""
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_file():
+        try:
+            with skill_md.open("r", encoding="utf-8", errors="ignore") as stream:
+                head = stream.read(2048)
+            lines = head.splitlines()
+            if lines and lines[0].strip() == "---":
+                for line in lines[1:]:
+                    stripped = line.strip()
+                    if stripped == "---":
+                        break
+                    if ":" not in stripped:
+                        continue
+                    key, _, val = stripped.partition(":")
+                    k = key.strip().lower()
+                    v = val.strip().strip("\"'")
+                    if k == "source" and v.lower() == "workbench-builtin":
+                        is_builtin = True
+                    elif k == "name" and v:
+                        frontmatter_name = v
+        except OSError:
+            pass
+    if is_builtin:
+        names.add(skill_dir.name)
+        if frontmatter_name:
+            names.add(frontmatter_name)
+    return names
+
+
 def list_main_agent_auto_excluded_wb_skills(skills_dir: Path | None = None) -> set[str]:
-    """Return wb-* skill directory names excluded from main task-space auto-discovery."""
+    """Return workbench skill directory names excluded from main task-space auto-discovery."""
     root = (skills_dir if skills_dir is not None else get_agent_skills_dir()).resolve()
     if not root.is_dir():
         return set()
@@ -43,6 +79,10 @@ def list_main_agent_auto_excluded_wb_skills(skills_dir: Path | None = None) -> s
         return set()
     for child in children:
         if not child.is_dir() or child.name.startswith("."):
+            continue
+        builtin_names = _workbench_builtin_skill_names(child)
+        if builtin_names:
+            excluded.update(builtin_names)
             continue
         manifest_path = child / "meta" / "manifest.json"
         if not manifest_path.is_file():

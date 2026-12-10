@@ -29,11 +29,11 @@ import type {
   WorkbenchSkillDraft,
   WorkbenchSkillParamSchema,
   WorkbenchSkillRefineResponse,
+  WorkbenchSkillRefineStage,
 } from './types';
 import type {
   ElectronWorkbenchCapturedApiSummary,
   ElectronWorkbenchPageSnapshot,
-  ElectronWorkbenchRecordedStep,
 } from '../../types/electron';
 
 export class WorkbenchApiError extends Error {
@@ -61,10 +61,11 @@ export function resolveWorkbenchIconUrl(filename: string): string {
 }
 
 async function requestFullUrlJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const hasBody = init?.body !== undefined && init?.body !== null;
   const response = await fetch(url, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -199,13 +200,15 @@ export async function fetchWorkbenchAgents(): Promise<{
 export async function parseWorkbenchUploadedFile(
   filename: string,
   contentBase64: string,
-  options?: { wbSessionId?: string; appId?: string },
+  options?: { wbSessionId?: string; appId?: string; signal?: AbortSignal },
 ): Promise<{ attachment: WorkbenchParsedAttachment }> {
   return requestJson<{ attachment: WorkbenchParsedAttachment }>('/assistant/parse-file', {
     method: 'POST',
+    signal: options?.signal,
     body: JSON.stringify({
       filename,
       content_base64: contentBase64,
+      defer_image_ocr: true,
       ...(options?.wbSessionId ? { wb_session_id: options.wbSessionId } : {}),
       ...(options?.appId ? { app_id: options.appId } : {}),
     }),
@@ -225,9 +228,11 @@ export async function fetchWorkbenchSessionsApi(
 
 export async function fetchWorkbenchSessionDetailApi(
   wbSessionId: string,
+  options?: { signal?: AbortSignal },
 ): Promise<WorkbenchSessionDetailResponse> {
   return requestJson<WorkbenchSessionDetailResponse>(`/sessions/${encodeURIComponent(wbSessionId)}`, {
     method: 'GET',
+    signal: options?.signal,
   });
 }
 
@@ -264,10 +269,18 @@ export async function deleteWorkbenchSessionApi(
 export async function parseWorkbenchLocalFile(
   localPath: string,
   source: 'library' | 'download' = 'download',
+  options?: { wbSessionId?: string; appId?: string; signal?: AbortSignal },
 ): Promise<{ attachment: WorkbenchParsedAttachment }> {
   return requestJson<{ attachment: WorkbenchParsedAttachment }>('/assistant/parse-file', {
     method: 'POST',
-    body: JSON.stringify({ local_path: localPath, source }),
+    signal: options?.signal,
+    body: JSON.stringify({
+      local_path: localPath,
+      source,
+      defer_image_ocr: true,
+      ...(options?.wbSessionId ? { wb_session_id: options.wbSessionId } : {}),
+      ...(options?.appId ? { app_id: options.appId } : {}),
+    }),
   });
 }
 
@@ -406,22 +419,34 @@ export async function healAutomationStepApi(payload: {
   });
 }
 
+export interface RefineAutomationSkillPayload {
+  source_type: 'chat_trace' | 'recording';
+  user_intent?: string;
+  app_id?: string;
+  app_name?: string;
+  page_title?: string;
+  page_url?: string;
+  assistant_summary?: string;
+  artifact_summary?: string;
+  custom_instruction?: string;
+  previous_draft?: Partial<WorkbenchSkillDraft>;
+  steps: Array<Record<string, unknown>>;
+  export_config?: Record<string, unknown>;
+  use_llm?: boolean;
+}
+
+export interface RefineSkillStreamEvent {
+  type: 'progress' | 'heartbeat';
+  stage: WorkbenchSkillRefineStage;
+  elapsed_s: number;
+  raw_step_count?: number;
+  cleaned_step_count?: number;
+  issue_count?: number;
+  model_used?: string;
+}
+
 export async function refineAutomationSkillApi(
-  payload: {
-    source_type: 'chat_trace' | 'recording';
-    user_intent?: string;
-    app_id?: string;
-    app_name?: string;
-    page_title?: string;
-    page_url?: string;
-    assistant_summary?: string;
-    artifact_summary?: string;
-    custom_instruction?: string;
-    previous_draft?: Partial<WorkbenchSkillDraft>;
-    steps: Array<Record<string, unknown>>;
-    export_config?: Record<string, unknown>;
-    use_llm?: boolean;
-  },
+  payload: RefineAutomationSkillPayload,
   options?: { signal?: AbortSignal },
 ): Promise<WorkbenchSkillRefineResponse> {
   return requestAutomationJson<WorkbenchSkillRefineResponse>('/skills/refine', {
@@ -429,6 +454,132 @@ export async function refineAutomationSkillApi(
     body: JSON.stringify(payload),
     signal: options?.signal,
   });
+}
+
+function normalizeRefineStage(raw: unknown): WorkbenchSkillRefineStage {
+  const val = String(raw || '').trim();
+  if (val === 'cleaning' || val === 'authoring' || val === 'validating' || val === 'repairing') {
+    return val;
+  }
+  return 'authoring';
+}
+
+export async function streamRefineAutomationSkillApi(
+  payload: RefineAutomationSkillPayload,
+  options?: {
+    signal?: AbortSignal;
+    onEvent?: (event: RefineSkillStreamEvent) => void;
+  },
+): Promise<WorkbenchSkillRefineResponse> {
+  const response = await fetch(buildAutomationUrl('/skills/refine-stream'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(payload),
+    signal: options?.signal,
+  });
+
+  // Seamless fallback if an older backend does not expose /skills/refine-stream.
+  if (response.status === 404 || response.status === 405) {
+    return refineAutomationSkillApi(payload, { signal: options?.signal });
+  }
+
+  if (!response.ok || !response.body) {
+    let code = `HTTP_${response.status}`;
+    let message = `提纯技能草稿失败（HTTP ${response.status}）`;
+    try {
+      const errBody = (await response.json()) as { error?: { code?: string; message?: string } };
+      if (errBody?.error?.code) code = errBody.error.code;
+      if (errBody?.error?.message) message = errBody.error.message;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new WorkbenchApiError(response.status, code, message);
+  }
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('text/event-stream')) {
+    return (await response.json()) as WorkbenchSkillRefineResponse;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: WorkbenchSkillRefineResponse | null = null;
+  let streamError: WorkbenchApiError | null = null;
+
+  const processBlock = (rawBlock: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (eventName === 'progress' || eventName === 'heartbeat') {
+      options?.onEvent?.({
+        type: eventName,
+        stage: normalizeRefineStage(parsed.stage),
+        elapsed_s: typeof parsed.elapsed_s === 'number' ? parsed.elapsed_s : 0,
+        raw_step_count: typeof parsed.raw_step_count === 'number' ? parsed.raw_step_count : undefined,
+        cleaned_step_count: typeof parsed.cleaned_step_count === 'number' ? parsed.cleaned_step_count : undefined,
+        issue_count: typeof parsed.issue_count === 'number' ? parsed.issue_count : undefined,
+        model_used: typeof parsed.model_used === 'string' && parsed.model_used ? parsed.model_used : undefined,
+      });
+    } else if (eventName === 'done') {
+      finalResult = parsed as unknown as WorkbenchSkillRefineResponse;
+    } else if (eventName === 'error') {
+      streamError = new WorkbenchApiError(
+        500,
+        typeof parsed.code === 'string' && parsed.code ? parsed.code : 'REFINE_STREAM_ERROR',
+        typeof parsed.message === 'string' && parsed.message ? parsed.message : '提纯技能草稿失败',
+      );
+    }
+  };
+
+  let completed = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let separator = /\r?\n\r?\n/.exec(buffer);
+      while (separator) {
+        const rawBlock = buffer.slice(0, separator.index);
+        buffer = buffer.slice(separator.index + separator[0].length);
+        if (rawBlock.trim()) processBlock(rawBlock);
+        separator = /\r?\n\r?\n/.exec(buffer);
+      }
+    }
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    if (!completed || options?.signal?.aborted) {
+      void reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+
+  if (streamError) throw streamError;
+  if (!finalResult) {
+    throw new WorkbenchApiError(502, 'REFINE_STREAM_INTERRUPTED', '技能提纯连接意外中断，请重试。');
+  }
+  return finalResult;
 }
 
 export async function prepareSkillCreatorHandoffApi(payload: {

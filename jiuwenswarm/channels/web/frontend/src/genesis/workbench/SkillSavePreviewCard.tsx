@@ -1,8 +1,9 @@
 /**
  * Unified skill precipitation & recording preview/confirmation modal.
- * Renders as a centered, standardized full-viewport dialog with:
- * - Quality-first AI refinement (5-minute timeout, staged progress, explicit retry — no silent fallback)
- * - Two-column authoring + execution blueprint studio with auto-growing long-text editors
+ * Renders as a spacious, standardized full-viewport studio dialog with:
+ * - Real-time SSE-driven AI refinement progress, liveness heartbeat & background mode
+ * - Collapsible single-line review notes strip (never crowds out the authoring canvas)
+ * - Wide two-column authoring + execution blueprint studio (Steps / Parameters segmented switcher)
  * - SKILL.md body editing + optional one-click handoff to Task Space `skill-creator`
  */
 
@@ -10,15 +11,18 @@ import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ListChecks,
   Loader2,
+  Minimize2,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Variable,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -29,6 +33,8 @@ import type {
   WorkbenchCompiledSkill,
   WorkbenchSkillDraft,
   WorkbenchSkillParamSchema,
+  WorkbenchSkillRefineProgress,
+  WorkbenchSkillRefineStage,
 } from './types';
 import './SkillSavePreviewModal.css';
 
@@ -68,18 +74,62 @@ export interface SkillSavePreviewCardProps {
   repaired?: boolean;
   errorMessage?: string | null;
   hasFallbackDraft?: boolean;
+  refineProgress?: WorkbenchSkillRefineProgress | null;
+  refineStartedAt?: number;
   existingAppSkills: WorkbenchCompiledSkill[];
   onConfirm: (payload: SkillSaveConfirmPayload) => Promise<void>;
   onCancel: () => void;
+  onMinimizeLoading?: () => void;
   onRetryRefine?: (customInstruction?: string, previousDraft?: Partial<WorkbenchSkillDraft>) => void;
   onUseFallbackDraft?: () => void;
   onHandoffToSkillCreator?: (payload: Partial<SkillSaveConfirmPayload> & { custom_instruction?: string }) => Promise<void>;
 }
 
 function formatElapsed(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+const STAGE_ORDER: Record<WorkbenchSkillRefineStage, number> = {
+  cleaning: 0,
+  authoring: 1,
+  validating: 2,
+  repairing: 3,
+};
+
+function resolveStepOpMeta(op: string, t: (key: string) => string): { label: string; tone: 'ui' | 'api' | 'data' | 'neutral' } {
+  const normalized = op.trim().toLowerCase();
+  switch (normalized) {
+    case 'click':
+      return { label: t('workbenchSkillSave.stepOpClick'), tone: 'ui' };
+    case 'fill':
+      return { label: t('workbenchSkillSave.stepOpFill'), tone: 'ui' };
+    case 'select':
+      return { label: t('workbenchSkillSave.stepOpSelect'), tone: 'ui' };
+    case 'navigate':
+      return { label: t('workbenchSkillSave.stepOpNavigate'), tone: 'ui' };
+    case 'capture_api':
+      return { label: t('workbenchSkillSave.stepOpCaptureApi'), tone: 'api' };
+    case 'read_api_data':
+      return { label: t('workbenchSkillSave.stepOpReadApi'), tone: 'api' };
+    case 'fetch_paginated':
+      return { label: t('workbenchSkillSave.stepOpFetchPaginated'), tone: 'api' };
+    case 'run_transform':
+    case 'export_excel':
+      return { label: t('workbenchSkillSave.stepOpTransform'), tone: 'data' };
+    case 'capture_screenshot':
+      return { label: t('workbenchSkillSave.stepOpScreenshot'), tone: 'neutral' };
+    case 'wait':
+      return { label: t('workbenchSkillSave.stepOpWait'), tone: 'neutral' };
+    case 'scroll':
+      return { label: t('workbenchSkillSave.stepOpScroll'), tone: 'neutral' };
+    case 'foreach_row':
+      return { label: t('workbenchSkillSave.stepOpLoop'), tone: 'data' };
+    default:
+      return { label: normalized || t('workbenchSkillSave.stepOpDefault'), tone: 'neutral' };
+  }
 }
 
 export function SkillSavePreviewCard({
@@ -94,9 +144,12 @@ export function SkillSavePreviewCard({
   repaired = false,
   errorMessage,
   hasFallbackDraft = false,
+  refineProgress = null,
+  refineStartedAt,
   existingAppSkills,
   onConfirm,
   onCancel,
+  onMinimizeLoading,
   onRetryRefine,
   onUseFallbackDraft,
   onHandoffToSkillCreator,
@@ -125,6 +178,8 @@ export function SkillSavePreviewCard({
   const [steps, setSteps] = useState<Array<Record<string, unknown> & { _included: boolean }>>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showRefineAgain, setShowRefineAgain] = useState(false);
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
+  const [asideTab, setAsideTab] = useState<'steps' | 'params'>('steps');
   const [customInstruction, setCustomInstruction] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
@@ -151,12 +206,12 @@ export function SkillSavePreviewCard({
       setElapsedSeconds(0);
       return;
     }
-    setElapsedSeconds(0);
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
-    }, 1000);
+    const anchor = refineStartedAt || Date.now();
+    const tick = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - anchor) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [loading]);
+  }, [loading, refineStartedAt]);
 
   useEffect(() => {
     if (!draft) return;
@@ -177,7 +232,15 @@ export function SkillSavePreviewCard({
         : [],
     );
     setShowRefineAgain(false);
+    setWarningsExpanded(false);
+    setAsideTab('steps');
   }, [draft]);
+
+  useEffect(() => {
+    if (asideTab === 'params' && params.length === 0) {
+      setAsideTab('steps');
+    }
+  }, [asideTab, params.length]);
 
   const isFailedState = !loading && (refinedBy === 'failed' || !draft);
   const activeSteps = useMemo(() => steps.filter((s) => s._included), [steps]);
@@ -189,6 +252,7 @@ export function SkillSavePreviewCard({
   const trimmedName = nameZh.trim();
   const nameInvalid = nameTouched && trimmedName.length === 0;
   const canSubmit = !loading && !isFailedState && !saving && !handoffBusy && trimmedName.length > 0 && activeSteps.length > 0;
+  const warnings = useMemo(() => (Array.isArray(draft?.warnings) ? draft.warnings.filter(Boolean) : []), [draft?.warnings]);
 
   const saveModeOptions = useMemo<SelectOption[]>(
     () => [
@@ -267,15 +331,30 @@ export function SkillSavePreviewCard({
           ? t('workbenchSkillSave.subtitleRecordingNoApp')
           : t('workbenchSkillSave.subtitleChatTraceNoApp');
 
-  const headerBadge =
+  const headerExtra =
     !loading && !isFailedState ? (
-      <Tag variant={refinedBy === 'llm' ? 'info' : 'warning'}>
-        {refinedBy === 'llm'
-          ? repaired
-            ? t('workbenchSkillSave.badgeAiRepaired')
-            : t('workbenchSkillSave.badgeAi')
-          : t('workbenchSkillSave.badgeFallback')}
-      </Tag>
+      <div className="gwb-skill-save__header-meta">
+        <Tag variant={refinedBy === 'llm' ? 'info' : 'warning'}>
+          {refinedBy === 'llm'
+            ? repaired
+              ? t('workbenchSkillSave.badgeAiRepaired')
+              : t('workbenchSkillSave.badgeAi')
+            : t('workbenchSkillSave.badgeFallback')}
+        </Tag>
+        {onRetryRefine ? (
+          <button
+            type="button"
+            className={`gwb-skill-save__header-refine-btn${showRefineAgain ? ' is-open' : ''}`}
+            disabled={saving || handoffBusy}
+            aria-expanded={showRefineAgain}
+            onClick={() => setShowRefineAgain((prev) => !prev)}
+            data-testid="skill-save-rerefine-toggle"
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            <span>{t('workbenchSkillSave.refineAgainShort')}</span>
+          </button>
+        ) : null}
+      </div>
     ) : null;
 
   const nameCountNear = nameZh.length >= Math.floor(SKILL_NAME_ZH_MAX_LENGTH * 0.9);
@@ -283,40 +362,97 @@ export function SkillSavePreviewCard({
   const nameEnCountNear = nameEn.length >= Math.floor(SKILL_NAME_EN_MAX_LENGTH * 0.9);
   const nameEnCountLimit = nameEn.length >= SKILL_NAME_EN_MAX_LENGTH;
 
-  const footerLeading =
-    loading || isFailedState ? null : trimmedName.length === 0 ? (
-      <span className="gwb-skill-save__footer-status is-warning">
-        <AlertTriangle size={14} aria-hidden="true" />
-        <span>{t('workbenchSkillSave.footerNeedName')}</span>
+  // Resolve real-time loading stage progress from SSE stream.
+  const activeStage: WorkbenchSkillRefineStage = refineProgress?.stage || (elapsedSeconds >= 2 ? 'authoring' : 'cleaning');
+  const activeStageIdx = STAGE_ORDER[activeStage];
+  const progressPercent = useMemo(() => {
+    if (activeStage === 'cleaning') return 14;
+    if (activeStage === 'authoring') {
+      // Gently advance from 24% up to 74% with asymptotic curve while model generates.
+      const curve = 1 - Math.exp(-Math.max(0, elapsedSeconds) / 38);
+      return Math.round(24 + curve * 50);
+    }
+    if (activeStage === 'validating') return 82;
+    return 91;
+  }, [activeStage, elapsedSeconds]);
+
+  const stageHintText = useMemo(() => {
+    if (activeStage === 'cleaning') return t('workbenchSkillSave.loadingStageCleaningHint');
+    if (activeStage === 'validating') return t('workbenchSkillSave.loadingStageValidatingHint');
+    if (activeStage === 'repairing') {
+      return t('workbenchSkillSave.loadingStageRepairingHint', {
+        count: refineProgress?.issueCount ?? 1,
+      });
+    }
+    return t('workbenchSkillSave.loadingStageAuthoringHint');
+  }, [activeStage, refineProgress?.issueCount, t]);
+
+  const loadingStages = useMemo(() => {
+    const items: Array<{ key: WorkbenchSkillRefineStage; label: string }> = [
+      { key: 'cleaning', label: t('workbenchSkillSave.loadingStageClean') },
+      { key: 'authoring', label: t('workbenchSkillSave.loadingStageAuthor') },
+      { key: 'validating', label: t('workbenchSkillSave.loadingStageQuality') },
+    ];
+    if (activeStage === 'repairing') {
+      items.push({ key: 'repairing', label: t('workbenchSkillSave.loadingStageRepair') });
+    }
+    return items;
+  }, [activeStage, t]);
+
+  const footerLeading = loading ? (
+    <div className="gwb-skill-save__loading-footer-meta">
+      <span className="gwb-skill-save__live-dot" aria-hidden="true" />
+      <span>{t('workbenchSkillSave.loadingHeartbeatLive')}</span>
+      {refineProgress?.modelUsed ? (
+        <span className="gwb-skill-save__footer-pill">{refineProgress.modelUsed}</span>
+      ) : null}
+    </div>
+  ) : isFailedState ? null : trimmedName.length === 0 ? (
+    <span className="gwb-skill-save__footer-status is-warning">
+      <AlertTriangle size={14} aria-hidden="true" />
+      <span>{t('workbenchSkillSave.footerNeedName')}</span>
+    </span>
+  ) : activeSteps.length === 0 ? (
+    <span className="gwb-skill-save__footer-status is-warning">
+      <AlertTriangle size={14} aria-hidden="true" />
+      <span>{t('workbenchSkillSave.footerNeedSteps')}</span>
+    </span>
+  ) : (
+    <div className="gwb-skill-save__footer-status">
+      <span className="gwb-skill-save__footer-pill">
+        {t('workbenchSkillSave.footerSummary', { steps: activeSteps.length })}
       </span>
-    ) : activeSteps.length === 0 ? (
-      <span className="gwb-skill-save__footer-status is-warning">
-        <AlertTriangle size={14} aria-hidden="true" />
-        <span>{t('workbenchSkillSave.footerNeedSteps')}</span>
-      </span>
-    ) : (
-      <div className="gwb-skill-save__footer-status">
-        <span className="gwb-skill-save__footer-pill">
-          {t('workbenchSkillSave.footerSummary', { steps: activeSteps.length })}
+      {highRiskCount > 0 ? (
+        <span className="gwb-skill-save__footer-pill gwb-skill-save__footer-pill--warn">
+          <ShieldAlert size={12} aria-hidden="true" />
+          {t('workbenchSkillSave.footerHighRisk', { count: highRiskCount })}
         </span>
-        {highRiskCount > 0 ? (
-          <span className="gwb-skill-save__footer-pill gwb-skill-save__footer-pill--warn">
-            <ShieldAlert size={12} aria-hidden="true" />
-            {t('workbenchSkillSave.footerHighRisk', { count: highRiskCount })}
-          </span>
-        ) : null}
-        {params.length > 0 ? (
-          <span className="gwb-skill-save__footer-pill">
-            {t('workbenchSkillSave.footerParams', { count: params.length })}
-          </span>
-        ) : null}
-      </div>
-    );
+      ) : null}
+      {params.length > 0 ? (
+        <span className="gwb-skill-save__footer-pill">
+          {t('workbenchSkillSave.footerParams', { count: params.length })}
+        </span>
+      ) : null}
+    </div>
+  );
 
   const footerContent = loading ? (
-    <Button variant="secondary" size="md" onClick={onCancel} data-testid="skill-save-modal-cancel">
-      {t('workbenchSkillSave.cancelLoading')}
-    </Button>
+    <>
+      {onMinimizeLoading ? (
+        <Button
+          variant="quiet"
+          size="md"
+          icon={<Minimize2 size={14} />}
+          onClick={onMinimizeLoading}
+          data-testid="skill-save-modal-minimize"
+        >
+          {t('workbenchSkillSave.minimizeLoading')}
+        </Button>
+      ) : null}
+      <Button variant="secondary" size="md" onClick={onCancel} data-testid="skill-save-modal-cancel">
+        {t('workbenchSkillSave.cancelLoading')}
+      </Button>
+    </>
   ) : isFailedState ? (
     <Button
       variant="secondary"
@@ -374,45 +510,85 @@ export function SkillSavePreviewCard({
     trigger_policy: triggerPolicy,
   });
 
+  const handleModalClose = () => {
+    if (loading && onMinimizeLoading) {
+      onMinimizeLoading();
+      return;
+    }
+    onCancel();
+  };
+
   return (
     <Modal
       open={open && overlayReady}
-      onClose={onCancel}
-      size="lg"
+      onClose={handleModalClose}
+      size="xl"
+      className={loading || isFailedState ? 'gwb-skill-save-modal gwb-skill-save-modal--compact' : 'gwb-skill-save-modal'}
       bodyFlush
       closeDisabled={saving || handoffBusy}
       closeOnBackdrop={false}
       title={modalTitle}
       subtitle={modalSubtitle}
       icon={<Sparkles size={18} />}
-      headerExtra={headerBadge}
+      headerExtra={headerExtra}
       footerLeading={footerLeading}
       footer={footerContent}
       testId="skill-save-modal"
     >
       {loading ? (
         <div className="gwb-skill-save__loading" data-testid="skill-save-modal-loading">
-          <div className="gwb-skill-save__loading-orb" aria-hidden="true">
-            <Loader2 size={22} className="gwb-spin" />
+          <div className="gwb-skill-save__loading-hero">
+            <div className="gwb-skill-save__loading-orb" aria-hidden="true">
+              <Sparkles size={20} className="gwb-skill-save__loading-spark" />
+              <span className="gwb-skill-save__loading-ring" />
+            </div>
+            <div className="gwb-skill-save__loading-copy">
+              <div className="gwb-skill-save__loading-head-row">
+                <h3 className="gwb-skill-save__loading-title">{t('workbenchSkillSave.loadingHeading')}</h3>
+                <span className="gwb-skill-save__elapsed-chip" data-testid="skill-save-loading-elapsed">
+                  {formatElapsed(elapsedSeconds)}
+                </span>
+              </div>
+              <p className="gwb-skill-save__loading-desc">{stageHintText}</p>
+            </div>
           </div>
-          <h3 className="gwb-skill-save__loading-title">{t('workbenchSkillSave.loadingHeading')}</h3>
-          <p className="gwb-skill-save__loading-desc">{t('workbenchSkillSave.loadingDetail')}</p>
+
+          <div className="gwb-skill-save__progress-track" aria-hidden="true">
+            <div
+              className="gwb-skill-save__progress-fill"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+
           <div className="gwb-skill-save__stages">
-            <div className="gwb-skill-save__stage-row is-done">
-              <CheckCircle2 size={14} aria-hidden="true" />
-              <span>{t('workbenchSkillSave.loadingStageClean')}</span>
-            </div>
-            <div className="gwb-skill-save__stage-row is-active">
-              <Loader2 size={14} className="gwb-spin" aria-hidden="true" />
-              <span>{t('workbenchSkillSave.loadingStageAuthor')}</span>
-            </div>
-            <div className="gwb-skill-save__stage-row">
-              <ShieldAlert size={14} aria-hidden="true" />
-              <span>{t('workbenchSkillSave.loadingStageQuality')}</span>
-            </div>
+            {loadingStages.map((stageItem, idx) => {
+              const stageIdx = STAGE_ORDER[stageItem.key];
+              const status =
+                stageIdx < activeStageIdx ? 'done' : stageIdx === activeStageIdx ? 'active' : 'pending';
+              return (
+                <div key={stageItem.key} className={`gwb-skill-save__stage-row is-${status}`}>
+                  <span className="gwb-skill-save__stage-marker" aria-hidden="true">
+                    {status === 'done' ? (
+                      <Check size={12} strokeWidth={2.6} />
+                    ) : status === 'active' ? (
+                      <Loader2 size={12} className="gwb-spin" />
+                    ) : (
+                      <span>{idx + 1}</span>
+                    )}
+                  </span>
+                  <span className="gwb-skill-save__stage-label">{stageItem.label}</span>
+                  {status === 'done' ? (
+                    <CheckCircle2 size={13} className="gwb-skill-save__stage-check" aria-hidden="true" />
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
+
           <div className="gwb-skill-save__elapsed">
-            {t('workbenchSkillSave.loadingElapsed', { elapsed: formatElapsed(elapsedSeconds) })}
+            {elapsedSeconds >= 45
+              ? t('workbenchSkillSave.loadingLongWaitTip')
+              : t('workbenchSkillSave.loadingElapsed', { elapsed: formatElapsed(elapsedSeconds) })}
           </div>
         </div>
       ) : isFailedState ? (
@@ -484,62 +660,93 @@ export function SkillSavePreviewCard({
         </div>
       ) : (
         <>
-          {draft?.warnings && draft.warnings.length > 0 ? (
-            <div className="gwb-skill-save__warnings" role="status" data-testid="skill-save-modal-warnings">
-              {draft.warnings.map((warning, idx) => (
-                <div key={idx} className="gwb-skill-save__warning-row">
-                  <AlertTriangle size={14} className="gwb-skill-save__warning-icon" aria-hidden="true" />
-                  <span>{warning}</span>
-                </div>
-              ))}
+          {warnings.length > 0 ? (
+            <div
+              className={`gwb-skill-save__warnings-strip${warningsExpanded ? ' is-expanded' : ''}`}
+              role="status"
+              data-testid="skill-save-modal-warnings"
+            >
+              <button
+                type="button"
+                className="gwb-skill-save__warnings-toggle"
+                aria-expanded={warningsExpanded}
+                onClick={() => setWarningsExpanded((prev) => !prev)}
+                data-testid="skill-save-warnings-toggle"
+              >
+                <span className="gwb-skill-save__warnings-pill">
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  <span>{t('workbenchSkillSave.warningsCountLabel', { count: warnings.length })}</span>
+                </span>
+                <span className="gwb-skill-save__warnings-preview">{warnings[0]}</span>
+                <span className="gwb-skill-save__warnings-action">
+                  <span>
+                    {warningsExpanded
+                      ? t('workbenchSkillSave.warningsCollapse')
+                      : t('workbenchSkillSave.warningsExpand')}
+                  </span>
+                  {warningsExpanded ? (
+                    <ChevronDown size={13} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={13} aria-hidden="true" />
+                  )}
+                </span>
+              </button>
+
+              {warningsExpanded ? (
+                <ol className="gwb-skill-save__warnings-list">
+                  {warnings.map((warning, idx) => (
+                    <li key={idx} className="gwb-skill-save__warning-row">
+                      <span className="gwb-skill-save__warning-num">{idx + 1}</span>
+                      <span>{warning}</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
             </div>
           ) : null}
 
           <div className="gwb-skill-save__layout">
             {/* Left pane: Skill naming, rich long-text descriptions, trigger & save rules */}
             <div className="gwb-skill-save__main">
-              {onRetryRefine ? (
-                <div className="gwb-skill-save__refine-bar">
+              {onRetryRefine && showRefineAgain ? (
+                <div className="gwb-skill-save__refine-bar" data-testid="skill-save-rerefine-panel">
                   <div className="gwb-skill-save__refine-bar-head">
+                    <span className="gwb-skill-save__refine-bar-title">
+                      <Sparkles size={13} aria-hidden="true" />
+                      <span>{t('workbenchSkillSave.refineAgainToggle')}</span>
+                    </span>
                     <button
                       type="button"
-                      className="gwb-skill-save__refine-trigger"
-                      disabled={saving || handoffBusy}
-                      onClick={() => setShowRefineAgain((prev) => !prev)}
-                      data-testid="skill-save-rerefine-toggle"
+                      className="gwb-skill-save__text-btn"
+                      onClick={() => setShowRefineAgain(false)}
                     >
-                      <RefreshCw size={12} aria-hidden="true" />
-                      <span>{t('workbenchSkillSave.refineAgainToggle')}</span>
+                      {t('workbenchSkillSave.refineAgainCancel')}
                     </button>
                   </div>
-                  {showRefineAgain ? (
-                    <>
-                      <AutoGrowTextarea
-                        value={customInstruction}
-                        onChange={setCustomInstruction}
-                        placeholder={t('workbenchSkillSave.refineAgainPlaceholder')}
-                        maxLength={1000}
-                        minRows={2}
-                        maxHeight={140}
-                        disabled={saving || handoffBusy}
-                        testId="skill-save-rerefine-input"
-                      />
-                      <div className="gwb-skill-save__refine-bar-actions">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          icon={<Sparkles size={13} />}
-                          disabled={saving || handoffBusy}
-                          onClick={() =>
-                            onRetryRefine(customInstruction.trim() || undefined, buildPreviousDraftForRefine())
-                          }
-                          data-testid="skill-save-rerefine-submit"
-                        >
-                          {t('workbenchSkillSave.refineAgainSubmit')}
-                        </Button>
-                      </div>
-                    </>
-                  ) : null}
+                  <AutoGrowTextarea
+                    value={customInstruction}
+                    onChange={setCustomInstruction}
+                    placeholder={t('workbenchSkillSave.refineAgainPlaceholder')}
+                    maxLength={1000}
+                    minRows={2}
+                    maxHeight={140}
+                    disabled={saving || handoffBusy}
+                    testId="skill-save-rerefine-input"
+                  />
+                  <div className="gwb-skill-save__refine-bar-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Sparkles size={13} />}
+                      disabled={saving || handoffBusy}
+                      onClick={() =>
+                        onRetryRefine(customInstruction.trim() || undefined, buildPreviousDraftForRefine())
+                      }
+                      data-testid="skill-save-rerefine-submit"
+                    >
+                      {t('workbenchSkillSave.refineAgainSubmit')}
+                    </Button>
+                  </div>
                 </div>
               ) : null}
 
@@ -588,8 +795,8 @@ export function SkillSavePreviewCard({
                 hint={t('workbenchSkillSave.descHint')}
                 maxLength={SKILL_DESC_ZH_MAX_LENGTH}
                 minRows={3}
-                maxHeight={200}
-                expandedMaxHeight={440}
+                maxHeight={220}
+                expandedMaxHeight={460}
                 disabled={saving || handoffBusy}
                 testId="skill-save-desc-zh"
               />
@@ -763,116 +970,157 @@ export function SkillSavePreviewCard({
               </div>
             </div>
 
-            {/* Right pane: Execution steps checklist & extracted dynamic parameters */}
+            {/* Right pane: Execution steps checklist & extracted dynamic parameters with segmented tabs */}
             <aside className="gwb-skill-save__aside" aria-label={t('workbenchSkillSave.stepsHeading')}>
-              <section className="gwb-skill-save__aside-section">
-                <div className="gwb-skill-save__aside-head">
-                  <h3 className="gwb-skill-save__aside-title">
-                    <ListChecks size={15} aria-hidden="true" />
-                    <span>{t('workbenchSkillSave.stepsHeading')}</span>
-                  </h3>
-                  <div className="gwb-skill-save__aside-meta">
-                    <span>
+              <div className="gwb-skill-save__aside-sticky">
+                {params.length > 0 ? (
+                  <div className="gwb-skill-save__aside-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={asideTab === 'steps'}
+                      className={`gwb-skill-save__aside-tab${asideTab === 'steps' ? ' is-active' : ''}`}
+                      onClick={() => setAsideTab('steps')}
+                      data-testid="skill-save-tab-steps"
+                    >
+                      <ListChecks size={14} aria-hidden="true" />
+                      <span>{t('workbenchSkillSave.tabSteps')}</span>
+                      <span className="gwb-skill-save__aside-tab-count">
+                        {activeSteps.length}/{steps.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={asideTab === 'params'}
+                      className={`gwb-skill-save__aside-tab${asideTab === 'params' ? ' is-active' : ''}`}
+                      onClick={() => setAsideTab('params')}
+                      data-testid="skill-save-tab-params"
+                    >
+                      <Variable size={14} aria-hidden="true" />
+                      <span>{t('workbenchSkillSave.tabParams')}</span>
+                      <span className="gwb-skill-save__aside-tab-count">{params.length}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="gwb-skill-save__aside-head">
+                    <h3 className="gwb-skill-save__aside-title">
+                      <ListChecks size={15} aria-hidden="true" />
+                      <span>{t('workbenchSkillSave.stepsHeading')}</span>
+                    </h3>
+                    <span className="gwb-skill-save__aside-meta">
                       {t('workbenchSkillSave.stepsCount', {
                         selected: activeSteps.length,
                         total: steps.length,
                       })}
                     </span>
-                    {!allStepsIncluded && steps.length > 0 ? (
-                      <button
-                        type="button"
-                        className="gwb-skill-save__text-btn"
-                        disabled={saving || handoffBusy}
-                        onClick={() => setSteps((prev) => prev.map((it) => ({ ...it, _included: true })))}
-                      >
-                        {t('workbenchSkillSave.selectAllSteps')}
-                      </button>
-                    ) : null}
                   </div>
-                </div>
+                )}
 
-                {activeSteps.length === 0 ? (
-                  <div className="gwb-skill-save__steps-empty" role="alert">
-                    <AlertTriangle size={14} className="gwb-skill-save__warning-icon" aria-hidden="true" />
-                    <span>{t('workbenchSkillSave.stepsEmptyWarning')}</span>
+                {asideTab === 'steps' && !allStepsIncluded && steps.length > 0 ? (
+                  <div className="gwb-skill-save__aside-subbar">
+                    <span className="gwb-skill-save__aside-meta">
+                      {t('workbenchSkillSave.stepsCount', {
+                        selected: activeSteps.length,
+                        total: steps.length,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="gwb-skill-save__text-btn"
+                      disabled={saving || handoffBusy}
+                      onClick={() => setSteps((prev) => prev.map((it) => ({ ...it, _included: true })))}
+                    >
+                      {t('workbenchSkillSave.selectAllSteps')}
+                    </button>
                   </div>
                 ) : null}
+              </div>
 
-                <div className="gwb-skill-save__steps-list">
-                  {steps.map((step, idx) => {
-                    const isHighRisk = Boolean(step.high_risk);
-                    const stepLabel = String(
-                      step.label || t('workbenchSkillSave.stepFallbackLabel', { index: idx + 1 }),
-                    );
-                    return (
-                      <label
-                        key={idx}
-                        className={`gwb-skill-save__step-item${!step._included ? ' is-excluded' : ''}${
-                          isHighRisk ? ' is-high-risk' : ''
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="gwb-skill-save__step-checkbox"
-                          checked={step._included}
-                          disabled={saving || handoffBusy}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setSteps((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, _included: checked } : it)),
-                            );
-                          }}
-                        />
-                        <div className="gwb-skill-save__step-content">
-                          <div className="gwb-skill-save__step-top">
-                            <span className="gwb-skill-save__step-badges">
-                              <span className="gwb-skill-save__step-index">
-                                {String(idx + 1).padStart(2, '0')}
-                              </span>
-                              <span className="gwb-skill-save__step-op">{String(step.op || 'click')}</span>
-                            </span>
-                            <button
-                              type="button"
-                              className={`gwb-skill-save__risk-btn${isHighRisk ? ' is-active' : ''}`}
-                              disabled={saving || handoffBusy || !step._included}
-                              title={
-                                isHighRisk
-                                  ? t('workbenchSkillSave.highRiskActiveTitle')
-                                  : t('workbenchSkillSave.highRiskInactiveTitle')
-                              }
-                              onClick={(e) => {
-                                e.preventDefault();
-                                setSteps((prev) =>
-                                  prev.map((it, i) =>
-                                    i === idx ? { ...it, high_risk: !it.high_risk } : it,
-                                  ),
-                                );
-                              }}
-                            >
-                              <ShieldAlert size={11} aria-hidden="true" />
-                              <span>
-                                {isHighRisk
-                                  ? t('workbenchSkillSave.highRiskActive')
-                                  : t('workbenchSkillSave.highRiskInactive')}
-                              </span>
-                            </button>
-                          </div>
-                          <span className="gwb-skill-save__step-label">{stepLabel}</span>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {params.length > 0 ? (
+              {asideTab === 'steps' ? (
                 <section className="gwb-skill-save__aside-section">
-                  <div className="gwb-skill-save__aside-head">
-                    <h3 className="gwb-skill-save__aside-title">{t('workbenchSkillSave.paramsHeading')}</h3>
-                    <span className="gwb-skill-save__aside-meta">
-                      {t('workbenchSkillSave.paramsCount', { count: params.length })}
-                    </span>
+                  {activeSteps.length === 0 ? (
+                    <div className="gwb-skill-save__steps-empty" role="alert">
+                      <AlertTriangle size={14} className="gwb-skill-save__warning-icon" aria-hidden="true" />
+                      <span>{t('workbenchSkillSave.stepsEmptyWarning')}</span>
+                    </div>
+                  ) : null}
+
+                  <div className="gwb-skill-save__steps-list">
+                    {steps.map((step, idx) => {
+                      const isHighRisk = Boolean(step.high_risk);
+                      const rawOp = String(step.op || 'click');
+                      const opMeta = resolveStepOpMeta(rawOp, t);
+                      const stepLabel = String(
+                        step.label || t('workbenchSkillSave.stepFallbackLabel', { index: idx + 1 }),
+                      );
+                      return (
+                        <label
+                          key={idx}
+                          className={`gwb-skill-save__step-item${!step._included ? ' is-excluded' : ''}${
+                            isHighRisk ? ' is-high-risk' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="gwb-skill-save__step-checkbox"
+                            checked={step._included}
+                            disabled={saving || handoffBusy}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSteps((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, _included: checked } : it)),
+                              );
+                            }}
+                          />
+                          <div className="gwb-skill-save__step-content">
+                            <div className="gwb-skill-save__step-top">
+                              <span className="gwb-skill-save__step-badges">
+                                <span className="gwb-skill-save__step-index">
+                                  {String(idx + 1).padStart(2, '0')}
+                                </span>
+                                <span
+                                  className={`gwb-skill-save__step-op gwb-skill-save__step-op--${opMeta.tone}`}
+                                  title={rawOp}
+                                >
+                                  {opMeta.label}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className={`gwb-skill-save__risk-btn${isHighRisk ? ' is-active' : ''}`}
+                                disabled={saving || handoffBusy || !step._included}
+                                title={
+                                  isHighRisk
+                                    ? t('workbenchSkillSave.highRiskActiveTitle')
+                                    : t('workbenchSkillSave.highRiskInactiveTitle')
+                                }
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  setSteps((prev) =>
+                                    prev.map((it, i) =>
+                                      i === idx ? { ...it, high_risk: !it.high_risk } : it,
+                                    ),
+                                  );
+                                }}
+                              >
+                                <ShieldAlert size={11} aria-hidden="true" />
+                                <span>
+                                  {isHighRisk
+                                    ? t('workbenchSkillSave.highRiskActive')
+                                    : t('workbenchSkillSave.highRiskInactive')}
+                                </span>
+                              </button>
+                            </div>
+                            <span className="gwb-skill-save__step-label">{stepLabel}</span>
+                          </div>
+                        </label>
+                      );
+                    })}
                   </div>
+                </section>
+              ) : (
+                <section className="gwb-skill-save__aside-section" data-testid="skill-save-params-panel">
                   <div className="gwb-skill-save__params-list">
                     {params.map((p, idx) => (
                       <div key={p.name} className="gwb-skill-save__param-card">
@@ -908,7 +1156,7 @@ export function SkillSavePreviewCard({
                     ))}
                   </div>
                 </section>
-              ) : null}
+              )}
             </aside>
           </div>
         </>

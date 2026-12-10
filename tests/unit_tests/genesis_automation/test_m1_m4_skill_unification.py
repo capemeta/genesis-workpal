@@ -825,9 +825,21 @@ def test_m4_scope_policy_protects_main_agent_and_external_bridge_fails_closed(tm
         skills_dir=skills_dir,
     )
 
+    from jiuwenswarm.genesis_workbench.agents import ensure_default_workbench_browser_skill
+
+    ensure_default_workbench_browser_skill(skills_dir=skills_dir)
+    normal_skill_dir = skills_dir / "regular-task-skill"
+    normal_skill_dir.mkdir(parents=True, exist_ok=True)
+    (normal_skill_dir / "SKILL.md").write_text(
+        "---\nname: regular-task-skill\ndescription: 普通任务空间技能\n---\n\n正文提及 source: workbench-builtin 不应误伤。\n",
+        encoding="utf-8",
+    )
+
     excluded = list_main_agent_auto_excluded_wb_skills(skills_dir)
     assert default_wb["slug"] in excluded
+    assert "workbench-browser-automation" in excluded
     assert global_wb["slug"] not in excluded
+    assert "regular-task-skill" not in excluded
 
     # External bridge fails closed when Electron CDP is offline and no executor supplied
     offline_res = execute_workbench_skill_from_external_surface(

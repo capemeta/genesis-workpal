@@ -11,6 +11,11 @@ import { dispatchLibraryToChat } from '../library/libraryChatBridge';
 import { resolveWorkbenchStepChannel } from './stepChannel';
 import { extractMentionedOpenTabs } from './mentionUtils';
 import { collectAuthOrigins, isSsoUnsupportedReason } from './ssoBadge';
+import {
+  extractFilenameFromPath,
+  isImageFilename,
+  isPdfFilename,
+} from './workbenchUxHelpers';
 import type {
   ElectronWorkbenchAutomationInterrupt,
   ElectronWorkbenchCapturedApiSummary,
@@ -30,6 +35,7 @@ import type {
   WorkbenchCompiledSkill,
   WorkbenchExcelArtifact,
   WorkbenchExecMode,
+  WorkbenchExecutionSpan,
   WorkbenchExplicitSkillSelection,
   WorkbenchFillPlanItem,
   WorkbenchGenericArtifact,
@@ -37,10 +43,12 @@ import type {
   WorkbenchOpenMode,
   WorkbenchOpenTab,
   WorkbenchParsedAttachment,
+  WorkbenchPendingAttachment,
   WorkbenchPreferences,
   WorkbenchRecentDownload,
   WorkbenchRecordedSkill,
   WorkbenchScreenshotDeliverable,
+  WorkbenchSessionDetailResponse,
   WorkbenchSessionSummary,
   WorkbenchSkillLiveStatus,
   WorkbenchSkillParamSchema,
@@ -88,17 +96,111 @@ type RuntimeStream = {
 };
 
 const activeRuntimeStreams = new Map<string, RuntimeStream>();
+const activeAttachmentUploads = new Map<string, AbortController>();
+const activeSessionDetailLoads = new Map<string, { sessionId: string; controller: AbortController }>();
+const recentSessionDetails = new Map<string, { detail: WorkbenchSessionDetailResponse; expiresAt: number }>();
+const pendingUploadFileByTempId = new Map<string, File>();
 const runtimeSessionByTab = new Map<string, { agentId: string; sessionId: string }>();
 const sessionLoadNonceByTab = new Map<string, number>();
+const historyListNonceByTab = new Map<string, number>();
 const explicitNewSessionTabs = new Set<string>();
 const historySaveQueue = new Map<string, ReturnType<typeof saveWorkbenchSessionSnapshotApi>>();
 let historyOwnerGeneration = 0;
 const RUNTIME_SESSION_STORAGE_PREFIX = 'workpal.workbench.last-session.';
 export const WORKBENCH_HISTORY_LIMIT = 5;
+const MAX_ATTACHMENTS_PER_TAB = 5;
+const SESSION_DETAIL_TIMEOUT_MS = 15_000;
+const SESSION_DETAIL_RETRY_AFTER_MS = 3_000;
+const SESSION_DETAIL_CACHE_TTL_MS = 30_000;
+
+function revokeObjectUrlSafe(url?: string | null) {
+  if (!url || !url.startsWith('blob:')) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Ignore revoke errors in non-browser environments.
+  }
+}
+
+function createTempAttachmentId(): string {
+  return `att-up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function cleanupTabPendingAttachments(
+  pendingList: WorkbenchPendingAttachment[] | undefined,
+  readyList: WorkbenchParsedAttachment[] | undefined,
+  previewUrlMap: Record<string, string>,
+): Record<string, string> {
+  const nextPreviews = { ...previewUrlMap };
+  for (const item of pendingList || []) {
+    const ctrl = activeAttachmentUploads.get(item.tempId);
+    if (ctrl) {
+      ctrl.abort();
+      activeAttachmentUploads.delete(item.tempId);
+    }
+    pendingUploadFileByTempId.delete(item.tempId);
+    revokeObjectUrlSafe(item.previewUrl);
+  }
+  for (const att of readyList || []) {
+    if (nextPreviews[att.attachment_id]) {
+      revokeObjectUrlSafe(nextPreviews[att.attachment_id]);
+      delete nextPreviews[att.attachment_id];
+    }
+  }
+  return nextPreviews;
+}
+
+function abortSessionDetailLoad(tabId: string): void {
+  const load = activeSessionDetailLoads.get(tabId);
+  if (load) {
+    load.controller.abort();
+    activeSessionDetailLoads.delete(tabId);
+  }
+}
+
+function rememberSessionDetail(detail: WorkbenchSessionDetailResponse): void {
+  const sessionId = detail.session.wb_session_id;
+  recentSessionDetails.delete(sessionId);
+  recentSessionDetails.set(sessionId, { detail, expiresAt: Date.now() + SESSION_DETAIL_CACHE_TTL_MS });
+  for (const id of recentSessionDetails.keys()) {
+    if (recentSessionDetails.size <= WORKBENCH_HISTORY_LIMIT) break;
+    recentSessionDetails.delete(id);
+  }
+}
+
+async function fetchSessionDetailWithRetry(sessionId: string, signal: AbortSignal): Promise<WorkbenchSessionDetailResponse> {
+  const firstAttempt = new AbortController();
+  const cancelFirstAttempt = () => firstAttempt.abort();
+  signal.addEventListener('abort', cancelFirstAttempt, { once: true });
+  let retryDue = false;
+  const retryTimer = setTimeout(() => {
+    retryDue = true;
+    firstAttempt.abort();
+  }, SESSION_DETAIL_RETRY_AFTER_MS);
+  try {
+    signal.throwIfAborted();
+    const detail = await fetchWorkbenchSessionDetailApi(sessionId, { signal: firstAttempt.signal });
+    firstAttempt.signal.throwIfAborted();
+    return detail;
+  } catch (error) {
+    if (!retryDue || signal.aborted) throw error;
+  } finally {
+    clearTimeout(retryTimer);
+    signal.removeEventListener('abort', cancelFirstAttempt);
+  }
+  return fetchWorkbenchSessionDetailApi(sessionId, { signal });
+}
 
 function bumpSessionNonce(tabId: string): number {
+  abortSessionDetailLoad(tabId);
   const next = (sessionLoadNonceByTab.get(tabId) || 0) + 1;
   sessionLoadNonceByTab.set(tabId, next);
+  return next;
+}
+
+function bumpHistoryListNonce(tabId: string): number {
+  const next = (historyListNonceByTab.get(tabId) || 0) + 1;
+  historyListNonceByTab.set(tabId, next);
   return next;
 }
 
@@ -296,8 +398,17 @@ interface WorkbenchStoreState {
   activeSessionIdByTab: Record<string, string | null>;
   sessionHistoryByApp: Record<string, WorkbenchSessionSummary[]>;
   sessionHistoryLoadingByApp: Record<string, boolean>;
+  sessionDetailLoadingByTab: Record<string, boolean>;
+  sessionDetailErrorByTab: Record<string, string | null>;
+  deletingSessionIds: Record<string, boolean>;
+  previewHistorySessionByTab: Record<
+    string,
+    { session: WorkbenchSessionSummary; messages: WorkbenchAssistantMessage[] } | null
+  >;
   messagesByTab: Record<string, WorkbenchAssistantMessage[]>;
   attachmentsByTab: Record<string, WorkbenchParsedAttachment[]>;
+  pendingAttachmentsByTab: Record<string, WorkbenchPendingAttachment[]>;
+  attachmentPreviewUrlById: Record<string, string>;
   undoAvailableByTab: Record<string, boolean>;
   analyzingByTab: Record<string, boolean>;
   automationRunByTab: Record<string, WorkbenchAutomationRunState>;
@@ -376,10 +487,14 @@ interface WorkbenchStoreState {
   bindDefaultAgentForApp: (app: WorkbenchApp, agentId: string) => Promise<void>;
   attachUploadedFiles: (tabId: string, files: File[]) => Promise<void>;
   attachLocalFile: (tabId: string, localPath: string, source?: 'library' | 'download') => Promise<void>;
+  cancelPendingAttachment: (tabId: string, tempId: string) => void;
+  retryPendingAttachment: (tabId: string, tempId: string) => Promise<void>;
   removeAttachment: (tabId: string, attachmentId: string) => void;
   clearTabMessages: (tabId: string) => void;
   loadAppSessionHistory: (tabId: string, options?: { autoLoadLatest?: boolean }) => Promise<void>;
   selectAppSession: (tabId: string, wbSessionId: string, options?: { silent?: boolean }) => Promise<void>;
+  clearHistoryPreview: (tabId: string) => void;
+  clearSessionDetailError: (tabId: string) => void;
   startNewAppSession: (tabId: string) => void;
   deleteAppSession: (tabId: string, wbSessionId: string) => Promise<void>;
   persistTabSession: (tabId: string, app?: WorkbenchApp | null) => Promise<void>;
@@ -462,7 +577,8 @@ interface WorkbenchStoreState {
   handleAuthChanged: (authenticated: boolean, options?: { preservePartitionData?: boolean }) => Promise<void>;
 }
 
-const WB_DRAWER_PREFS_STORAGE_KEY = 'genesis_workpal_workbench_drawer_prefs_v1';
+const WB_DRAWER_PREFS_STORAGE_KEY_LEGACY = 'genesis_workpal_workbench_drawer_prefs_v1';
+const WB_DRAWER_PREFS_STORAGE_KEY = 'genesis_workpal_workbench_drawer_prefs_v2';
 const DEFAULT_AI_DRAWER_WIDTH = 390;
 const MIN_AI_DRAWER_WIDTH = 340;
 const MAX_AI_DRAWER_WIDTH = 560;
@@ -491,21 +607,34 @@ function readPersistedDrawerPrefs(): PersistedDrawerPrefs {
     layoutMode: 'overlay',
     width: DEFAULT_AI_DRAWER_WIDTH,
     autoHide: false,
-    autoYieldOnRun: true,
+    autoYieldOnRun: false,
     edgeHandleTopPct: DEFAULT_EDGE_HANDLE_TOP_PCT,
   };
   if (typeof window === 'undefined') return defaults;
   try {
-    const raw = window.localStorage.getItem(WB_DRAWER_PREFS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<PersistedDrawerPrefs>;
-    return {
-      layoutMode: parsed.layoutMode === 'split' ? 'split' : 'overlay',
-      width: clampDrawerWidth(Number(parsed.width ?? defaults.width)),
-      autoHide: Boolean(parsed.autoHide),
-      autoYieldOnRun: parsed.autoYieldOnRun !== false,
-      edgeHandleTopPct: clampEdgeHandleTopPct(Number(parsed.edgeHandleTopPct ?? defaults.edgeHandleTopPct)),
+    const rawV2 = window.localStorage.getItem(WB_DRAWER_PREFS_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<PersistedDrawerPrefs>;
+      return {
+        layoutMode: parsed.layoutMode === 'split' ? 'split' : 'overlay',
+        width: clampDrawerWidth(Number(parsed.width ?? defaults.width)),
+        autoHide: Boolean(parsed.autoHide),
+        autoYieldOnRun: parsed.autoYieldOnRun === true,
+        edgeHandleTopPct: clampEdgeHandleTopPct(Number(parsed.edgeHandleTopPct ?? defaults.edgeHandleTopPct)),
+      };
+    }
+    const rawLegacy = window.localStorage.getItem(WB_DRAWER_PREFS_STORAGE_KEY_LEGACY);
+    if (!rawLegacy) return defaults;
+    const parsedLegacy = JSON.parse(rawLegacy) as Partial<PersistedDrawerPrefs>;
+    const migrated: PersistedDrawerPrefs = {
+      layoutMode: parsedLegacy.layoutMode === 'split' ? 'split' : 'overlay',
+      width: clampDrawerWidth(Number(parsedLegacy.width ?? defaults.width)),
+      autoHide: Boolean(parsedLegacy.autoHide),
+      autoYieldOnRun: false,
+      edgeHandleTopPct: clampEdgeHandleTopPct(Number(parsedLegacy.edgeHandleTopPct ?? defaults.edgeHandleTopPct)),
     };
+    writePersistedDrawerPrefs(migrated);
+    return migrated;
   } catch {
     return defaults;
   }
@@ -564,8 +693,17 @@ function purgeTabAiState(
   const nextExec = { ...state.execModeByTab };
   const nextAgent = { ...state.selectedAgentByTab };
   const nextSessionIds = { ...state.activeSessionIdByTab };
+  const nextDetailLoading = { ...state.sessionDetailLoadingByTab };
+  const nextDetailError = { ...state.sessionDetailErrorByTab };
+  const nextPreviewHistory = { ...state.previewHistorySessionByTab };
   const nextMsgs = { ...state.messagesByTab };
   const nextAtts = { ...state.attachmentsByTab };
+  const nextPendingAtts = { ...state.pendingAttachmentsByTab };
+  const nextPreviewUrls = cleanupTabPendingAttachments(
+    state.pendingAttachmentsByTab[tabId],
+    state.attachmentsByTab[tabId],
+    state.attachmentPreviewUrlById,
+  );
   const nextUndo = { ...state.undoAvailableByTab };
   const nextBusy = { ...state.analyzingByTab };
   const nextRun = { ...state.automationRunByTab };
@@ -575,6 +713,7 @@ function purgeTabAiState(
   stopRuntimeStream(tabId);
   runtimeSessionByTab.delete(tabId);
   bumpSessionNonce(tabId);
+  bumpHistoryListNonce(tabId);
   explicitNewSessionTabs.delete(tabId);
   const abortSkill = skillAbortHandlers.get(tabId);
   if (abortSkill) {
@@ -584,8 +723,12 @@ function purgeTabAiState(
   delete nextExec[tabId];
   delete nextAgent[tabId];
   delete nextSessionIds[tabId];
+  delete nextDetailLoading[tabId];
+  delete nextDetailError[tabId];
+  delete nextPreviewHistory[tabId];
   delete nextMsgs[tabId];
   delete nextAtts[tabId];
+  delete nextPendingAtts[tabId];
   delete nextUndo[tabId];
   delete nextBusy[tabId];
   delete nextRun[tabId];
@@ -601,8 +744,13 @@ function purgeTabAiState(
     execModeByTab: nextExec,
     selectedAgentByTab: nextAgent,
     activeSessionIdByTab: nextSessionIds,
+    sessionDetailLoadingByTab: nextDetailLoading,
+    sessionDetailErrorByTab: nextDetailError,
+    previewHistorySessionByTab: nextPreviewHistory,
     messagesByTab: nextMsgs,
     attachmentsByTab: nextAtts,
+    pendingAttachmentsByTab: nextPendingAtts,
+    attachmentPreviewUrlById: nextPreviewUrls,
     undoAvailableByTab: nextUndo,
     analyzingByTab: nextBusy,
     automationRunByTab: nextRun,
@@ -651,8 +799,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   activeSessionIdByTab: {},
   sessionHistoryByApp: {},
   sessionHistoryLoadingByApp: {},
+  sessionDetailLoadingByTab: {},
+  sessionDetailErrorByTab: {},
+  deletingSessionIds: {},
+  previewHistorySessionByTab: {},
   messagesByTab: {},
   attachmentsByTab: {},
+  pendingAttachmentsByTab: {},
+  attachmentPreviewUrlById: {},
   undoAvailableByTab: {},
   analyzingByTab: {},
   automationRunByTab: {},
@@ -987,23 +1141,30 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       filename: string;
       size: number;
       mime_type: string;
-      kind: 'image' | 'document' | 'file';
+      kind: 'image' | 'document';
     } = {
       path: file.file_path,
       filename: file.filename,
       size: typeof file.size_bytes === 'number' && file.size_bytes > 0 ? file.size_bytes : 0,
       mime_type: inferMime(file.filename),
-      kind: inferKind(file.filename),
+      kind: inferKind(file.filename) === 'image' ? 'image' : 'document',
     };
     try {
       const described = await window.jiuwenDesktop?.describeLocalFiles?.([file.file_path]);
-      if (Array.isArray(described) && described[0] && described[0].path) {
+      if (Array.isArray(described) && described[0] && typeof described[0].path === 'string' && described[0].path) {
+        const entry = described[0] as {
+          path: string;
+          filename?: unknown;
+          size?: unknown;
+          mime_type?: unknown;
+          kind?: unknown;
+        };
         pick = {
-          path: described[0].path,
-          filename: described[0].filename || pick.filename,
-          size: typeof described[0].size === 'number' && described[0].size > 0 ? described[0].size : pick.size,
-          mime_type: described[0].mime_type || pick.mime_type,
-          kind: described[0].kind || pick.kind,
+          path: entry.path,
+          filename: typeof entry.filename === 'string' && entry.filename ? entry.filename : pick.filename,
+          size: typeof entry.size === 'number' && entry.size > 0 ? entry.size : pick.size,
+          mime_type: typeof entry.mime_type === 'string' && entry.mime_type ? entry.mime_type : pick.mime_type,
+          kind: entry.kind === 'image' ? 'image' : 'document',
         };
       }
     } catch {
@@ -1502,6 +1663,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (embedded && (pending || options.newTab)) {
         explicitNewSessionTabs.add(tabId);
         bumpSessionNonce(tabId);
+        if (get().sessionDetailLoadingByTab[tabId]) {
+          set((state) => ({
+            sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+          }));
+        }
       }
       if (embedded) {
         void get().loadAppSessionHistory(tabId, { autoLoadLatest: !alreadyOpenTab && !pending && !options.newTab });
@@ -1569,13 +1735,38 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       toast.open({ content: i18n.t('workbenchTabs.invalidAddress'), variant: 'warning' });
       return false;
     }
-    const targetId = tab.appId && new URL(tab.url).origin !== url.origin ? get().openBlankTab() : tabId;
+    let currentOrigin = '';
+    if (tab.url) {
+      try {
+        currentOrigin = new URL(tab.url).origin;
+      } catch {
+        currentOrigin = '';
+      }
+    }
+    const targetId = (tab.appId || tab.pinnedOrigin) && currentOrigin && currentOrigin !== url.origin
+      ? get().openBlankTab()
+      : tabId;
     try {
       const target = get().openTabs.find((item) => item.tabId === targetId);
       if (!target) return false;
-      const state = target.url
-        ? await wb.navigate(targetId, url.href)
-        : await wb.open(targetId, url.href, '', { appId: null, embedded: true, sandbox: true, ...(pinOrigin && { pinOrigin }) });
+      const wasBlank = !target.url;
+      if (wasBlank) {
+        set((state) => ({
+          openTabs: state.openTabs.map((item) =>
+            item.tabId === targetId
+              ? {
+                  ...item,
+                  title: url.hostname || item.title,
+                  loading: true,
+                  ...(pinOrigin ? { pinnedOrigin: url.origin } : {}),
+                }
+              : item,
+          ),
+        }));
+      }
+      const state = wasBlank
+        ? await wb.open(targetId, url.href, '', { appId: null, embedded: true, sandbox: true, ...(pinOrigin && { pinOrigin }) })
+        : await wb.navigate(targetId, url.href);
       if (signal?.aborted) {
         if (pinOrigin) await get().closeTab(targetId);
         return false;
@@ -1587,7 +1778,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       get().applyElectronTabState(state);
       return true;
     } catch {
-      if (pinOrigin) await get().closeTab(targetId);
+      if (pinOrigin) {
+        await get().closeTab(targetId);
+      } else {
+        set((state) => ({
+          openTabs: state.openTabs.map((item) => (item.tabId === targetId ? { ...item, loading: false } : item)),
+        }));
+      }
       if (!signal?.aborted) toast.open({ content: i18n.t('workbenchTabs.openFailed'), variant: 'error' });
       return false;
     }
@@ -1799,7 +1996,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   attachUploadedFiles: async (tabId, files) => {
+    if (!files.length) return;
     bumpSessionNonce(tabId);
+    if (get().sessionDetailLoadingByTab[tabId]) {
+      set((state) => ({
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+      }));
+    }
     let wbSessionId =
       get().activeSessionIdByTab[tabId] ||
       runtimeSessionByTab.get(tabId)?.sessionId ||
@@ -1810,70 +2013,335 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
       }));
     }
-    for (const file of files.slice(0, 5)) {
+
+    const existingReady = (get().attachmentsByTab[tabId] || []).length;
+    const existingActive = (get().pendingAttachmentsByTab[tabId] || []).filter(
+      (p) => p.status !== 'error',
+    ).length;
+    const remainingSlots = Math.max(0, MAX_ATTACHMENTS_PER_TAB - existingReady - existingActive);
+    if (remainingSlots <= 0) {
+      toast.open({ content: `最多可同时附加 ${MAX_ATTACHMENTS_PER_TAB} 个文件，请先移除已有附件`, variant: 'warning' });
+      return;
+    }
+
+    const acceptedFiles: File[] = [];
+    for (const file of files) {
       if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
         toast.open({ content: `「${file.name}」超过 8MB 限制，已跳过`, variant: 'warning' });
         continue;
       }
+      if (acceptedFiles.length >= remainingSlots) {
+        toast.open({
+          content: `最多可同时附加 ${MAX_ATTACHMENTS_PER_TAB} 个文件，已自动载入前 ${acceptedFiles.length} 个`,
+          variant: 'warning',
+        });
+        break;
+      }
+      acceptedFiles.push(file);
+    }
+    if (acceptedFiles.length === 0) return;
+
+    const stagedItems: Array<{ file: File; pending: WorkbenchPendingAttachment; controller: AbortController }> = [];
+    for (const file of acceptedFiles) {
+      const tempId = createTempAttachmentId();
+      const isImage = isImageFilename(file.name, file.type);
+      const isPdf = isPdfFilename(file.name, file.type);
+      let previewUrl: string | undefined;
+      if (isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          previewUrl = URL.createObjectURL(file);
+        } catch {
+          previewUrl = undefined;
+        }
+      }
+      const controller = new AbortController();
+      activeAttachmentUploads.set(tempId, controller);
+      pendingUploadFileByTempId.set(tempId, file);
+      stagedItems.push({
+        file,
+        controller,
+        pending: {
+          tempId,
+          filename: file.name,
+          sizeBytes: file.size,
+          mimeType: file.type || undefined,
+          source: 'upload',
+          status: 'reading',
+          previewUrl,
+          startedAt: Date.now(),
+          isImage,
+          isPdf,
+        },
+      });
+    }
+
+    // Show immediate millisecond-0 pending cards in the attachment tray.
+    set((state) => {
+      if (!state.openTabs.some((t) => t.tabId === tabId)) return state;
+      return {
+        pendingAttachmentsByTab: {
+          ...state.pendingAttachmentsByTab,
+          [tabId]: [
+            ...(state.pendingAttachmentsByTab[tabId] || []),
+            ...stagedItems.map((entry) => entry.pending),
+          ],
+        },
+      };
+    });
+
+    const uploadOne = async (entry: (typeof stagedItems)[number]) => {
+      const { file, pending, controller } = entry;
       try {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('读取文件失败'));
+          const onAbort = () => {
+            try {
+              reader.abort();
+            } catch {
+              // Ignore reader abort errors.
+            }
+            reject(new DOMException('Upload cancelled', 'AbortError'));
+          };
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          reader.onload = () => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve(String(reader.result || ''));
+          };
+          reader.onerror = () => {
+            controller.signal.removeEventListener('abort', onAbort);
+            reject(new Error('读取本地文件失败'));
+          };
           reader.readAsDataURL(file);
         });
+
+        if (controller.signal.aborted) return;
+
+        set((state) => ({
+          pendingAttachmentsByTab: {
+            ...state.pendingAttachmentsByTab,
+            [tabId]: (state.pendingAttachmentsByTab[tabId] || []).map((item) =>
+              item.tempId === pending.tempId ? { ...item, status: 'parsing' } : item,
+            ),
+          },
+        }));
+
         const res = await parseWorkbenchUploadedFile(file.name, dataUrl, {
           wbSessionId: wbSessionId || undefined,
           appId: historyAppId(get().openTabs, tabId),
+          signal: controller.signal,
         });
+
+        if (controller.signal.aborted) {
+          revokeObjectUrlSafe(pending.previewUrl);
+          return;
+        }
+
+        activeAttachmentUploads.delete(pending.tempId);
+        pendingUploadFileByTempId.delete(pending.tempId);
+
         set((state) => {
-          if (!state.openTabs.some((t) => t.tabId === tabId)) return state;
+          if (!state.openTabs.some((t) => t.tabId === tabId)) {
+            revokeObjectUrlSafe(pending.previewUrl);
+            return state;
+          }
+          const stillPending = (state.pendingAttachmentsByTab[tabId] || []).some(
+            (item) => item.tempId === pending.tempId,
+          );
+          if (!stillPending) {
+            revokeObjectUrlSafe(pending.previewUrl);
+            return state;
+          }
+          const nextPending = (state.pendingAttachmentsByTab[tabId] || []).filter(
+            (item) => item.tempId !== pending.tempId,
+          );
+          const nextPreviews = { ...state.attachmentPreviewUrlById };
+          if (pending.previewUrl) {
+            nextPreviews[res.attachment.attachment_id] = pending.previewUrl;
+          }
           return {
+            pendingAttachmentsByTab: {
+              ...state.pendingAttachmentsByTab,
+              [tabId]: nextPending,
+            },
+            attachmentPreviewUrlById: nextPreviews,
             attachmentsByTab: {
               ...state.attachmentsByTab,
-              [tabId]: [...(state.attachmentsByTab[tabId] || []).slice(-4), res.attachment],
+              [tabId]: [
+                ...(state.attachmentsByTab[tabId] || []).slice(-(MAX_ATTACHMENTS_PER_TAB - 1)),
+                res.attachment,
+              ],
             },
           };
         });
-        toast.open({ content: `已解析附件「${res.attachment.filename}」`, variant: 'success' });
       } catch (error) {
-        toast.open({
-          content: error instanceof Error ? error.message : `解析「${file.name}」失败`,
-          variant: 'error',
-        });
+        activeAttachmentUploads.delete(pending.tempId);
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+          pendingUploadFileByTempId.delete(pending.tempId);
+          revokeObjectUrlSafe(pending.previewUrl);
+          return;
+        }
+        const message = error instanceof Error ? error.message : `解析「${file.name}」失败`;
+        set((state) => ({
+          pendingAttachmentsByTab: {
+            ...state.pendingAttachmentsByTab,
+            [tabId]: (state.pendingAttachmentsByTab[tabId] || []).map((item) =>
+              item.tempId === pending.tempId
+                ? { ...item, status: 'error', errorMessage: message }
+                : item,
+            ),
+          },
+        }));
       }
-    }
+    };
+
+    await Promise.allSettled(stagedItems.map(uploadOne));
   },
 
   attachLocalFile: async (tabId, localPath, source = 'download') => {
+    const cleanPath = (localPath || '').trim();
+    if (!cleanPath) return;
     bumpSessionNonce(tabId);
+    if (get().sessionDetailLoadingByTab[tabId]) {
+      set((state) => ({
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+      }));
+    }
+
+    const existingReady = (get().attachmentsByTab[tabId] || []).length;
+    const existingActive = (get().pendingAttachmentsByTab[tabId] || []).filter(
+      (p) => p.status !== 'error',
+    ).length;
+    if (existingReady + existingActive >= MAX_ATTACHMENTS_PER_TAB) {
+      toast.open({ content: `最多可同时附加 ${MAX_ATTACHMENTS_PER_TAB} 个文件，请先移除已有附件`, variant: 'warning' });
+      return;
+    }
+
+    const wbSessionId = get().activeSessionIdByTab[tabId] || runtimeSessionByTab.get(tabId)?.sessionId
+      || generateWorkbenchSessionId();
+    const tempId = createTempAttachmentId();
+    const filename = extractFilenameFromPath(cleanPath);
+    const controller = new AbortController();
+    activeAttachmentUploads.set(tempId, controller);
+    const pending: WorkbenchPendingAttachment = {
+      tempId,
+      filename,
+      source,
+      status: 'parsing',
+      startedAt: Date.now(),
+      isImage: isImageFilename(filename),
+      isPdf: isPdfFilename(filename),
+      localPath: cleanPath,
+    };
+
+    set((state) => {
+      if (!state.openTabs.some((t) => t.tabId === tabId)) return state;
+      return {
+        activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
+        pendingAttachmentsByTab: {
+          ...state.pendingAttachmentsByTab,
+          [tabId]: [...(state.pendingAttachmentsByTab[tabId] || []), pending],
+        },
+      };
+    });
+
     try {
-      const res = await parseWorkbenchLocalFile(localPath, source);
+      const res = await parseWorkbenchLocalFile(cleanPath, source, {
+        wbSessionId,
+        appId: historyAppId(get().openTabs, tabId),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      activeAttachmentUploads.delete(tempId);
       set((state) => {
         if (!state.openTabs.some((t) => t.tabId === tabId)) return state;
+        const stillPending = (state.pendingAttachmentsByTab[tabId] || []).some(
+          (item) => item.tempId === tempId,
+        );
+        if (!stillPending) return state;
         return {
+          pendingAttachmentsByTab: {
+            ...state.pendingAttachmentsByTab,
+            [tabId]: (state.pendingAttachmentsByTab[tabId] || []).filter((item) => item.tempId !== tempId),
+          },
           attachmentsByTab: {
             ...state.attachmentsByTab,
-            [tabId]: [...(state.attachmentsByTab[tabId] || []).slice(-4), res.attachment],
+            [tabId]: [
+              ...(state.attachmentsByTab[tabId] || []).slice(-(MAX_ATTACHMENTS_PER_TAB - 1)),
+              res.attachment,
+            ],
           },
         };
       });
-      toast.open({ content: `已载入文件「${res.attachment.filename}」`, variant: 'success' });
     } catch (error) {
-      toast.open({
-        content: error instanceof Error ? error.message : '读取文件失败',
-        variant: 'error',
-      });
+      activeAttachmentUploads.delete(tempId);
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : '读取文件失败';
+      set((state) => ({
+        pendingAttachmentsByTab: {
+          ...state.pendingAttachmentsByTab,
+          [tabId]: (state.pendingAttachmentsByTab[tabId] || []).map((item) =>
+            item.tempId === tempId ? { ...item, status: 'error', errorMessage: message } : item,
+          ),
+        },
+      }));
+    }
+  },
+
+  cancelPendingAttachment: (tabId, tempId) => {
+    const ctrl = activeAttachmentUploads.get(tempId);
+    if (ctrl) {
+      ctrl.abort();
+      activeAttachmentUploads.delete(tempId);
+    }
+    pendingUploadFileByTempId.delete(tempId);
+    set((state) => {
+      const current = state.pendingAttachmentsByTab[tabId] || [];
+      const target = current.find((item) => item.tempId === tempId);
+      if (target) revokeObjectUrlSafe(target.previewUrl);
+      return {
+        pendingAttachmentsByTab: {
+          ...state.pendingAttachmentsByTab,
+          [tabId]: current.filter((item) => item.tempId !== tempId),
+        },
+      };
+    });
+  },
+
+  retryPendingAttachment: async (tabId, tempId) => {
+    const pending = (get().pendingAttachmentsByTab[tabId] || []).find((item) => item.tempId === tempId);
+    if (!pending) return;
+    const savedFile = pendingUploadFileByTempId.get(tempId);
+    const localPath = pending.localPath;
+    const source = pending.source;
+    get().cancelPendingAttachment(tabId, tempId);
+    if (savedFile) {
+      await get().attachUploadedFiles(tabId, [savedFile]);
+    } else if (localPath && (source === 'library' || source === 'download')) {
+      await get().attachLocalFile(tabId, localPath, source);
     }
   },
 
   removeAttachment: (tabId, attachmentId) => {
-    set((state) => ({
-      attachmentsByTab: {
-        ...state.attachmentsByTab,
-        [tabId]: (state.attachmentsByTab[tabId] || []).filter((a) => a.attachment_id !== attachmentId),
-      },
-    }));
+    set((state) => {
+      const nextPreviews = { ...state.attachmentPreviewUrlById };
+      if (nextPreviews[attachmentId]) {
+        revokeObjectUrlSafe(nextPreviews[attachmentId]);
+        delete nextPreviews[attachmentId];
+      }
+      return {
+        attachmentPreviewUrlById: nextPreviews,
+        attachmentsByTab: {
+          ...state.attachmentsByTab,
+          [tabId]: (state.attachmentsByTab[tabId] || []).filter((a) => a.attachment_id !== attachmentId),
+        },
+      };
+    });
   },
 
   clearTabMessages: (tabId) => {
@@ -1883,15 +2351,24 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   loadAppSessionHistory: async (tabId, options = {}) => {
     if (!tabId) return;
     const appId = historyAppId(get().openTabs, tabId);
-    const nonce = bumpSessionNonce(tabId);
+    const listNonce = bumpHistoryListNonce(tabId);
+    const sessionNonceSnapshot = sessionLoadNonceByTab.get(tabId) || 0;
     const ownerGeneration = historyOwnerGeneration;
     set((state) => ({
       sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: true },
     }));
     try {
       const res = await fetchWorkbenchSessionsApi(appId, WORKBENCH_HISTORY_LIMIT);
-      if (ownerGeneration !== historyOwnerGeneration || sessionLoadNonceByTab.get(tabId) !== nonce) return;
+      if (ownerGeneration !== historyOwnerGeneration || historyListNonceByTab.get(tabId) !== listNonce) return;
       const sessions = Array.isArray(res.sessions) ? res.sessions : [];
+      for (const [id, { detail }] of recentSessionDetails) {
+        if (
+          detail.session.app_id === appId &&
+          !sessions.some((session) => session.wb_session_id === id && session.updated_at === detail.session.updated_at)
+        ) {
+          recentSessionDetails.delete(id);
+        }
+      }
       set((state) => ({
         sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: sessions },
         sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: false },
@@ -1906,38 +2383,135 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         !currentState.activeSessionIdByTab[tabId] &&
         (currentState.messagesByTab[tabId] || []).length === 0 &&
         (currentState.attachmentsByTab[tabId] || []).length === 0 &&
-        sessionLoadNonceByTab.get(tabId) === nonce;
+        (currentState.pendingAttachmentsByTab[tabId] || []).length === 0 &&
+        (sessionLoadNonceByTab.get(tabId) || 0) === sessionNonceSnapshot;
       if (shouldAutoLoad) {
         await get().selectAppSession(tabId, latest.wb_session_id, { silent: true });
       }
     } catch {
-      set((state) => ({
-        sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: false },
-      }));
+      if (ownerGeneration === historyOwnerGeneration && historyListNonceByTab.get(tabId) === listNonce) {
+        set((state) => ({
+          sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: false },
+        }));
+      }
     }
   },
 
+  clearHistoryPreview: (tabId) => {
+    if (!tabId) return;
+    bumpSessionNonce(tabId);
+    set((state) => ({
+      sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+      previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+      sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+    }));
+  },
+
+  clearSessionDetailError: (tabId) => {
+    if (!tabId) return;
+    set((state) => ({
+      sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+    }));
+  },
+
   selectAppSession: async (tabId, wbSessionId, options = {}) => {
-    if (!tabId || !wbSessionId) return;
-    if (get().analyzingByTab[tabId]) {
-      if (!options.silent) {
-        toast.open({ content: '当前对话正在执行，请先等待完成或停止后再切换历史记录', variant: 'warning' });
+    if (!tabId || !wbSessionId || get().deletingSessionIds[wbSessionId]) return;
+    const isRunningNow = Boolean(get().analyzingByTab[tabId]);
+    const currentActiveId = get().activeSessionIdByTab[tabId];
+
+    // Clicking the currently running session exits read-only preview back to the live turn.
+    if (isRunningNow && currentActiveId === wbSessionId) {
+      bumpSessionNonce(tabId);
+      set((state) => ({
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+        previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+        sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+      }));
+      return;
+    }
+
+    // Return to the hydrated session immediately if the user changes their mind while loading.
+    if (
+      !isRunningNow &&
+      currentActiveId === wbSessionId &&
+      !get().previewHistorySessionByTab[tabId] &&
+      (get().messagesByTab[tabId] || []).length > 0
+    ) {
+      if (get().sessionDetailLoadingByTab[tabId]) get().clearHistoryPreview(tabId);
+      return;
+    }
+
+    if (activeSessionDetailLoads.get(tabId)?.sessionId === wbSessionId) return;
+
+    if (!isRunningNow) {
+      const openTabIds = new Set(get().openTabs.map((t) => t.tabId));
+      const attachedTab = Object.entries(get().activeSessionIdByTab).find(
+        ([openTabId, sessionId]) =>
+          openTabId !== tabId && openTabIds.has(openTabId) && sessionId === wbSessionId,
+      );
+      if (attachedTab) {
+        if (!options.silent) get().focusWorkbenchTab(attachedTab[0]);
+        return;
       }
-      return;
     }
-    const attachedTab = Object.entries(get().activeSessionIdByTab).find(
-      ([openTabId, sessionId]) => openTabId !== tabId && sessionId === wbSessionId,
-    );
-    if (attachedTab) {
-      if (!options.silent) get().focusWorkbenchTab(attachedTab[0]);
-      return;
-    }
+
     const nonce = bumpSessionNonce(tabId);
-    explicitNewSessionTabs.delete(tabId);
+    const ownerGeneration = historyOwnerGeneration;
+    const isCurrentLoad = () =>
+      ownerGeneration === historyOwnerGeneration && sessionLoadNonceByTab.get(tabId) === nonce;
+    const summary = get().sessionHistoryByApp[tabId]?.find((session) => session.wb_session_id === wbSessionId);
+    const cached = recentSessionDetails.get(wbSessionId);
+    const cachedDetail =
+      cached &&
+      summary &&
+      cached.expiresAt > Date.now() &&
+      cached.detail.session.app_id === historyAppId(get().openTabs, tabId) &&
+      cached.detail.session.updated_at === summary.updated_at
+        ? cached.detail
+        : null;
+    const controller = cachedDetail ? null : new AbortController();
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (controller) {
+      activeSessionDetailLoads.set(tabId, { sessionId: wbSessionId, controller });
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, SESSION_DETAIL_TIMEOUT_MS);
+    }
+    if (!isRunningNow) {
+      explicitNewSessionTabs.delete(tabId);
+    }
+    if (controller) {
+      set((state) => ({
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: true },
+        sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+      }));
+    }
+
     try {
-      const detail = await fetchWorkbenchSessionDetailApi(wbSessionId);
-      if (sessionLoadNonceByTab.get(tabId) !== nonce) return;
-      if (!get().openTabs.some((t) => t.tabId === tabId)) return;
+      const detail = controller
+        ? await fetchSessionDetailWithRetry(wbSessionId, controller.signal)
+        : cachedDetail;
+      controller?.signal.throwIfAborted();
+      if (!detail || !isCurrentLoad() || !get().openTabs.some((t) => t.tabId === tabId)) return;
+      if (controller) rememberSessionDetail(detail);
+      const stillRunning = Boolean(get().analyzingByTab[tabId]);
+      if (stillRunning) {
+        // Show historical session in non-destructive read-only preview while background run continues.
+        set((state) => ({
+          sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+          sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+          previewHistorySessionByTab: {
+            ...state.previewHistorySessionByTab,
+            [tabId]: {
+              session: detail.session,
+              messages: detail.messages || [],
+            },
+          },
+        }));
+        return;
+      }
       const agentId = detail.session.agent_id || DEFAULT_WORKBENCH_AGENT_ID;
       runtimeSessionByTab.set(tabId, { agentId, sessionId: detail.session.wb_session_id });
       saveRuntimeSession(tabId, agentId, detail.session.wb_session_id);
@@ -1950,10 +2524,20 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         ]
           .sort((a, b) => b.updated_at - a.updated_at)
           .slice(0, WORKBENCH_HISTORY_LIMIT);
+        const nextPreviews = cleanupTabPendingAttachments(
+          state.pendingAttachmentsByTab[tabId],
+          state.attachmentsByTab[tabId],
+          state.attachmentPreviewUrlById,
+        );
         return {
+          sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+          sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+          previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
           activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: detail.session.wb_session_id },
           messagesByTab: { ...state.messagesByTab, [tabId]: detail.messages || [] },
           attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
+          pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
+          attachmentPreviewUrlById: nextPreviews,
           selectedAgentByTab: detail.session.agent_id
             ? { ...state.selectedAgentByTab, [tabId]: detail.session.agent_id }
             : state.selectedAgentByTab,
@@ -1961,11 +2545,29 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         };
       });
     } catch (error) {
+      if (!isCurrentLoad() || (controller?.signal.aborted && !timedOut)) return;
+      const errMsg = timedOut
+        ? '加载历史聊天记录超时，请重试'
+        : (error instanceof Error ? error.message : '加载历史聊天记录失败');
+      set((state) => ({
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+        sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: options.silent ? null : errMsg },
+      }));
       if (!options.silent) {
         toast.open({
-          content: error instanceof Error ? error.message : '加载历史聊天记录失败',
+          content: errMsg,
           variant: 'error',
         });
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (activeSessionDetailLoads.get(tabId)?.controller === controller) {
+        activeSessionDetailLoads.delete(tabId);
+      }
+      if (isCurrentLoad() && get().sessionDetailLoadingByTab[tabId]) {
+        set((state) => ({
+          sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+        }));
       }
     }
   },
@@ -1982,39 +2584,73 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const agentId = get().selectedAgentByTab[tabId] || DEFAULT_WORKBENCH_AGENT_ID;
     runtimeSessionByTab.delete(tabId);
     saveRuntimeSession(tabId, agentId, null);
-    set((state) => ({
-      activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: null },
-      messagesByTab: { ...state.messagesByTab, [tabId]: [] },
-      attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
-      undoAvailableByTab: { ...state.undoAvailableByTab, [tabId]: false },
-    }));
+    set((state) => {
+      const nextPreviews = cleanupTabPendingAttachments(
+        state.pendingAttachmentsByTab[tabId],
+        state.attachmentsByTab[tabId],
+        state.attachmentPreviewUrlById,
+      );
+      return {
+        activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: null },
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+        previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+        sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+        messagesByTab: { ...state.messagesByTab, [tabId]: [] },
+        attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
+        pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
+        attachmentPreviewUrlById: nextPreviews,
+        undoAvailableByTab: { ...state.undoAvailableByTab, [tabId]: false },
+      };
+    });
   },
 
   deleteAppSession: async (tabId, wbSessionId) => {
     if (!tabId || !wbSessionId) return;
+    if (get().deletingSessionIds[wbSessionId]) return;
     const isCurrent = get().activeSessionIdByTab[tabId] === wbSessionId;
     if (isCurrent && get().analyzingByTab[tabId]) {
       toast.open({ content: '正在执行中的对话无法删除，请先停止任务', variant: 'warning' });
       return;
     }
+    set((state) => ({
+      deletingSessionIds: { ...state.deletingSessionIds, [wbSessionId]: true },
+    }));
     try {
       await historySaveQueue.get(wbSessionId)?.catch(() => undefined);
       await deleteWorkbenchSessionApi(wbSessionId);
+      recentSessionDetails.delete(wbSessionId);
+      for (const [loadingTabId, load] of activeSessionDetailLoads) {
+        if (load.sessionId === wbSessionId) abortSessionDetailLoad(loadingTabId);
+      }
       const remaining = (get().sessionHistoryByApp[tabId] || []).filter(
         (item) => item.wb_session_id !== wbSessionId,
       );
-      set((state) => ({
-        sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: remaining },
-      }));
+      const wasPreviewing = get().previewHistorySessionByTab[tabId]?.session.wb_session_id === wbSessionId;
+      set((state) => {
+        const nextDeleting = { ...state.deletingSessionIds };
+        delete nextDeleting[wbSessionId];
+        return {
+          deletingSessionIds: nextDeleting,
+          sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: remaining },
+          ...(wasPreviewing
+            ? { previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null } }
+            : {}),
+        };
+      });
+      toast.open({ content: '已删除该条聊天记录及对应会话文件', variant: 'success' });
       if (isCurrent) {
         if (remaining.length > 0) {
-          await get().selectAppSession(tabId, remaining[0].wb_session_id, { silent: true });
+          void get().selectAppSession(tabId, remaining[0].wb_session_id, { silent: true });
         } else {
           get().startNewAppSession(tabId);
         }
       }
-      toast.open({ content: '已删除该条聊天记录及对应会话文件', variant: 'success' });
     } catch (error) {
+      set((state) => {
+        const nextDeleting = { ...state.deletingSessionIds };
+        delete nextDeleting[wbSessionId];
+        return { deletingSessionIds: nextDeleting };
+      });
       toast.open({
         content: error instanceof Error ? error.message : '删除历史聊天记录失败',
         variant: 'error',
@@ -2067,6 +2703,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     historySaveQueue.set(currentSessionId, save);
     try {
       const saved = await save;
+      if (ownerGeneration === historyOwnerGeneration) recentSessionDetails.delete(currentSessionId);
       set((prev) => {
         if (ownerGeneration !== historyOwnerGeneration || !prev.openTabs.some((openTab) => openTab.tabId === tabId)) return prev;
         const nextHistory = [
@@ -2203,26 +2840,35 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
     set((state) => ({
       activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
+      sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+      previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+      sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
       messagesByTab: {
         ...state.messagesByTab,
         [tabId]: [...prevMessages, userMsg],
       },
+      attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
+      attachmentPreviewUrlById: attachments.length > 0
+        ? cleanupTabPendingAttachments(undefined, attachments, state.attachmentPreviewUrlById)
+        : state.attachmentPreviewUrlById,
       automationRunByTab: {
         ...state.automationRunByTab,
         [tabId]: {
           status: 'running',
           currentLabel: explicitSkill
-            ? `正在加载技能「${explicitSkill.name}」并协同执行…`
-            : mode === 'guided_auto'
-              ? '正在读取当前页面结构…'
-              : '正在只读审阅当前页面…',
+            ? `正在运行技能「${explicitSkill.name}」…`
+            : '正在思考…',
           activeTargetTabId: tabId,
           trace: [],
+          timeline: [],
           pendingApproval: null,
           startedAt: Date.now(),
-          phase: 'inspecting',
-          phaseDetail: mode === 'guided_auto' ? '正在识别页面菜单、按钮与表单元素' : '正在安全读取当前页面正文与结构',
+          phase: explicitSkill ? 'acting' : 'thinking',
+          phaseDetail: undefined,
           planOutline: [],
+          streamingText: '',
+          explicitSkillName: explicitSkill?.name || undefined,
+          hasPageActivity: Boolean(explicitSkill),
         },
       },
     }));
@@ -2264,9 +2910,64 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       referencedTabs.push(reference);
     }
 
+    await historySaveQueue.get(wbSessionId)?.catch(() => undefined);
     if (controller.signal.aborted) return;
 
     let streamedText = '';
+    const streamTimeline: WorkbenchExecutionSpan[] = [];
+    let hasStructuredToolSpans = false;
+    let noteSpanSeq = 0;
+    const closeActiveReasoningSpans = () => {
+      const now = Date.now();
+      for (const span of streamTimeline) {
+        if (span.kind === 'reasoning' && span.status === 'running') {
+          span.status = 'done';
+          if (span.startedAt) span.durationMs = Math.max(0, now - span.startedAt);
+        }
+      }
+    };
+    let streamTextTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushStreamedTextToUi = (forceImmediate = false) => {
+      const commit = () => {
+        streamTextTimer = null;
+        if (controller.signal.aborted || streamDone || streamError) return;
+        const snapshotText = streamedText;
+        const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
+        set((state) => {
+          const cur = state.automationRunByTab[tabId];
+          if (!cur || cur.status === 'stopping') return state;
+          const activeReasoning = snapshotTimeline.some((s) => s.kind === 'reasoning' && s.status === 'running');
+          return {
+            automationRunByTab: {
+              ...state.automationRunByTab,
+              [tabId]: {
+                ...cur,
+                streamingText: snapshotText,
+                timeline: snapshotTimeline,
+                ...(cur.status === 'running' && cur.phase === 'thinking'
+                  ? snapshotText.trim()
+                    ? { phase: 'responding', currentLabel: '正在回复…' }
+                    : activeReasoning
+                      ? { currentLabel: '深度思考中…' }
+                      : {}
+                  : {}),
+              },
+            },
+          };
+        });
+      };
+      if (forceImmediate) {
+        if (streamTextTimer !== null) {
+          clearTimeout(streamTextTimer);
+          streamTextTimer = null;
+        }
+        commit();
+        return;
+      }
+      if (streamTextTimer === null) {
+        streamTextTimer = setTimeout(commit, 50);
+      }
+    };
     let streamStarted = false;
     let streamDone = false;
     let streamError = '';
@@ -2274,6 +2975,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let incompleteNotice = '';
     let browserUnavailable = false;
     let canCompileSkill: boolean | undefined;
+    let pendingActivateTabId: string | null = null;
+    let pendingActivateLabel = '';
     let resolvedAgentName = get().agents.find((a) => a.agent_id === agentId)?.name || '通用 AI 助手 · WorkPal';
     const streamTrace: WorkbenchStepTraceItem[] = [];
     let streamFillPlan: WorkbenchFillPlanItem[] = [];
@@ -2318,13 +3021,120 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             if (typeof frame.data.agent_name === 'string' && frame.data.agent_name) {
               resolvedAgentName = frame.data.agent_name;
             }
+          } else if (frame.event === 'reasoning.delta') {
+            streamStarted = true;
+            const delta = String(frame.data.delta || '');
+            const spanId = String(frame.data.span_id || 'reason_1');
+            if (delta) {
+              let target = streamTimeline.find((s) => s.id === spanId && s.kind === 'reasoning');
+              if (!target) {
+                closeActiveReasoningSpans();
+                target = {
+                  id: spanId,
+                  kind: 'reasoning',
+                  status: 'running',
+                  content: '',
+                  startedAt: Date.now(),
+                };
+                streamTimeline.push(target);
+              }
+              if ((target.content || '').length < 4000) {
+                target.content = ((target.content || '') + delta).slice(0, 4000);
+              }
+              flushStreamedTextToUi(false);
+            }
+          } else if (frame.event === 'tool.start') {
+            streamStarted = true;
+            hasStructuredToolSpans = true;
+            closeActiveReasoningSpans();
+            const pendingNote = streamedText.trim();
+            if (pendingNote) {
+              noteSpanSeq += 1;
+              streamTimeline.push({
+                id: `note_${noteSpanSeq}`,
+                kind: 'note',
+                status: 'done',
+                content: pendingNote.slice(0, 1200),
+              });
+              streamedText = '';
+            }
+            const spanId = String(frame.data.span_id || `tool_${streamTimeline.length + 1}`);
+            const toolName = String(frame.data.tool_name || '').trim();
+            const toolKindRaw = String(frame.data.kind || 'tool').trim();
+            const toolKind: 'browser' | 'mcp' | 'tool' =
+              toolKindRaw === 'browser' || toolKindRaw === 'mcp' ? toolKindRaw : 'tool';
+            const label = String(frame.data.label || toolName || '执行工具');
+            const argsPreview = typeof frame.data.args_preview === 'string' ? frame.data.args_preview : undefined;
+            const args = typeof frame.data.args === 'string' ? frame.data.args : undefined;
+            const pageActivity = frame.data.page_activity === true;
+            streamTimeline.push({
+              id: spanId,
+              kind: 'tool',
+              status: 'running',
+              toolName,
+              toolKind,
+              label,
+              channel: resolveWorkbenchStepChannel(toolName),
+              argsPreview,
+              args,
+              startedAt: Date.now(),
+            });
+            const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
+            if (streamTextTimer !== null) {
+              clearTimeout(streamTextTimer);
+              streamTextTimer = null;
+            }
+            set((state) => {
+              const cur = state.automationRunByTab[tabId];
+              if (!cur || cur.status === 'stopping') return state;
+              return {
+                automationRunByTab: {
+                  ...state.automationRunByTab,
+                  [tabId]: {
+                    ...cur,
+                    streamingText: '',
+                    currentLabel: label,
+                    phase: 'acting',
+                    hasPageActivity: cur.hasPageActivity || pageActivity,
+                    timeline: snapshotTimeline,
+                  },
+                },
+              };
+            });
+          } else if (frame.event === 'tool.end') {
+            streamStarted = true;
+            const spanId = String(frame.data.span_id || '');
+            const statusRaw = String(frame.data.status || 'done');
+            const status: WorkbenchExecutionSpan['status'] = statusRaw === 'error' ? 'error' : 'done';
+            const durationMs = typeof frame.data.duration_ms === 'number' ? frame.data.duration_ms : undefined;
+            const resultPreview = typeof frame.data.result_preview === 'string' ? frame.data.result_preview : undefined;
+            const result = typeof frame.data.result === 'string' ? frame.data.result : undefined;
+            const target =
+              streamTimeline.find((s) => s.id === spanId && s.kind === 'tool') ||
+              [...streamTimeline].reverse().find((s) => s.kind === 'tool' && s.status === 'running');
+            if (target) {
+              target.status = status;
+              if (durationMs !== undefined) target.durationMs = durationMs;
+              else if (target.startedAt) target.durationMs = Math.max(0, Date.now() - target.startedAt);
+              if (resultPreview) target.resultPreview = resultPreview;
+              if (result) target.result = result;
+            }
+            flushStreamedTextToUi(true);
           } else if (frame.event === 'text.delta') {
             streamStarted = true;
             const delta = String(frame.data.delta || '');
-            if (delta) streamedText += delta;
+            if (delta) {
+              closeActiveReasoningSpans();
+              streamedText += delta;
+              flushStreamedTextToUi(false);
+            }
           } else if (frame.event === 'text.final') {
             streamStarted = true;
-            if (typeof frame.data.text === 'string') streamedText = frame.data.text;
+            closeActiveReasoningSpans();
+            if (typeof frame.data.text === 'string') {
+              streamedText = frame.data.text;
+              flushStreamedTextToUi(true);
+            }
           } else if (frame.event === 'step.trace') {
             streamStarted = true;
             const traceType = String(frame.data.type || '').trim();
@@ -2340,6 +3150,32 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                 : undefined,
             };
             streamTrace.push(item);
+            if (!hasStructuredToolSpans) {
+              closeActiveReasoningSpans();
+              const pendingNote = streamedText.trim();
+              if (pendingNote) {
+                noteSpanSeq += 1;
+                streamTimeline.push({
+                  id: `note_${noteSpanSeq}`,
+                  kind: 'note',
+                  status: 'done',
+                  content: pendingNote.slice(0, 1200),
+                });
+                streamedText = '';
+              }
+              streamTimeline.push({
+                id: `step_${item.step}_${streamTimeline.length + 1}`,
+                kind: 'tool',
+                status: item.status === 'error' ? 'error' : item.status === 'skipped' ? 'skipped' : 'done',
+                toolName: traceType,
+                toolKind: traceType.startsWith('browser_') ? 'browser' : 'tool',
+                label: item.label,
+                channel: item.channel,
+                resultPreview: item.result,
+                result: item.result,
+              });
+            }
+            const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
             set((state) => {
               const cur = state.automationRunByTab[tabId];
               if (!cur) return state;
@@ -2348,9 +3184,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                   ...state.automationRunByTab,
                   [tabId]: {
                     ...cur,
+                    streamingText: streamedText,
                     currentLabel: item.label,
                     phase: 'acting',
+                    hasPageActivity: true,
                     trace: [...streamTrace],
+                    timeline: snapshotTimeline,
                   },
                 },
               };
@@ -2389,9 +3228,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               streamArtifacts.delete(path);
             } else if (path && path !== streamExcel?.file_path) {
               const ref = frame.data.report_ref as { dataset_id?: unknown; format?: unknown } | undefined;
-              const reportRef = ref && typeof ref.dataset_id === 'string' &&
-                (ref.format === 'xlsx' || ref.format === 'docx' || ref.format === 'pptx')
-                ? { dataset_id: ref.dataset_id, format: ref.format, session_id: wbSessionId }
+              const reportFormat: 'xlsx' | 'docx' | 'pptx' | null =
+                ref?.format === 'xlsx' || ref?.format === 'docx' || ref?.format === 'pptx'
+                  ? ref.format
+                  : null;
+              const reportRef = ref && typeof ref.dataset_id === 'string' && reportFormat
+                ? { dataset_id: ref.dataset_id, format: reportFormat, session_id: wbSessionId }
                 : undefined;
               streamArtifacts.set(path, {
                 kind: (frame.data.kind as WorkbenchGenericArtifact['kind']) || 'file',
@@ -2408,6 +3250,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             const turnId = frame.data.turn_id;
             if (typeof openingId !== 'string' || typeof turnId !== 'string' || turnId !== streamEntry.turnId
                 || frame.data.wb_session_id !== wbSessionId) return;
+            set((state) => {
+              const cur = state.automationRunByTab[tabId];
+              if (!cur || cur.status === 'stopping') return state;
+              return {
+                automationRunByTab: {
+                  ...state.automationRunByTab,
+                  [tabId]: {
+                    ...cur,
+                    phase: 'acting',
+                    hasPageActivity: true,
+                    currentLabel: '正在打开目标页面…',
+                  },
+                },
+              };
+            });
             const target = frame.data.target as { kind?: unknown; app_id?: unknown; url?: unknown; origin?: unknown } | null;
             const timeoutMs = typeof frame.data.timeout_ms === 'number' && frame.data.timeout_ms > 0
               ? Math.min(frame.data.timeout_ms, 45_000) : 45_000;
@@ -2419,28 +3276,50 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             const timeoutHandle = setTimeout(abortOpen, timeoutMs);
             void (async () => {
               let openedId: string | undefined;
+              let displayLabel = '';
               let error: 'TAB_OPEN_FAILED' | 'AMBIGUOUS_TAB' | 'DESKTOP_REQUIRED' = 'TAB_OPEN_FAILED';
               try {
                 try {
                   if (signal.aborted) return;
                   if (!window.jiuwenDesktop?.workbench) {
                     error = 'DESKTOP_REQUIRED';
-                  } else if (target?.kind === 'app' && typeof target.app_id === 'string'
-                      && mentionedApps.some((item) => item.app_id === target.app_id)) {
+                  } else if (target?.kind === 'app' && typeof target.app_id === 'string') {
                     const state = get();
                     const targetApp = [...state.personalApps, ...state.orgApps].find((item) => item.app_id === target.app_id);
                     const matches = state.openTabs.filter((item) => item.appId === target.app_id && item.authStatus !== 'sandbox');
                     if (!frame.data.new_tab && matches.length > 1) error = 'AMBIGUOUS_TAB';
-                    else if (targetApp) openedId = await get().openApp(targetApp, {
-                      forceMode: 'embedded', background: true, navigateToPage: false, newTab: frame.data.new_tab === true, signal,
-                    });
-                  } else if (target?.kind === 'url' && typeof target.url === 'string'
-                      && effectivePrompt.includes(target.url) && new URL(target.url).origin === target.origin) {
-                    const newTabId = get().openBlankTab(true);
-                    if (await get().navigateTab(newTabId, target.url, true, signal)) openedId = newTabId;
+                    else if (targetApp) {
+                      openedId = await get().openApp(targetApp, {
+                        forceMode: 'embedded', background: true, navigateToPage: false, newTab: frame.data.new_tab === true, signal,
+                      });
+                      if (openedId) displayLabel = targetApp.name;
+                    }
+                  } else if (target?.kind === 'url' && typeof target.url === 'string') {
+                    const parsedTargetUrl = new URL(target.url);
+                    if (
+                      ['http:', 'https:'].includes(parsedTargetUrl.protocol)
+                      && !parsedTargetUrl.username
+                      && !parsedTargetUrl.password
+                      && parsedTargetUrl.origin === target.origin
+                    ) {
+                      const newTabId = get().openBlankTab(true);
+                      if (await get().navigateTab(newTabId, parsedTargetUrl.href, true, signal)) {
+                        openedId = newTabId;
+                        displayLabel = parsedTargetUrl.hostname;
+                      }
+                    }
                   }
                 } catch {
                   // Report a bounded action failure to the active Workbench turn.
+                }
+                if (openedId && !signal.aborted) {
+                  const tabTitle = get().openTabs.find((item) => item.tabId === openedId)?.title || displayLabel;
+                  if (frame.data.activate === true) {
+                    pendingActivateTabId = openedId;
+                    pendingActivateLabel = tabTitle;
+                  } else if (tabTitle) {
+                    toast.open({ content: i18n.t('workbenchTabs.openedInBackground', { title: tabTitle }), variant: 'info' });
+                  }
                 }
                 if (!signal.aborted) {
                   await submitWorkbenchTabOpenApi({
@@ -2469,6 +3348,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                     ...cur,
                     status: 'waiting_approval',
                     phase: 'waiting_approval',
+                    hasPageActivity: true,
                     currentLabel: `等待人工确认：${label}`,
                     pendingApproval: {
                       tabId,
@@ -2504,6 +3384,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         streamError = err instanceof Error ? err.message : '工作台协同执行中断';
       }
     } finally {
+      if (streamTextTimer !== null) {
+        clearTimeout(streamTextTimer);
+        streamTextTimer = null;
+      }
       if (activeRuntimeStreams.get(tabId)?.controller === controller) activeRuntimeStreams.delete(tabId);
     }
     if (controller.signal.aborted) return;
@@ -2514,17 +3398,29 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
     const failure = streamError || (!streamDone ? '工作台协同执行中断' : '');
     const terminalNotice = failure || incompleteNotice;
+    const turnOutcome = streamErrorCode === 'TURN_CANCELLED' ? 'cancelled'
+      : failure ? 'failed' : incompleteNotice ? 'incomplete' : 'completed';
     const resultText = [
       browserUnavailable ? i18n.t('workbenchTrace.browserUnavailable') : '',
       streamedText.trim(),
       terminalNotice,
     ].filter(Boolean).join('\n\n');
+    const finalizedTimeline: WorkbenchExecutionSpan[] = streamTimeline.map((span) => {
+      if (span.status !== 'running') return { ...span };
+      const now = Date.now();
+      return {
+        ...span,
+        status: turnOutcome === 'failed' ? 'error' : turnOutcome === 'completed' ? 'done' : 'skipped',
+        durationMs: span.durationMs ?? (span.startedAt ? Math.max(0, now - span.startedAt) : undefined),
+      };
+    });
     const assistantMsg: WorkbenchAssistantMessage = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'assistant',
       content: resultText || '已完成当前工作台协同任务。',
       error: Boolean(failure),
       errorCode: streamErrorCode || undefined,
+      turnOutcome,
       createdAt: Date.now(),
       mode,
       agentName: resolvedAgentName,
@@ -2538,9 +3434,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           ? { ...step, status: 'skipped', result: i18n.t('workbenchTrace.canceled') }
           : step)
         : streamTrace,
+      timeline: finalizedTimeline.length > 0 ? finalizedTimeline : undefined,
       canCompileSkill: terminalNotice ? false : canCompileSkill,
       ...streamEntry.getDelivery(),
     };
+    const { aiDrawerOpen, aiDrawerPeek, aiDrawerYieldedForRun, activeTabId } = get();
+    const resultHidden = !aiDrawerOpen || aiDrawerPeek || aiDrawerYieldedForRun || activeTabId !== tabId;
     set((state) => {
       const nextRuns = { ...state.automationRunByTab };
       delete nextRuns[tabId];
@@ -2557,6 +3456,40 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       };
     });
     if (!sessionUnavailable) void get().persistTabSession(tabId, app);
+    if (resultHidden) {
+      toast.open({
+        content: i18n.t(`workbenchTrace.completion.${turnOutcome}`),
+        variant: turnOutcome === 'failed' ? 'error' : turnOutcome === 'incomplete' ? 'warning'
+          : turnOutcome === 'cancelled' ? 'info' : 'success',
+        duration: turnOutcome === 'completed' ? 3 : 5,
+        testId: 'workbench-turn-completion-toast',
+        dataVariant: turnOutcome,
+        actions: [{
+          label: i18n.t('workbenchTrace.viewResult'),
+          onClick: () => {
+            if (!get().openTabs.some((item) => item.tabId === tabId)) return;
+            get().focusWorkbenchTab(tabId);
+            get().clearHistoryPreview(tabId);
+            get().setAiDrawerOpen(true);
+          },
+        }],
+      });
+    }
+    if (
+      pendingActivateTabId
+      && streamDone
+      && !failure
+      && get().activeTabId === tabId
+      && get().openTabs.some((item) => item.tabId === pendingActivateTabId)
+    ) {
+      get().setActiveTabId(pendingActivateTabId);
+      if (pendingActivateLabel && !resultHidden) {
+        toast.open({
+          content: i18n.t('workbenchTabs.switchedToOpenedTab', { title: pendingActivateLabel }),
+          variant: 'info',
+        });
+      }
+    }
   },
 
   abortTabAutomation: (tabId) => {
@@ -2597,9 +3530,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           [tabId]: [...(state.messagesByTab[tabId] || []), {
             id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             role: 'assistant',
-            content: '已中止启动当前工作台回合。',
+            content: run.trace.length > 0 ? '已中止当前协同执行。' : '已停止本次回复。',
             createdAt: Date.now(),
             canCompileSkill: false,
+            turnOutcome: 'cancelled',
             stepTrace: run.trace,
             ...delivery,
           }],
@@ -2860,7 +3794,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (overlayCount === 0 && activeTabId && isElectronWorkbenchAvailable()) {
       const wb = window.jiuwenDesktop?.workbench;
       if (wb) {
-        const thumb = await wb.captureThumbnail(activeTabId).catch(() => null);
+        const thumb = await Promise.race<string | null>([
+          wb.captureThumbnail(activeTabId).catch(() => null),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 350)),
+        ]);
         await wb.hideAll().catch(() => {});
         set((state) => ({
           overlayCount: nextCount,
@@ -2913,6 +3850,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                 hibernated: tabState.hibernated,
                 canGoBack: tabState.canGoBack,
                 canGoForward: tabState.canGoForward,
+                pinnedOrigin: tabState.pinnedOrigin !== undefined ? tabState.pinnedOrigin : t.pinnedOrigin,
               }
             : t,
         ),
@@ -2928,13 +3866,20 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   handleAuthChanged: async (authenticated, options) => {
     ssoEndpointDisabledForOrgKey = null;
     legacyBootstrapDoneForOrgKey = null;
+    for (const tabKey of activeSessionDetailLoads.keys()) abortSessionDetailLoad(tabKey);
     sessionLoadNonceByTab.clear();
+    historyListNonceByTab.clear();
     historyOwnerGeneration += 1;
     historySaveQueue.clear();
+    recentSessionDetails.clear();
     explicitNewSessionTabs.clear();
     set({
       sessionHistoryByApp: {},
       sessionHistoryLoadingByApp: {},
+      sessionDetailLoadingByTab: {},
+      sessionDetailErrorByTab: {},
+      deletingSessionIds: {},
+      previewHistorySessionByTab: {},
       activeSessionIdByTab: {},
       ssoUnsupportedAppIds: {},
     });

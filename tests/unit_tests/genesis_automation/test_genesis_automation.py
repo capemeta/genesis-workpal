@@ -48,12 +48,13 @@ class _FakeHttpHandler:
         self.rfile = io.BytesIO(raw)
         self.wfile = io.BytesIO()
         self.status_code = 0
+        self.response_headers: dict[str, str] = {}
 
     def send_response(self, status: int) -> None:
         self.status_code = status
 
-    def send_header(self, _k: str, _v: str) -> None:
-        pass
+    def send_header(self, k: str, v: str) -> None:
+        self.response_headers[k] = v
 
     def end_headers(self) -> None:
         pass
@@ -736,3 +737,160 @@ def test_compiled_skill_enabled_for_chat_toggle_and_agent_hydration(tmp_path: Pa
         skills_dir=skills_dir,
     )
     assert "启元AI Studio标准流程" in general_restored.loaded_skill_names
+
+
+def test_skill_refiner_emits_stage_progress_and_sse_stream_endpoint(monkeypatch) -> None:
+    """Verify refine_automation_skill_draft emits cleaning/authoring/validating stages and SSE endpoint streams them."""
+    from jiuwenswarm.genesis_automation.refiner import refine_automation_skill_draft
+    import jiuwenswarm.genesis_automation.router as auto_router
+
+    mock_draft_json = json.dumps(
+        {
+            "slug_base": "cert-application-stats",
+            "display_name_zh": "证明申请统计与导出",
+            "description_zh": "在政务数据协同平台的证明申请列表中全量拉取分页记录并按部门汇总输出标准统计报表。",
+            "display_name_en": "Certificate Application Statistics Export",
+            "description_en": "Fetch all paginated certificate application records and export department statistics.",
+            "agent_description": (
+                "用于政务数据协同平台证明申请列表的数据统计与导出。常见触发问法：统计证明申请总数、"
+                "按颁证部门汇总证明申请。不适用于其他业务系统、普通闲聊或未经授权的审批提交操作。"
+            ),
+            "skill_md_body": (
+                "## 业务场景与触发边界\n仅用于政务数据协同平台证明申请统计，不用于审批提交。\n\n"
+                "## 参数与业务口径\n默认拉取全量分页并按颁证部门统计。\n\n"
+                "## 执行要点与异常处理\n核对页面总数与接口总数一致，不执行写入。\n\n"
+                "## 交付与输出规范\n输出明细与汇总 Excel 报表。"
+            ),
+            "trigger_policy": "auto",
+            "params_schema": [],
+            "steps": [{"source_index": 0, "op": "click", "label": "打开证明申请菜单", "high_risk": False}],
+            "warnings": [],
+        },
+        ensure_ascii=False,
+    )
+
+    events: list[dict[str, Any]] = []
+
+    def _mock_llm(_messages: list[dict[str, str]]) -> tuple[str, str]:
+        return mock_draft_json, "mock-model-v1"
+
+    result = refine_automation_skill_draft(
+        {
+            "source_type": "chat_trace",
+            "app_name": "政务数据协同平台",
+            "page_url": "https://cloudcertify.example.com/index",
+            "user_intent": "统计证明申请记录数",
+            "steps": [{"op": "click", "label": "打开证明申请菜单"}],
+        },
+        llm_caller=_mock_llm,
+        on_progress=events.append,
+    )
+    assert result["refined_by"] == "llm"
+    stages = [e["stage"] for e in events]
+    assert stages == ["cleaning", "authoring", "validating"]
+    assert events[-1]["model_used"] == "mock-model-v1"
+
+    # Also verify POST /api/genesis/automation/skills/refine-stream emits progress + done SSE frames.
+    monkeypatch.setattr(auto_router, "_default_llm_caller", _mock_llm)
+    sse_req = _FakeHttpHandler(
+        "POST",
+        "/api/genesis/automation/skills/refine-stream",
+        body={
+            "source_type": "chat_trace",
+            "app_name": "政务数据协同平台",
+            "page_url": "https://cloudcertify.example.com/index",
+            "user_intent": "统计证明申请记录数",
+            "steps": [{"op": "click", "label": "打开证明申请菜单"}],
+        },
+    )
+    assert dispatch_genesis_automation_request(sse_req, urlparse(sse_req.path))
+    assert sse_req.status_code == 200
+    assert "text/event-stream" in sse_req.response_headers.get("Content-Type", "")
+    assert sse_req.response_headers.get("Connection") == "close"
+    raw_sse = sse_req.wfile.getvalue().decode("utf-8")
+    assert "event: progress" in raw_sse
+    assert '"stage": "authoring"' in raw_sse
+    assert "event: done" in raw_sse
+    assert "证明申请统计与导出" in raw_sse
+
+
+def test_skill_refiner_sse_cancels_on_disconnect_and_enforces_bounded_concurrency(monkeypatch) -> None:
+    """Verify client disconnect cancels refinement without leaking semaphore slots and 400/429 guards hold."""
+    import threading
+    import time as time_mod
+    import jiuwenswarm.genesis_automation.router as auto_router
+
+    # 1) Empty steps rejected with 400 JSON before opening SSE or acquiring a stream slot.
+    bad_req = _FakeHttpHandler("POST", "/api/genesis/automation/skills/refine-stream", body={"steps": []})
+    assert dispatch_genesis_automation_request(bad_req, urlparse(bad_req.path))
+    assert bad_req.status_code == 400
+    assert bad_req.json_body()["error"]["code"] == "EMPTY_STEPS"
+
+    # 2) Client disconnect mid-stream sets cancel_event, stops second-pass repair, and releases semaphore.
+    call_count = 0
+    release_first_call = threading.Event()
+    first_call_entered = threading.Event()
+
+    def _slow_low_quality_llm(_messages: list[dict[str, str]]) -> tuple[str, str]:
+        nonlocal call_count
+        call_count += 1
+        first_call_entered.set()
+        release_first_call.wait(timeout=2.0)
+        # Deliberately low-quality draft that would trigger second-pass repair if not cancelled.
+        return json.dumps({"display_name_zh": "短", "steps": [{"source_index": 0, "op": "click", "label": "点击"}]}), "slow-mock"
+
+    monkeypatch.setattr(auto_router, "_default_llm_caller", _slow_low_quality_llm)
+
+    class _DisconnectingWriter(io.BytesIO):
+        def __init__(self) -> None:
+            super().__init__()
+            self.writes = 0
+
+        def write(self, b: Any) -> int:
+            self.writes += 1
+            if self.writes >= 2:
+                raise BrokenPipeError("client closed socket")
+            return super().write(b)
+
+    disc_req = _FakeHttpHandler(
+        "POST",
+        "/api/genesis/automation/skills/refine-stream",
+        body={
+            "source_type": "chat_trace",
+            "app_name": "政务数据协同平台",
+            "page_url": "https://cloudcertify.example.com/index",
+            "user_intent": "统计证明申请记录数",
+            "steps": [{"op": "click", "label": "打开证明申请菜单"}],
+        },
+    )
+    disc_req.wfile = _DisconnectingWriter()
+    disc_req.close_connection = False
+
+    auto_router._stream_skill_refine_sse(disc_req, {"steps": [{"op": "click", "label": "打开菜单"}]}, heartbeat_interval_s=0.05)
+    assert disc_req.close_connection is True
+    assert first_call_entered.wait(timeout=1.0)
+    release_first_call.set()
+    # Allow worker thread to exit and release its bounded semaphore slot.
+    deadline = time_mod.monotonic() + 2.0
+    while auto_router._REFINE_STREAM_SEMAPHORE._value < auto_router._MAX_CONCURRENT_REFINE_STREAMS and time_mod.monotonic() < deadline:
+        time_mod.sleep(0.02)
+    assert call_count == 1  # Never started second-pass repair after disconnect!
+    assert auto_router._REFINE_STREAM_SEMAPHORE._value == auto_router._MAX_CONCURRENT_REFINE_STREAMS
+
+    # 3) Concurrency cap returns HTTP 429 REFINE_BUSY when all slots are occupied.
+    acquired = 0
+    try:
+        while auto_router._REFINE_STREAM_SEMAPHORE.acquire(blocking=False):
+            acquired += 1
+        busy_req = _FakeHttpHandler(
+            "POST",
+            "/api/genesis/automation/skills/refine-stream",
+            body={"steps": [{"op": "click", "label": "打开菜单"}]},
+        )
+        assert dispatch_genesis_automation_request(busy_req, urlparse(busy_req.path))
+        assert busy_req.status_code == 429
+        assert busy_req.json_body()["error"]["code"] == "REFINE_BUSY"
+    finally:
+        for _ in range(acquired):
+            auto_router._REFINE_STREAM_SEMAPHORE.release()
+    assert auto_router._REFINE_STREAM_SEMAPHORE._value == auto_router._MAX_CONCURRENT_REFINE_STREAMS

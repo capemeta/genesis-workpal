@@ -86,6 +86,7 @@ function createElectronMocks() {
       };
     }
     setBounds(rect) { this.bounds = rect; }
+    getBounds() { return this.bounds; }
     setVisible(v) { this.visible = v; }
   }
 
@@ -1296,7 +1297,7 @@ test('workbench session persistence promotes session cookies, flushes stores, an
   }
 });
 
-test('embedded View clip host locks full layoutBounds in overlay mode and forwards focus/Alt+K events', async () => {
+test('embedded View keeps full layout, captures the clipped viewport, and forwards focus/Alt+K events', async () => {
   const mocks = createElectronMocks();
   const clipHosts = [];
   class FakeView {
@@ -1309,6 +1310,7 @@ test('embedded View clip host locks full layoutBounds in overlay mode and forwar
     addChildView(v) { this.children.add(v); }
     removeChildView(v) { this.children.delete(v); }
     setBounds(rect) { this.bounds = rect; }
+    getBounds() { return this.bounds; }
     setVisible(v) { this.visible = v; }
   }
 
@@ -1330,6 +1332,12 @@ test('embedded View clip host locks full layoutBounds in overlay mode and forwar
   const clipHost = clipHosts[0];
   const pageView = [...clipHost.children][0];
   assert.ok(pageView);
+  const captureBounds = [];
+  const capturePage = pageView.webContents.capturePage;
+  pageView.webContents.capturePage = async bounds => {
+    captureBounds.push(bounds);
+    return capturePage();
+  };
 
   // Overlay mode: visible area clipped to 986px while internal layout stays 1376px (100% full width).
   wb.setViewport(
@@ -1342,11 +1350,15 @@ test('embedded View clip host locks full layoutBounds in overlay mode and forwar
   assert.equal(clipHost.visible, true);
   assert.deepEqual(pageView.bounds, { x: 0, y: 0, width: 1376, height: 700 });
   assert.equal(pageView.visible, true);
+  assert.equal(await wb.captureThumbnail('gov'), 'data:image/png;base64,AAA');
+  assert.deepEqual(captureBounds, [{ x: 0, y: 0, width: 986, height: 700 }]);
 
   // Split mode: no layoutBounds -> internal width matches visible area.
   wb.setViewport('gov', { x: 64, y: 102, width: 986, height: 700 }, false);
   assert.deepEqual(clipHost.bounds, { x: 64, y: 102, width: 986, height: 700 });
   assert.deepEqual(pageView.bounds, { x: 0, y: 0, width: 986, height: 700 });
+  assert.equal(await wb.captureThumbnail('gov'), 'data:image/png;base64,AAA');
+  assert.equal(captureBounds[1], undefined);
 
   // Focus & mouseDown inside embedded view trigger onViewFocused; Alt+K triggers shortcut.
   pageView.listeners.get('focus')();

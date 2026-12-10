@@ -330,21 +330,46 @@ def parse_uploaded_file(
         filename=filename,
         content_base64=content_base64,
     )
-    excerpt, truncated, mime_type, used_vision_ocr = extract_text_from_bytes(
-        clean_name,
-        raw,
-        vision_caller=vision_caller,
-    )
+    return parse_attachment_bytes(clean_name, raw, source="upload", vision_caller=vision_caller)
+
+
+def is_ocr_image(filename: str) -> bool:
+    """Return whether the filename has a suffix supported by image OCR."""
+    return Path(filename).suffix.lower() in _IMAGE_EXTENSIONS
+
+
+def parse_attachment_bytes(
+    filename: str,
+    raw: bytes,
+    *,
+    source: str,
+    defer_image_ocr: bool = False,
+    vision_caller: VisionCaller | None = None,
+) -> dict[str, Any]:
+    """Prepare attachment metadata and extract text unless image OCR is deferred."""
+    mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    deferred = defer_image_ocr and (is_ocr_image(filename) or mime_type.startswith("image/"))
+    if deferred:
+        if not raw or not is_ocr_image(filename):
+            raise WorkbenchError(400, "INVALID_IMAGE", "仅支持非空的 PNG / JPEG / WebP / BMP 图片")
+        if len(raw) > MAX_FILE_BYTES:
+            raise WorkbenchError(413, "FILE_TOO_LARGE", "单个附件大小不能超过 8 MB")
+        excerpt, truncated, used_vision_ocr = "", False, False
+    else:
+        excerpt, truncated, mime_type, used_vision_ocr = extract_text_from_bytes(
+            filename, raw, vision_caller=vision_caller,
+        )
     return {
         "attachment_id": f"att-{uuid.uuid4().hex[:10]}",
-        "filename": clean_name,
+        "filename": filename,
         "size_bytes": len(raw),
         "mime_type": mime_type,
         "truncated": truncated,
         "char_count": len(excerpt),
         "text_excerpt": excerpt,
-        "source": "upload",
+        "source": source,
         "ocr_used": used_vision_ocr,
+        **({"image_ocr_pending": True} if deferred else {}),
     }
 
 
@@ -384,6 +409,22 @@ def parse_local_allowed_file(
     vision_caller: VisionCaller | None = None,
 ) -> dict[str, Any]:
     """Safely parse a file residing inside Genesis Library or the user's Downloads folder."""
+    resolved, raw, resolved_source = read_local_allowed_file(
+        local_path, source=source, library_root=library_root, downloads_dir=downloads_dir,
+    )
+    attachment = parse_attachment_bytes(resolved.name, raw, source=resolved_source, vision_caller=vision_caller)
+    attachment["local_path"] = str(resolved)
+    return attachment
+
+
+def read_local_allowed_file(
+    local_path: str,
+    *,
+    source: str = "download",
+    library_root: Path | None = None,
+    downloads_dir: Path | None = None,
+) -> tuple[Path, bytes, str]:
+    """Read bounded bytes from a file under Genesis Library or Downloads."""
     lib_root = (library_root or get_library_root()).resolve()
     dl_roots = [downloads_dir.resolve()] if downloads_dir is not None else get_default_downloads_dirs()
     raw_path = str(local_path or "").strip()
@@ -391,31 +432,15 @@ def parse_local_allowed_file(
     if source == "library" and raw_path and not candidate.is_absolute():
         raw_path = str(lib_root / raw_path.lstrip("/\\"))
     resolved, _ = _resolve_allowed_local_file(raw_path, allowed_roots=[lib_root, *dl_roots])
-    size = resolved.stat().st_size
-    if size > MAX_FILE_BYTES:
+    with resolved.open("rb") as file:
+        raw = file.read(MAX_FILE_BYTES + 1)
+    if len(raw) > MAX_FILE_BYTES:
         raise WorkbenchError(
             413,
             "FILE_TOO_LARGE",
             f"单个附件大小不能超过 {MAX_FILE_BYTES // (1024 * 1024)} MB",
         )
-    raw = resolved.read_bytes()
-    excerpt, truncated, mime_type, used_vision_ocr = extract_text_from_bytes(
-        resolved.name,
-        raw,
-        vision_caller=vision_caller,
-    )
-    return {
-        "attachment_id": f"att-{uuid.uuid4().hex[:10]}",
-        "filename": resolved.name,
-        "size_bytes": len(raw),
-        "mime_type": mime_type,
-        "truncated": truncated,
-        "char_count": len(excerpt),
-        "text_excerpt": excerpt,
-        "source": "library" if resolved.is_relative_to(lib_root) else (source or "download"),
-        "local_path": str(resolved),
-        "ocr_used": used_vision_ocr,
-    }
+    return resolved, raw, "library" if resolved.is_relative_to(lib_root) else (source or "download")
 
 
 def is_forbidden_download_suffix(path: Path) -> bool:

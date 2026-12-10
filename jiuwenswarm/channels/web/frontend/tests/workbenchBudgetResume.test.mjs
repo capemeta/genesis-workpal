@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 await build({
   stdin: {
-    contents: "export * from './src/genesis/workbench/useWorkbenchStore'; export * from './src/genesis/library/libraryChatBridge'; export { default as i18n } from './src/i18n';",
+    contents: "export * from './src/genesis/workbench/useWorkbenchStore'; export * from './src/genesis/library/libraryChatBridge'; export { toastStore } from './src/components/ui/Toast/toastStore'; export { default as i18n } from './src/i18n';",
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -24,6 +24,7 @@ const {
   enqueueComposerInjection,
   i18n,
   registerLibraryComposerConsumer,
+  toastStore,
   useWorkbenchStore,
 } = await import('../node_modules/.cache/workbench-budget-resume/useWorkbenchStore.mjs');
 
@@ -126,6 +127,92 @@ function resetTabState(tabId) {
   });
 }
 
+test('staged images move from the composer to the sent message and current turn', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'attachment-draft';
+  const image = {
+    attachment_id: 'att-0123456789', filename: 'sample.png', mime_type: 'image/png', size_bytes: 42,
+    text_excerpt: '', char_count: 0, source: 'library', image_ocr_pending: true, download_url: '/sample',
+  };
+  let uploadSession;
+  const runtimePayloads = [];
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    globalThis.fetch = async (url, init) => {
+      const payload = JSON.parse(init.body || '{}');
+      if (String(url).endsWith('/assistant/parse-file')) {
+        assert.equal(payload.defer_image_ocr, true);
+        assert.equal(payload.app_id, tabId);
+        uploadSession = payload.wb_session_id;
+        return Response.json({ attachment: image });
+      }
+      if (String(url).includes('/sessions')) return Response.json({});
+      runtimePayloads.push(payload);
+      assert.deepEqual(useWorkbenchStore.getState().attachmentsByTab[tabId], []);
+      return new Response('event: turn.started\ndata: {}\n\nevent: turn.done\ndata: {}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+    await useWorkbenchStore.getState().attachLocalFile(tabId, 'sample.png', 'library');
+    assert.deepEqual(useWorkbenchStore.getState().attachmentsByTab[tabId], [image]);
+    await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '看看附件');
+    const userMessage = useWorkbenchStore.getState().messagesByTab[tabId][0];
+    assert.equal(userMessage.attachments[0].download_url, '/sample');
+    assert.equal(runtimePayloads[0].wb_session_id, uploadSession);
+    assert.deepEqual(runtimePayloads[0].attachments, [image]);
+    await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '继续');
+    assert.deepEqual(runtimePayloads[1].attachments, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('terminal turn toasts appear only when the result drawer is hidden', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'completion-toast';
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    const cases = [
+      { visible: true, event: 'turn.done' },
+      { visible: false, event: 'turn.done', outcome: 'completed', variant: 'success', durationMs: 3000 },
+      { visible: false, event: 'turn.error', outcome: 'failed', variant: 'error', durationMs: 5000 },
+    ];
+    for (const item of cases) {
+      useWorkbenchStore.setState({ aiDrawerOpen: true, aiDrawerPeek: !item.visible, aiDrawerYieldedForRun: false });
+      const earlier = toastStore.getSnapshot().length;
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('/sessions')) return Response.json({});
+        return new Response(`event: turn.started\ndata: {}\n\nevent: ${item.event}\ndata: {}\n\n`, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      };
+      await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '执行协同');
+      const notifications = toastStore.getSnapshot().slice(earlier);
+      if (item.visible) {
+        assert.deepEqual(notifications, []);
+      } else {
+        assert.equal(notifications.length, 1);
+        const [notice] = notifications;
+        assert.equal(notice.testId, 'workbench-turn-completion-toast');
+        assert.equal(notice.dataVariant, item.outcome);
+        assert.equal(notice.variant, item.variant);
+        assert.equal(notice.durationMs, item.durationMs);
+        notice.actions[0].onClick();
+        assert.equal(useWorkbenchStore.getState().aiDrawerPeek, false);
+        assert.equal(useWorkbenchStore.getState().aiDrawerOpen, true);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
 test('the runtime receives current-page chart requests and can deliver a chart and Word in the same turn', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
@@ -214,6 +301,7 @@ test('stopping a runtime turn retains a chart delivered before the stop', async 
     assert.deepEqual(message.analysisCharts, [{ datasetId: 'ds_partial', chart }]);
     assert.match(message.content, /中止/);
     assert.equal(message.errorCode, 'TURN_CANCELLED');
+    assert.equal(message.turnOutcome, 'cancelled');
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
@@ -290,7 +378,7 @@ test('the iteration limit preserves the confirmed summary and delivered Word wit
         ['turn.started', { turn_id: 'bounded' }],
         ['ui.artifact', { kind: 'docx', filename: '阶段摘要.docx', file_path: '/stage.docx' }],
         ['text.final', { text: '已生成阶段摘要' }],
-        ['turn.incomplete', { code: 'WORKBENCH_ITERATION_LIMIT', message: '本轮已达到 50 轮执行上限。' }],
+        ['turn.incomplete', { code: 'WORKBENCH_ITERATION_LIMIT', message: '本轮已达到 100 轮执行上限。' }],
       ];
       return new Response(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''), {
         headers: { 'Content-Type': 'text/event-stream' },
@@ -300,8 +388,9 @@ test('the iteration limit preserves the confirmed summary and delivered Word wit
     const result = useWorkbenchStore.getState().messagesByTab[tabId].at(-1);
     assert.equal(result.error, false);
     assert.equal(result.canCompileSkill, false);
+    assert.equal(result.turnOutcome, 'incomplete');
     assert.equal(result.artifacts[0].filename, '阶段摘要.docx');
-    assert.match(result.content, /已生成阶段摘要\s+本轮已达到 50 轮/);
+    assert.match(result.content, /已生成阶段摘要\s+本轮已达到 100 轮/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
@@ -481,7 +570,7 @@ test('runtime opens the selected catalog app and explicit address in background 
   const targets = [
     { kind: 'app', app_id: promotedApp.app_id },
     { kind: 'url', url: userAddress, origin: 'https://docs.example.com' },
-    { kind: 'url', url: 'https://docs.example.com/other', origin: 'https://docs.example.com' },
+    { kind: 'url', url: 'https://docs.example.com/other', origin: 'https://evil.example.com' },
   ];
   const receipts = [];
   const turnId = 'wbt_aaaaaaaaaaaa';
@@ -651,6 +740,290 @@ test('a round keeps all spreadsheet deliveries and defers mode changes until it 
     assert.deepEqual(result.artifacts.map(({ filename }) => filename), ['customers.xlsx']);
     assert.equal(state.execModeByTab[tabId], 'guided_auto');
     assert.notEqual(state.selectedAgentByTab[tabId], 'new-agent');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('runAiAnalysis awaits an in-flight session persistence before starting the next turn', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'runtime-flush-history-save';
+  const sessionId = 'wb_flush_before_turn';
+  const order = [];
+  let releaseSave;
+  const saveGate = new Promise((resolve) => { releaseSave = resolve; });
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    const messages = [
+      { id: 'u1', role: 'user', content: '上一轮问题', createdAt: Date.now() - 1000 },
+      { id: 'a1', role: 'assistant', content: '上一轮回答', createdAt: Date.now() },
+    ];
+    useWorkbenchStore.setState({
+      activeSessionIdByTab: { [tabId]: sessionId },
+      messagesByTab: { [tabId]: messages },
+    });
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes(`/sessions/${sessionId}`) && init?.method === 'PUT') {
+        order.push('save:start');
+        await saveGate;
+        order.push('save:done');
+        return Response.json({ session: { wb_session_id: sessionId, updated_at: Date.now() }, messages });
+      }
+      order.push('turn:start');
+      return new Response('event: turn.started\ndata: {"turn_id":"next"}\n\nevent: turn.done\ndata: {}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const persistPromise = useWorkbenchStore.getState().persistTabSession(tabId);
+    const turnPromise = useWorkbenchStore.getState().runAiAnalysis(tabId, null, '下一轮追问');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual(order, ['save:start']);
+    releaseSave();
+    await Promise.all([persistPromise, turnPromise]);
+    assert.deepEqual(order.slice(0, 3), ['save:start', 'save:done', 'turn:start']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('superseding an in-flight history detail load clears sessionDetailLoadingByTab and aborts the stale request', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'runtime-history-loading-stuck';
+  let abortedDetail = false;
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/sessions/wb_slow_history')) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedDetail = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      if (String(url).includes('/sessions')) return Response.json({});
+      return new Response('event: turn.started\ndata: {"turn_id":"fast"}\n\nevent: turn.done\ndata: {}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const slowSelect = useWorkbenchStore.getState().selectAppSession(tabId, 'wb_slow_history');
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], true);
+
+    await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '直接开始提问');
+    await slowSelect;
+
+    assert.equal(abortedDetail, true);
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
+    assert.equal(useWorkbenchStore.getState().sessionDetailErrorByTab[tabId], null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('history detail retries once when the first response body stalls', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'history-detail-retry';
+  const session = { wb_session_id: 'wb_retry_history', app_id: tabId, updated_at: 1 };
+  const messages = [{ id: 'm-retry', role: 'assistant', content: '历史结果', createdAt: 1 }];
+  let attempts = 0;
+  let firstSignal;
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    globalThis.fetch = async (_url, init) => {
+      attempts += 1;
+      if (attempts > 1) return Response.json({ session, messages });
+      firstSignal = init.signal;
+      return {
+        ok: true,
+        json: () => new Promise((_resolve, reject) => {
+          firstSignal.addEventListener('abort', () => reject(firstSignal.reason), { once: true });
+        }),
+      };
+    };
+
+    const result = useWorkbenchStore.getState().selectAppSession(tabId, session.wb_session_id);
+    await Promise.resolve();
+    await useWorkbenchStore.getState().selectAppSession(tabId, session.wb_session_id);
+    assert.equal(attempts, 1);
+    t.mock.timers.tick(3000);
+    await result;
+
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(attempts, 2);
+    assert.deepEqual(useWorkbenchStore.getState().messagesByTab[tabId], messages);
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
+    assert.equal(useWorkbenchStore.getState().sessionDetailErrorByTab[tabId], null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('two stalled history requests share one timeout and leave the current conversation visible', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'history-detail-timeout-budget';
+  const currentMessages = [{ id: 'current', role: 'assistant', content: '当前对话', createdAt: 1 }];
+  const signals = [];
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    useWorkbenchStore.setState({
+      activeSessionIdByTab: { [tabId]: 'wb_timeout_current' },
+      messagesByTab: { [tabId]: currentMessages },
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    globalThis.fetch = async (_url, { signal }) => {
+      signals.push(signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    };
+
+    const result = useWorkbenchStore.getState().selectAppSession(tabId, 'wb_timeout_target');
+    t.mock.timers.tick(3000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(signals.length, 2);
+    t.mock.timers.tick(12000);
+    await result;
+
+    assert.equal(signals[1].aborted, true);
+    const state = useWorkbenchStore.getState();
+    assert.equal(state.activeSessionIdByTab[tabId], 'wb_timeout_current');
+    assert.equal(state.messagesByTab[tabId], currentMessages);
+    assert.equal(state.sessionDetailLoadingByTab[tabId], false);
+    assert.equal(state.sessionDetailErrorByTab[tabId], '加载历史聊天记录超时，请重试');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('history switches immediately to a recent detail and fetches again after its summary changes', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'history-detail-cache';
+  const firstId = 'wb_cached_first';
+  const secondId = 'wb_cached_second';
+  const requestedDetails = [];
+  let firstVersion = 1;
+  const summary = (id) => ({ wb_session_id: id, app_id: tabId, updated_at: id === firstId ? firstVersion : 1 });
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    t.mock.timers.enable({ apis: ['Date'] });
+    globalThis.fetch = async (url) => {
+      const id = String(url).split('/sessions/')[1];
+      if (!id) return Response.json({ sessions: [summary(firstId), summary(secondId)] });
+      requestedDetails.push(id);
+      const session = summary(id);
+      const messages = [{ id, role: 'assistant', content: String(session.updated_at), createdAt: 1 }];
+      return Response.json({ session, messages });
+    };
+
+    const store = useWorkbenchStore.getState();
+    await store.selectAppSession(tabId, firstId);
+    await store.selectAppSession(tabId, secondId);
+
+    const cachedSwitch = store.selectAppSession(tabId, firstId);
+    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], firstId);
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
+    assert.deepEqual(requestedDetails, [firstId, secondId]);
+    await cachedSwitch;
+
+    firstVersion += 1;
+    await store.loadAppSessionHistory(tabId, { autoLoadLatest: false });
+    await store.selectAppSession(tabId, secondId);
+    await store.selectAppSession(tabId, firstId);
+    assert.deepEqual(requestedDetails, [firstId, secondId, firstId]);
+    assert.equal(useWorkbenchStore.getState().messagesByTab[tabId][0].content, '2');
+
+    t.mock.timers.tick(30_001);
+    await store.selectAppSession(tabId, secondId);
+    await store.selectAppSession(tabId, firstId);
+    assert.deepEqual(requestedDetails, [firstId, secondId, firstId, secondId, firstId]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('runtime separates reasoning, intermediate notes, and tool spans into chronological timeline', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'runtime-span-timeline';
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/sessions')) return Response.json({});
+      const events = [
+        ['turn.started', { turn_id: 'span-turn-1' }],
+        ['reasoning.delta', { span_id: 'reason_1', delta: 'Actually let me inspect the sidebar.' }],
+        ['text.delta', { delta: '先展开左侧菜单定位「证明申请」。' }],
+        ['tool.start', { span_id: 'first_attempt', tool_name: 'browser_click', kind: 'browser' }],
+        ['tool.end', {
+          span_id: 'first_attempt', tool_name: 'browser_click', kind: 'browser', status: 'error',
+          result: '控件暂不可用',
+        }],
+        ['tool.start', {
+          span_id: 'tool_1',
+          tool_name: 'browser_click',
+          kind: 'browser',
+          label: '点击页面控件',
+          args_preview: 'element=e19',
+          args: '{"element":"e19"}',
+          page_activity: true,
+        }],
+        ['tool.end', {
+          span_id: 'tool_1',
+          tool_name: 'browser_click',
+          kind: 'browser',
+          label: '点击页面控件',
+          status: 'done',
+          duration_ms: 420,
+          result_preview: '菜单已展开',
+          result: '菜单已展开',
+        }],
+        ['reasoning.delta', { span_id: 'reason_2', delta: 'Now summarizing final counts.' }],
+        ['text.final', { text: '证明申请共 46 条记录，按地区统计如下。' }],
+        ['turn.done', {}],
+      ];
+      return new Response(
+        events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    };
+
+    await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '统计证明申请');
+    const msg = useWorkbenchStore.getState().messagesByTab[tabId].at(-1);
+    assert.equal(msg.content, '证明申请共 46 条记录，按地区统计如下。');
+    assert.equal(msg.turnOutcome, 'completed');
+    assert.equal(msg.error, false);
+    assert.deepEqual(
+      msg.timeline.map((s) => s.kind),
+      ['reasoning', 'note', 'tool', 'tool', 'reasoning'],
+    );
+    assert.equal(msg.timeline[0].content, 'Actually let me inspect the sidebar.');
+    assert.equal(msg.timeline[1].content, '先展开左侧菜单定位「证明申请」。');
+    assert.equal(msg.timeline[2].result, '控件暂不可用');
+    assert.equal(msg.timeline[3].label, '点击页面控件');
+    assert.equal(msg.timeline[3].argsPreview, 'element=e19');
+    assert.equal(msg.timeline[3].durationMs, 420);
+    assert.equal(msg.timeline[4].content, 'Now summarizing final counts.');
+    assert.deepEqual(msg.timeline.map((s) => s.status), ['done', 'done', 'error', 'done', 'done']);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;

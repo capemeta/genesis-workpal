@@ -19,8 +19,8 @@ from jiuwenswarm.genesis_workbench.assistant import (
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.file_parser import (
     decode_uploaded_file_bytes,
-    parse_local_allowed_file,
-    parse_uploaded_file,
+    parse_attachment_bytes,
+    read_local_allowed_file,
 )
 from jiuwenswarm.genesis_workbench.history_store import (
     MAX_SESSIONS_PER_APP,
@@ -274,33 +274,33 @@ def dispatch_genesis_workbench_request(
             body = _read_json_body(handler, max_bytes=_MAX_FILE_PARSE_BODY_BYTES)
             local_path = str(body.get("local_path") or "").strip()
             if local_path:
-                attachment = parse_local_allowed_file(
+                resolved, raw_bytes, source = read_local_allowed_file(
                     local_path,
                     source=str(body.get("source") or "download").strip(),
                 )
+                filename = resolved.name
+                local_path = str(resolved)
             else:
-                filename = str(body.get("filename") or "")
-                content_base64 = str(body.get("content_base64") or "")
-                attachment = parse_uploaded_file(
-                    filename=filename,
-                    content_base64=content_base64,
+                source = "upload"
+                filename, raw_bytes = decode_uploaded_file_bytes(
+                    filename=str(body.get("filename") or ""), content_base64=str(body.get("content_base64") or ""),
                 )
-                wb_session_id = str(body.get("wb_session_id") or "").strip()
-                app_id = str(body.get("app_id") or "").strip()
-                if wb_session_id and app_id:
-                    clean_name, raw_bytes = decode_uploaded_file_bytes(
-                        filename=filename,
-                        content_base64=content_base64,
-                    )
-                    stored = save_session_upload(
-                        wb_session_id=wb_session_id,
-                        app_id=app_id,
-                        attachment_id=str(attachment.get("attachment_id") or ""),
-                        filename=clean_name,
-                        raw_bytes=raw_bytes,
-                    )
-                    attachment["local_path"] = stored["local_path"]
-                    attachment["download_url"] = stored["download_url"]
+            attachment = parse_attachment_bytes(
+                filename, raw_bytes, source=source, defer_image_ocr=body.get("defer_image_ocr") is True,
+            )
+            wb_session_id = str(body.get("wb_session_id") or "").strip()
+            app_id = str(body.get("app_id") or "").strip()
+            if attachment.get("image_ocr_pending") and not (wb_session_id and app_id):
+                raise WorkbenchError(400, "INVALID_SESSION", "图片附件需要绑定工作台会话")
+            if wb_session_id and app_id and (not local_path or attachment.get("image_ocr_pending")):
+                stored = save_session_upload(
+                    wb_session_id=wb_session_id, app_id=app_id, attachment_id=attachment["attachment_id"],
+                    filename=filename, raw_bytes=raw_bytes,
+                )
+                attachment["local_path"] = stored["local_path"]
+                attachment["download_url"] = stored["download_url"]
+            elif local_path:
+                attachment["local_path"] = local_path
             _write_json(handler, 200, {"attachment": attachment})
             return True
 

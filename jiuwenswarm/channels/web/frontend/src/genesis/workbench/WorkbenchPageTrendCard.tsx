@@ -277,17 +277,19 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
       }
       return Date.parse(chart.unit === 'month' ? `${period}-01` : period);
     };
-    const start = toTimestamp(points[0].period);
-    const end = toTimestamp(points[points.length - 1].period);
+    const timestamps = points.map((p) => toTimestamp(p.period));
+    const start = timestamps[0];
+    const end = timestamps[timestamps.length - 1];
+    const useTimeScale = timestamps.length > 1 && timestamps.every(Number.isFinite) && start !== end;
     const left = 33;
     const right = 274;
     const top = 16;
     const bottom = 110;
     const periods = points.map(({ period }, idx) => ({
       period,
-      x: start === end || !Number.isFinite(start) || !Number.isFinite(end)
+      x: !useTimeScale
         ? (points.length === 1 ? (left + right) / 2 : left + ((right - left) * idx) / (points.length - 1))
-        : left + (right - left) * ((toTimestamp(period) - start) / (end - start)),
+        : left + (right - left) * ((timestamps[idx] - start) / (end - start)),
     }));
     const y = (count: number) => bottom - (bottom - top) * (count / maxCount);
     const first = periods[0];

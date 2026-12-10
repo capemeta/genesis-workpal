@@ -211,7 +211,11 @@ def ensure_default_workbench_browser_skill(skills_dir: Path | None = None) -> st
                 "   - **接口优先**：命中同源只读列表 API（含 `reqId`、`totalCount`）时，优先调用 `workbench_capture_api_dataset(fetch_all_pages=true)` 一次性全量采集并核对总数。\n"
                 "   - **DOM 表格批采**：传统 JSP/服务端渲染或无标准 JSON 接口时，调用 `workbench_capture_visible_table(collect_all_pages=true)`（可指定 `frame_id`）自动翻页采集，或逐页保存后 `workbench_combine_datasets(verify_pagination=true)` 合并核验。\n"
                 "   - **导出文件 / 视觉兜底**：系统导出表格走 `workbench_import_downloaded_file`；无标准 DOM/接口的视觉画面走 `workbench_visual_inspect(mode='extract_records')` 并如实标注口径。\n"
-                "3. **确定性分析、智能图表与办公交付**：基于数据集 ID 调用 `workbench_analyze_dataset` 精确统计，再用 `workbench_render_chart(chart_type='auto')` 自动选择合适的图表（环形图/横向条形图/柱状图/折线图），按需生成 Excel/Word/PPT 交付。\n"
+                "3. **分级确定性分析、智能图表与报告交付**：\n"
+                "   - **L0 探索**：查看字段结构（含嵌套点号路径 `a.b.c` 与 SQL 列名 `a__b__c`）或 ≤20 行小表，用 `workbench_inspect_dataset`。\n"
+                "   - **L1 快捷统计**：单表分组/时间统计（原生支持点号嵌套路径与 `value_labels` 编码翻译），优先 `workbench_analyze_dataset`。\n"
+                "   - **L2 复杂计算**：多表 `JOIN` 字典表、条件过滤、去重或交叉统计，直接用 `workbench_query_datasets`（临时纯内存只读 SQLite，算完即释）一条 SQL 产出目标 `ds_*`。\n"
+                "   - **统一图表与报告**：基于 L1/L2 汇总数据集调用 `workbench_render_chart(chart_type='auto')` 展示侧栏图表；需带统计图表的 Word 报告时一次性调用 `workbench_generate_word_report` 内嵌高清图表与明细表。**严禁调用 `workbench_export_excel` 做中间数据展平**，仅在用户明确要求 Excel 时导出。\n"
                 "4. **禁止空转与高危人工护栏**：已保存的数据集直接复用，不重复抓数；绝不读写密码/口令字段；涉及提交、审批通过、付款或删除等不可逆操作必须交由用户复核确认。\n",
                 encoding="utf-8",
             )

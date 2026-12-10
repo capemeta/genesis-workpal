@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUp,
   AtSign,
   Bot,
@@ -11,14 +12,15 @@ import {
   ChevronRight,
   Circle,
   Columns2,
+  Copy,
   Eye,
-  FileText,
   FolderOpen,
   History,
   Image as ImageIcon,
   Layers,
   Lock,
   Loader2,
+  Maximize2,
   MessageSquare,
   MoreHorizontal,
   Paperclip,
@@ -27,6 +29,7 @@ import {
   Play,
   Plus,
   Puzzle,
+  RefreshCw,
   Rocket,
   RotateCcw,
   ShieldAlert,
@@ -50,6 +53,7 @@ import { WorkbenchPageTrendCard } from './WorkbenchPageTrendCard';
 import { WorkbenchReportHandoff } from './WorkbenchReportHandoff';
 import { WorkbenchMentionMenu, type WorkbenchMentionItem } from './WorkbenchMentionMenu';
 import { WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
+import { CompletedSpanTimelineCard, LiveSpanTimelineCard, WorkbenchTurnStatus } from './WorkbenchSpanTimeline';
 import { applyAtMentionSelection, filterMentionableTabs, findAtMentionTrigger } from './mentionUtils';
 import { getApiBase } from '../../utils/env';
 import {
@@ -66,11 +70,24 @@ import type {
   WorkbenchExecMode,
   WorkbenchExplicitSkillSelection,
   WorkbenchOpenTab,
+  WorkbenchParsedAttachment,
+  WorkbenchPendingAttachment,
   WorkbenchSkillDraft,
+  WorkbenchSkillRefineProgress,
+  WorkbenchSkillRefineStage,
   WorkbenchStepChannel,
   WorkbenchStepTraceItem,
+  WorkbenchTurnOutcome,
 } from './types';
 import { resolveWorkbenchTraceDisplayChannel } from './stepChannel';
+import {
+  resolveActiveMicroStep,
+  resolvePendingAttachmentStatusText,
+  resolveWorkbenchTurnOutcome,
+  resolveReadyAttachmentMetaText,
+  resolveThinkingStatusLabel,
+  shouldShowAutomationTimeline,
+} from './workbenchUxHelpers';
 import {
   isElectronWorkbenchAvailable,
   resolveEffectiveAgentId,
@@ -78,7 +95,7 @@ import {
   useWorkbenchStore,
   WORKBENCH_HISTORY_LIMIT,
 } from './useWorkbenchStore';
-import { prepareSkillCreatorHandoffApi, refineAutomationSkillApi } from './workbenchApi';
+import { prepareSkillCreatorHandoffApi, streamRefineAutomationSkillApi } from './workbenchApi';
 import { toast } from '../../components/ui/Toast/toastStore';
 
 interface WorkbenchAiDrawerProps {
@@ -150,6 +167,73 @@ function resolveSessionMediaUrl(rawUrl: string): string {
     return `${getApiBase()}${val}`;
   }
   return val;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand when clipboard API is restricted.
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatRefineElapsedClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function resolveRefineStageSummary(stage: WorkbenchSkillRefineStage, issueCount?: number): {
+  title: string;
+  detail: string;
+  percent: number;
+} {
+  if (stage === 'cleaning') {
+    return {
+      title: '正在清洗轨迹与 5 维定位器',
+      detail: '过滤冗余试错步骤并保真提取定位器与接口元数据',
+      percent: 16,
+    };
+  }
+  if (stage === 'validating') {
+    return {
+      title: '正在执行技能质量门禁校验',
+      detail: '核验 SKILL.md 结构、触发边界与原语合法性',
+      percent: 82,
+    };
+  }
+  if (stage === 'repairing') {
+    return {
+      title: '正在执行 AI 质检自动精修',
+      detail: `发现 ${issueCount ?? 1} 项可优化点，正在自动修复以达标`,
+      percent: 91,
+    };
+  }
+  return {
+    title: 'AI 正在按 Skill Creator 规范提纯',
+    detail: '实时连接正常 · 正在生成 SKILL.md、触发边界与动态参数',
+    percent: 54,
+  };
 }
 
 const CHANNEL_PILL_TITLE: Record<WorkbenchStepChannel, string> = {
@@ -225,17 +309,17 @@ function StepTimelineRow({
 
 function StepTraceCard({
   steps,
+  outcome,
   defaultExpanded = false,
 }: {
   steps: WorkbenchStepTraceItem[];
+  outcome: WorkbenchTurnOutcome;
   defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
   if (!steps.length) return null;
   const totalMs = steps.reduce((acc, s) => acc + (s.durationMs || 0), 0);
-  const doneCount = steps.filter((s) => s.status === 'done').length;
-  const hasIncomplete = steps.some((s) => s.status === 'error' || s.status === 'skipped');
 
   return (
     <div className={`gwb-exec-card gwb-exec-card--done${expanded ? ' gwb-exec-card--open' : ''}`}
@@ -248,11 +332,9 @@ function StepTraceCard({
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="gwb-exec-card__head-left">
-          <span className={`gwb-exec-card__badge${hasIncomplete ? ' gwb-exec-card__badge--warn' : ' gwb-exec-card__badge--done'}`}>
-            {hasIncomplete ? <AlertTriangle size={11} /> : <Check size={11} strokeWidth={2.5} />}
-          </span>
+          <WorkbenchTurnStatus outcome={outcome} />
           <span className="gwb-exec-card__title">
-            {t('workbenchTrace.stepsDone', { done: doneCount, total: steps.length })}
+            {t('workbenchTrace.stepCount', { count: steps.length })}
             {totalMs > 0 ? ` · ${(totalMs / 1000).toFixed(1)}s` : ''}
           </span>
         </span>
@@ -304,22 +386,8 @@ function LiveAutomationCard({
     return () => window.clearInterval(timer);
   }, [run.startedAt, run.status]);
 
-  const hasRunningTraceItem = run.trace.some((item) => item.status === 'running');
   const completedCount = run.trace.filter((item) => item.status === 'done').length;
-
-  // Build synthetic active micro-step so the timeline is always alive from millisecond 0.
-  const activeMicroStep =
-    run.status === 'running' && !hasRunningTraceItem
-      ? {
-          title:
-            run.phase === 'planning'
-              ? completedCount === 0
-                ? '分析页面并规划执行步骤'
-                : '评估当前结果并规划下一步'
-              : '读取当前页面结构与控件',
-          detail: run.phaseDetail || '正在安全采集页面可见信息',
-        }
-      : null;
+  const activeMicroStep = resolveActiveMicroStep(run);
 
   // Show remaining planned steps from model outline as subtle upcoming roadmap nodes.
   const remainingOutline =
@@ -335,7 +403,10 @@ function LiveAutomationCard({
     : run.currentLabel || '正在协同执行任务';
 
   return (
-    <div className={`gwb-exec-card gwb-exec-card--live gwb-exec-card--${run.status}${expanded ? ' gwb-exec-card--open' : ''}`}>
+    <div
+      className={`gwb-exec-card gwb-exec-card--live gwb-exec-card--${run.status}${expanded ? ' gwb-exec-card--open' : ''}`}
+      data-testid="workbench-live-automation-card"
+    >
       <button
         type="button"
         className="gwb-exec-card__head"
@@ -469,6 +540,210 @@ function LiveAutomationCard({
   );
 }
 
+function LiveThinkingCard({
+  run,
+  onAbort,
+}: {
+  run: WorkbenchAutomationRunState;
+  onAbort: () => void;
+}) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const start = run.startedAt || Date.now();
+    const update = () => setElapsedSec(Math.max(0, (Date.now() - start) / 1000));
+    update();
+    if (run.status !== 'running') return;
+    const timer = window.setInterval(update, 250);
+    return () => window.clearInterval(timer);
+  }, [run.startedAt, run.status]);
+
+  const statusText =
+    run.status === 'stopping'
+      ? '正在停止…'
+      : resolveThinkingStatusLabel(elapsedSec);
+
+  return (
+    <div
+      className={`gwb-thinking-card${run.status === 'stopping' ? ' gwb-thinking-card--stopping' : ''}`}
+      role="status"
+      data-testid="workbench-thinking-card"
+    >
+      <div className="gwb-thinking-card__left">
+        {run.status === 'stopping' ? (
+          <Loader2 size={13} className="gwb-spin gwb-thinking-card__spinner" />
+        ) : (
+          <span className="gwb-thinking-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+        )}
+        <span className="gwb-thinking-card__label">{statusText}</span>
+      </div>
+      <div className="gwb-thinking-card__right">
+        {elapsedSec >= 0.5 ? (
+          <span className="gwb-thinking-card__timer">{elapsedSec.toFixed(1)}s</span>
+        ) : null}
+        <button
+          type="button"
+          className="gwb-thinking-card__stop"
+          data-testid="workbench-thinking-stop"
+          onClick={onAbort}
+          disabled={run.status === 'stopping'}
+        >
+          <Square size={9} />
+          <span>停止</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function WorkbenchAttachmentTray({
+  attachments,
+  pendingAttachments,
+  previewUrlById,
+  onRemoveReady,
+  onCancelPending,
+  onRetryPending,
+}: {
+  attachments: WorkbenchParsedAttachment[];
+  pendingAttachments: WorkbenchPendingAttachment[];
+  previewUrlById: Record<string, string>;
+  onRemoveReady: (attachmentId: string) => void;
+  onCancelPending: (tempId: string) => void;
+  onRetryPending: (tempId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const hasActiveUploads = pendingAttachments.some(
+    (item) => item.status === 'reading' || item.status === 'parsing',
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!hasActiveUploads) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasActiveUploads]);
+
+  if (attachments.length === 0 && pendingAttachments.length === 0) return null;
+
+  return (
+    <div className="gwb-att-tray" data-testid="workbench-attachment-tray">
+      {attachments.map((att) => {
+        const previewUrl = previewUrlById[att.attachment_id];
+        const details = resolveReadyAttachmentMetaText(att);
+        const metaText = att.image_ocr_pending && att.size_bytes > 0
+          ? `${t('workbenchAttachments.readyImage')} · ${details}`
+          : details;
+        const tooltip = `${att.filename}\n${metaText}${att.char_count ? ` · 已提取 ${att.char_count} 字符` : ''}`;
+        return (
+          <div
+            key={att.attachment_id}
+            className="gwb-att-card gwb-att-card--ready"
+            title={tooltip}
+            data-testid="workbench-attachment-ready"
+            data-variant={att.attachment_id}
+          >
+            <div className={`gwb-att-card__media${previewUrl ? ' gwb-att-card__media--thumb' : ''}`}>
+              {previewUrl ? (
+                <img src={previewUrl} alt={att.filename} className="gwb-att-card__img" />
+              ) : att.ocr_used ? (
+                <ImageIcon size={15} className="gwb-att-card__img-icon" />
+              ) : (
+                <FileIcon iconType={resolveFileIconType(att.filename)} size={18} />
+              )}
+              <span className="gwb-att-card__ready-dot" aria-hidden="true">
+                <Check size={8} strokeWidth={3} />
+              </span>
+            </div>
+            <div className="gwb-att-card__info">
+              <span className="gwb-att-card__name">{att.filename}</span>
+              <span className="gwb-att-card__meta">{metaText}</span>
+            </div>
+            <button
+              type="button"
+              className="gwb-att-card__action"
+              data-testid="workbench-attachment-remove"
+              aria-label={`移除 ${att.filename}`}
+              title="移除附件"
+              onClick={() => onRemoveReady(att.attachment_id)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        );
+      })}
+
+      {pendingAttachments.map((item) => {
+        const elapsedSec = Math.max(0, (nowMs - item.startedAt) / 1000);
+        const statusText = item.isImage && item.status === 'parsing'
+          ? t('workbenchAttachments.addingImage')
+          : resolvePendingAttachmentStatusText(item, elapsedSec);
+        const isError = item.status === 'error';
+        return (
+          <div
+            key={item.tempId}
+            className={`gwb-att-card${isError ? ' gwb-att-card--error' : ' gwb-att-card--pending'}`}
+            title={isError ? `${item.filename}\n${item.errorMessage || '解析失败'}` : `${item.filename}\n${statusText}`}
+            role="status"
+            data-testid="workbench-attachment-pending"
+            data-variant={item.status}
+          >
+            <div className={`gwb-att-card__media${item.previewUrl ? ' gwb-att-card__media--thumb' : ''}`}>
+              {item.previewUrl ? (
+                <img src={item.previewUrl} alt={item.filename} className="gwb-att-card__img" />
+              ) : (
+                <FileIcon iconType={resolveFileIconType(item.filename)} size={18} />
+              )}
+              <span className={`gwb-att-card__overlay${isError ? ' gwb-att-card__overlay--error' : ''}`} aria-hidden="true">
+                {isError ? (
+                  <AlertTriangle size={12} />
+                ) : (
+                  <Loader2 size={13} className="gwb-spin" />
+                )}
+              </span>
+            </div>
+            <div className="gwb-att-card__info">
+              <span className="gwb-att-card__name">{item.filename}</span>
+              <span className={`gwb-att-card__meta${isError ? ' gwb-att-card__meta--error' : ' gwb-att-card__meta--loading'}`}>
+                {statusText}
+              </span>
+            </div>
+            <div className="gwb-att-card__actions">
+              {isError ? (
+                <button
+                  type="button"
+                  className="gwb-att-card__action gwb-att-card__action--retry"
+                  data-testid="workbench-attachment-retry"
+                  aria-label={`重新解析 ${item.filename}`}
+                  title="重新解析"
+                  onClick={() => onRetryPending(item.tempId)}
+                >
+                  <RefreshCw size={11} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="gwb-att-card__action"
+                data-testid="workbench-attachment-cancel"
+                aria-label={isError ? `移除 ${item.filename}` : `取消上传 ${item.filename}`}
+                title={isError ? '移除' : '取消上传'}
+                onClick={() => onCancelPending(item.tempId)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            {!isError ? <span className="gwb-att-card__progress" aria-hidden="true" /> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawerProps) {
   const { t } = useTranslation();
   const agents = useWorkbenchStore((s) => s.agents);
@@ -505,13 +780,20 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionIdByTab[tab.tabId] ?? null);
   const sessionHistory = useWorkbenchStore((s) => s.sessionHistoryByApp[tab.tabId] || []);
   const sessionHistoryLoading = useWorkbenchStore((s) => Boolean(s.sessionHistoryLoadingByApp[tab.tabId]));
+  const sessionDetailLoading = useWorkbenchStore((s) => Boolean(s.sessionDetailLoadingByTab[tab.tabId]));
+  const sessionDetailError = useWorkbenchStore((s) => s.sessionDetailErrorByTab[tab.tabId] ?? null);
+  const previewHistory = useWorkbenchStore((s) => s.previewHistorySessionByTab[tab.tabId] ?? null);
   const loadAppSessionHistory = useWorkbenchStore((s) => s.loadAppSessionHistory);
   const selectAppSession = useWorkbenchStore((s) => s.selectAppSession);
+  const clearHistoryPreview = useWorkbenchStore((s) => s.clearHistoryPreview);
+  const clearSessionDetailError = useWorkbenchStore((s) => s.clearSessionDetailError);
   const startNewAppSession = useWorkbenchStore((s) => s.startNewAppSession);
   const deleteAppSession = useWorkbenchStore((s) => s.deleteAppSession);
   const messages = useWorkbenchStore((s) => s.messagesByTab[tab.tabId] || []);
   const hideAllEmbeddedViews = useWorkbenchStore((s) => s.hideAllEmbeddedViews);
   const attachments = useWorkbenchStore((s) => s.attachmentsByTab[tab.tabId] || []);
+  const pendingAttachments = useWorkbenchStore((s) => s.pendingAttachmentsByTab[tab.tabId] || []);
+  const attachmentPreviewUrlById = useWorkbenchStore((s) => s.attachmentPreviewUrlById);
   const undoAvailable = useWorkbenchStore((s) => Boolean(s.undoAvailableByTab[tab.tabId]));
   const analyzing = useWorkbenchStore((s) => Boolean(s.analyzingByTab[tab.tabId]));
   const automationRun = useWorkbenchStore((s) => s.automationRunByTab[tab.tabId] ?? null);
@@ -523,6 +805,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
   const attachUploadedFiles = useWorkbenchStore((s) => s.attachUploadedFiles);
   const attachLocalFile = useWorkbenchStore((s) => s.attachLocalFile);
+  const cancelPendingAttachment = useWorkbenchStore((s) => s.cancelPendingAttachment);
+  const retryPendingAttachment = useWorkbenchStore((s) => s.retryPendingAttachment);
   const removeAttachment = useWorkbenchStore((s) => s.removeAttachment);
   const clearTabMessages = useWorkbenchStore((s) => s.clearTabMessages);
   const runAiAnalysis = useWorkbenchStore((s) => s.runAiAnalysis);
@@ -566,18 +850,26 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     steps: Array<Record<string, unknown>>;
     exportConfig?: Record<string, unknown>;
     loading: boolean;
+    modalVisible: boolean;
+    startedAt: number;
+    progress: WorkbenchSkillRefineProgress;
     draft: WorkbenchSkillDraft | null;
     fallbackDraft: WorkbenchSkillDraft | null;
     refinedBy: 'llm' | 'fallback' | 'failed';
     repaired: boolean;
     errorMessage: string | null;
   } | null>(null);
+  const [skillRefineElapsedSec, setSkillRefineElapsedSec] = useState(0);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
   const [savingSkill, setSavingSkill] = useState(false);
   const [handoffSkillBusy, setHandoffSkillBusy] = useState(false);
   const refineAbortRef = useRef<AbortController | null>(null);
   const [renamingSlug, setRenamingSlug] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const deletingSessionIds = useWorkbenchStore((s) => s.deletingSessionIds);
 
   const [draftMentions, setDraftMentions] = useState<WorkbenchMentionItem[]>([]);
   const otherTabs = useMemo(() => {
@@ -595,6 +887,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     }
     return options;
   }, [openTabs, tab.tabId, execMode, personalApps, orgApps]);
+  const otherOpenedTabs = useMemo(
+    () => otherTabs.filter((ot) => ot.kind === 'tab'),
+    [otherTabs],
+  );
   const filteredMentionTabs = useMemo(
     () => filterMentionableTabs(otherTabs, mentionQuery),
     [otherTabs, mentionQuery],
@@ -603,7 +899,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const drawerRef = useRef<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const followMessagesRef = useRef(true);
   const dragDepthRef = useRef(0);
 
   const boundDefaultAgentId = app ? resolveEffectiveAgentId(app, preferences) : null;
@@ -753,9 +1050,29 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     };
   }, [tab.tabId, tab.url, tab.loading]);
 
+  const hasUploadingAttachments = pendingAttachments.some(
+    (item) => item.status === 'reading' || item.status === 'parsing',
+  );
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, analyzing, automationRun?.trace.length, automationRun?.status]);
+    followMessagesRef.current = true;
+  }, [tab.tabId, activeSessionId, previewHistory?.session.wb_session_id, drawerTabMode]);
+
+  useEffect(() => {
+    const list = messagesRef.current;
+    if (list && followMessagesRef.current) list.scrollTop = list.scrollHeight;
+  }, [
+    tab.tabId,
+    activeSessionId,
+    previewHistory?.session.wb_session_id,
+    drawerTabMode,
+    messages.length,
+    analyzing,
+    automationRun?.trace.length,
+    automationRun?.timeline,
+    automationRun?.status,
+    automationRun?.streamingText,
+  ]);
 
   useEffect(() => {
     if (!libraryPickerOpen) {
@@ -778,6 +1095,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     const prompt = (overridePrompt ?? inputText).trim();
     const chosenSkill = overridePrompt ? null : selectedExplicitSkill;
     if ((!prompt && !chosenSkill) || analyzing) return;
+    if (hasUploadingAttachments) {
+      toast.open({ content: '附件仍在解析中，请稍候完成后再发送', variant: 'info' });
+      return;
+    }
 
     setSlashMenuOpen(false);
     setSlashQuery('');
@@ -787,7 +1108,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     setMentionTriggerStart(null);
 
     // M2 Rule A (0-Token Fast Lane): compiled skill selected with no extra free-text prompt.
-    if (chosenSkill && chosenSkill.kind === 'compiled' && !prompt) {
+    if (chosenSkill && chosenSkill.kind === 'compiled' && !prompt && attachments.length === 0) {
       setSelectedExplicitSkill(null);
       setRunnerSkillSlug(chosenSkill.slug);
       return;
@@ -803,10 +1124,26 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       setDraftMentions([]);
     }
     const mentions = overridePrompt ? [] : draftMentions.filter((item) => prompt.includes('@' + item.title));
+    const mentionTabIds = mentions.filter((item) => item.kind === 'tab').map((item) => item.id);
+    const mentionAppIdSet = new Set(mentions.filter((item) => item.kind === 'app').map((item) => item.id));
+    if (prompt.includes('@')) {
+      const appCandidates = otherTabs.filter((item) => item.kind === 'app');
+      for (const candidate of appCandidates) {
+        const cleanTitle = candidate.title.trim();
+        if (!cleanTitle || mentionAppIdSet.has(candidate.id)) continue;
+        const duplicates = appCandidates.filter(
+          (item) => item.title.trim().toLowerCase() === cleanTitle.toLowerCase(),
+        ).length;
+        if (duplicates === 1 && prompt.toLowerCase().includes('@' + cleanTitle.toLowerCase())) {
+          mentionAppIdSet.add(candidate.id);
+        }
+      }
+    }
+    followMessagesRef.current = true;
     await runAiAnalysis(tab.tabId, app, prompt, {
       explicitSkill: chosenSkill,
-      mentionTabIds: mentions.filter((item) => item.kind === 'tab').map((item) => item.id),
-      mentionAppIds: mentions.filter((item) => item.kind === 'app').map((item) => item.id),
+      mentionTabIds,
+      mentionAppIds: Array.from(mentionAppIdSet),
     });
   };
 
@@ -899,6 +1236,13 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     }
   };
 
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void attachUploadedFiles(tab.tabId, files);
+  };
+
   const handleExecModeToggle = (nextMode: WorkbenchExecMode) => {
     if (nextMode !== execMode) {
       setTabExecMode(tab.tabId, nextMode, app);
@@ -909,8 +1253,39 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     return () => {
       refineAbortRef.current?.abort();
       refineAbortRef.current = null;
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (!skillPreviewState?.loading) {
+      setSkillRefineElapsedSec(0);
+      return;
+    }
+    const anchor = skillPreviewState.startedAt || Date.now();
+    const update = () => setSkillRefineElapsedSec(Math.max(0, Math.floor((Date.now() - anchor) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [skillPreviewState?.loading, skillPreviewState?.startedAt]);
+
+  const handleCopyMessage = async (messageId: string, content: string) => {
+    const ok = await copyTextToClipboard(content);
+    if (!ok) {
+      toast.open({ content: '复制失败，请手动选中文本复制', variant: 'error' });
+      return;
+    }
+    setCopiedMessageId(messageId);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopiedMessageId((prev) => (prev === messageId ? null : prev));
+      copyResetTimerRef.current = null;
+    }, 1800);
+  };
 
   const runSkillRefineRequest = async (params: {
     sourceType: 'chat_trace' | 'recording';
@@ -932,6 +1307,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     refineAbortRef.current?.abort();
     const controller = new AbortController();
     refineAbortRef.current = controller;
+    const startedAt = Date.now();
 
     setSkillPreviewState((prev) => ({
       sourceType: params.sourceType,
@@ -944,6 +1320,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       steps: params.steps,
       exportConfig: params.exportConfig,
       loading: true,
+      modalVisible: true,
+      startedAt,
+      progress: {
+        stage: 'cleaning',
+        elapsedSeconds: 0,
+        lastHeartbeatAt: startedAt,
+        rawStepCount: params.steps.length,
+      },
       draft: null,
       fallbackDraft: prev?.fallbackDraft ?? null,
       refinedBy: 'llm',
@@ -951,7 +1335,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       errorMessage: null,
     }));
     try {
-      const refined = await refineAutomationSkillApi(
+      const refined = await streamRefineAutomationSkillApi(
         {
           source_type: params.sourceType,
           user_intent: params.userIntent,
@@ -966,7 +1350,28 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
           steps: params.steps,
           ...(params.exportConfig ? { export_config: params.exportConfig } : {}),
         },
-        { signal: controller.signal },
+        {
+          signal: controller.signal,
+          onEvent: (evt) => {
+            if (controller.signal.aborted) return;
+            setSkillPreviewState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    progress: {
+                      stage: evt.stage,
+                      elapsedSeconds: evt.elapsed_s,
+                      lastHeartbeatAt: Date.now(),
+                      rawStepCount: evt.raw_step_count ?? prev.progress.rawStepCount,
+                      cleanedStepCount: evt.cleaned_step_count ?? prev.progress.cleanedStepCount,
+                      issueCount: evt.issue_count ?? prev.progress.issueCount,
+                      modelUsed: evt.model_used ?? prev.progress.modelUsed,
+                    },
+                  }
+                : null,
+            );
+          },
+        },
       );
       if (controller.signal.aborted) return;
       setSkillPreviewState((prev) =>
@@ -1986,7 +2391,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       <div className="gwb-ai-history-popover__head">
                         <span className="gwb-ai-history-popover__title">「{currentAppName}」聊天记录</span>
                         <span className="gwb-ai-history-popover__limit">
-                          保留最近 {WORKBENCH_HISTORY_LIMIT} 条及文件
+                          {analyzing
+                            ? '运行中点击可预览历史'
+                            : `保留最近 ${WORKBENCH_HISTORY_LIMIT} 条及文件`}
                         </span>
                       </div>
                       {sessionHistoryLoading && sessionHistory.length === 0 ? (
@@ -2001,7 +2408,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       ) : (
                         <div className="gwb-ai-history-list">
                           {sessionHistory.map((item) => {
-                            const isCurrent = activeSessionId === item.wb_session_id;
+                            const isPreviewing = previewHistory?.session.wb_session_id === item.wb_session_id;
+                            const isCurrent = !previewHistory && activeSessionId === item.wb_session_id;
                             const totalFiles =
                               (item.attachment_count || 0) +
                               (item.artifact_count || 0) +
@@ -2009,7 +2417,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             return (
                               <div
                                 key={item.wb_session_id}
-                                className={`gwb-ai-history-item${isCurrent ? ' is-active' : ''}`}
+                                className={`gwb-ai-history-item${isCurrent || isPreviewing ? ' is-active' : ''}`}
                               >
                                 <button
                                   type="button"
@@ -2027,6 +2435,11 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                     </span>
                                   </div>
                                   <div className="gwb-ai-history-item__meta">
+                                    {isPreviewing ? (
+                                      <span className="gwb-ai-history-item__status">预览中</span>
+                                    ) : isCurrent ? (
+                                      <span className="gwb-ai-history-item__status">当前</span>
+                                    ) : null}
                                     <span>{item.message_count} 条消息</span>
                                     {totalFiles > 0 ? (
                                       <span className="gwb-ai-history-item__tag">
@@ -2041,18 +2454,49 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                     ) : null}
                                   </div>
                                 </button>
-                                <button
-                                  type="button"
-                                  className="gwb-ai-history-item__del"
-                                  title="删除该条记录及对应文件"
-                                  aria-label={`删除「${item.title || '历史记录'}」`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void deleteAppSession(tab.tabId, item.wb_session_id);
-                                  }}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
+                                {deletingSessionIds[item.wb_session_id] ? (
+                                  <span className="gwb-ai-history-item__deleting" role="status">
+                                    <Loader2 size={12} className="gwb-spin" />
+                                    <span>删除中…</span>
+                                  </span>
+                                ) : confirmDeleteSessionId === item.wb_session_id ? (
+                                  <span className="gwb-ai-history-item__confirm" role="alertdialog" aria-label="确认删除">
+                                    <button
+                                      type="button"
+                                      className="gwb-ai-history-item__confirm-yes"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteSessionId(null);
+                                        void deleteAppSession(tab.tabId, item.wb_session_id);
+                                      }}
+                                    >
+                                      确认删除
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="gwb-ai-history-item__confirm-no"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteSessionId(null);
+                                      }}
+                                    >
+                                      取消
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="gwb-ai-history-item__del"
+                                    title="删除该条记录及对应文件"
+                                    aria-label={`删除「${item.title || '历史记录'}」`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteSessionId(item.wb_session_id);
+                                    }}
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -2067,7 +2511,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             {/* Unified Skill Precipitation & Recording Preview Modal */}
             {skillPreviewState ? (
               <SkillSavePreviewCard
-                open
+                open={skillPreviewState.modalVisible}
                 appName={currentAppName}
                 sourceType={skillPreviewState.sourceType}
                 loading={skillPreviewState.loading}
@@ -2078,9 +2522,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 repaired={skillPreviewState.repaired}
                 errorMessage={skillPreviewState.errorMessage}
                 hasFallbackDraft={Boolean(skillPreviewState.fallbackDraft)}
+                refineProgress={skillPreviewState.progress}
+                refineStartedAt={skillPreviewState.startedAt}
                 existingAppSkills={currentAppCompiledSkills}
                 onConfirm={handleConfirmSkillPreview}
                 onCancel={handleCancelSkillPreview}
+                onMinimizeLoading={() =>
+                  setSkillPreviewState((prev) => (prev ? { ...prev, modalVisible: false } : null))
+                }
                 onRetryRefine={handleRetrySkillRefine}
                 onUseFallbackDraft={handleUseFallbackSkillDraft}
                 onHandoffToSkillCreator={handleHandoffToSkillCreator}
@@ -2088,27 +2537,27 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             ) : null}
 
             {/* Cross-Tab Transfer Bar (@已打开标签页) */}
-            {otherTabs.length > 0 && drawerTabMode !== 'skills' ? (
+            {otherOpenedTabs.length > 0 && drawerTabMode !== 'skills' ? (
               <div className="gwb-ai-crosstab-bar">
                 <span className="gwb-ai-crosstab-label">
                   <AtSign size={12} />
                   跨标签联动：
                 </span>
                 <div className="gwb-ai-crosstab-chips">
-                  {otherTabs.map((ot) => {
-                    const selected = referencedTabIds.includes(ot.tabId);
-                    return (
-                      <button
-                        key={ot.tabId}
-                        type="button"
-                        className={`gwb-ai-crosstab-chip${selected ? ' gwb-ai-crosstab-chip--active' : ''}`}
-                        title={selected ? '点击取消跨标签联动' : `点击授权与「${ot.title}」跨标签协同操作`}
-                        onClick={() => toggleReferencedTab(tab.tabId, ot.tabId)}
-                      >
-                        @{ot.title}
-                      </button>
-                    );
-                  })}
+                  {otherOpenedTabs.map((ot) => {
+                      const selected = referencedTabIds.includes(ot.id);
+                      return (
+                        <button
+                          key={ot.id}
+                          type="button"
+                          className={`gwb-ai-crosstab-chip${selected ? ' gwb-ai-crosstab-chip--active' : ''}`}
+                          title={selected ? '点击取消跨标签联动' : `点击授权与「${ot.title}」跨标签协同操作`}
+                          onClick={() => toggleReferencedTab(tab.tabId, ot.id)}
+                        >
+                          @{ot.title}
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
             ) : null}
@@ -2200,8 +2649,64 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               </div>
             ) : (
               /* Messages Stream */
-              <div className="gwb-ai-messages">
-                {messages.length === 0 ? (
+              <div
+                className="gwb-ai-messages"
+                data-testid="workbench-drawer-messages"
+                ref={messagesRef}
+                onScroll={({ currentTarget: list }) => {
+                  followMessagesRef.current = list.scrollHeight - list.clientHeight - list.scrollTop < 32;
+                }}
+              >
+                {previewHistory ? (
+                  <div className="gwb-ai-history-preview-banner" role="status" data-testid="workbench-history-preview-banner">
+                    <div className="gwb-ai-history-preview-banner__info">
+                      <History size={13} className="gwb-ai-history-preview-banner__icon" />
+                      <div className="gwb-ai-history-preview-banner__copy">
+                        <span className="gwb-ai-history-preview-banner__title">
+                          正在查看历史：{previewHistory.session.title || '工作台协同记录'}
+                        </span>
+                        {analyzing ? (
+                          <span className="gwb-ai-history-preview-banner__sub">
+                            <span className="gwb-live-pulse gwb-live-pulse--sm" aria-hidden="true" />
+                            当前任务仍在后台执行中
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="gwb-ai-history-preview-banner__back"
+                      onClick={() => clearHistoryPreview(tab.tabId)}
+                    >
+                      <ArrowLeft size={12} />
+                      <span>返回当前对话</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                {sessionDetailLoading ? (
+                  <div className="gwb-ai-history-status-bar" role="status">
+                    <Loader2 size={13} className="gwb-spin" />
+                    <span>正在加载历史聊天记录…</span>
+                  </div>
+                ) : null}
+
+                {sessionDetailError ? (
+                  <div className="gwb-ai-history-status-bar gwb-ai-history-status-bar--error" role="alert">
+                    <AlertTriangle size={13} />
+                    <span>{sessionDetailError}</span>
+                    <button
+                      type="button"
+                      className="gwb-icon-btn gwb-icon-btn--xs"
+                      aria-label="关闭提示"
+                      onClick={() => clearSessionDetailError(tab.tabId)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ) : null}
+
+                {(previewHistory ? previewHistory.messages : messages).length === 0 && !sessionDetailLoading ? (
                   <div className="gwb-ai-welcome-clean">
                     <div className="gwb-ai-welcome-clean__hero">
                       <div className="gwb-ai-welcome-clean__title">
@@ -2232,47 +2737,136 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         </div>
                       </div>
                     ) : null}
-
-                    {/* Real Contextual Action Only When Attachments Are Present */}
-                    {attachments.length > 0 ? (
-                      <div className="gwb-ai-welcome-section">
-                        <button
-                          type="button"
-                          className="gwb-ai-context-action"
-                          onClick={() => {
-                            if (execMode !== 'guided_auto') {
-                              setTabExecMode(tab.tabId, 'guided_auto', app);
-                            }
-                            void handleSend('请结合已载入的附件内容与当前页面，提取关键信息并协助核对或预填表单。');
-                          }}
-                        >
-                          <FileText size={13} />
-                          <span>使用已载入的 {attachments.length} 个附件核对或预填当前页面</span>
-                        </button>
-                      </div>
-                    ) : null}
                   </div>
                 ) : null}
 
-                {messages.map((msg) => (
+                {(previewHistory ? previewHistory.messages : messages).map((msg) => {
+                  const isCopied = copiedMessageId === msg.id;
+                  const isRefiningThisMsg =
+                    Boolean(skillPreviewState?.loading && skillPreviewState.sourceMessageId === msg.id);
+                  const isBackgroundReadyThisMsg =
+                    Boolean(
+                      skillPreviewState &&
+                        !skillPreviewState.loading &&
+                        !skillPreviewState.modalVisible &&
+                        skillPreviewState.draft &&
+                        skillPreviewState.sourceMessageId === msg.id,
+                    );
+                  const isBackgroundFailedThisMsg =
+                    Boolean(
+                      skillPreviewState &&
+                        !skillPreviewState.loading &&
+                        !skillPreviewState.modalVisible &&
+                        (skillPreviewState.refinedBy === 'failed' || !skillPreviewState.draft) &&
+                        skillPreviewState.sourceMessageId === msg.id,
+                    );
+                  const refineStageSummary = skillPreviewState
+                    ? resolveRefineStageSummary(
+                        skillPreviewState.progress.stage,
+                        skillPreviewState.progress.issueCount,
+                      )
+                    : null;
+
+                  if (msg.role === 'user') {
+                    return (
+                      <div key={msg.id} className="gwb-ai-msg-user-group">
+                        <div className="gwb-ai-msg gwb-ai-msg--user">
+                          {msg.explicitSkill ? (
+                            <div className="gwb-ai-msg__atts">
+                              <span className="gwb-ai-explicit-skill-chip">
+                                <Zap size={10} />
+                                <span>{msg.explicitSkill.name}</span>
+                              </span>
+                            </div>
+                          ) : null}
+
+                          {msg.attachments && msg.attachments.length > 0 ? (
+                            <div className="gwb-ai-msg__atts">
+                              {msg.attachments.map((att, idx) => {
+                                const missing = att.file_exists === false;
+                                const canOpen = !missing && Boolean(att.local_path || att.download_url);
+                                return canOpen ? (
+                                  <button
+                                    key={`${att.attachment_id || att.filename}-${idx}`}
+                                    type="button"
+                                    className="gwb-ai-att-pill gwb-ai-att-pill--clickable"
+                                    title={`点击打开「${att.filename}」`}
+                                    onClick={() => {
+                                      if (att.local_path && window.jiuwenDesktop?.openLocalFile) {
+                                        void window.jiuwenDesktop.openLocalFile(att.local_path);
+                                      } else if (att.download_url) {
+                                        window.open(resolveSessionMediaUrl(att.download_url), '_blank', 'noopener,noreferrer');
+                                      }
+                                    }}
+                                  >
+                                    <FileIcon iconType={resolveFileIconType(att.filename)} size={14} />
+                                    <span>{att.filename}</span>
+                                  </button>
+                                ) : (
+                                  <span
+                                    key={`${att.attachment_id || att.filename}-${idx}`}
+                                    className={`gwb-ai-att-pill gwb-ai-att-pill--readonly${missing ? ' gwb-ai-att-pill--missing' : ''}`}
+                                    title={missing ? '原文件已移动或删除' : att.filename}
+                                  >
+                                    <FileIcon iconType={resolveFileIconType(att.filename)} size={14} />
+                                    <span>{att.filename}{missing ? '（已移动）' : ''}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+
+                          <div className="gwb-ai-msg__text">{msg.content}</div>
+                        </div>
+
+                        <div className="gwb-ai-msg-user-actions">
+                          <button
+                            type="button"
+                            className={`gwb-ai-msg-copy-btn${isCopied ? ' is-copied' : ''}`}
+                            title={isCopied ? '已复制' : '复制消息'}
+                            aria-label={isCopied ? '已复制' : '复制消息'}
+                            data-testid="workbench-user-msg-copy"
+                            onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                          >
+                            {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                            {isCopied ? <span>已复制</span> : null}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const turnOutcome = resolveWorkbenchTurnOutcome(msg);
+                  return (
                   <div
                     key={msg.id}
-                    className={`gwb-ai-msg gwb-ai-msg--${msg.role}${msg.error ? ' gwb-ai-msg--error' : ''}`}
+                    className={`gwb-ai-msg gwb-ai-msg--${msg.role}${turnOutcome === 'failed' ? ' gwb-ai-msg--error' : ''}`}
                   >
-                    {msg.role === 'assistant' && msg.agentName ? (
-                      <div className="gwb-ai-msg__meta">
-                        <span className="gwb-ai-inline-label">
-                          <span>{msg.agentName}</span>
-                          {msg.usedVisualFallback ? (
-                            <span className="gwb-ai-vision-tag" title="本次回答自动结合了页面视觉识别">
-                              <Eye size={10} />
-                              视觉辅助
-                            </span>
-                          ) : null}
-                        </span>
+                    <div className="gwb-ai-msg__meta">
+                      <span className="gwb-ai-inline-label">
+                        <span>{msg.agentName || 'AI 助手'}</span>
+                        {msg.usedVisualFallback ? (
+                          <span className="gwb-ai-vision-tag" title="本次回答自动结合了页面视觉识别">
+                            <Eye size={10} />
+                            视觉辅助
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="gwb-ai-msg__meta-right">
                         {msg.modelUsed ? <span className="gwb-ai-msg__model">{msg.modelUsed}</span> : null}
-                      </div>
-                    ) : null}
+                        {msg.content ? (
+                          <button
+                            type="button"
+                            className={`gwb-ai-msg-copy-btn gwb-ai-msg-copy-btn--inline${isCopied ? ' is-copied' : ''}`}
+                            title={isCopied ? '已复制' : '复制回复'}
+                            aria-label={isCopied ? '已复制' : '复制回复'}
+                            onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                          >
+                            {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        ) : null}
+                      </span>
+                    </div>
 
                     {msg.explicitSkill ? (
                       <div className="gwb-ai-msg__atts">
@@ -2319,8 +2913,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </div>
                     ) : null}
 
-                    {msg.stepTrace && msg.stepTrace.length > 0 ? (
-                      <StepTraceCard steps={msg.stepTrace} defaultExpanded={false} />
+                    {msg.timeline && msg.timeline.length > 0 ? (
+                      <CompletedSpanTimelineCard spans={msg.timeline} outcome={turnOutcome} />
+                    ) : msg.stepTrace && msg.stepTrace.length > 0 ? (
+                      <StepTraceCard steps={msg.stepTrace} outcome={turnOutcome} />
                     ) : null}
 
                     {msg.role === 'assistant' ? (
@@ -2453,7 +3049,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
                     {/* Chat-to-Skill Conversion Bar */}
                     {msg.role === 'assistant' &&
-                    !msg.error &&
+                    turnOutcome === 'completed' &&
                     (msg.canCompileSkill === true ||
                       Boolean(msg.compiledSkillSlug) ||
                       (msg.stepTrace && msg.stepTrace.length > 0) ||
@@ -2475,17 +3071,132 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                               组装专属助手
                             </button>
                           </div>
+                        ) : isRefiningThisMsg && refineStageSummary ? (
+                          <div className="gwb-ai-skillize-live" role="status" data-testid="workbench-skillize-live-card">
+                            <div className="gwb-ai-skillize-live__head">
+                              <span className="gwb-ai-skillize-live__title-wrap">
+                                <span className="gwb-ai-skillize-live__dot" aria-hidden="true" />
+                                <Loader2 size={12} className="gwb-spin gwb-ai-skillize-live__spin" />
+                                <span className="gwb-ai-skillize-live__title">{refineStageSummary.title}</span>
+                              </span>
+                              <span className="gwb-ai-skillize-live__timer">
+                                {formatRefineElapsedClock(skillRefineElapsedSec)}
+                              </span>
+                            </div>
+                            <div className="gwb-ai-skillize-live__bar" aria-hidden="true">
+                              <div
+                                className="gwb-ai-skillize-live__bar-fill"
+                                style={{
+                                  width: `${
+                                    skillPreviewState?.progress.stage === 'authoring'
+                                      ? Math.min(76, Math.round(24 + (1 - Math.exp(-skillRefineElapsedSec / 38)) * 52))
+                                      : refineStageSummary.percent
+                                  }%`,
+                                }}
+                              />
+                            </div>
+                            <div className="gwb-ai-skillize-live__desc">
+                              {skillRefineElapsedSec >= 45
+                                ? '复杂流程或推理模型通常需要 30–90 秒，服务连接持续活跃中…'
+                                : refineStageSummary.detail}
+                            </div>
+                            <div className="gwb-ai-skillize-live__actions">
+                              <button
+                                type="button"
+                                className="gwb-ai-skillize-live__btn gwb-ai-skillize-live__btn--primary"
+                                onClick={() =>
+                                  setSkillPreviewState((prev) => (prev ? { ...prev, modalVisible: true } : null))
+                                }
+                              >
+                                <Maximize2 size={11} />
+                                <span>查看详情</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="gwb-ai-skillize-live__btn"
+                                onClick={handleCancelSkillPreview}
+                              >
+                                <X size={11} />
+                                <span>取消</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : isBackgroundReadyThisMsg ? (
+                          <div className="gwb-ai-skillize-ready" role="status">
+                            <div className="gwb-ai-skillize-ready__copy">
+                              <CheckCircle2 size={14} className="gwb-ai-skillize-ready__icon" />
+                              <div className="gwb-ai-skillize-ready__text">
+                                <span className="gwb-ai-skillize-ready__title">
+                                  技能草稿已提纯完成
+                                </span>
+                                <span className="gwb-ai-skillize-ready__sub">
+                                  {skillPreviewState?.draft?.display_name_zh || '点击确认名称与步骤后保存'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="gwb-ai-skillize-ready__actions">
+                              <button
+                                type="button"
+                                className="gwb-btn-primary gwb-btn-sm"
+                                onClick={() =>
+                                  setSkillPreviewState((prev) => (prev ? { ...prev, modalVisible: true } : null))
+                                }
+                              >
+                                <Sparkles size={11} />
+                                预览保存
+                              </button>
+                              <button
+                                type="button"
+                                className="gwb-icon-btn gwb-icon-btn--xs"
+                                title="放弃本次草稿"
+                                aria-label="放弃本次草稿"
+                                onClick={handleCancelSkillPreview}
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : isBackgroundFailedThisMsg ? (
+                          <div className="gwb-ai-skillize-error" role="alert">
+                            <div className="gwb-ai-skillize-error__head">
+                              <AlertTriangle size={13} />
+                              <span>AI 技能提纯未完成</span>
+                            </div>
+                            <div className="gwb-ai-skillize-error__desc">
+                              {skillPreviewState?.errorMessage || '模型响应超时或失败，可重试提纯或查看恢复选项。'}
+                            </div>
+                            <div className="gwb-ai-skillize-live__actions">
+                              <button
+                                type="button"
+                                className="gwb-ai-skillize-live__btn gwb-ai-skillize-live__btn--primary"
+                                onClick={() => handleRetrySkillRefine()}
+                              >
+                                <RefreshCw size={11} />
+                                <span>重新提纯</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="gwb-ai-skillize-live__btn"
+                                onClick={() =>
+                                  setSkillPreviewState((prev) => (prev ? { ...prev, modalVisible: true } : null))
+                                }
+                              >
+                                <span>查看详情</span>
+                              </button>
+                            </div>
+                          </div>
                         ) : (
                           <button
                             type="button"
                             className="gwb-ai-skillize-btn"
-                            disabled={Boolean(skillPreviewState?.loading && skillPreviewState.sourceMessageId === msg.id)}
+                            disabled={Boolean(skillPreviewState?.loading)}
                             onClick={() => {
-                              const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                              const currentMsgs = previewHistory ? previewHistory.messages : messages;
+                              const msgIdx = currentMsgs.findIndex((m) => m.id === msg.id);
                               let prevUserPrompt = '';
                               for (let i = msgIdx - 1; i >= 0; i -= 1) {
-                                if (messages[i]?.role === 'user') {
-                                  prevUserPrompt = messages[i].content;
+                                if (currentMsgs[i]?.role === 'user') {
+                                  prevUserPrompt = currentMsgs[i].content;
                                   break;
                                 }
                               }
@@ -2553,11 +3264,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             }}
                           >
                             <Sparkles size={12} />
-                            {skillPreviewState?.loading && skillPreviewState.sourceMessageId === msg.id
-                              ? '正在提纯技能…'
-                              : msg.stepTrace && msg.stepTrace.length > 0
-                                ? `将本次 ${msg.stepTrace.length} 步沉淀为标准技能`
-                                : '将本轮流程沉淀为标准技能'}
+                            {msg.stepTrace && msg.stepTrace.length > 0
+                              ? `将本次 ${msg.stepTrace.length} 步沉淀为标准技能`
+                              : '将本轮流程沉淀为标准技能'}
                           </button>
                         )}
                       </div>
@@ -2636,58 +3345,86 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </div>
                     ) : null}
                   </div>
-                ))}
+                  );
+                })}
 
-                {/* Live Running / Paused Trace Card */}
-                {automationRun && automationRun.status !== 'idle' ? (
-                  <LiveAutomationCard
-                    run={automationRun}
-                    tabUrl={tab.url}
-                    onAbort={() => abortTabAutomation(tab.tabId)}
-                    onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision)}
-                  />
-                ) : analyzing ? (
-                  <div className="gwb-exec-card gwb-exec-card--live gwb-exec-card--running">
-                    <div className="gwb-exec-card__head gwb-exec-card__head--static">
-                      <span className="gwb-exec-card__head-left">
-                        <span className="gwb-live-pulse" aria-hidden="true" />
-                        <span className="gwb-exec-card__title">
-                          正在读取页面并调用「{activeAgent?.name || 'AI 助手'}」分析…
-                        </span>
+                {/* Live Turn Feedback: automation timeline only on real page/tool steps; otherwise lightweight thinking & streaming */}
+                {!previewHistory && automationRun && automationRun.status !== 'idle' ? (
+                  <>
+                    {shouldShowAutomationTimeline(automationRun) ? (
+                      (automationRun.timeline && automationRun.timeline.length > 0) || automationRun.trace.length === 0 ? (
+                        <LiveSpanTimelineCard
+                          run={automationRun}
+                          tabUrl={tab.url}
+                          onAbort={() => abortTabAutomation(tab.tabId)}
+                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision)}
+                        />
+                      ) : (
+                        <LiveAutomationCard
+                          run={automationRun}
+                          tabUrl={tab.url}
+                          onAbort={() => abortTabAutomation(tab.tabId)}
+                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision)}
+                        />
+                      )
+                    ) : !(automationRun.streamingText || '').trim() ? (
+                      <LiveThinkingCard
+                        run={automationRun}
+                        onAbort={() => abortTabAutomation(tab.tabId)}
+                      />
+                    ) : null}
+
+                    {(automationRun.streamingText || '').trim() ? (
+                      <div
+                        className="gwb-ai-msg gwb-ai-msg--assistant gwb-ai-msg--streaming"
+                        data-testid="workbench-streaming-reply"
+                      >
+                        <div className="gwb-ai-msg__meta">
+                          <span className="gwb-ai-inline-label">
+                            <span>{activeAgentName}</span>
+                            <span className="gwb-streaming-badge">
+                              <span className="gwb-live-pulse gwb-live-pulse--sm" aria-hidden="true" />
+                              <span>{automationRun.status === 'stopping' ? '正在停止' : '生成中'}</span>
+                            </span>
+                          </span>
+                          {!shouldShowAutomationTimeline(automationRun) ? (
+                            <button
+                              type="button"
+                              className="gwb-streaming-stop-btn"
+                              data-testid="workbench-streaming-stop"
+                              disabled={automationRun.status === 'stopping'}
+                              onClick={() => abortTabAutomation(tab.tabId)}
+                            >
+                              <Square size={9} />
+                              <span>停止</span>
+                            </button>
+                          ) : null}
+                        </div>
+                        <MarkdownRenderer
+                          content={automationRun.streamingText || ''}
+                          className="gwb-ai-msg__markdown chat-markdown"
+                          testId="workbench-streaming-markdown"
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ) : !previewHistory && analyzing ? (
+                  <div className="gwb-thinking-card" role="status" data-testid="workbench-thinking-card">
+                    <div className="gwb-thinking-card__left">
+                      <span className="gwb-thinking-dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
                       </span>
+                      <span className="gwb-thinking-card__label">正在思考…</span>
                     </div>
                   </div>
                 ) : null}
 
-                <div ref={messagesEndRef} />
               </div>
             )}
 
-            {/* Attached Files Bar */}
-            {attachments.length > 0 ? (
-              <div className="gwb-ai-att-bar">
-                {attachments.map((att) => (
-                  <span
-                    key={att.attachment_id}
-                    className="gwb-ai-att-pill"
-                    title={`已提取 ${att.char_count} 字符${att.ocr_used ? '（自动视觉 OCR）' : ''}`}
-                  >
-                    {att.ocr_used ? <ImageIcon size={11} /> : <FileText size={11} />}
-                    <span className="gwb-ai-att-pill__name">{att.filename}</span>
-                    <button
-                      type="button"
-                      className="gwb-ai-att-pill__del"
-                      aria-label={`移除 ${att.filename}`}
-                      onClick={() => removeAttachment(tab.tabId, att.attachment_id)}
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-
-            {/* Unified Modern Rounded Card Composer with / Explicit Skill Invocation (M2/P1) */}
+            {/* Unified Modern Rounded Card Composer with Inline Attachment Tray & / Explicit Skill Invocation */}
             <div className="gwb-ai-composer" data-gwb-mention-zone="true">
               <WorkbenchSlashMenu
                 open={slashMenuOpen}
@@ -2715,6 +3452,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               />
 
               <div className="gwb-ai-composer-card">
+                <WorkbenchAttachmentTray
+                  attachments={attachments}
+                  pendingAttachments={pendingAttachments}
+                  previewUrlById={attachmentPreviewUrlById}
+                  onRemoveReady={(attachmentId) => removeAttachment(tab.tabId, attachmentId)}
+                  onCancelPending={(tempId) => cancelPendingAttachment(tab.tabId, tempId)}
+                  onRetryPending={(tempId) => void retryPendingAttachment(tab.tabId, tempId)}
+                />
                 {selectedExplicitSkill ? (
                   <div className="gwb-ai-explicit-skill-bar">
                     <span className="gwb-ai-explicit-skill-chip">
@@ -2744,6 +3489,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   className="gwb-ai-textarea"
                   rows={2}
                   value={inputText}
+                  onPaste={handleComposerPaste}
                   onChange={(e) => handleComposerChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
                   onKeyDown={(e) => {
                     const mentionHasOptions = mentionMenuOpen && filteredMentionTabs.length > 0;
@@ -2770,8 +3516,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     selectedExplicitSkill
                       ? `补充参数或要求（留空直接运行「${selectedExplicitSkill.name}」）…`
                       : execMode === 'guided_auto'
-                        ? `输入 / 调用技能、@ 引用已打开系统，或描述你想在「${currentAppName}」完成的操作…`
-                        : `输入 / 调用技能、@ 引用已打开系统，或针对「${currentAppName}」当前页面提问…`
+                        ? `输入 / 调用技能、@ 选择应用/标签，或直接让助手打开网页及在「${currentAppName}」协同操作…`
+                        : `输入 / 调用技能、@ 引用已打开标签，或针对「${currentAppName}」当前页面提问…`
                   }
                 />
 
@@ -2798,11 +3544,16 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     </button>
                     <button
                       type="button"
-                      className="gwb-ai-ghost-tool"
-                      title="上传本地文件（支持拖拽到面板）"
+                      className={`gwb-ai-ghost-tool${hasUploadingAttachments ? ' is-busy' : ''}`}
+                      data-testid="workbench-upload-local-btn"
+                      title="上传本地文件（支持拖拽或粘贴图片）"
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      <Paperclip size={13} />
+                      {hasUploadingAttachments ? (
+                        <Loader2 size={13} className="gwb-spin" />
+                      ) : (
+                        <Paperclip size={13} />
+                      )}
                       <span>本地</span>
                     </button>
                     <button
@@ -2848,11 +3599,17 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     <button
                       type="button"
                       className="gwb-ai-send-btn"
-                      disabled={analyzing || (!inputText.trim() && !selectedExplicitSkill)}
-                      aria-label="发送指令"
+                      data-testid="workbench-send-btn"
+                      disabled={analyzing || hasUploadingAttachments || (!inputText.trim() && !selectedExplicitSkill)}
+                      title={hasUploadingAttachments ? '附件解析完成后即可发送' : '发送指令'}
+                      aria-label={hasUploadingAttachments ? '附件解析中' : '发送指令'}
                       onClick={() => void handleSend()}
                     >
-                      <ArrowUp size={15} />
+                      {hasUploadingAttachments ? (
+                        <Loader2 size={14} className="gwb-spin" />
+                      ) : (
+                        <ArrowUp size={15} />
+                      )}
                     </button>
                   </div>
                 </div>

@@ -111,6 +111,25 @@ function parseSafeWebUrl(rawUrl) {
   return parsed;
 }
 
+function isCompatiblePinnedOrigin(rawUrl, pinnedOrigin) {
+  if (!pinnedOrigin) return true;
+  try {
+    const parsed = parseSafeWebUrl(rawUrl);
+    if (parsed.origin === pinnedOrigin) return true;
+    const pinned = new URL(pinnedOrigin);
+    if (parsed.protocol === 'http:' && pinned.protocol === 'https:') return false;
+    const parsedPort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const pinnedPort = pinned.port || (pinned.protocol === 'https:' ? '443' : '80');
+    const defaultPortUpgrade = parsed.protocol === 'https:' && pinned.protocol === 'http:'
+      && parsedPort === '443' && pinnedPort === '80';
+    if (parsedPort !== pinnedPort && !defaultPortUpgrade) return false;
+    const stripWww = host => (host.startsWith('www.') ? host.slice(4) : host);
+    return stripWww(parsed.hostname.toLowerCase()) === stripWww(pinned.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 function normalizeBounds(bounds) {
   if (!bounds || typeof bounds !== 'object') return null;
   const x = Math.max(0, Math.round(Number(bounds.x) || 0));
@@ -526,6 +545,7 @@ function createWorkbenchViews({
       visible: Boolean(entry.visible),
       hibernated: !contents,
       sandbox: Boolean(entry.sandbox),
+      pinnedOrigin: entry.pinnedOrigin || null,
       source: entry.source || 'personal',
       canGoBack: Boolean(contents && contents.navigationHistory && contents.navigationHistory.canGoBack()),
       canGoForward: Boolean(contents && contents.navigationHistory && contents.navigationHistory.canGoForward()),
@@ -653,10 +673,7 @@ function createWorkbenchViews({
 
   const attachViewListeners = (tabId, entry, view) => {
     const contents = view.webContents;
-    const allowPinnedNavigation = rawUrl => {
-      if (!entry.pinnedOrigin) return true;
-      try { return parseSafeWebUrl(rawUrl).origin === entry.pinnedOrigin; } catch { return false; }
-    };
+    const allowPinnedNavigation = rawUrl => isCompatiblePinnedOrigin(rawUrl, entry.pinnedOrigin);
     const enforcePinnedNavigation = (event, url) => {
       if (!allowPinnedNavigation(url)) event.preventDefault();
     };
@@ -959,7 +976,9 @@ function createWorkbenchViews({
       if (entry.appId !== appId || entry.sandbox !== Boolean(options.sandbox)) {
         throw new Error('Workbench tab identity cannot be changed');
       }
-      if (entry.pinnedOrigin && entry.pinnedOrigin !== parsed.origin) throw new Error('Tab origin cannot be changed');
+      if (entry.pinnedOrigin && !isCompatiblePinnedOrigin(parsed.href, entry.pinnedOrigin)) {
+        throw new Error('Tab origin cannot be changed');
+      }
       entry.lastActiveAt = Date.now();
       if (title) {
         entry.title = String(title).trim();
@@ -1058,7 +1077,16 @@ function createWorkbenchViews({
     const entry = entries.get(String(tabId || '').trim());
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return null;
     try {
-      const image = await entry.view.webContents.capturePage();
+      let captureBounds;
+      if (entry.embedded && entry.visible && embeddedClipHost) {
+        const { width, height } = embeddedClipHost.getBounds();
+        const layoutBounds = entry.view.getBounds();
+        if (width < layoutBounds.width || height < layoutBounds.height) {
+          // The thumbnail replaces the clipped viewport while a modal is open.
+          captureBounds = { x: 0, y: 0, width, height };
+        }
+      }
+      const image = await entry.view.webContents.capturePage(captureBounds);
       if (!image || image.isEmpty()) return null;
       return image.toDataURL();
     } catch {
@@ -1071,7 +1099,9 @@ function createWorkbenchViews({
     const entry = entries.get(id);
     if (!entry) throw new Error('Workbench tab not found');
     const parsed = parseSafeWebUrl(rawUrl);
-    if (entry.pinnedOrigin && entry.pinnedOrigin !== parsed.origin) throw new Error('Open this address in a new temporary tab');
+    if (entry.pinnedOrigin && !isCompatiblePinnedOrigin(parsed.href, entry.pinnedOrigin)) {
+      throw new Error('Open this address in a new temporary tab');
+    }
     if (entry.appId && new URL(entry.lastUrl).origin !== parsed.origin) {
       throw new Error('Open this address in a new temporary tab');
     }
@@ -3840,5 +3870,6 @@ module.exports = {
   SESSION_COOKIE_TTL_SECONDS,
   buildPersistentCookieDetails,
   createWorkbenchViews,
+  isCompatiblePinnedOrigin,
   parseSafeWebUrl,
 };

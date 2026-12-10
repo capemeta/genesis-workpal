@@ -65,6 +65,7 @@ export interface ElectronWorkbenchTabState {
   visible: boolean;
   hibernated: boolean;
   sandbox: boolean;
+  pinnedOrigin?: string | null;
   source: 'org' | 'personal';
   canGoBack: boolean;
   canGoForward: boolean;

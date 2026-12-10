@@ -26,6 +26,7 @@ import type { WorkbenchApp, WorkbenchOpenTab } from './types';
 import { resolveTabSessionBadge } from './ssoBadge';
 import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
 import { WorkbenchAiDrawer } from './WorkbenchAiDrawer';
+import { shouldShowEmbeddedLiveBar } from './workbenchUxHelpers';
 import { WorkbenchAppIcon } from './WorkbenchAppIcon';
 import { WorkbenchAppModal } from './WorkbenchAppModal';
 import {
@@ -152,24 +153,51 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   const activeIsRecording = Boolean(activeTab && recordingByTab[activeTab.tabId]);
   const drawerVisible = aiDrawerOpen && !aiDrawerPeek && !aiDrawerYieldedForRun;
   const isOverlayMode = aiDrawerLayoutMode === 'overlay';
+  const showEmbeddedLiveBar = shouldShowEmbeddedLiveBar(activeRunEntry?.run, {
+    drawerVisible,
+    drawerYielded: aiDrawerYieldedForRun,
+  });
+  const [liveBarElapsedSec, setLiveBarElapsedSec] = useState(0);
 
-  // Auto-yield overlay drawer during active page automation so the user can watch AI operate 100% of the page.
   useEffect(() => {
-    const nextStatus = activeRunEntry?.run.status ?? null;
+    if (!showEmbeddedLiveBar || !activeRunEntry?.run.startedAt) {
+      setLiveBarElapsedSec(0);
+      return;
+    }
+    const startedAt = activeRunEntry.run.startedAt;
+    const tick = () => setLiveBarElapsedSec(Math.max(0, (Date.now() - startedAt) / 1000));
+    tick();
+    if (activeRunEntry.run.status !== 'running') return;
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [showEmbeddedLiveBar, activeRunEntry?.run.startedAt, activeRunEntry?.run.status]);
+
+  const liveBarStepCount = useMemo(() => {
+    if (!activeRunEntry?.run) return 0;
+    const timelineTools = (activeRunEntry.run.timeline || []).filter((s) => s.kind === 'tool').length;
+    return Math.max(timelineTools, activeRunEntry.run.trace.length);
+  }, [activeRunEntry?.run]);
+
+  // Auto-yield overlay drawer only during real page automation so plain chat turns keep the drawer open.
+  useEffect(() => {
+    const isPageAutomationActive =
+      activeRunEntry?.run.status === 'running' && activeRunEntry.run.hasPageActivity === true;
+    const nextStatus = isPageAutomationActive ? 'running' : activeRunEntry?.run.status ?? null;
     const prevStatus = prevRunStatusRef.current;
     prevRunStatusRef.current = nextStatus;
 
-    if (nextStatus === 'running' && prevStatus !== 'running') {
+    if (isPageAutomationActive && prevStatus !== 'running') {
       if (aiDrawerOpen && isOverlayMode && aiDrawerAutoYieldOnRun) {
         setAiDrawerYieldedForRun(true);
       }
       return;
     }
-    if (prevStatus === 'running' && nextStatus !== 'running' && aiDrawerYieldedForRun) {
+    if (prevStatus === 'running' && !isPageAutomationActive && aiDrawerYieldedForRun) {
       setAiDrawerYieldedForRun(false);
     }
   }, [
     activeRunEntry?.run.status,
+    activeRunEntry?.run.hasPageActivity,
     aiDrawerOpen,
     isOverlayMode,
     aiDrawerAutoYieldOnRun,
@@ -230,6 +258,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     aiDrawerPeek,
     aiDrawerYieldedForRun,
     recentDownload,
+    showEmbeddedLiveBar,
     activeRunEntry?.run.status,
     activeSkillBanner?.status,
     activeIsRecording,
@@ -626,45 +655,54 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             </div>
           ) : null}
 
-          {activeRunEntry && activeRunEntry.run.status !== 'idle' ? (
+          {showEmbeddedLiveBar && activeRunEntry ? (
             <div
               className={`gwb-ai-live-bar gwb-ai-live-bar--${activeRunEntry.run.status}`}
               role="status"
             >
               <div className="gwb-ai-live-bar__info">
-                {activeRunEntry.run.status === 'waiting_approval' ? (
-                  <ShieldAlert size={13} className="gwb-ai-live-bar__icon" />
-                ) : activeRunEntry.run.status === 'stopping' ? (
-                  <Loader2 size={12} className="gwb-ai-live-bar__icon gwb-spin" />
-                ) : (
-                  <span className="gwb-live-pulse gwb-live-pulse--sm" aria-hidden="true" />
-                )}
-                <span className="gwb-ai-live-bar__tag">
-                  {activeRunEntry.run.status === 'waiting_approval'
-                    ? '高危确认'
-                    : activeRunEntry.run.status === 'stopping'
-                      ? '正在中止'
-                      : 'AI 助手运行中'}
+                <span className="gwb-ai-live-bar__pill">
+                  {activeRunEntry.run.status === 'waiting_approval' ? (
+                    <ShieldAlert size={13} className="gwb-ai-live-bar__icon" />
+                  ) : activeRunEntry.run.status === 'stopping' ? (
+                    <Loader2 size={12} className="gwb-ai-live-bar__icon gwb-spin" />
+                  ) : (
+                    <span className="gwb-ai-live-bar__dot" aria-hidden="true" />
+                  )}
+                  <span className="gwb-ai-live-bar__tag">
+                    {activeRunEntry.run.status === 'waiting_approval'
+                      ? '等待人工确认'
+                      : activeRunEntry.run.status === 'stopping'
+                        ? '正在中止'
+                        : activeRunEntry.run.hasPageActivity
+                          ? 'AI 协同执行中'
+                          : 'AI 助手处理中'}
+                  </span>
                 </span>
-                <span className="gwb-ai-live-bar__sep" aria-hidden="true">·</span>
                 <span className="gwb-ai-live-bar__text">
                   {activeRunEntry.run.currentLabel}
                 </span>
+                {liveBarStepCount > 0 ? (
+                  <span className="gwb-ai-live-bar__metric">第 {liveBarStepCount} 步</span>
+                ) : null}
+                {liveBarElapsedSec >= 0.5 ? (
+                  <span className="gwb-ai-live-bar__metric">{liveBarElapsedSec.toFixed(0)}s</span>
+                ) : null}
               </div>
               <div className="gwb-ai-live-bar__actions">
                 {aiDrawerYieldedForRun ? (
                   <button
                     type="button"
-                    className="gwb-live-bar-btn"
+                    className="gwb-live-bar-btn gwb-live-bar-btn--ghost-light"
                     onClick={() => setAiDrawerYieldedForRun(false)}
                   >
-                    <PanelRightOpen size={11} />
+                    <PanelRightOpen size={12} />
                     展开对话
                   </button>
                 ) : null}
                 <button
                   type="button"
-                  className="gwb-live-bar-btn gwb-live-bar-btn--danger"
+                  className="gwb-live-bar-btn gwb-live-bar-btn--stop"
                   onClick={() => abortTabAutomation(activeRunEntry.ownerTabId)}
                   disabled={activeRunEntry.run.status === 'stopping'}
                 >
@@ -675,7 +713,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             </div>
           ) : null}
 
-          {!activeRunEntry && activeSkillBanner ? (
+          {!showEmbeddedLiveBar && activeSkillBanner ? (
             <div
               className={`gwb-ai-live-bar gwb-ai-live-bar--${activeSkillBanner.status === 'waiting_human' ? 'waiting_approval' : activeSkillBanner.status === 'error' ? 'paused' : 'running'}`}
               role="status"

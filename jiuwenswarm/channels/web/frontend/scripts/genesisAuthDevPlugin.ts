@@ -51,7 +51,7 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
           {
             cwd: repoRoot,
             env: { ...process.env, PYTHONUNBUFFERED: '1' },
-            stdio: ['ignore', 'pipe', 'pipe'],
+            stdio: 'ignore',
           },
         );
         child.on('exit', () => {
@@ -112,18 +112,21 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
           }
 
           const forwardedHost = req.headers.host || '127.0.0.1:5173';
+          const proxyHeaders: http.OutgoingHttpHeaders = {
+            ...req.headers,
+            connection: 'close',
+            host: workbenchRuntime ? forwardedHost : `127.0.0.1:${DEV_AUTH_PORT}`,
+            'x-forwarded-host': forwardedHost,
+            'x-forwarded-proto': 'http',
+          };
           const proxyReq = http.request(
             {
               host: '127.0.0.1',
               port: DEV_AUTH_PORT,
+              agent: false,
               method: req.method,
               path: rawUrl,
-              headers: {
-                ...req.headers,
-                host: workbenchRuntime ? forwardedHost : `127.0.0.1:${DEV_AUTH_PORT}`,
-                'x-forwarded-host': forwardedHost,
-                'x-forwarded-proto': 'http',
-              },
+              headers: proxyHeaders,
             },
             (proxyRes) => {
               res.statusCode = proxyRes.statusCode || 502;
@@ -162,7 +165,15 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
             }
           });
 
-          req.pipe(proxyReq);
+          const methodUpper = (req.method || 'GET').toUpperCase();
+          const hasRequestBody = Boolean(
+            req.headers['content-length'] && req.headers['content-length'] !== '0',
+          ) || Boolean(req.headers['transfer-encoding']);
+          if (!hasRequestBody && (methodUpper === 'GET' || methodUpper === 'HEAD' || methodUpper === 'DELETE')) {
+            proxyReq.end();
+          } else {
+            req.pipe(proxyReq);
+          }
         });
       });
     },

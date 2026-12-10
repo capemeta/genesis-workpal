@@ -189,6 +189,12 @@ def build_session_file_url(wb_session_id: str, category: str, filename: str) -> 
     )
 
 
+def session_upload_filename(attachment_id: str, filename: str) -> str:
+    """Return the stored filename for a session attachment receipt."""
+    clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(attachment_id or "").strip())[:32] or "att"
+    return f"{clean_id}_{_sanitize_stored_filename(filename, fallback='upload')}"
+
+
 def save_session_upload(
     *,
     wb_session_id: str,
@@ -203,8 +209,7 @@ def save_session_upload(
     if len(raw_bytes) > MAX_UPLOAD_FILE_BYTES:
         raise WorkbenchError(413, "FILE_TOO_LARGE", "单个附件大小超出限制")
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
-    clean_att_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(attachment_id or "").strip())[:32] or "att"
-    stored_name = f"{clean_att_id}_{_sanitize_stored_filename(filename, fallback='upload')}"
+    stored_name = session_upload_filename(attachment_id, filename)
     with _HISTORY_LOCK:
         session_dir = _resolve_session_dir(wb_session_id, base_dir=base_dir, create=True)
         ensure_session_binding(session_dir, app_id=app_id, owner_key=owner)
@@ -490,21 +495,24 @@ def list_app_sessions(
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
     bounded_limit = max(1, min(int(limit or MAX_SESSIONS_PER_APP), MAX_SESSIONS_PER_APP))
 
-    with _HISTORY_LOCK:
-        root = _sessions_root(base_dir)
-        items: list[dict[str, Any]] = []
-        for child in root.iterdir():
-            if not child.is_dir():
-                continue
-            binding = _read_binding(child)
-            if binding is None or binding["owner"] != owner or binding["app_id"] != clean_app_id:
-                continue
-            meta = _read_session_meta(child)
-            if meta is None or not (child / "messages.json").is_file():
-                continue
-            items.append(meta)
-        items.sort(key=lambda item: (int(item.get("updated_at") or 0), str(item.get("wb_session_id") or "")), reverse=True)
-        return items[:bounded_limit]
+    root = _sessions_root(base_dir)
+    items: list[dict[str, Any]] = []
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        children = []
+    for child in children:
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        binding = _read_binding(child)
+        if binding is None or binding["owner"] != owner or binding["app_id"] != clean_app_id:
+            continue
+        meta = _read_session_meta(child)
+        if meta is None or not (child / "messages.json").is_file():
+            continue
+        items.append(meta)
+    items.sort(key=lambda item: (int(item.get("updated_at") or 0), str(item.get("wb_session_id") or "")), reverse=True)
+    return items[:bounded_limit]
 
 
 def _allowed_asset_roots(session_dir: Path) -> list[Path]:
@@ -551,6 +559,23 @@ def _annotate_message_file_availability(
 ) -> list[dict[str, Any]]:
     """Annotate persisted messages with current disk availability of referenced local files."""
     allowed_roots = _allowed_asset_roots(session_dir)
+    stat_cache: dict[str, tuple[bool, int | None]] = {}
+
+    def _check_file(raw_path: str) -> tuple[bool, int | None]:
+        cached = stat_cache.get(raw_path)
+        if cached is not None:
+            return cached
+        exists = _is_existing_allowed_file(raw_path, allowed_roots)
+        size: int | None = None
+        if exists:
+            try:
+                size = int(Path(raw_path).stat().st_size)
+            except OSError:
+                size = None
+        result = (exists, size)
+        stat_cache[raw_path] = result
+        return result
+
     annotated: list[dict[str, Any]] = []
     for msg in messages:
         if not isinstance(msg, dict):
@@ -565,13 +590,10 @@ def _annotate_message_file_availability(
                 att_copy = dict(att)
                 local_path = str(att_copy.get("local_path") or "").strip()
                 if local_path:
-                    exists = _is_existing_allowed_file(local_path, allowed_roots)
+                    exists, size = _check_file(local_path)
                     att_copy["file_exists"] = exists
-                    if exists and not att_copy.get("size_bytes"):
-                        try:
-                            att_copy["size_bytes"] = int(Path(local_path).stat().st_size)
-                        except OSError:
-                            pass
+                    if exists and not att_copy.get("size_bytes") and size is not None:
+                        att_copy["size_bytes"] = size
                 next_atts.append(att_copy)
             cloned["attachments"] = next_atts
 
@@ -584,13 +606,10 @@ def _annotate_message_file_availability(
                 art_copy = dict(art)
                 fp = str(art_copy.get("file_path") or "").strip()
                 if fp:
-                    exists = _is_existing_allowed_file(fp, allowed_roots)
+                    exists, size = _check_file(fp)
                     art_copy["file_exists"] = exists
-                    if exists and not art_copy.get("size_bytes"):
-                        try:
-                            art_copy["size_bytes"] = int(Path(fp).stat().st_size)
-                        except OSError:
-                            pass
+                    if exists and not art_copy.get("size_bytes") and size is not None:
+                        art_copy["size_bytes"] = size
                 next_arts.append(art_copy)
             cloned["artifacts"] = next_arts
 
@@ -599,13 +618,10 @@ def _annotate_message_file_availability(
             excel_copy = dict(excel_art)
             fp = str(excel_copy.get("file_path") or "").strip()
             if fp:
-                exists = _is_existing_allowed_file(fp, allowed_roots)
+                exists, size = _check_file(fp)
                 excel_copy["file_exists"] = exists
-                if exists and not excel_copy.get("size_bytes"):
-                    try:
-                        excel_copy["size_bytes"] = int(Path(fp).stat().st_size)
-                    except OSError:
-                        pass
+                if exists and not excel_copy.get("size_bytes") and size is not None:
+                    excel_copy["size_bytes"] = size
             cloned["excelArtifact"] = excel_copy
 
         annotated.append(cloned)
@@ -630,10 +646,10 @@ def get_session_detail(
             raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败") from exc
-        messages = _annotate_message_file_availability(
-            raw_messages if isinstance(raw_messages, list) else [],
-            session_dir=session_dir,
-        )
+    messages = _annotate_message_file_availability(
+        raw_messages if isinstance(raw_messages, list) else [],
+        session_dir=session_dir,
+    )
     return {"session": meta, "messages": messages}
 
 
@@ -645,12 +661,13 @@ def delete_session(
 ) -> dict[str, Any]:
     """Delete an owned persisted workbench session along with its stored files."""
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    root = _sessions_root(base_dir)
     with _HISTORY_LOCK:
         session_dir, binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
-        root = _sessions_root(base_dir)
         if session_dir.parent.resolve() != root or session_dir.resolve() != session_dir:
             raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
-        with claim_session_activity(wb_session_id, base_dir=root):
+    with claim_session_activity(wb_session_id, base_dir=root):
+        if session_dir.exists():
             shutil.rmtree(session_dir)
     return {"deleted": True, "wb_session_id": wb_session_id, "app_id": binding["app_id"]}
 
@@ -683,7 +700,47 @@ def resolve_session_file(
         return target, mime
 
 
-def load_recent_history_turns(session_dir: Path, *, limit: int = 8) -> list[dict[str, Any]]:
+_GENERIC_STEP_RESULTS = frozenset({"浏览器工具执行成功", "执行成功"})
+_MAX_HISTORY_CONTENT_CHARS = 1600
+_MAX_HISTORY_STEP_SUMMARY_CHARS = 320
+
+
+def _summarize_step_trace(raw_trace: Any, *, max_steps: int = 6) -> str:
+    """Build a compact, bounded summary of executed steps for cold-start context recovery."""
+    if not isinstance(raw_trace, list) or not raw_trace:
+        return ""
+    entries: list[str] = []
+    for item in raw_trace:
+        if not isinstance(item, dict):
+            continue
+        label = re.sub(r"\s+", " ", str(item.get("label") or item.get("type") or "").strip())[:60]
+        if not label:
+            continue
+        status = str(item.get("status") or "").strip().lower()
+        raw_result = re.sub(r"\s+", " ", str(item.get("result") or "").strip())[:80]
+        detail = ""
+        if raw_result and raw_result not in _GENERIC_STEP_RESULTS and raw_result != label:
+            detail = raw_result
+        elif status == "error":
+            detail = "失败"
+        elif status == "skipped":
+            detail = "已中止"
+        entry = f"{label}({detail})" if detail else label
+        if entries and entries[-1] == entry:
+            continue
+        entries.append(entry)
+    if not entries:
+        return ""
+    if len(entries) > max_steps:
+        omitted = len(entries) - max_steps
+        entries = [*entries[: max_steps - 2], f"…略去{omitted}步…", *entries[-2:]]
+    summary = " → ".join(entries)
+    if len(summary) > _MAX_HISTORY_STEP_SUMMARY_CHARS:
+        summary = summary[: _MAX_HISTORY_STEP_SUMMARY_CHARS - 1].rstrip() + "…"
+    return summary
+
+
+def load_recent_history_turns(session_dir: Path, *, limit: int = 12) -> list[dict[str, Any]]:
     """Read compact recent messages from disk so a cold-restarted DeepAgent can resume seamlessly."""
     messages_path = session_dir / "messages.json"
     try:
@@ -701,7 +758,7 @@ def load_recent_history_turns(session_dir: Path, *, limit: int = 8) -> list[dict
         role = str(msg.get("role") or "")
         if role not in {"user", "assistant"}:
             continue
-        content = str(msg.get("content") or "").strip()[:1200]
+        content = str(msg.get("content") or "").strip()[:_MAX_HISTORY_CONTENT_CHARS]
         files: list[str] = []
         for att in msg.get("attachments") or []:
             if isinstance(att, dict) and att.get("filename"):
@@ -714,8 +771,12 @@ def load_recent_history_turns(session_dir: Path, *, limit: int = 8) -> list[dict
         if isinstance(excel_art, dict) and excel_art.get("filename"):
             fp = str(excel_art.get("file_path") or "")
             files.append(f"Excel:{excel_art['filename']}({fp})" if fp else f"Excel:{excel_art['filename']}")
-        if content or files:
-            turns.append({"role": role, "content": content, "files": files})
+        steps = _summarize_step_trace(msg.get("stepTrace")) if role == "assistant" else ""
+        if content or files or steps:
+            turn: dict[str, Any] = {"role": role, "content": content, "files": files}
+            if steps:
+                turn["steps"] = steps
+            turns.append(turn)
     return turns
 
 

@@ -137,7 +137,7 @@ async def test_combining_saved_pages_preserves_rows_exactly_and_persists_lineage
     assert metadata["pages_fetched"] == 2
     assert [row["id"] for row in records] == ["A", "A", "B"]
     assert json.loads(await combine([combined["dataset_id"], first], "重复第一页"))["code"] == "DATASET_INPUTS_OVERLAP"
-    assert json.loads(await tools["workbench_count_dataset"](combined["dataset_id"], "计数"))["aggregation"]["row_count"] == 3
+    assert json.loads(await tools["workbench_analyze_dataset"](combined["dataset_id"], "计数"))["aggregation"]["row_count"] == 3
 
 
 def test_combining_two_independent_captures_detects_the_same_visible_page(tmp_path):

@@ -5,10 +5,24 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from openjiuwen.core.foundation.tool import McpToolCard
+from openjiuwen.harness.tools.browser_move import clients
 
 from jiuwenswarm.genesis_workbench import runtime_bridge as wb
 from jiuwenswarm.genesis_workbench.tab_opening import explicit_web_urls
 from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
+
+
+def test_model_supplied_url_is_validated_and_origin_compatible_with_www_redirect():
+    from jiuwenswarm.genesis_workbench.tab_opening import compatible_temporary_origins, validate_open_url
+
+    assert validate_open_url("https://www.baidu.com/s?wd=a") == ("https://www.baidu.com/s?wd=a", "https://www.baidu.com")
+    assert validate_open_url("http://127.0.0.1/admin") is None
+    assert validate_open_url("https://user@example.com/") is None
+    assert validate_open_url("file:///etc/passwd") is None
+    assert validate_open_url("https://a.com/ b") is None
+    assert compatible_temporary_origins("https://baidu.com") == ["https://baidu.com", "https://www.baidu.com"]
+    assert compatible_temporary_origins("http://10.0.0.1:8080") == ["http://10.0.0.1:8080"]
 
 
 def test_explicit_url_does_not_grant_other_paths_or_local_addresses():
@@ -52,8 +66,8 @@ async def test_tab_open_round_trip_checks_turn_owner_and_receipt(tmp_path, monke
 
         async def stream(_inputs):
             tool = tools["workbench_open_tab"]
-            values["unselected"] = json.loads(await tool({"kind": "app", "app_id": "orders"}))
-            values["unmentioned"] = json.loads(await tool({"kind": "url", "url": "https://example.com/missing"}))
+            values["unselected"] = json.loads(await tool({"kind": "app", "app_id": "ghost"}))
+            values["unmentioned"] = json.loads(await tool({"kind": "url", "url": "http://127.0.0.1/admin"}))
             values["opened"] = json.loads(await tool({"kind": "app", "app_id": "customers"}))
             values["reused"] = json.loads(await tool({"kind": "app", "app_id": "customers"}))
             values["targets"] = json.loads(tools["workbench_list_read_targets"]())
@@ -141,6 +155,130 @@ async def test_primary_link_operations_reuse_the_existing_exclusive_connection(t
         ("workbench_list_visible_links", {"query": ""}),
         ("workbench_follow_visible_link", {"url": "/orders?page=2"}),
     ]
+
+
+@pytest.mark.parametrize("target_kind", ["app", "url"])
+async def test_browser_tools_address_tab_opened_in_current_turn(tmp_path, monkeypatch, target_kind):
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "b")]
+    origin = "https://search.example.test"
+    app_id = "search" if target_kind == "app" else ""
+    target = {"kind": "app", "app_id": app_id} if app_id else {"kind": "url", "url": origin}
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"orders": ["https://orders.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {"search": [origin]}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+    connections = []
+    calls = []
+    values = {}
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.env = config.params["env"]
+            self.tab_id = self.env["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+            self.disconnected = False
+            self.snapshot_taken = False
+            self.search_text = ""
+            connections.append(self)
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            self.disconnected = True
+
+        async def list_tools(self, *, timeout):
+            return [McpToolCard(
+                name=name, server_name="workbench_browser", description=name,
+                input_params={"type": "object", "properties": props, "additionalProperties": False},
+            ) for name, props in {
+                "browser_snapshot": {},
+                "browser_click": {},
+                "browser_type": {"target": {"type": "string"}, "text": {"type": "string"}},
+                "workbench_page_profile": {"keyword": {"type": "string"}},
+                "workbench_read_visible_table": {},
+                "workbench_switch_target": {},
+            }.items()]
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            calls.append((self.tab_id, tool_name, arguments))
+            if tool_name == "browser_snapshot":
+                self.snapshot_taken = True
+                return "textbox [ref=e32]" if self.tab_id == opened else "orders page"
+            if tool_name == "browser_type" and self.snapshot_taken:
+                self.search_text = arguments["text"]
+                return "typed"
+            if tool_name == "workbench_page_profile":
+                return json.dumps({"title": "Search", "url": origin})
+            return "unexpected call"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+        assert "workbench_switch_target" not in registered
+
+        async def stream(inputs):
+            snapshot = registered["browser_snapshot"]
+            if inputs["query"] == "follow up":
+                values["expired"] = await snapshot.invoke({"tab_id": opened})
+            else:
+                values["prompt"] = rails[0]._turn_context_text
+                result = json.loads(await registered["workbench_open_tab"].invoke({"target": target, "activate": True}))
+                tab_id = result["tab_id"]
+                values["snapshot"] = await snapshot.invoke({"tab_id": tab_id})
+                values["typed"] = await registered["browser_type"].invoke({
+                    "tab_id": tab_id, "target": "e32", "text": "足球",
+                })
+                values["profile"] = json.loads(await registered["workbench_inspect_page"].invoke({"tab_id": tab_id}))
+                values["unauthorized"] = await snapshot.invoke({"tab_id": "search"})
+                values["primary"] = await snapshot.invoke({})
+            yield {"type": "answer", "payload": {"content": "测试完成"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    payload = {
+        "wb_session_id": "wb_browser_tab_routing", "mode": "guided_auto", "app_id": "orders",
+        "context_tab_id": primary, "user_prompt": "打开搜索页并搜索足球",
+    }
+    try:
+        async for frame in bridge.stream_turn(payload):
+            if frame.startswith("event: browser.open.requested"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert data["activate"] is True
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{key: data[key] for key in ("wb_session_id", "turn_id", "opening_id")}, "tab_id": opened,
+                }))
+        assert "后续每个 `browser_*` 操作都传入同一 `tab_id`" in values["prompt"]
+        assert values["snapshot"] == {"result": "textbox [ref=e32]"}
+        assert values["typed"] == {"result": "typed"}
+        assert values["profile"]["url"] == origin
+        assert values["primary"] == {"result": "orders page"}
+        assert values["unauthorized"].error.startswith("TARGET_NOT_AUTHORIZED:")
+        assert [client.tab_id for client in connections] == [primary, opened]
+        assert connections[0].search_text == ""
+        assert connections[1].search_text == "足球"
+        assert connections[1].env["WORKBENCH_EXPECTED_APP_ID"] == app_id
+        assert connections[1].env["WORKBENCH_ALLOWED_ORIGINS"].split(",")[0] == origin
+        assert connections[1].env["WORKBENCH_ACTION_POLICY"] == "guided_auto"
+        assert connections[1].env["PLAYWRIGHT_MCP_AUTO_OPEN"] == "0"
+        assert all(client.disconnected for client in connections)
+        assert calls[:2] == [(opened, "browser_snapshot", {}), (opened, "browser_type", {"target": "e32", "text": "足球"})]
+        assert calls[-1] == (primary, "browser_snapshot", {})
+
+        _ = [frame async for frame in bridge.stream_turn({**payload, "user_prompt": "follow up"})]
+        assert values["expired"].error.startswith("TARGET_NOT_AUTHORIZED:")
+        assert len(connections) == 2
+    finally:
+        await bridge._destroy_session(payload["wb_session_id"])
 
 
 async def test_saved_reconciliation_resolves_the_selected_physical_target(tmp_path, monkeypatch):

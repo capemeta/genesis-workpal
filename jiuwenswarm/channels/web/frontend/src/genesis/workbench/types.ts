@@ -36,6 +36,23 @@ export interface WorkbenchAgentOption {
   has_persona: boolean;
 }
 
+export type WorkbenchAttachmentUploadStatus = 'reading' | 'parsing' | 'error';
+
+export interface WorkbenchPendingAttachment {
+  tempId: string;
+  filename: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  source: 'upload' | 'library' | 'download';
+  status: WorkbenchAttachmentUploadStatus;
+  previewUrl?: string;
+  errorMessage?: string;
+  startedAt: number;
+  isImage: boolean;
+  isPdf: boolean;
+  localPath?: string;
+}
+
 export interface WorkbenchParsedAttachment {
   attachment_id: string;
   filename: string;
@@ -49,6 +66,7 @@ export interface WorkbenchParsedAttachment {
   download_url?: string;
   file_exists?: boolean;
   ocr_used?: boolean;
+  image_ocr_pending?: boolean;
 }
 
 export interface WorkbenchRiskFinding {
@@ -144,6 +162,18 @@ export interface WorkbenchSkillDraft {
   warnings: string[];
 }
 
+export type WorkbenchSkillRefineStage = 'cleaning' | 'authoring' | 'validating' | 'repairing';
+
+export interface WorkbenchSkillRefineProgress {
+  stage: WorkbenchSkillRefineStage;
+  elapsedSeconds: number;
+  lastHeartbeatAt: number;
+  rawStepCount?: number;
+  cleanedStepCount?: number;
+  issueCount?: number;
+  modelUsed?: string;
+}
+
 export interface WorkbenchSkillRefineResponse {
   status?: 'ok' | 'failed';
   draft: WorkbenchSkillDraft | null;
@@ -189,6 +219,17 @@ export interface WorkbenchGenericArtifact {
   can_archive?: boolean;
   file_exists?: boolean;
   report_ref?: WorkbenchReportRef & { session_id: string };
+}
+
+export interface WorkbenchRecordedSkill {
+  slug: string;
+  name: string;
+  description: string;
+  app_id: string;
+  app_name: string;
+  step_count: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface WorkbenchCompiledSkill {
@@ -245,6 +286,25 @@ export interface WorkbenchCompiledSkillDetail {
 
 export type WorkbenchStepChannel = 'UI' | 'API' | 'Python';
 
+export type WorkbenchExecutionSpanKind = 'reasoning' | 'note' | 'tool';
+
+export interface WorkbenchExecutionSpan {
+  id: string;
+  kind: WorkbenchExecutionSpanKind;
+  status: 'running' | 'done' | 'error' | 'skipped';
+  content?: string;
+  toolName?: string;
+  toolKind?: 'browser' | 'mcp' | 'tool';
+  label?: string;
+  channel?: WorkbenchStepChannel;
+  argsPreview?: string;
+  args?: string;
+  resultPreview?: string;
+  result?: string;
+  startedAt?: number;
+  durationMs?: number;
+}
+
 export interface WorkbenchStepTraceItem {
   step: number;
   type: string;
@@ -286,18 +346,28 @@ export interface WorkbenchPendingApproval {
   runtimeSessionId?: string;
 }
 
-export type WorkbenchAutomationPhase = 'inspecting' | 'planning' | 'acting' | 'waiting_approval';
+export type WorkbenchAutomationPhase =
+  | 'thinking'
+  | 'responding'
+  | 'inspecting'
+  | 'planning'
+  | 'acting'
+  | 'waiting_approval';
 
 export interface WorkbenchAutomationRunState {
-  status: 'running' | 'stopping' | 'waiting_approval';
+  status: 'idle' | 'running' | 'stopping' | 'waiting_approval';
   currentLabel: string;
   activeTargetTabId: string;
   trace: WorkbenchStepTraceItem[];
+  timeline?: WorkbenchExecutionSpan[];
   pendingApproval: WorkbenchPendingApproval | null;
   startedAt?: number;
   phase?: WorkbenchAutomationPhase;
   phaseDetail?: string;
   planOutline?: string[];
+  streamingText?: string;
+  explicitSkillName?: string;
+  hasPageActivity?: boolean;
 }
 
 export interface WorkbenchSkillLiveStatus {
@@ -348,8 +418,11 @@ export interface WorkbenchSessionDetailResponse {
   messages: WorkbenchAssistantMessage[];
 }
 
+export type WorkbenchTurnOutcome = 'completed' | 'incomplete' | 'failed' | 'cancelled';
+
 export interface WorkbenchAssistantMessage {
   errorCode?: string;
+  turnOutcome?: WorkbenchTurnOutcome;
   canCompileSkill?: boolean;
   id: string;
   role: 'user' | 'assistant';
@@ -365,6 +438,7 @@ export interface WorkbenchAssistantMessage {
   fillPlanGuard?: string | null;
   requiresHumanSubmit?: boolean;
   stepTrace?: WorkbenchStepTraceItem[];
+  timeline?: WorkbenchExecutionSpan[];
   pageTrend?: import('./pageTrend').WorkbenchPageTrend;
   analysisCharts?: Array<{ datasetId: string; chart: import('./pageTrend').WorkbenchPageTrend }>;
   excelArtifact?: WorkbenchExcelArtifact | null;
@@ -486,6 +560,7 @@ export interface WorkbenchOpenTab {
   hibernated: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  pinnedOrigin?: string | null;
   authStatus?: WorkbenchTabAuthStatus;
   authOrigins?: string[];
 }
