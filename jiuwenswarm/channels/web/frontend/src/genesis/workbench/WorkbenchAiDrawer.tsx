@@ -1616,7 +1616,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
   const resolveSkillDisplayName = (rawSkill: string) => {
     const knownLabels: Record<string, string> = {
-      [DEFAULT_WORKBENCH_BROWSER_SKILL_ID]: '工作台浏览器协同自动化',
+      [DEFAULT_WORKBENCH_BROWSER_SKILL_ID]: '应用中心浏览器协同自动化',
       [DEFAULT_WORKBENCH_OFFICE_SKILL_ID]: '内置办公与通用能力目录',
       'ppt-generator': 'PPT 智能生成',
       'pptx-generator': 'PPTX 演示文稿',
@@ -1932,7 +1932,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
         ref={drawerRef}
         className={`gwb-ai-drawer${isOverlayMode ? ' gwb-ai-drawer--overlay' : ' gwb-ai-drawer--split'}${aiDrawerWide ? ' gwb-ai-drawer--wide' : ''}${dragActive ? ' gwb-ai-drawer--drag' : ''}${hidden ? ' gwb-ai-drawer--hidden' : ''}`}
         style={aiDrawerWide ? undefined : { width: `${aiDrawerWidth}px` }}
-        aria-label="工作台 AI 助手"
+        aria-label="应用助理"
         aria-hidden={hidden || undefined}
         onDragEnter={(e) => {
           e.preventDefault();
@@ -1956,7 +1956,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
           className={`gwb-ai-drawer__resizer${resizingWidth ? ' gwb-ai-drawer__resizer--active' : ''}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调节 AI 助手宽度，双击恢复默认 390px"
+          aria-label="拖动调节应用助理宽度，双击恢复默认 390px"
           title="左右拖动调节宽度（340~560px），双击恢复 390px"
           onMouseDown={handleResizeMouseDown}
           onDoubleClick={() => {
@@ -1979,7 +1979,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             <span className="gwb-ai-drawer__spark">
               <Sparkles size={12} />
             </span>
-            <span className="gwb-ai-drawer__title">AI 助手</span>
+            <span className="gwb-ai-drawer__title">应用助理</span>
             <span
               className={`gwb-ai-status-dot${cdpTargetId ? ' gwb-ai-status-dot--live' : ''}`}
               title={cdpTooltip}
@@ -2163,7 +2163,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             <button
               type="button"
               className="gwb-icon-btn"
-              title="收起 AI 助手（快捷键 Alt+K）"
+              title="收起应用助理（快捷键 Alt+K）"
               onClick={() => setAiDrawerOpen(false)}
             >
               <X size={15} />
@@ -2320,7 +2320,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               </div>
 
               <div className="gwb-ai-view-tabs-bar">
-                <div className="gwb-ai-view-tabs" role="tablist" aria-label="AI 助手视图">
+                <div className="gwb-ai-view-tabs" role="tablist" aria-label="应用助理视图">
                   <button
                     type="button"
                     role="tab"
@@ -2429,7 +2429,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                   }}
                                 >
                                   <div className="gwb-ai-history-item__row">
-                                    <span className="gwb-ai-history-item__title">{item.title || '工作台协同记录'}</span>
+                                    <span className="gwb-ai-history-item__title">{item.title || '应用中心协同记录'}</span>
                                     <span className="gwb-ai-history-item__time">
                                       {formatRelativeSessionTime(item.updated_at)}
                                     </span>
@@ -2601,7 +2601,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   </div>
                   {compiledSkills.length === 0 && recordedSkills.length === 0 ? (
                     <div className="gwb-ai-skills-empty">
-                      暂无已沉淀的工作台技能。在对话中跑通一次流程后可一键沉淀，或点击顶栏「录制」示范操作直接生成。
+                      暂无已沉淀的应用中心技能。在对话中跑通一次流程后可一键沉淀，或点击顶栏「录制」示范操作直接生成。
                     </div>
                   ) : (
                     <div className="gwb-ai-skills-list">
@@ -2663,7 +2663,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       <History size={13} className="gwb-ai-history-preview-banner__icon" />
                       <div className="gwb-ai-history-preview-banner__copy">
                         <span className="gwb-ai-history-preview-banner__title">
-                          正在查看历史：{previewHistory.session.title || '工作台协同记录'}
+                          正在查看历史：{previewHistory.session.title || '应用中心协同记录'}
                         </span>
                         {analyzing ? (
                           <span className="gwb-ai-history-preview-banner__sub">
@@ -2844,7 +2844,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   >
                     <div className="gwb-ai-msg__meta">
                       <span className="gwb-ai-inline-label">
-                        <span>{msg.agentName || 'AI 助手'}</span>
+                        <span>{msg.agentName || '应用助理'}</span>
                         {msg.usedVisualFallback ? (
                           <span className="gwb-ai-vision-tag" title="本次回答自动结合了页面视觉识别">
                             <Eye size={10} />
@@ -2992,7 +2992,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                               </div>
                               <img
                                 src={shotSrc}
-                                alt={shot.title || '工作台页面截图'}
+                                alt={shot.title || '应用中心页面截图'}
                                 className="gwb-ai-shot-card__img"
                               />
                             </div>

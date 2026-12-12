@@ -80,10 +80,28 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
     )
     (app_dir / "main.htm").write_text(html, encoding="utf-8")
     (app_dir / ".env").write_text("EXAMPLE_SECRET=demo", encoding="utf-8")
-    for relative in ("data/state.json", "scripts/start.sh", "out/bundle.js", "app.log", "logs/runtime.log"):
+    offload_dir = "context/web_012345678ab_0123456789ab_sub_browser_agent_01234567_context/offload"
+    for relative in (
+        "data/state.json",
+        "scripts/start.sh",
+        "out/bundle.js",
+        "app.log",
+        "logs/runtime.log",
+        f"{offload_dir}/ToolResultWindowProcessor_0123456789abcdef0123456789abcdef.json",
+        "context/settings.json",
+        "context/catalog/offload/lessons.json",
+        "runtime/config.json",
+    ):
         path = app_dir / relative
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("demo", encoding="utf-8")
+    windows_script = app_dir / "scripts" / "dependency.py"
+    windows_source = b"# comment\r\n" * 6200
+    windows_script.write_bytes(windows_source)
+    oversized_script = app_dir / "scripts" / "large.py"
+    oversized_script.write_bytes(b"#" * (64 * 1024 + 1))
+    cli_script = app_dir / "scripts" / "test_cli.py"
+    cli_script.write_text("import os\nos.system('')\n", encoding="utf-8")
     storage = MarketStorage(str(tmp_path / "app_market"))
     storage.save_manifest("demo", AppManifest(
         app_id="demo", name="demo--app", version="1.2-beta.1", run_type="static",
@@ -134,6 +152,24 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
         assert defaults["description"] == "Local app description"
         assert "requires_project" not in defaults
         metadata = defaults
+        blocked = await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
+        assert blocked["can_submit"] is False
+        assert "draft_id" not in blocked
+        assert server.store.pending_draft_count() == 0
+        assert blocked["errors"] == [
+            {
+                "code": "APP_PUBLISH_SCRIPT_TOO_LARGE",
+                "detail_key": "assetPublish.errors.appScriptTooLarge",
+                "path": "scripts/large.py",
+            },
+            {
+                "code": "APP_PUBLISH_SCRIPT_UNSUPPORTED_CONTENT",
+                "detail_key": "assetPublish.errors.appScriptUnsupportedContent",
+                "path": "scripts/test_cli.py",
+            },
+        ]
+        oversized_script.unlink()
+        cli_script.unlink()
         overridden = await server.call(
             "prepare", params(**ref, metadata={**metadata, "version": "2.0"}), gateway_user=owner,
         )
@@ -146,9 +182,12 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
             role_file.write_text(json.dumps(declaration), encoding="utf-8")
         draft = await server.call("prepare", params(**ref, metadata=metadata), gateway_user=owner)
         assert draft["can_submit"]
+        assert "scripts/dependency.py: CRLF → LF" in draft["normalizations"]
+        assert windows_script.read_bytes() == windows_source
         assert set(draft["excluded"]) == {
-            ".env", "data/", "scripts/start.sh", "app.log", "logs/runtime.log",
+            ".env", "data/", "scripts/start.sh", "app.log", "logs/runtime.log", f"{offload_dir}/",
         }
+        assert (app_dir / offload_dir).is_dir()
         assert uploaded == []
         operation = await server.call(
             "commit", params(draft_id=draft["draft_id"], request_id="app-publish"), gateway_user=owner,
@@ -168,6 +207,10 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
             expected_files = {
                 "demo--app/plugin.yaml", "demo--app/demo--app/index.html",
                 "demo--app/demo--app/main.htm", "demo--app/demo--app/out/bundle.js",
+                "demo--app/demo--app/context/settings.json",
+                "demo--app/demo--app/context/catalog/offload/lessons.json",
+                "demo--app/demo--app/runtime/config.json",
+                "demo--app/demo--app/scripts/dependency.py",
             }
             if declares_roles:
                 bundled_roles = "demo--app/demo--app/app-ai-roles.json"
@@ -176,6 +219,7 @@ async def test_local_app_publishes_wrapped_snapshot_with_owner_and_version_check
                 assert storage.load_manifest("demo").permissions == []
             assert set(archive.namelist()) == set(draft["files"]) == expected_files
             assert archive.read("demo--app/demo--app/index.html").decode() == html
+            assert archive.read("demo--app/demo--app/scripts/dependency.py") == b"# comment\n" * 6200
         assert not (app_dir / "index.html").exists()
     finally:
         await server.close()

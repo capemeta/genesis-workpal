@@ -14,10 +14,45 @@ import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublis
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
+import { writeClipboard } from '../../utils/writeClipboard';
 import type { AssetPublishOpenRequest, AssetReference, PublishMetadata } from '../../types/assetPublish';
 import gitcodeIcon from '../../assets/settings/channels/gitcode.png';
 import githubIcon from '../../assets/settings/channels/GitHub.svg';
 import './style.css';
+
+const appScriptIssueKeys = new Set([
+  'assetPublish.errors.appScriptTooLarge',
+  'assetPublish.errors.appScriptUnsupportedContent',
+]);
+
+function isAppScriptIssue(value: unknown): value is { path: string; detail_key: string } {
+  if (!value || typeof value !== 'object') return false;
+  const { detail_key, path } = value as { detail_key?: unknown; path?: unknown };
+  return typeof detail_key === 'string' && appScriptIssueKeys.has(detail_key) && typeof path === 'string';
+}
+
+function AppPublishRepair({ issues }: { issues: string[] }) {
+  const { t } = useTranslation();
+  const [copyResult, setCopyResult] = useState<boolean | null>(null);
+  return (
+    <div data-testid="asset-publish-app-repair">
+      <p>{t('assetPublish.appRepair.hint')}</p>
+      <button
+        type="button"
+        data-testid="asset-publish-app-repair-copy"
+        onClick={async () => {
+          const instructions = [t('assetPublish.appRepair.request'), ...issues].join('\n');
+          setCopyResult(await writeClipboard(instructions));
+        }}
+      >
+        {t('assetPublish.appRepair.copy')}
+      </button>
+      <span role="status" data-testid="asset-publish-app-repair-copy-status">
+        {copyResult === null ? '' : t(copyResult ? 'assetPublish.appRepair.copied' : 'assetPublish.appRepair.copyFailed')}
+      </span>
+    </div>
+  );
+}
 
 /** 字段提示问号：useAdaptiveTooltip 弹出说明（hook 不能在 map 内调用，抽为子组件） */
 function FieldHint({
@@ -356,6 +391,7 @@ function AssetPublishDrawer({
     return Number.isFinite(time) ? new Date(time).toLocaleString(i18n.language) : '';
   };
   const issueText = (value: unknown) => {
+    if (isAppScriptIssue(value)) return t(value.detail_key, { path: value.path });
     const issue = value as { code?: string; message?: string; path?: string };
     const code = typeof value === 'string' ? value : issue?.code;
     if (isApp && typeof code === 'string' && code.toUpperCase() === 'VERSION_CONFLICT') {
@@ -399,6 +435,7 @@ function AssetPublishDrawer({
     if (reported) return reported;
     return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey);
   };
+  const scriptIssues = isApp ? (state.draft?.errors || []).filter(isAppScriptIssue).map(issueText) : [];
   const panel = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState(false);
   // Whether the user is looking at the result view. Only an explicit action opens it (picking a
@@ -988,7 +1025,7 @@ function AssetPublishDrawer({
               {renderPackMembers()}
               <p data-testid="asset-publish-package-summary">
                 {state.draft.package_name} · {state.draft.version}
-                {!state.draft.members && ` · ${state.draft.size_bytes} bytes`}
+                {!state.draft.members && state.draft.size_bytes > 0 && ` · ${state.draft.size_bytes} bytes`}
               </p>
               {(['files', 'excluded', 'normalizations', 'dependencies', 'warnings', 'errors'] as const).map((key) => (
                 <details
@@ -1007,13 +1044,16 @@ function AssetPublishDrawer({
                   ))}
                 </details>
               ))}
-              <details data-testid="asset-publish-technical">
-                <summary>{text('technical')}</summary>
-                <pre>{state.draft.checksum_sha256 || state.draft.artifact_sha256}</pre>
-                <p>
-                  {text('draftExpiry')}: {dateText(state.draft.expires_at)}
-                </p>
-              </details>
+              {scriptIssues.length > 0 && <AppPublishRepair issues={scriptIssues} />}
+              {state.draft.expires_at && (
+                <details data-testid="asset-publish-technical">
+                  <summary>{text('technical')}</summary>
+                  <pre>{state.draft.checksum_sha256 || state.draft.artifact_sha256}</pre>
+                  <p>
+                    {text('draftExpiry')}: {dateText(state.draft.expires_at)}
+                  </p>
+                </details>
+              )}
             </>
           )}
         </section>

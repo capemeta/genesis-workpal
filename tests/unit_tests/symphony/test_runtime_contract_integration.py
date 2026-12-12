@@ -1,6 +1,7 @@
 """Host YAML to installed Core runtime, Discovery, planning and Flow evidence."""
 
 import json
+import os
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,6 +12,7 @@ import yaml
 from openjiuwen.symphony import GraphArtifactStore, SymphonyRuntime
 
 from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import SkillRetrievalToolkit
+from jiuwenswarm.common import paths as workspace_paths
 from jiuwenswarm.common.config import migrate_config_from_template
 from jiuwenswarm.common.legacy_graph_migration import RuntimeStorage
 from jiuwenswarm.common.symphony_config import load_symphony_config
@@ -59,6 +61,44 @@ def _write_legacy_skill_graph(graph_dir):
     return payload
 
 
+@pytest.mark.parametrize("layout", ["original", "displaced", "compatibility-alias"])
+def test_profile_migration_keeps_legacy_retrieval_outside_core_storage(monkeypatch, tmp_path, layout):
+    symphony_dir = tmp_path / "symphony"
+    monkeypatch.setattr(workspace_paths, "get_symphony_dir", lambda: symphony_dir)
+    runtime_root = symphony_dir / "runtime"
+    legacy = symphony_dir / "skill_retrieval"
+    saved_dir = legacy if layout == "original" else runtime_root / legacy.name
+    saved_dir.mkdir(parents=True)
+    saved = saved_dir / "legacy-index.json"
+    saved.write_bytes(b'{"legacy": true}')
+    if layout == "compatibility-alias":
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(saved_dir), str(legacy))
+        else:
+            legacy.symlink_to(saved_dir, target_is_directory=True)
+    graph_dir = (symphony_dir if layout == "original" else runtime_root) / "graph"
+    graph_dir.mkdir()
+    old_log = graph_dir / "build_log.jsonl"
+    old_log.write_bytes(b'{"stage": "update.failed"}\n')
+    taxonomy = runtime_root / "taxonomy_collections"
+    taxonomy.mkdir(parents=True)
+    config = load_symphony_config({"symphony": {"storage": {"artifact_root": str(runtime_root)}}})
+
+    workspace_paths._migrate_legacy_symphony_layout()
+    RuntimeStorage(config, skill_source=config.capability.sources[0]).check(write=True)
+    workspace_paths._migrate_legacy_symphony_layout()
+
+    outside_runtime = legacy if layout == "original" else symphony_dir / ".runtime-legacy-skill-retrieval"
+    assert (outside_runtime / saved.name).read_bytes() == b'{"legacy": true}'
+    assert not (runtime_root / legacy.name).exists()
+    assert (runtime_root / "runtime.json").is_file()
+    assert taxonomy.is_dir()
+    assert not old_log.exists()
+    assert (symphony_dir / "runtime_jobs" / "graph" / old_log.name).read_bytes() == b'{"stage": "update.failed"}\n'
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", ["default", "custom", "already-copied"])
 @pytest.mark.parametrize("previous_version", ["0.2.9.beta5", "0.2.9.beta5 · 2026-11-17"])
@@ -81,6 +121,8 @@ async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch
     if layout == "already-copied":
         legacy_dir = graph_dir
     prior_graph = _write_legacy_skill_graph(legacy_dir)
+    workspace_paths._migrate_legacy_symphony_layout()
+    assert GraphArtifactStore(legacy_dir).read() == prior_graph
     service = SwarmSymphonyService()
 
     assert (await service.graph())["success"] is False
@@ -394,19 +436,24 @@ symphony:
         "jiuwenswarm.runtime.symphony.service.resolve_preferred_language",
         lambda: "zh",
     )
-    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.LLMConfig.from_default_model", lambda: default_llm)
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.LLMConfig.from_symphony_config", lambda: default_llm)
     monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.model_from_config", resolve_model)
     monkeypatch.setattr("jiuwenswarm.runtime.symphony.build.model_from_config", resolve_model)
     monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.probe_model_connection", AsyncMock())
     monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.trusted_session_user", lambda _session: "user-a")
     monkeypatch.setenv("SKILLPACK_PRODUCTIZATION_ENABLED", "true")
+    monkeypatch.setattr(workspace_paths, "get_symphony_dir", lambda: tmp_path)
+    displaced = tmp_path / "runtime" / "skill_retrieval"
+    displaced.mkdir(parents=True)
+    (displaced / ".skill-index.publish.lock").touch()
+    workspace_paths._migrate_legacy_symphony_layout()
     service = SwarmSymphonyService()
     runtime = service.runtime()
     toolkit = None
     try:
-        assert (await runtime.retrieval.build())["success"]
         built = await service.refresh_graph()
         assert built["success"] and built["edge_count"] >= 1
+        assert (await runtime.retrieval.build())["success"]
         assert session_model.calls == []
         toolkit = SkillRetrievalToolkit(skill_directories=[skills], config_base=raw, model=session_model,
                                         session_scope="cross-repo", auto_build_index=False)

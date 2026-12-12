@@ -108,8 +108,17 @@ def _is_link(path: Path) -> bool:
 
 
 def _app_private_path(path: Path) -> bool:
+    parts = path.parts
+    # Core stores tool results under the project root used by the app editor.
+    session_offload = (
+        len(parts) == 3
+        and parts[0].casefold() == "context"
+        and parts[1].casefold().endswith("_context")
+        and parts[2].casefold() == "offload"
+    )
     return (
-        path.parts[0].casefold() in _APP_PRIVATE_ROOTS
+        parts[0].casefold() in _APP_PRIVATE_ROOTS
+        or session_offload
         or path.as_posix().casefold() in _APP_GENERATED_SCRIPTS
         or path.name.casefold().endswith(".log")
     )
@@ -150,8 +159,8 @@ def collect_archive_files(
     单文件/总量/深度上限抛 ``LIMIT_EXCEEDED``。
 
     ``app_payload=True``（app 发布载荷）追加语义：剔除 app 私有根
-    （data/.git/.jiuwenswarm/.ssh/.workswarm-app-release）与生成的启动脚本、
-    ``out`` 目录保留（app 构建产物目录）。文件与目录名始终大小写折叠比较
+    （data/.git/.jiuwenswarm/.ssh/.workswarm-app-release）、会话工具结果缓存和
+    生成的启动脚本，保留 ``out`` 构建产物目录。文件与目录名始终大小写折叠比较
     （导出目标可能是大小写不敏感文件系统）。
     """
     root = Path(root)

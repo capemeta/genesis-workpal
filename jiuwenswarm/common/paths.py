@@ -1668,11 +1668,7 @@ def _do_migrate_profile_data_root_layout() -> None:
         _prune_empty_tree(legacy_process_cli_logs)
     _move(root / _PERSONAL_CONTEXT_DIR_NAME, get_personal_context_dir())
 
-    # 2.3) 旧 symphony 子目录搬入新版 runtime/ 根（agent 树迁入后执行）：
-    #      agent/workspace/symphony/graph → symphony/runtime/graph。
-    #      新版默认 storage.artifact_root = symphony/runtime
-    #      （de8b221aa 适配 openjiuwen.symphony 接口引入）；不搬则图谱工件
-    #      停在老位置、新版按 runtime/graph 读取为空。
+    # 2.3) Keep host files out of Core storage after the agent tree is in place.
     _migrate_legacy_symphony_layout()
 
     # 2.1) 企业版旧租户根：<root>/workspace_{tk} → profile/profile_{tk}
@@ -1747,47 +1743,22 @@ def _migrate_legacy_checkpoint_and_logs() -> None:
 
 
 def _migrate_legacy_symphony_layout() -> None:
-    """把旧版 ``agent/workspace/symphony/`` 子目录搬入新版 ``runtime/`` 根（幂等）。
-
-    v0.2.9 的技能图谱工件存放在 ``agent/workspace/symphony/graph``（随 §2 的
-    agent 树迁入 profile），新版默认 ``storage.artifact_root`` 是
-    ``get_symphony_dir()/"runtime"``（de8b221aa 适配 openjiuwen.symphony
-    引入），图谱面板按 ``symphony/runtime/graph`` 读取——不搬则工件滞留
-    老位置。工件格式（``current.json`` + ``versions/<v>/``）两版兼容，
-    整体剪切即可；``skill_retrieval`` 等其他旧子目录一并搬移。
-    - 构建日志按新布局归位 ``symphony/runtime_jobs/graph/build_log.jsonl``；
-    - 搬移后在老位置留 ``symphony/<name> -> runtime/<name>`` 兼容软链，
-      回滚老版本经 agent 兼容链访问时读写不断；
-    - ``runtime/`` 下已有同名目录（新版本已重建）时走归并：新工件为正本
-      不覆盖，旧工件 ``.migrated`` 备份。
-    注意：本步骤只保证工件位置正确；Core 的 orchestration 开关门禁与
-    ``runtime.json`` 集合绑定由技能图谱读取侧负责（数据零丢失不受影响）。
-    """
+    """Keep legacy retrieval data and host build logs outside Core storage."""
     symphony_dir = get_symphony_dir()
     if not symphony_dir.is_dir():
         return
     runtime_root = symphony_dir / "runtime"
-    try:
-        children = list(symphony_dir.iterdir())
-    except OSError:
+    if _is_migration_link(runtime_root):
         return
-    for child in sorted(children):
-        if child.name in ("runtime", "runtime_jobs"):
-            continue
-        try:
-            if _is_migration_link(child):
-                continue
-            if not (child.is_dir() or child.is_file()):
-                continue
-        except OSError:
-            continue
-        _move_if_absent(child, runtime_root / child.name)
-        # 老路径兼容软链（回滚后老版本沿 agent 兼容链读写同一份数据）
-        _ensure_compat_symlink(symphony_dir / child.name, Path("runtime") / child.name)
-    # 旧构建日志在 graph/ 内；新布局挂在 runtime_jobs/graph/ 下
-    moved_log = runtime_root / "graph" / "build_log.jsonl"
-    if moved_log.is_file():
-        _move_if_absent(moved_log, symphony_dir / "runtime_jobs" / "graph" / "build_log.jsonl")
+
+    _move_if_absent(runtime_root / "skill_retrieval", symphony_dir / ".runtime-legacy-skill-retrieval")
+
+    # The configuration upgrade imports supported graph artifacts after Core binds the collection.
+    build_log = symphony_dir / "runtime_jobs" / "graph" / "build_log.jsonl"
+    for graph_dir in (runtime_root / "graph", symphony_dir / "graph"):
+        old_log = graph_dir / build_log.name
+        if not _is_migration_link(graph_dir) and old_log.is_file():
+            _move_if_absent(old_log, build_log)
 
 
 def _cleanup_team_files_under(base: Path, agent_dir: Path) -> None:

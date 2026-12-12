@@ -993,7 +993,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [slashCommands, setSlashCommands] = useState<SlashCommandMeta[]>([]);
   const [slashSkills, setSlashSkills] = useState<InputAreaSkillItem[]>([]);
   const [slashCatalogLoading, setSlashCatalogLoading] = useState(false);
-  const [slashCatalogLoaded, setSlashCatalogLoaded] = useState(false);
   const [modeMenuAnchor, setModeMenuAnchor] = useState<DOMRect | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
@@ -1709,14 +1708,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     [composerSuggestionItems],
   );
 
+  const isComposerCatalogOpen = composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill';
+
   useEffect(() => {
-    if (
-      !composerSuggestion ||
-      (composerSuggestion.kind !== 'slash' && composerSuggestion.kind !== 'skill') ||
-      slashCatalogLoaded || slashCatalogLoading
-    ) {
-      return;
-    }
+    if (!isComposerCatalogOpen) return;
+    let cancelled = false;
     setSlashCatalogLoading(true);
     void Promise.all([
       webRequest<{ commands?: SlashCommandMeta[] }>('commands.list', {
@@ -1729,6 +1725,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       ),
     ])
       .then(([commandData, skillData]) => {
+        if (cancelled) return;
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
         // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
         // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
@@ -1744,15 +1741,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         );
         setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
-        setSlashCatalogLoaded(true);
       })
       .catch((error) => {
-        console.error('Failed to load slash command catalog:', error);
+        if (!cancelled) console.error('Failed to load slash command catalog:', error);
       })
       .finally(() => {
-        setSlashCatalogLoading(false);
+        if (!cancelled) setSlashCatalogLoading(false);
       });
-  }, [activeSession?.work_mode, composerSuggestion?.kind, slashCatalogLoaded, workMode]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.work_mode, isComposerCatalogOpen, workMode]);
 
   useEffect(() => {
     setComposerSuggestionIndex(selectableComposerSuggestionIndices[0] ?? -1);

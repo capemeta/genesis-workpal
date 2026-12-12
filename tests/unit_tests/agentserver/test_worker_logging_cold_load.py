@@ -8,6 +8,21 @@ import pytest
 from jiuwenswarm.server.worker.lifecycle import _cold_load_logging_levels
 
 
+def test_worker_runtime_log_has_a_separate_rotation_file(monkeypatch, tmp_path):
+    from jiuwenswarm.common import utils
+
+    selected_files = []
+    monkeypatch.setattr(utils, "get_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "openjiuwen_runtime.foundation.log.setup_logging",
+        lambda *, log_file: selected_files.append(log_file),
+    )
+
+    utils.configure_openjiuwen_runtime_logging()
+
+    assert selected_files == [str(tmp_path / "runtime" / "openjiuwen_runtime_worker.log")]
+
+
 @pytest.mark.asyncio
 async def test_enterprise_cold_load_called(monkeypatch: pytest.MonkeyPatch) -> None:
     """企业版：worker 启动时调用 DB 日志级别冷加载。"""

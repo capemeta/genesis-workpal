@@ -233,7 +233,7 @@ export function WorkbenchAppModal({ open, editingApp, onClose, initialPage }: Wo
       className="gwb-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={editingApp ? '编辑工作台应用' : '添加个人应用'}
+      aria-label={editingApp ? '编辑应用中心应用' : '添加个人应用'}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -425,14 +425,14 @@ export function WorkbenchAppModal({ open, editingApp, onClose, initialPage }: Wo
               disabled={Boolean(isOrgApp && editingApp && !editingApp.allow_user_open_mode_override)}
               onChange={(e) => setOpenMode(e.target.value as WorkbenchOpenMode)}
             >
-              <option value="embedded">工作台内置标签（推荐 · 多标签保活）</option>
+              <option value="embedded">应用中心内置标签（推荐 · 多标签保活）</option>
               <option value="external">系统默认浏览器打开（适合 UKey / 重型画布）</option>
             </select>
           </div>
 
           <div>
             <label className="gwb-field-label" htmlFor="gwb-default-agent">
-              默认绑定 AI 助手（复用专家 / 专家团 / 数字员工）
+              默认绑定应用助理（复用专家 / 专家团 / 数字员工）
             </label>
             <select
               id="gwb-default-agent"
@@ -507,7 +507,7 @@ export function WorkbenchAppModal({ open, editingApp, onClose, initialPage }: Wo
             取消
           </button>
           <button type="submit" className="gwb-btn-primary" disabled={saving}>
-            {saving ? '保存中…' : editingApp ? '保存修改' : '添加到工作台'}
+            {saving ? '保存中…' : editingApp ? '保存修改' : '添加到应用中心'}
           </button>
         </div>
       </form>

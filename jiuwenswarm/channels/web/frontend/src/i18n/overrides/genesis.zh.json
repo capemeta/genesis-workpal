@@ -1,9 +1,9 @@
 {
   "workbenchTabs": {
     "newTab": "新建标签",
-    "mentionTitle": "选择工作台页面",
+    "mentionTitle": "选择应用中心页面",
     "mentionEmpty": "没有匹配的标签或可打开应用。",
-    "mentionOpensApp": "可在工作台打开",
+    "mentionOpensApp": "可在应用中心打开",
     "newAppTab": "在新标签打开此应用",
     "appTabTitle": "{{name}}（{{number}}）",
     "saveAsApp": "存为个人应用",
@@ -17,12 +17,12 @@
   "workbenchTrace": {
     "viewResult": "查看结果",
     "completion": {
-      "completed": "AI 助手执行完成",
-      "incomplete": "AI 助手未全部完成",
-      "failed": "AI 助手执行失败",
-      "cancelled": "AI 助手执行已中止"
+      "completed": "应用助理执行完成",
+      "incomplete": "应用助理未全部完成",
+      "failed": "应用助理执行失败",
+      "cancelled": "应用助理执行已中止"
     },
-    "browserUnavailable": "本轮未连接到工作台浏览器，无法实时读取或翻页。请确认桌面客户端已打开目标页，再重试浏览器操作。",
+    "browserUnavailable": "本轮未连接到应用中心浏览器，无法实时读取或翻页。请确认桌面客户端已打开目标页，再重试浏览器操作。",
     "explanation": "操作说明",
     "stepsDone": "已完成 {{done}}/{{total}} 步",
     "expand": "查看执行详情",
@@ -51,7 +51,7 @@
     "ambiguousTable": "当前页有多张可见表格，请打开要分析的列表页面后重试。",
     "readLimit": "当前页数据超出单次读取上限。请缩小筛选范围或减少每页条数后重试。",
     "readTimeout": "读取当前页表格超时。请等页面响应后重试。",
-    "desktopRequired": "当前客户端无法读取工作台表格。请在更新后的 WorkPal 桌面客户端中重试。",
+    "desktopRequired": "当前客户端无法读取应用中心表格。请在更新后的 WorkPal 桌面客户端中重试。",
     "readFailed": "未能读取当前页的结构化表格。请确认列表已加载并重试。",
     "readHeadersUnsupported": "表格的列标题无法识别。请确认数据列有明确且不重复的标题。",
     "readRowsUnsupported": "当前页表格有合并单元格或行列结构不一致，无法准确统计。",
@@ -130,7 +130,7 @@
   "workbenchReport": {
     "choose": "选择要移交的核对报告",
     "openDraft": "移交到任务空间草稿",
-    "draft": "请基于选中的工作台核对报告继续处理。核对结果 ID 为 {{references}}。",
+    "draft": "请基于选中的应用中心核对报告继续处理。核对结果 ID 为 {{references}}。",
     "unavailable": "暂时无法打开任务空间草稿",
     "checkDraft": "请在任务空间草稿中核对附件后再发送",
     "saveSkill": "保存为核对技能",
@@ -145,9 +145,9 @@
     "subtitleLoading": "质量优先模式：正在生成标准 SKILL.md、精准触发边界与动态参数，最长等待 5 分钟…",
     "subtitleFailed": "为避免沉淀低质量技能，系统未静默降级为模板草稿",
     "subtitleRecording": "{{app}} · 来自操作录制 · 可自由微调描述与步骤",
-    "subtitleChatTrace": "{{app}} · 来自 AI 助手轨迹 · 可自由微调描述与步骤",
+    "subtitleChatTrace": "{{app}} · 来自应用助理轨迹 · 可自由微调描述与步骤",
     "subtitleRecordingNoApp": "来自操作录制 · 可自由微调描述与步骤",
-    "subtitleChatTraceNoApp": "来自 AI 助手轨迹 · 可自由微调描述与步骤",
+    "subtitleChatTraceNoApp": "来自应用助理轨迹 · 可自由微调描述与步骤",
     "badgeAi": "Skill Creator 提纯",
     "badgeAiRepaired": "AI 质检修复通过",
     "badgeFallback": "手动基础草稿",
@@ -251,7 +251,7 @@
     "saving": "保存中…"
   },
   "nav": {
-    "appMarket": "工作台"
+    "appMarket": "应用中心"
   },
   "userLogin": {
     "title": "启元AI WorkPal 登录"

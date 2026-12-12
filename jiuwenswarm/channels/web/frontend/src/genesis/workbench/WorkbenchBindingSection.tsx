@@ -22,13 +22,13 @@ export function WorkbenchEditorNotice({ ctx, mode }: WorkbenchEditorNoticeProps)
       <div className="min-w-0">
         <div className="font-semibold text-[#1e40af]">
           {mode === 'edit'
-            ? `正在编辑工作台专家 · 保存后自动返回「${appName}」`
-            : `正在为「${appName}」打造专属专家 · 保存后自动返回工作台并启用`}
+            ? `正在编辑应用中心专家 · 保存后自动返回「${appName}」`
+            : `正在为「${appName}」打造专属专家 · 保存后自动返回应用中心并启用`}
         </div>
         <div className="mt-0.5 text-[12px] text-[#475569]">
           {mode === 'create'
-            ? '已默认预装工作台浏览器协同自动化及本系统已沉淀技能（可在下方技能区自由增删，并补充 MCP 连接器与快捷指令）。'
-            : '修改将同步生效于工作台与能力中心；点击「取消」或「返回」将直接回到原工作台标签页。'}
+            ? '已默认预装应用中心浏览器协同自动化及本系统已沉淀技能（可在下方技能区自由增删，并补充 MCP 连接器与快捷指令）。'
+            : '修改将同步生效于应用中心与能力中心；点击「取消」或「返回」将直接回到原应用中心标签页。'}
         </div>
       </div>
     </div>
@@ -135,7 +135,7 @@ export function WorkbenchBindingSection({
             {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </button>
           <h2 className="text-[14px] font-semibold leading-[22px] text-text">
-            工作台协同绑定（可选）
+            应用中心协同绑定（可选）
           </h2>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full bg-[#f1f5f9] px-2.5 py-0.5 text-[11px] font-medium text-[#475569]">
@@ -147,7 +147,7 @@ export function WorkbenchBindingSection({
       {open ? (
         <div className="rounded-xl border border-[#e2e8f0] bg-[#fbfcfe] p-4 space-y-4">
           <div>
-            <div className="mb-1.5 text-[13px] font-medium text-text">工作台默认安全护栏</div>
+            <div className="mb-1.5 text-[13px] font-medium text-text">应用中心默认安全护栏</div>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"

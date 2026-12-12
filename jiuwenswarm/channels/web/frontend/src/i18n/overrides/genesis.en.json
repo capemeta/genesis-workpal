@@ -1,9 +1,9 @@
 {
   "workbenchTabs": {
     "newTab": "New tab",
-    "mentionTitle": "Select a Workbench page",
+    "mentionTitle": "Select an App Center page",
     "mentionEmpty": "No matching tabs or apps available to open.",
-    "mentionOpensApp": "Opens in Workbench",
+    "mentionOpensApp": "Opens in App Center",
     "newAppTab": "Open this app in a new tab",
     "appTabTitle": "{{name}} ({{number}})",
     "saveAsApp": "Save as a personal app",
@@ -17,12 +17,12 @@
   "workbenchTrace": {
     "viewResult": "View result",
     "completion": {
-      "completed": "AI assistant finished",
-      "incomplete": "AI assistant finished with partial results",
-      "failed": "AI assistant execution failed",
-      "cancelled": "AI assistant execution stopped"
+      "completed": "App Assistant finished",
+      "incomplete": "App Assistant finished with partial results",
+      "failed": "App Assistant execution failed",
+      "cancelled": "App Assistant execution stopped"
     },
-    "browserUnavailable": "The Workbench browser was disconnected for this turn. Open the target tab in the desktop app before retrying live reads or pagination.",
+    "browserUnavailable": "The App Center browser was disconnected for this turn. Open the target tab in the desktop app before retrying live reads or pagination.",
     "explanation": "Action note",
     "stepsDone": "{{done}} of {{total}} steps completed",
     "expand": "View execution details",
@@ -53,7 +53,7 @@
     "ambiguousTable": "Several tables are visible. Open the list you want to analyze and try again.",
     "readLimit": "The current page exceeds the reading limit. Narrow the filters or reduce the page size and try again.",
     "readTimeout": "Reading the table timed out. Try again once the page responds.",
-    "desktopRequired": "This client cannot read Workbench tables. Try again in an updated WorkPal desktop client.",
+    "desktopRequired": "This client cannot read App Center tables. Try again in an updated WorkPal desktop client.",
     "readFailed": "The table on the current page could not be read. Check that the list has loaded and try again.",
     "readHeadersUnsupported": "The table headers could not be resolved. Data columns need distinct, recognizable titles.",
     "readRowsUnsupported": "The table contains merged cells or rows that do not match its columns.",
@@ -132,7 +132,7 @@
   "workbenchReport": {
     "choose": "Select reconciliation reports to transfer",
     "openDraft": "Transfer to a Task Space draft",
-    "draft": "Continue from the selected Workbench reports. Reconciliation IDs: {{references}}.",
+    "draft": "Continue from the selected App Center reports. Reconciliation IDs: {{references}}.",
     "unavailable": "The Task Space draft could not be opened",
     "checkDraft": "Check the attachments in the Task Space draft before sending",
     "saveSkill": "Save as a reconciliation skill",
@@ -147,9 +147,9 @@
     "subtitleLoading": "Quality-first mode: authoring SKILL.md, trigger boundaries, and dynamic parameters (up to 5 min)…",
     "subtitleFailed": "To prevent saving low-quality templates, automatic fallback was blocked",
     "subtitleRecording": "{{app}} · From recorded actions · Review and refine details below",
-    "subtitleChatTrace": "{{app}} · From AI Assistant trace · Review and refine details below",
+    "subtitleChatTrace": "{{app}} · From App Assistant trace · Review and refine details below",
     "subtitleRecordingNoApp": "From recorded actions · Review and refine details below",
-    "subtitleChatTraceNoApp": "From AI Assistant trace · Review and refine details below",
+    "subtitleChatTraceNoApp": "From App Assistant trace · Review and refine details below",
     "badgeAi": "Skill Creator Refined",
     "badgeAiRepaired": "AI Quality Verified",
     "badgeFallback": "Manual Draft",
@@ -254,7 +254,7 @@
   },
   "nav": {
     "cron": "Schedule",
-    "appMarket": "Workbench"
+    "appMarket": "App Center"
   },
   "userLogin": {
     "title": "genesis WorkPal Sign In"

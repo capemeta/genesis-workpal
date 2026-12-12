@@ -9119,7 +9119,16 @@
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",
       "openBrowserFailed": "Could not open the system browser. Try again.",
-      "oauthUnavailable": "OAuth sign-in is unavailable"
+      "oauthUnavailable": "OAuth sign-in is unavailable",
+      "appScriptTooLarge": "{{path}} exceeds Hub's 64 KiB script limit. Ask AI to check whether the script can be split or its dependencies reduced.",
+      "appScriptUnsupportedContent": "{{path}} uses an execution method Hub rejects. Ask AI whether the file needs to ship with the app or whether it can use a supported method."
+    },
+    "appRepair": {
+      "hint": "Copy the repair request and send it to AI in the app's editing conversation. Check the package again after the fix.",
+      "request": "Fix these Hub publishing issues, preserve the app's functionality, and check the package again.",
+      "copy": "Copy repair request",
+      "copied": "Copied",
+      "copyFailed": "Could not copy automatically. Select and copy the messages above."
     }
   },
   "hubOAuth": {

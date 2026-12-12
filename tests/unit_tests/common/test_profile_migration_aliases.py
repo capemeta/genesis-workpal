@@ -52,6 +52,28 @@ def test_profile_migration_preserves_data_reached_through_junction(
     assert empty.is_dir()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Real Windows directory junctions")
+def test_cleanup_preserves_workspace_compatibility_junction(tmp_path, monkeypatch):
+    import _winapi
+    from jiuwenswarm.common import utils
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    saved = profile / "saved.txt"
+    saved.write_text("saved", encoding="utf-8")
+    alias = tmp_path / "workspace"
+    _winapi.CreateJunction(str(profile), str(alias))
+
+    def fail_if_removed(*args, **kwargs):
+        pytest.fail("Legacy cleanup must not attempt to remove a compatibility junction")
+
+    monkeypatch.setattr(utils.shutil, "rmtree", fail_if_removed)
+    utils.cleanup_team_files(tmp_path)
+
+    assert alias.samefile(profile)
+    assert saved.read_text(encoding="utf-8") == "saved"
+
+
 def test_file_absorption_preserves_the_same_entry(tmp_path):
     saved = tmp_path / "metadata.json"
     saved.write_bytes(b"saved metadata")

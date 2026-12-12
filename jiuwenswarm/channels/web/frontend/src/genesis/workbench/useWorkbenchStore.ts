@@ -861,7 +861,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     } catch (error) {
       set({ loading: false, initialized: true });
       if (!silent) {
-        const message = error instanceof Error ? error.message : '加载工作台目录失败';
+        const message = error instanceof Error ? error.message : '加载应用中心目录失败';
         toast.open({ content: message, variant: 'error' });
       }
     }
@@ -1077,7 +1077,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({ pendingLibraryFile: { path: localPath, filename } });
     navigateToWorkbenchHandler?.();
     toast.open({
-      content: `已暂存资料库文件「${filename}」，请点击要填报的业务系统，将自动载入 AI 助手`,
+      content: `已暂存资料库文件「${filename}」，请点击要填报的业务系统，将自动载入应用助理`,
       variant: 'info',
     });
   },
@@ -1087,7 +1087,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const msgs = get().messagesByTab[tabId] || [];
     const atts = get().attachmentsByTab[tabId] || [];
     const lines: string[] = [
-      `【来自工作台升级任务】目标系统：${app?.name || tab?.title || tabId}`,
+      `【来自应用中心升级任务】目标系统：${app?.name || tab?.title || tabId}`,
       tab?.url ? `页面地址：${tab.url}` : '',
     ].filter(Boolean);
     if (extraSelection && extraSelection.trim()) {
@@ -1099,7 +1099,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const recentSummary = msgs
       .filter((m) => !m.error)
       .slice(-4)
-      .map((m) => `${m.role === 'user' ? '用户' : '工作台助手'}：${m.content.slice(0, 400)}`)
+      .map((m) => `${m.role === 'user' ? '用户' : '应用助理'}：${m.content.slice(0, 400)}`)
       .join('\n');
     if (recentSummary) {
       lines.push(`\n前期讨论上下文：\n${recentSummary}`);
@@ -1172,7 +1172,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
     void get().hideAllEmbeddedViews();
     const promptLines = [
-      `请基于刚从工作台${appName ? `「${appName}」` : ''}生成的文件「${pick.filename}」${file.summary ? `（${file.summary}）` : ''}，协助我继续完成汇报 PPT、深度分析或文档润色。`,
+      `请基于刚从应用中心${appName ? `「${appName}」` : ''}生成的文件「${pick.filename}」${file.summary ? `（${file.summary}）` : ''}，协助我继续完成汇报 PPT、深度分析或文档润色。`,
       '请先核对文件内容与核心数据，再输出可直接交付的高质量结果。',
     ];
     dispatchLibraryToChat({
@@ -1247,11 +1247,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (data.sync_error?.code === 'SESSION_EXPIRED' || data.sync_error?.code === 'PLATFORM_HTTP_401') {
         notifyAuthStatusStale();
       }
-      toast.open({ content: '工作台目录已刷新', variant: 'success' });
+      toast.open({ content: '应用中心目录已刷新', variant: 'success' });
     } catch (error) {
       set({ refreshing: false });
       toast.open({
-        content: error instanceof Error ? error.message : '刷新企业工作台失败',
+        content: error instanceof Error ? error.message : '刷新企业应用中心失败',
         variant: 'error',
       });
     }
@@ -3373,7 +3373,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             incompleteNotice = String(frame.data.message || '本轮未全部完成，可在当前会话继续。');
           } else if (frame.event === 'turn.error') {
             streamErrorCode = String(frame.data.code || '');
-            streamError = String(frame.data.message || '工作台协同执行失败');
+            streamError = String(frame.data.message || '应用中心协同执行失败');
           }
         },
         controller.signal,
@@ -3381,7 +3381,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     } catch (err) {
       if (!streamDone && !streamError) {
         streamErrorCode = err instanceof WorkbenchApiError ? err.code : '';
-        streamError = err instanceof Error ? err.message : '工作台协同执行中断';
+        streamError = err instanceof Error ? err.message : '应用中心协同执行中断';
       }
     } finally {
       if (streamTextTimer !== null) {
@@ -3396,7 +3396,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       runtimeSessionByTab.delete(tabId);
       saveRuntimeSession(tabId, agentId, null);
     }
-    const failure = streamError || (!streamDone ? '工作台协同执行中断' : '');
+    const failure = streamError || (!streamDone ? '应用中心协同执行中断' : '');
     const terminalNotice = failure || incompleteNotice;
     const turnOutcome = streamErrorCode === 'TURN_CANCELLED' ? 'cancelled'
       : failure ? 'failed' : incompleteNotice ? 'incomplete' : 'completed';
@@ -3417,7 +3417,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const assistantMsg: WorkbenchAssistantMessage = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'assistant',
-      content: resultText || '已完成当前工作台协同任务。',
+      content: resultText || '已完成当前应用中心协同任务。',
       error: Boolean(failure),
       errorCode: streamErrorCode || undefined,
       turnOutcome,
@@ -3501,7 +3501,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       set((state) => ({
         automationRunByTab: {
           ...state.automationRunByTab,
-          [tabId]: { ...run, status: 'stopping', currentLabel: '正在中止工作台执行…' },
+          [tabId]: { ...run, status: 'stopping', currentLabel: '正在中止应用中心执行…' },
         },
       }));
       void cancelWorkbenchRuntimeTurnApi(stream.wbSessionId, stream.turnId).catch((err) => {

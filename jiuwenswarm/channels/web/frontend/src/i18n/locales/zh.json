@@ -9118,7 +9118,16 @@
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",
       "openBrowserFailed": "无法打开系统浏览器，请重试。",
-      "oauthUnavailable": "OAuth 登录不可用"
+      "oauthUnavailable": "OAuth 登录不可用",
+      "appScriptTooLarge": "{{path}} 超过 Hub 的 64 KiB 脚本上限。请让 AI 检查能否拆分该脚本或精简依赖。",
+      "appScriptUnsupportedContent": "{{path}} 含有 Hub 不允许的执行方式。请让 AI 检查该文件是否需要随应用发布，或能否用受支持的方式实现。"
+    },
+    "appRepair": {
+      "hint": "复制修复说明，发给应用编辑会话里的 AI。修复后重新检查发布包。",
+      "request": "请修复以下 Hub 应用发布检查问题，保留应用功能，并重新检查发布包。",
+      "copy": "复制修复说明",
+      "copied": "已复制",
+      "copyFailed": "复制失败，请选中上方内容手动复制。"
     }
   },
   "hubOAuth": {

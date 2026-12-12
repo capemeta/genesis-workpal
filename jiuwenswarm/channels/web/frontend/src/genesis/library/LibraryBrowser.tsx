@@ -219,7 +219,7 @@ export function LibraryBrowser({
                 }}
               >
                 <Sparkles size={14} />
-                <span>发往工作台 AI 填表</span>
+                <span>发往应用中心 AI 填表</span>
               </button>
             ) : null}
           </>

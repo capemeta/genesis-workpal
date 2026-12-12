@@ -218,7 +218,7 @@ export function WorkbenchQuickLauncher() {
       className="gwb-spotlight-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="工作台极速唤起框"
+      aria-label="应用中心极速唤起框"
       onClick={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}

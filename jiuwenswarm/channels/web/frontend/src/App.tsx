@@ -5643,7 +5643,7 @@ function AppContent({
         if (bindAsDefault && ctx.app) {
           await wbStore.bindDefaultAgentForApp(ctx.app, savedAgentId);
         }
-        toast.open({ content: '已保存专属专家并在工作台启用', variant: 'success' });
+        toast.open({ content: '已保存专属专家并在应用中心启用', variant: 'success' });
       }
     });
     return () => {

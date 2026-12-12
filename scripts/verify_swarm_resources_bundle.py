@@ -3,13 +3,9 @@
 
 import argparse
 import logging
-import os
-import subprocess
 import sys
 from importlib import import_module
 from pathlib import Path
-from tempfile import TemporaryDirectory
-
 
 def verify_swarm_resources_bundle() -> None:
     """Check resources whose absence silently disables user-facing features."""
@@ -33,28 +29,12 @@ def verify_swarm_resources_bundle() -> None:
 
 def run_isolated(executable: Path) -> int:
     """Isolate configuration before the frozen entrypoint initializes paths."""
-    executable = executable.resolve()
-    script = Path(__file__).resolve()
-    with TemporaryDirectory(prefix="swarm-resources-check-") as directory:
-        root = Path(directory).resolve()
-        (root / "config").mkdir()
-        env = os.environ.copy()
-        env.update({
-            "JIUWENSWARM_DATA_DIR": str(root),
-            "JIUWENSWARM_HOME": str(root),
-            "AGENTOS_GATEWAY_LOG_DIR": str(root / "logs"),
-        })
-        env.pop("JIUWENSWARM_RUNTIME_WORKSPACE_READY", None)
-        result = subprocess.run(
-            [str(executable), str(script)], cwd=root, env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            check=False,
-        )
-        if result.returncode:
-            logging.error("Frozen Swarm resources verification failed (exit %s)", result.returncode)
-            for log in sorted(root.rglob("*.log")):
-                logging.error("%s", log.read_text(encoding="utf-8", errors="replace")[-16000:])
-        return result.returncode
+    if __package__:
+        from .verify_frozen_script import run_frozen_script
+    else:
+        from verify_frozen_script import run_frozen_script
+
+    return run_frozen_script(executable, Path(__file__), "Swarm resources")
 
 
 def main() -> int:

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import i18next from 'i18next';
@@ -149,6 +150,61 @@ test('an oversized app entry head gives a specific way to retry', async () => {
   } finally {
     assetPublishApi.describe = describe;
     assetPublishApi.prepare = prepare;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an app with blocked scripts shows both files and copies a localized repair request', async () => {
+  const { describe, prepare } = assetPublishApi;
+  const issues = [
+    { code: 'APP_PUBLISH_SCRIPT_TOO_LARGE', detail_key: 'assetPublish.errors.appScriptTooLarge', path: 'scripts/large.py' },
+    {
+      code: 'APP_PUBLISH_SCRIPT_UNSUPPORTED_CONTENT',
+      detail_key: 'assetPublish.errors.appScriptUnsupportedContent',
+      path: 'scripts/vendor/cli.py',
+    },
+  ];
+  for (const language of ['en', 'zh']) {
+    const { assetPublish } = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url)));
+    const { appScriptTooLarge, appScriptUnsupportedContent } = assetPublish.errors;
+    i18next.addResourceBundle(language, 'translation', {
+      assetPublish: { errors: { appScriptTooLarge, appScriptUnsupportedContent }, appRepair: assetPublish.appRepair },
+    }, true);
+  }
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => ({
+    ...draft, draft_id: undefined, expires_at: undefined, size_bytes: 0, files: [], can_submit: false, errors: issues,
+  });
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  let copied = '';
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (value) => { copied = value; } },
+  });
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'script-check-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    const repairItems = () => [...document.querySelectorAll('[data-variant^="errors-"]')].map((item) => item.textContent);
+    assert.equal(find('asset-publish-commit').disabled, true);
+    assert.equal(find('asset-publish-technical'), null);
+    assert.match(repairItems()[0], /scripts\/large\.py exceeds Hub's 64 KiB/);
+    assert.match(repairItems()[1], /scripts\/vendor\/cli\.py uses an execution method Hub rejects/);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(repairItems()[0], /scripts\/large\.py 超过 Hub 的 64 KiB/);
+    await act(async () => find('asset-publish-app-repair-copy').click());
+    assert.match(copied, /保留应用功能/);
+    assert.ok(repairItems().every((issue) => copied.includes(issue)));
+    assert.equal(find('asset-publish-app-repair-copy-status').textContent, '已复制');
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
     await act(async () => i18next.changeLanguage('en'));
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
   }

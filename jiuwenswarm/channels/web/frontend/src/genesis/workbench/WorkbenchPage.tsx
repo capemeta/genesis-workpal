@@ -287,9 +287,9 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
           {/* Unified Workbench Header (Aligned with CapabilityHubBar) */}
           <header className="gwb-header">
             <div className="gwb-header__left">
-              <h1 className="gwb-header__title">工作台</h1>
+              <h1 className="gwb-header__title">应用中心</h1>
               <span className="gwb-header__vsep" aria-hidden="true" />
-              <div className="gwb-seg-tabs" role="tablist" aria-label="工作台视图切换">
+              <div className="gwb-seg-tabs" role="tablist" aria-label="应用中心视图切换">
                 {tabs.map((tab) => (
                   <button
                     key={tab.key}
@@ -336,7 +336,7 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
                 <button
                   type="button"
                   className="gwb-btn-secondary"
-                  title="同步企业工作台目录"
+                  title="同步企业应用中心目录"
                   disabled={refreshing}
                   onClick={() => void refreshPlatform()}
                 >
@@ -375,7 +375,7 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
                       <Star size={15} className="gwb-section__star" />
                       <h2 className="gwb-section__title">我的常用</h2>
                       <span className="gwb-section__sub">
-                        工作台高频收藏（与左侧「常用」独立管理，不限数量）
+                        应用中心高频收藏（与左侧「常用」独立管理，不限数量）
                       </span>
                     </div>
                   </div>
@@ -484,7 +484,7 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
                     </button>
                   </div>
                 ) : loading && orgApps.length === 0 ? (
-                  <div className="gwb-empty-card">正在同步企业工作台应用…</div>
+                  <div className="gwb-empty-card">正在同步企业应用中心应用…</div>
                 ) : filteredOrgApps.length === 0 ? (
                   <div className="gwb-empty-card">
                     当前组织暂未配置业务应用系统，可在启元 Studio 配置后点右上角「刷新」同步。

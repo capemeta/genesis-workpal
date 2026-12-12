@@ -61,6 +61,14 @@ Choose **Convert to Local App** on an installed Hub app to edit, run, or publish
 
 The publish drawer previews the app icon, name, version, and description. App Market reports actions such as stopping or deleting an app in the upper-right corner, keeping the card list in place.
 
+发布到 Hub 时，WorkSwarm 会自动从发布包中排除编辑会话的工具结果缓存。发布确认页可查看排除项，对应文件仍保存在本地。
+
+When publishing to Hub, WorkSwarm automatically excludes cached tool results from editor sessions. The confirmation page lists excluded paths, and the files stay on your device.
+
+发布预检会检查 `scripts/` 下的脚本。若 Python 脚本仅因 Windows 换行而超出 Hub 的 64 KiB 上限，WorkSwarm 会在发布副本中转换换行。需要改动脚本时，检查页会列出相关文件，可点击「复制修复说明」交给应用编辑会话里的 AI。
+
+Preflight checks scripts in `scripts/`. If converting Windows line endings brings a Python script within Hub's 64 KiB limit, WorkSwarm makes the change in the release copy. When a script needs editing, preflight lists the affected files. Use **Copy repair request** to send the issues to AI in the app's editing conversation.
+
 从 Hub 安装或更新后，「我的应用」使用安装包里的图标，离线也能显示。旧应用的安装目录里已有可用图标时，刷新列表即可恢复。
 
 After installing or updating a Hub app, **My Apps** uses the packaged icon and can display it offline. Refreshing the list restores icons for older installations that already contain a usable image.

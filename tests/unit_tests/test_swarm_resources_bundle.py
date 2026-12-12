@@ -1,4 +1,5 @@
 """Regression checks for the standalone frozen Swarm resource gate."""
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -29,7 +30,7 @@ def test_launcher_isolates_resource_check_and_propagates_failure(tmp_path, monke
         "assert Path(os.environ['JIUWENSWARM_HOME']) == root\n"
         "assert (root / 'config').is_dir()\n"
         "assert os.environ['AGENTOS_GATEWAY_LOG_DIR'] == str(root / 'logs')\n"
-        "assert 'JIUWENSWARM_RUNTIME_WORKSPACE_READY' not in os.environ\n"
+        "assert os.environ['JIUWENSWARM_RUNTIME_WORKSPACE_READY'] == '1'\n"
         f"runpy.run_path({str(entry)!r}, run_name='swarm_entry_probe')\n"
         "from scripts.verify_swarm_resources_bundle import main\n"
         "assert main() == 0\n"
@@ -37,13 +38,13 @@ def test_launcher_isolates_resource_check_and_propagates_failure(tmp_path, monke
         f"raise SystemExit({exit_code})\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("JIUWENSWARM_RUNTIME_WORKSPACE_READY", "1")
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_WORKSPACE_READY", "0")
     monkeypatch.setattr(verifier, "__file__", str(probe))
-    original_env = verifier.os.environ.copy()
+    original_env = os.environ.copy()
     original_cwd = Path.cwd()
     assert verifier.run_isolated(Path(sys.executable)) == exit_code
     assert not Path(report.read_text()).exists()
-    assert verifier.os.environ == original_env
+    assert os.environ == original_env
     assert Path.cwd() == original_cwd
 
 

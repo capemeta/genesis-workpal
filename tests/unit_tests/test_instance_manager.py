@@ -1556,13 +1556,13 @@ class TestStartServicesFallback:
         assert "API_KEY=sk-keep" in cfg_env.read_text()
 
     @staticmethod
-    def test_no_conflict_launch_clears_stale_env_ports(tmp_path, monkeypatch):
+    def test_app_launch_with_frontend_running_clears_stale_env_ports(tmp_path, monkeypatch):
         """P2 regression: a previous fallback's ports must not linger in .env.
 
         Scenario ("conflict-then-no-conflict"):
           1. Prior launch hit a conflict and wrote GATEWAY_PORT=20001 to .env.
           2. The conflict is now gone (index-0 ports are free again).
-          3. This launch has NO conflict → check_ports_conflicts() is empty.
+          3. Only the external frontend is listening; app mode keeps the default backend ports.
 
         Without the _sync_default_env_ports call on the no-conflict path,
         .env would keep GATEWAY_PORT=20001 and subprocesses (which read .env
@@ -1591,15 +1591,14 @@ class TestStartServicesFallback:
         cmd = start_services.InstanceCommand("default")
         assert cmd.validate_and_load() is None
 
-        # Make index-0 ports look free (no conflict) so _run takes the
-        # no-conflict path. Other indices are irrelevant here.
+        # The frontend can already be open when the backend is restarted.
         monkeypatch.setattr(
             "jiuwenswarm.instance_manager.config.is_port_available",
             lambda host, port: True,
         )
         monkeypatch.setattr(
             "jiuwenswarm.start_services.is_port_available",
-            lambda host, port: True,
+            lambda host, port: port != cmd.config.ports["frontend"],
         )
 
         # Stub out the actual subprocess launch — we only care about .env sync.

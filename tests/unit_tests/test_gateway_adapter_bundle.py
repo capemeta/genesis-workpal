@@ -5,7 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import verify_gateway_adapter_bundle as verifier
+from scripts import verify_frozen_script as launcher, verify_gateway_adapter_bundle as verifier
+
+
+def test_launcher_rejects_a_missing_verification_script(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Missing frozen bundle verification script"):
+        launcher.run_frozen_script(tmp_path / "workswarm.exe", tmp_path / "missing.py", "Gateway")
 
 
 def test_verifier_requires_a_frozen_process(monkeypatch):
@@ -165,9 +170,9 @@ def test_launcher_checks_adx_against_installed_gateway(gateway_extensions, monke
             else:
                 verifier.verify_gateway_extensions()
                 assert ("agent_gateway.loaded_extension.adx" in verifier.sys.modules) == bundled_adx
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(verifier.subprocess, "run", run)
+    monkeypatch.setattr(launcher.subprocess, "run", run)
     assert verifier.run_isolated(tmp_path / "workswarm.exe") == 0
 
 
@@ -182,6 +187,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(user))
     monkeypatch.setenv("JIUWENSWARM_HOME", str(user))
     monkeypatch.setenv("AGENTOS_GATEWAY_LOG_DIR", str(user / "logs"))
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_WORKSPACE_READY", raising=False)
     before = {p.relative_to(user): p.read_bytes() for p in user.rglob("*") if p.is_file()}
     original_env = verifier.os.environ.copy()
     original_cwd = Path.cwd()
@@ -194,6 +200,9 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         # Source Python has no PyInstaller pywin32 runtime hook.
         "if os.name == 'nt':\n    import pywintypes\n"
         "sys.frozen = True\n"
+        "from jiuwenswarm.common import paths\n"
+        "def forbidden_migration():\n    raise AssertionError('bundle check must not run workspace migration')\n"
+        "paths.migrate_profile_data_root_layout = forbidden_migration\n"
         # Execute the real entrypoint's top-level initialization, including
         # Windows npm setup, without dispatching a service or desktop window.
         f"runpy.run_path({str(entry)!r}, run_name='gateway_entry_probe')\n"
@@ -213,6 +222,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
         "(root / 'config/.env').write_text('MIGRATED=1')\n"
         "(root / 'logs/agent').mkdir(parents=True, exist_ok=True)\n"
         "(root / 'logs/agent/probe.log').write_text('isolated failure evidence')\n"
+        "print('captured verifier stderr', file=sys.stderr)\n"
         f"Path({str(report)!r}).write_text(str(root))\n"
         f"raise SystemExit({exit_code})\n",
         encoding="utf-8",
@@ -222,6 +232,7 @@ def test_launcher_isolates_before_windows_entry_imports(tmp_path, monkeypatch, c
     if exit_code:
         assert "Frozen Gateway verification failed (exit 7)" in caplog.text
         assert "isolated failure evidence" in caplog.text
+        assert "captured verifier stderr" in caplog.text
     else:
         assert all(record.name != verifier.__name__ for record in caplog.records)
     assert not Path(report.read_text()).exists()

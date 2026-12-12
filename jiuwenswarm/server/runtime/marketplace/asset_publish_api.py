@@ -23,6 +23,7 @@ from jiuwenswarm.extensions.app_market.app_market.models import AppManifest
 from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
 
 from .asset_package_builder import PackageBuildError
+from .app_publish_scripts import AppScriptValidationError
 from .asset_publish_adapters import PublishValidationError
 from .asset_publish_context import KEYCLOAK_PUBLISH_KINDS, keycloak_hub_url, publish_token_expired
 from .asset_publish_models import PublishIdentity
@@ -549,9 +550,24 @@ class AssetPublishAPI:
                 if isinstance(source, AppManifest):
                     package_metadata["app_entry"] = source.page_entry_path or "index.html"
                     package_metadata["app_permissions"] = source.permissions
-                    prepared = await self.service.prepare_snapshot(
-                        scope, local_id, identity, package_metadata, Path(source.work_dir),
-                    )
+                    try:
+                        prepared = await self.service.prepare_snapshot(
+                            scope, local_id, identity, package_metadata, Path(source.work_dir),
+                        )
+                    except AppScriptValidationError as exc:
+                        return {
+                            "kind": kind,
+                            "package_name": identity.package_name,
+                            "version": identity.version,
+                            "size_bytes": 0,
+                            "files": [],
+                            "excluded": [],
+                            "normalizations": [],
+                            "dependencies": [],
+                            "warnings": [],
+                            "errors": exc.issues,
+                            "can_submit": False,
+                        }
                 else:
                     prepared = await self.service.prepare(scope, local_id, identity, package_metadata)
                 version_conflict = not force and any(

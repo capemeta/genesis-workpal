@@ -151,7 +151,7 @@ export function buildWorkbenchExpertInitialDraft(
       '4. 遇到提交、审批通过、付款、发布或删除等高危不可逆操作时，必须暂停交由人工复核确认。',
     ].join('\n'),
     tagIds: [],
-    customTags: ['工作台专属'],
+    customTags: ['应用中心专属'],
     skillRefs: resolveDefaultWorkbenchSkillRefs(skillOptions, req),
     mcpRefs: [],
     suggestedPrompts: [],

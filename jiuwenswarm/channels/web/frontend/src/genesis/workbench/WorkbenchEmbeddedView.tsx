@@ -424,7 +424,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   return (
     <>
       {/* Multi-tab bar */}
-      <div className="gwb-tabs-bar" role="tablist" aria-label="已打开的工作台应用">
+      <div className="gwb-tabs-bar" role="tablist" aria-label="已打开的应用中心应用">
         <button
           type="button"
           role="tab"
@@ -433,7 +433,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
           onClick={() => setActiveTabId(null)}
         >
           <LayoutGrid size={14} />
-          <span className="gwb-open-tab__title">工作台总览</span>
+          <span className="gwb-open-tab__title">应用中心总览</span>
         </button>
 
         {openTabs.map((tab) => {
@@ -500,7 +500,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               <button
                 type="button"
                 className="gwb-icon-btn"
-                title="返回工作台总览"
+                title="返回应用中心总览"
                 onClick={() => setActiveTabId(null)}
               >
                 <LayoutGrid size={15} />
@@ -574,11 +574,11 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               <button
                 type="button"
                 className={`gwb-ai-trigger-btn${drawerVisible ? ' gwb-ai-trigger-btn--active' : ''}`}
-                title="展开或收起工作台 AI 助手（快捷键 Alt+K）"
+                title="展开或收起应用助理（快捷键 Alt+K）"
                 onClick={toggleAiDrawer}
               >
                 <Sparkles size={13} />
-                AI 助手
+                应用助理
               </button>
               {isElectronWorkbenchAvailable() ? (
                 <button
@@ -675,7 +675,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                         ? '正在中止'
                         : activeRunEntry.run.hasPageActivity
                           ? 'AI 协同执行中'
-                          : 'AI 助手处理中'}
+                          : '应用助理处理中'}
                   </span>
                 </span>
                 <span className="gwb-ai-live-bar__text">
@@ -768,7 +768,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                     className="gwb-btn-primary"
                     onClick={() => void dockTab(activeTab.tabId)}
                   >
-                    收回至工作台标签
+                    收回至应用中心标签
                   </button>
                 </div>
               ) : !activeTab.url ? (
@@ -779,16 +779,16 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             </div>
 
             {!drawerVisible ? (
-              <div className="gwb-edge-rail" aria-label="AI 助手右缘快捷停靠栏">
+              <div className="gwb-edge-rail" aria-label="应用助理右缘快捷停靠栏">
                 <button
                   type="button"
                   className="gwb-edge-pill"
                   style={{ top: `${aiEdgeHandleTopPct}%` }}
-                  title="点击展开 AI 助手（按住上下拖动可调整停靠高度 · 快捷键 Alt+K）"
+                  title="点击展开应用助理（按住上下拖动可调整停靠高度 · 快捷键 Alt+K）"
                   onMouseDown={handleEdgePillMouseDown}
                 >
                   <Sparkles size={11} className="gwb-edge-pill__icon" />
-                  <span className="gwb-edge-pill__label">AI助手</span>
+                  <span className="gwb-edge-pill__label">应用助理</span>
                 </button>
               </div>
             ) : null}

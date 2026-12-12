@@ -336,7 +336,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   pinnedSessions: [],
   selectedProject: null,
   expandedProjectIds: {},
-  isLoadingProjects: false,
+  // Start as loading so the sidebar shows a skeleton instead of an empty state on first paint.
+  isLoadingProjects: true,
   error: null,
 
   setWorkMode: async (workMode) => {

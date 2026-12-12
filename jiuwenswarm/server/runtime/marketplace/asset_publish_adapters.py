@@ -21,6 +21,7 @@ from jiuwenswarm.common.mcp_package_manifest import (
     load_mcp_package,
 )
 
+from .app_publish_scripts import validate_app_publish_scripts
 from .asset_publish_models import PublishIdentity
 
 
@@ -579,6 +580,7 @@ def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> 
             permissions = ["ai"]
     except ValueError as exc:
         _fail("INVALID_PACKAGE", APP_AI_ROLES_FILE, str(exc))
+    changes.extend(validate_app_publish_scripts(root))
     return {
         "normalizations": changes,
         "icon_png": _app_icon_png(root, entry_metadata["icon_href"]),

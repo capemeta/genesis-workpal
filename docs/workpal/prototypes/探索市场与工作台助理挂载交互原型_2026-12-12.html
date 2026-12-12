@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>启元AI Studio · 探索与工作台应用</title>
+<style>
+:root{--ink:#122039;--dim:#536681;--line:#dce6f0;--blue:#085ecb;--soft:#edf6ff;--teal:#007965;--brand:linear-gradient(105deg,#095dec,#008fae)}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.6 "Microsoft YaHei UI","PingFang SC",sans-serif;background:linear-gradient(#edfbff,white 245px) no-repeat;min-height:100vh}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid #d6e1ee;padding:8px 15px;border-radius:10px;cursor:pointer;max-width:100%}
+button{font-weight:550}input{cursor:text;min-width:0}button:hover:not(:disabled){background:#e8f3ff;color:#064eae}button:disabled{opacity:.58;cursor:default}
+:focus-visible{outline:3px solid #4286ee;outline-offset:3px}button.go,.filters button.on{background:var(--brand);color:white;border-color:transparent;background-origin:border-box}
+button.go:hover:not(:disabled){background:#074bbf;color:white}
+h1,h2,h3,p{margin:0}h1{font-size:32px;letter-spacing:-.03em}h2{font-size:22px}h3{font-size:18px}p,small{color:var(--dim)}small{font-size:13px}
+header,.line,.spread,nav,.tabs,.filters,footer,.pair{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.spread,footer{justify-content:space-between}
+header{padding:13px 4%;border-bottom:1px solid #cbeaf4;background:#ffffffde}.logo{display:flex;align-items:center;gap:9px;font-size:20px;font-weight:bold}.logo b{border-radius:50%;color:white;display:grid;place-items:center;background:var(--brand);width:36px;height:36px;font:700 25px Georgia}
+nav{padding:4px 6px;border:1px solid #c6eaf4;border-radius:32px;box-shadow:0 3px 10px #0060a816;gap:4px;background:white}
+nav button,.flat,.tabs button,.filters button{background:none;border:none;padding:8px 15px;border-radius:22px}
+nav button.on{background:var(--brand);color:white}.flat{color:var(--blue)}.label{color:var(--blue);background:var(--soft);border-radius:7px;padding:3px 8px;font-size:13px}
+main{width:min(1240px,92%);margin:35px auto}.tabs{gap:26px;border-bottom:1px solid var(--line);margin:14px 0 20px}.tabs button{padding:11px 1px;border-radius:0;border-bottom:3px solid transparent}
+.tabs .on{border-bottom-color:var(--blue);color:var(--blue)}.frame,article{border:1px solid var(--line);border-radius:17px;background:white;box-shadow:0 2px 4px #15345c07}
+.frame{padding:18px 20px}.filters{gap:4px}.filters button{font-size:14px;padding:6px 13px}.filters button:not(.on){color:var(--dim)}
+.scenes{border-top:1px solid #edf1f7;margin-top:14px;padding-top:13px}.scenes button{background:#f4f6fa;font-size:13px;padding:4px 11px}.scenes button.on{background:#d8f4f6;color:#006579}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0}article{display:flex;flex-direction:column;padding:20px;gap:10px;background:linear-gradient(222deg,#f3fbff,white 23%);min-height:255px}
+.icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--soft);color:var(--blue);font-weight:bold;font-size:20px}
+.icon svg{width:25px;height:25px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.c1,.ok{color:#006c59;background:#e1f8f1}.c2{color:#6942c3;background:#f2ecff}.c3{color:#994110;background:#fff0dc}
+article h3{font-size:18px}article p{font-size:14px}article footer,.bottom{border-top:1px solid var(--line);margin-top:auto;padding-top:14px}article button{font-size:14px;padding:6px 11px}article .flat{padding:5px}.stack{display:grid;gap:16px}.pair{padding:18px 0;border-bottom:1px solid var(--line)}.pair:last-child{border:0}.grow{flex:1;min-width:120px}
+dialog{border:0;padding:0;color:var(--ink);width:min(520px,94vw);border-radius:18px;max-height:94dvh}dialog::backdrop{background:#16283f66}
+dialog.drawer{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(690px,100vw);border-radius:0}
+.inside{padding:24px}.drawer .inside{min-height:100%;display:flex;flex-direction:column}.drawer .bottom{position:sticky;bottom:0;background:white;padding:14px 0;margin-top:20px}
+.note{background:#f0f7ff;padding:13px 16px;color:#255284;border-radius:10px}.rowlabel{width:85px;color:var(--dim);flex-shrink:0}
+label{display:flex;gap:9px;align-items:center;flex-wrap:wrap}input[type=checkbox]{width:17px;height:17px;accent-color:var(--blue)}
+.disabledText{color:var(--dim)}#live{font-size:14px;color:var(--teal)}.empty{grid-column:1/-1;padding:48px;text-align:center}.wide{flex:1;min-width:180px}
+@media(max-width:1030px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}nav{order:3}main{margin-top:22px}}
+@media(max-width:680px){.cards{grid-template-columns:1fr}.logo{font-size:17px}nav{width:100%;justify-content:space-around}nav button{padding:7px 9px}.tabs{gap:15px}h1{font-size:26px}.frame,.inside,article{padding:15px}.pair{gap:7px}.rowlabel{width:100%}article{min-height:225px}.filters button{padding:6px 9px}.drawer .bottom{position:static}.line{gap:7px}}
+</style></head>
+<body>
+<header><div class="logo"><b>G</b>启元AI <span class="label">Studio</span></div>
+<nav aria-label="原型场景"><button id="explore" onclick="market()">探索</button><button id="settings" onclick="apps()">设置 · 工作台应用</button></nav>
+<div class="line"><small>交互原型 · 模拟数据</small><button class="flat" onclick="location.reload()">重置</button></div></header>
+<main id="main"></main><dialog id="dialog" aria-labelledby="title"></dialog>
+<script>
+const main=document.querySelector('main'),modal=document.querySelector('dialog')
+const types=['全部','专家','专家团','技能','连接器','应用助理','工作流','文件模板']
+const paths=['','M5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0','M3 20v-2q0-5 6-5t6 5v2 M12 7a3 3 0 1 1-6 0a3 3 0 1 1 6 0 M16 4a3 3 0 1 1 0 6 M17 13q5 0 5 6','M12 2l2 7 7 3-7 2-2 8-3-8-7-2 7-3z','M8 5h8v12H8z M10 1v4m4-4v4 M12 17v5 M5 10h14','M3 5h18v13H9l-5 4v-4H3z M8 10h8m-8 4h5','M3 3h7v6H3z M14 15h7v6h-7z M6 9v9h8','M5 2h10l4 4v16H5z M9 10h6m-6 4h6m-6 4h4']
+const items=[
+[5,'采购核单助理','比对采购单和供应商报价，按采购制度生成差异表。','采购','采购 OA','在应用中打开'],
+[1,'合同审查专家','定位违约责任、付款期限和缺失条款，给出修订建议。','法务','在线 · 另有桌面版','在线运行'],
+[2,'经营分析专家团','财务和运营专员协作解读月度报表，生成经营摘要。','财务','WorkPal','安装到 WorkPal'],
+[3,'会议纪要整理','按议题整理结论、责任人和完成时间。','办公','WorkPal','安装到 WorkPal'],
+[4,'供应商目录','用本人账号查询资质与履约信息，仅读取获准字段。','采购','需本人授权','连接账号'],
+[5,'报销助理','核对发票与差旅标准，生成报销说明。','财务','财务系统 · 需席位','申请使用'],
+[6,'到货差异核对','核对到货数量，生成待处理差异清单。','采购','在线','开始任务'],
+[7,'采购比价表','按企业标准字段与计价规则生成 Excel 比价表。','采购','仅限生成','套用模板']]
+const library=[items,[[3,'制度摘录','仅供试用，不能下载原文件。','办公','李宁分享 · 剩余 7 天','试用']],[[1,'售后问答智能体','复制基础问答配置，再绑定自己的产品知识库。','办公','智能体模板','用此模板创建'],[6,'合同审批流程','从示例流程开始，配置本部门的审核环节。','法务','工作流模板','用此模板创建']]]
+const tag=(t,c='')=>`<span class="label ${c}">${t}</span>`
+const button=(n,fn,cls='')=>`<button class="${cls}" onclick="${fn}">${n}</button>`
+const icon=n=>`<span class="icon c${n%4}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[n]}"/></svg></span>`
+const tabs=(a,k,fn)=>`<div class="tabs">${a.map((n,i)=>`<button aria-pressed="${i===k}" class="${i===k?'on':''}" onclick="${fn}(${i})">${n}</button>`).join('')}</div>`
+let section=0,kind=0,scene='全部',sort=0,query='',pending=false,extra=false,member=0,expanded=false
+function mark(i){document.querySelectorAll('nav button').forEach((b,k)=>{b.classList.toggle('on',i===k);b.setAttribute('aria-pressed',i===k)})}
+function choose(i){section=i;kind=0;scene='全部';query='';market();document.querySelectorAll('main .tabs button')[i].focus()}
+function market(){
+ mark(0)
+ main.innerHTML=`<div class="spread"><h1>探索市场</h1>${button(section===2?'创建模板':'我的提交','info('+section+')','flat')}</div>
+ ${tabs(['企业市场','共享给我','创作模板'],section,'choose')}
+ <section class="frame"><div class="spread"><div class="filters" id="kinds"></div>
+ <div class="line"><input id="q" type="search" placeholder="搜索名称、任务或应用" aria-label="搜索能力" oninput="query=this.value;cards()">
+ <select aria-label="排序" onchange="sort=this.selectedIndex;cards()"><option>推荐排序</option><option>名称排序</option></select></div></div>
+ <div class="spread scenes"><div id="scenes" class="filters"></div><small id="total" aria-live="polite"></small></div></section>
+ <div class="cards" id="cards"></div>`
+ document.querySelector('#q').value=query;main.querySelector('select').selectedIndex=sort;filters()
+}
+function filters(){
+ document.querySelector('#kinds').innerHTML=types.map((t,i)=>i>5||section&&i&&!library[section].some(it=>it[0]===i)?'':button(t,`kind=${i};filters()`,kind===i?'on':'')).join('')+(section===0?`<select aria-label="更多类型" onchange="kind=+this.value;filters()"><option value="0">更多</option><option value="6" ${kind===6?'selected':''}>工作流</option><option value="7" ${kind===7?'selected':''}>文件模板</option></select>`:'')
+ document.querySelector('#scenes').innerHTML='<small>业务场景</small>'+['全部',...new Set(library[section].map(it=>it[3]))].map(s=>button(s,`scene='${s}';filters()`,scene===s?'on':'')).join('')
+ cards()
+}
+function cards(){
+ let list=library[section].filter(x=>(!kind||kind===x[0])&&(scene==='全部'||x[3]===scene)&&x.join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+ if(sort)list.sort((a,b)=>a[1].localeCompare(b[1],'zh'))
+ document.querySelector('#total').textContent='共 '+list.length+' 项'
+ document.querySelector('#cards').innerHTML=list.map(x=>{const [k,title,desc,s,host,action]=x,i=library[section].indexOf(x)
+ return `<article><div class="spread">${icon(k)}${tag(section===2?'创作模板':types[k],k===5?'ok':'')}</div><h3>${title}</h3><p>${desc}</p><footer><small>${host}</small><div class="line">${button('详情','detail('+i+')','flat')}${button(action,'act('+i+')','go')}</div></footer></article>`}).join('')||`<div class="empty"><p>没有符合条件的能力</p>${button('清除筛选','choose(section)','flat')}</div>`
+}
+function show(title,content,drawer=false){
+ modal.className=drawer?'drawer':''
+ modal.innerHTML=`<div class="inside stack"><div class="spread"><h2 id="title">${title}</h2>${button('关闭','modal.close()','flat')}</div>${content}</div>`
+ if(!modal.open)modal.showModal()
+ modal.scrollTop=0
+}
+function info(n){show(n===2?'创建模板':'我的提交',n===2?'<p>在创作模板中保留原有模板编辑器入口。此原型只演示目录切换。</p>':'<p>采购核单助理 · 新增合同审查专员</p>'+tag(pending?'待审核':'尚未提交'))}
+function detail(i){
+ const x=library[section][i]
+ show(x[1],`<p>${x[2]}</p><div>${tag(x[3])} ${tag(x[4])}</div><p>${section===0&&i===0?'应用内使用 · 仅限采购单详情。绑定和受众由工作台应用管理。':'此处展示已获权的交付方式和使用要求。'}</p>
+ <div class="spread">${section===0&&i===0?button('管理应用绑定','modal.close();apps();edit(1)','flat'):''}${button(x[5],'act('+i+')','go')}</div>`)
+}
+function act(i){
+ const x=library[section][i]
+ if(section===0&&i===0){show('采购 OA · 应用助理',`<div id="view"></div>`);preview();return}
+ show(x[5],`<strong>${x[1]}</strong><p>${x[4]}</p><div class="note">原型到达“${x[5]}”流程。未创建资源或发起外部请求。</div>`)
+}
+function apps(){
+ mark(1)
+ main.innerHTML=`<small>设置　/　平台治理</small><h1>工作台应用</h1>
+ <p>管理业务系统入口、成员可见范围和应用助理。</p>
+ <section class="frame" style="margin-top:22px"><div class="pair">${icon(5)}<div class="wide"><h3>采购 OA</h3><small>采购管理 · Portal / WorkPal</small></div>
+ ${tag('已启用','ok')}${button('应用助理 · 1 个生效'+(pending?' · 1 个待审':''),'edit(1)','flat')}${button('编辑','edit(0)')}</div>
+ <div class="pair">${icon(6)}<div class="wide"><h3>ERP</h3><small>供应链 · Portal / WorkPal</small></div>${tag('已启用','ok')}${button('尚未配置助理','emptyBinding()','flat')}</div></section>`
+}
+function emptyBinding(){show('ERP · 应用助理','<p>暂无绑定。可复用已有方案，独立配置 ERP 的页面、任务、知识和受众。</p><div class="note">本次演示使用采购 OA 进行挂载。</div>'+button('查看采购 OA 配置','edit(1)','go'),true)}
+function edit(i){
+ const settings=`<div class="stack"><div class="frame"><small>磁贴预览</small><div class="pair">${icon(5)}<strong>采购 OA</strong>${tag('Portal')}${tag('WorkPal')}</div></div>
+ <h3>基础信息</h3><div class="line"><label>应用名称<input value="采购 OA" readonly></label><label>应用标识<input value="purchase-oa" readonly></label></div>
+ <label>系统访问网址<input class="wide" value="https://procurement.example" readonly></label><p>本页只读展示原有应用设置，助理配置可在同级页签管理。</p></div>`
+ const bindings=`<div class="stack">
+ <div class="spread"><h3>已挂载的助理</h3>${pending?tag('1 项待审','c3'):button(extra?'取消新增':'添加助理','extra=!extra;edit(1)','flat')}</div>
+ <div class="frame"><div class="spread"><div class="line">${icon(5)}<b>采购核单</b>${tag('默认','ok')}</div>${button(expanded?'收起配置':'范围与配置','expanded=!expanded;edit(1)','flat')}</div>
+ <small>采购单详情　·　采购部及下级，可填草稿　·　审计员只读</small>
+ ${expanded?'<div class="note">执行目标　采购专家（本机）和制度问答（云端）<br>知识库　采购制度 / 已生效<br>输出模板　标准比价表.xlsx<br>禁止自动提交，云端问答不传采购单内容。</div>':''}</div>
+ ${extra||pending?`<section class="frame stack"><div class="spread"><b>合同审查专员</b>${tag(pending?'待审核':'绑定草稿','c3')}</div><p>仅采购部 · 合同审查 · 在线只读 · 不对审计员开放</p><small>示例中只有这一个可添加的获批方案。提交后原默认助理仍然生效。</small></section>`:''}
+ <div class="spread"><h3>员工预览</h3><small>按已生效权限展示</small></div><div id="view"></div>
+ </div><footer class="bottom"><span id="live" role="status">${pending?'已提交，待审核后生效':'应用设置与助理分开保存'}</span>${extra&&!pending?button('查看变更并提交审核','confirmDraft()','go'):button('完成','modal.close()','go')}</footer>`
+ show('编辑工作台应用',tabs(['应用设置','应用助理'],i,'edit')+(i?bindings:settings),true)
+ if(i)preview()
+ modal.querySelectorAll('.tabs button')[i].focus()
+}
+function confirmDraft(){show('确认提交绑定',`<h3>采购 OA · 合同审查专员</h3><p>范围为采购部及下级 24 人。仅限本应用，允许在线审查选定合同。不会自动提交业务数据。原采购核单助理仍为默认项。</p><div class="spread">${button('返回草稿','edit(1)')}${button('确认提交','pending=true;extra=false;apps();edit(1)','go')}</div>`,true)}
+function preview(){
+ document.querySelector('#view').innerHTML=`<div class="frame stack"><label>预览成员<select onchange="member=this.selectedIndex;preview();document.querySelector('#view select').focus()">${['小陈 · 采购一组','小周 · 审计员','小李 · 财务部'].map((n,i)=>`<option ${i===member?'selected':''}>${n}</option>`).join('')}</select></label>
+ ${member===2?'<p>可进入采购 OA，不显示此助理。</p>':`<div class="spread"><strong>采购核单</strong>${tag(member?'只读':'可填草稿','ok')}</div><div class="line">${['核对当前单据','查询制度依据',...(member?[]:['填写草稿'])].map((n,i)=>button(n,'sample('+i+')')).join('')}</div>
+ <div role="status" class="note" id="result">依据《采购制度》，输出标准比价表。当前只预览权限。</div>`}</div>`
+}
+function sample(i){document.querySelector('#result').textContent=['本机核对完成。示例单据有一项价差，未提交。','云端制度问答 · 已匹配采购办法，未发送本页内容。','可预填草稿，正式提交仍由本人完成。'][i]}
+market()
+</script></body></html>

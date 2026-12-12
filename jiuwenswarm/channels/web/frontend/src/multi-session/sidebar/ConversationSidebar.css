@@ -1087,3 +1087,36 @@
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+
+.conversation-sidebar__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 8px 4px;
+}
+.conversation-sidebar__skeleton-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.conversation-sidebar__skeleton-bar {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(128, 128, 128, 0.12) 25%, rgba(128, 128, 128, 0.22) 50%, rgba(128, 128, 128, 0.12) 75%);
+  background-size: 200% 100%;
+  animation: conversation-sidebar-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+.conversation-sidebar__skeleton-heading {
+  width: 32px;
+  height: 10px;
+}
+.conversation-sidebar__skeleton-row {
+  height: 14px;
+}
+@keyframes conversation-sidebar-skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-sidebar__skeleton-bar { animation: none; }
+}

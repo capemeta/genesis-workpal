@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 import sys
 import traceback
 from importlib import import_module
@@ -116,33 +115,14 @@ async def verify_memory_runtime(root: Path, *, check_portal: bool = False) -> No
 
 def run_isolated(executable: Path) -> int:
     """Set private paths before the executable imports user configuration."""
-    executable = executable.resolve()
-    with TemporaryDirectory(prefix="memory-bundle-check-") as directory:
-        root = Path(directory)
-        (root / "config").mkdir()
-        env = {}
-        model_prefixes = ("JIUWEN_MEMORY_", "EMBED_")
-        for key, value in os.environ.items():
-            if not key.startswith(model_prefixes):
-                env[key] = value
-        env.update({
-            "JIUWENSWARM_DATA_DIR": str(root),
-            "JIUWENSWARM_HOME": str(root),
-            "AGENTOS_GATEWAY_LOG_DIR": str(root / "logs"),
-        })
-        env.pop("JIUWENSWARM_RUNTIME_WORKSPACE_READY", None)
-        result = subprocess.run(
-            [str(executable), str(Path(__file__).resolve())],
-            cwd=root,
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            check=False,
-        )
-        if result.returncode:
-            logging.error("Frozen JiuwenMemory verification failed (exit %s)", result.returncode)
-            for log in sorted(root.rglob("*.log")):
-                logging.error("%s", log.read_text(encoding="utf-8", errors="replace")[-16000:])
-        return result.returncode
+    if __package__:
+        from .verify_frozen_script import run_frozen_script
+    else:
+        from verify_frozen_script import run_frozen_script
+
+    model_prefixes = ("JIUWEN_MEMORY_", "EMBED_")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(model_prefixes)}
+    return run_frozen_script(executable, Path(__file__), "JiuwenMemory", environment=env)
 
 
 def main() -> int:

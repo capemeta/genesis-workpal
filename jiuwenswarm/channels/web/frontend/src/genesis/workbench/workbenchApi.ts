@@ -722,7 +722,7 @@ export async function streamWorkbenchRuntimeTurnApi(
   });
   if (!response.ok || !response.body) {
     let code = `HTTP_${response.status}`;
-    let message = `工作台高级运行时请求失败（HTTP ${response.status}）`;
+    let message = `应用中心高级运行时请求失败（HTTP ${response.status}）`;
     try {
       const errBody = (await response.json()) as { error?: { code?: string; message?: string }; detail?: string };
       if (errBody?.error?.code) code = errBody.error.code;
@@ -738,7 +738,7 @@ export async function streamWorkbenchRuntimeTurnApi(
     throw new WorkbenchApiError(
       503,
       'WORKBENCH_RUNTIME_UNAVAILABLE',
-      '工作台执行服务返回了无效的事件流，请检查服务后重试',
+      '应用中心执行服务返回了无效的事件流，请检查服务后重试',
     );
   }
   const reader = response.body.getReader();

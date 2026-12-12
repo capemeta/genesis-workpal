@@ -180,8 +180,8 @@ class InstanceCommand:
 
         return None
 
-    def check_ports_conflicts(self) -> list[tuple[str, int]]:
-        """Check all instance ports and return the list of conflicts.
+    def check_ports_conflicts(self, *, include_frontend: bool = True) -> list[tuple[str, int]]:
+        """Check the ports required for this launch and return conflicts.
 
         Unlike ``check_ports_available`` (which returns an exit code), this
         returns the structured conflict list so callers (e.g. the fallback
@@ -198,6 +198,8 @@ class InstanceCommand:
         conflicts: list[tuple[str, int]] = []
 
         for port_type, port in self.config.ports.items():
+            if port_type == "frontend" and not include_frontend:
+                continue
             if not is_port_available("127.0.0.1", port):
                 conflicts.append((port_type, port))
                 logging.info(f"  ✗ {port_type}: {port} - already in use")
@@ -1032,7 +1034,8 @@ def _run(mode: str) -> int:
     if cmd.validate_and_load():
         return 1
 
-    conflicts = cmd.check_ports_conflicts()
+    # App mode runs the backend alongside the separately started frontend.
+    conflicts = cmd.check_ports_conflicts(include_frontend=mode != "app")
     if conflicts:
         if _resolve_ports_with_fallback(cmd, conflicts=conflicts) is not None:
             return 1
@@ -1185,7 +1188,7 @@ def _start_named_instance(name: str, mode: str) -> int:
     # Port availability: on conflict, try to fall back to a free port group
     # (persists to instances.yaml + bootstrap .env so subprocesses/TUI/CLI
     # pick up the new ports). Only hard-fail if no fallback is possible.
-    conflicts = cmd.check_ports_conflicts()
+    conflicts = cmd.check_ports_conflicts(include_frontend=mode != "app")
     if conflicts:
         if _resolve_ports_with_fallback(cmd, conflicts=conflicts) is not None:
             return 1

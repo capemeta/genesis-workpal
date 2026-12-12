@@ -63,6 +63,7 @@ from jiuwenswarm.common.paths import (
     migrate_profile_data_root_layout,
     _find_config_template_path,
     _find_package_root,
+    _is_migration_link,
     get_agent_home_dir,
     get_agent_root_dir,
     get_agent_sessions_dir,
@@ -765,7 +766,7 @@ def cleanup_team_files(workspace_dir: Path) -> None:
 
     # 清理 {workspace_dir}/workspace/ (旧版本 team workspace)
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists():
+    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -2911,16 +2912,16 @@ def append_jsonl_log(
 
 
 def configure_openjiuwen_runtime_logging() -> None:
-    """Point openjiuwen_runtime file logs at the current log directory.
+    """Give the Runtime Worker its own rotating SDK log.
 
-    The SDK resolves its file handler relative to the process cwd. Call this
-    before the first ``get_logger()``. Failures are logged and swallowed.
+    The Gateway's rotating handler owns openjiuwen_runtime.log. Configure the
+    Worker before its first SDK log so it never rotates the Gateway's file.
     """
     try:
         from openjiuwen_runtime.foundation.log import setup_logging
 
         setup_logging(
-            log_file=str(get_logs_dir() / "runtime" / "openjiuwen_runtime.log")
+            log_file=str(get_logs_dir() / "runtime" / "openjiuwen_runtime_worker.log")
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("openjiuwen runtime logging bootstrap failed: %s", exc)

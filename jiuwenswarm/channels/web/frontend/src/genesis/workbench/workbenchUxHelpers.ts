@@ -147,7 +147,7 @@ export function resolveActiveMicroStep(
   if (run.hasPageActivity) {
     return {
       title: run.currentLabel || '正在协同执行任务',
-      detail: run.phaseDetail || '正在与工作台页面协同处理',
+      detail: run.phaseDetail || '正在与应用中心页面协同处理',
     };
   }
   return null;

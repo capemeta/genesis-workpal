@@ -528,7 +528,6 @@ $BuildConfig = $BuildConfigJson | ConvertFrom-Json
 $BuildDistDirName = [string]$BuildConfig.dist_dir_name
 $BuildExecutableNameWindows = [string]$BuildConfig.executable_name_windows
 $BuildVersion = [string]$BuildConfig.version
-$BuildErrorLogName = [string]$BuildConfig.error_log_name
 $BuildSetupBaseName = [string]$BuildConfig.setup_base_name
 $BuildSetupFilename = [string]$BuildConfig.setup_filename
 # The shell exe uses the canonical display name (WorkSwarm.exe), while the
@@ -650,9 +649,10 @@ if ($FrontendOnly) {
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
     }
+}
 
-    # Verify the actual frozen runtime, not only the source configuration
-    # (same self-check as the Python packaging build in build-exe.ps1).
+# Check the actual backend before assembling the installer, including reused builds.
+if (-not $FrontendOnly) {
     $FrozenExe = Join-Path $BackendDist $BuildExecutableNameWindows
     $GatewayVerifier = Join-Path $ProjectRoot "scripts\verify_gateway_adapter_bundle.py"
     uv run --no-sync python $GatewayVerifier --executable $FrozenExe
@@ -667,47 +667,18 @@ if ($FrontendOnly) {
     }
 
     $A2UIVerifier = Join-Path $ProjectRoot "scripts\verify_a2ui_bundle.py"
-    $VerifyProcess = Start-Process `
-        -FilePath $FrozenExe `
-        -ArgumentList @("`"$A2UIVerifier`"") `
-        -Wait `
-        -PassThru `
-        -NoNewWindow
-    if ($VerifyProcess.ExitCode -ne 0) {
-        throw "Frozen A2UI bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-    }
-
-    $RsiVerifier = Join-Path $ProjectRoot "scripts\verify_rsi_bundle.py"
-    $RsiVerifyProcess = Start-Process `
-        -FilePath $FrozenExe `
-        -ArgumentList @("`"$RsiVerifier`"") `
-        -Wait `
-        -PassThru `
-        -NoNewWindow
-    if ($RsiVerifyProcess.ExitCode -ne 0) {
-        throw "Frozen RSI bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-    }
-
-    $ExtensionsVerifier = Join-Path $ProjectRoot "scripts\verify_gateway_extensions_bundle.py"
-    $ExtensionsVerifyProcess = Start-Process `
-        -FilePath $FrozenExe `
-        -ArgumentList @("`"$ExtensionsVerifier`"") `
-        -Wait `
-        -PassThru `
-        -NoNewWindow
-    if ($ExtensionsVerifyProcess.ExitCode -ne 0) {
-        throw "Frozen Gateway extensions bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-    }
-
-    $CuaVerifier = Join-Path $ProjectRoot "scripts\verify_computer_use_bundle.py"
-    $CuaVerifyProcess = Start-Process `
-        -FilePath $FrozenExe `
-        -ArgumentList @("`"$CuaVerifier`"") `
-        -Wait `
-        -PassThru `
-        -NoNewWindow
-    if ($CuaVerifyProcess.ExitCode -ne 0) {
-        throw "Frozen Computer Use bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+    $BundleVerifier = Join-Path $ProjectRoot "scripts\verify_frozen_script.py"
+    $BundleScripts = @(
+        $A2UIVerifier
+        (Join-Path $ProjectRoot "scripts\verify_rsi_bundle.py")
+        (Join-Path $ProjectRoot "scripts\verify_gateway_extensions_bundle.py")
+        (Join-Path $ProjectRoot "scripts\verify_computer_use_bundle.py")
+    )
+    foreach ($CheckScript in $BundleScripts) {
+        uv run --no-sync python $BundleVerifier --executable $FrozenExe --script $CheckScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frozen bundle verification failed for $CheckScript. See verifier output above."
+        }
     }
 
     # The PyInstaller spec intentionally allows platforms for which gitcode-cli
@@ -718,24 +689,13 @@ if ($FrontendOnly) {
     $BundledGitCodeExe = Join-Path $BackendDist "_internal\gitcode.exe"
     if (Test-Path -LiteralPath $BundledGitCodeExe -PathType Leaf) {
         $GitCodeVerifier = Join-Path $ProjectRoot "scripts\verify_gitcode_cli_bundle.py"
-        $GitCodeVerifyProcess = Start-Process `
-            -FilePath $FrozenExe `
-            -ArgumentList @("`"$GitCodeVerifier`"") `
-            -Wait `
-            -PassThru `
-            -NoNewWindow
-        if ($GitCodeVerifyProcess.ExitCode -ne 0) {
-            throw "Frozen GitCode CLI bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+        uv run --no-sync python $BundleVerifier --executable $FrozenExe --script $GitCodeVerifier
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frozen GitCode CLI bundle verification failed. See verifier output above."
         }
     } else {
         Write-Warning "gitcode-cli has no bundled Windows binary; the GitCode connector will use its existing pip fallback"
     }
-}
-
-# Also check reused backends so an older bundle with missing Memory modules
-# cannot silently pass through -ReuseBackend into a new installer.
-if (-not $FrontendOnly) {
-    $FrozenExe = Join-Path $BackendDist $BuildExecutableNameWindows
     $MemoryVerifier = Join-Path $ProjectRoot "scripts\verify_memory_bundle.py"
     uv run --no-sync python $MemoryVerifier --executable $FrozenExe
     if ($LASTEXITCODE -ne 0) {
@@ -864,14 +824,9 @@ if (-not $FrontendOnly) {
         # 把它前置到 PATH，验证包内 Playwright MCP + Node 真能跑起来。
         $BackendFrozenExe = Join-Path $BackendDir $BuildExecutableNameWindows
         $PlaywrightVerifier = Join-Path $ProjectRoot "scripts\verify_playwright_mcp_bundle.py"
-        $PlaywrightVerifyProcess = Start-Process `
-            -FilePath $BackendFrozenExe `
-            -ArgumentList @("`"$PlaywrightVerifier`"") `
-            -Wait `
-            -PassThru `
-            -NoNewWindow
-        if ($PlaywrightVerifyProcess.ExitCode -ne 0) {
-            throw "Frozen Playwright MCP bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
+        uv run --no-sync python $BundleVerifier --executable $BackendFrozenExe --script $PlaywrightVerifier
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frozen Playwright MCP bundle verification failed. See verifier output above."
         }
     } else {
         Write-Host "  Skipping bundled Node.js runtime (BUNDLE_NODE=$BundleNode)" -ForegroundColor Yellow

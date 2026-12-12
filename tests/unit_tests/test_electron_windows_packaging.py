@@ -75,23 +75,27 @@ def test_inno_setup_bootstrap_reuses_shared_installer(tmp_path, scenario, expect
 def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_code):
     source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
     start = source.index("    $GatewayVerifier =")
-    end = source.index("    $A2UIVerifier =", start)
-    assert source.index("if (-not $FrontendOnly) {", source.index("$ShellExeName =")) < start
-    assert end < source.index("# ── 5.")
+    end = source.rindex("}", start, source.index("# ── 5."))
+    reuse = source.index("} elseif ($ReuseBackend")
+    assert source.index("\n}\n", reuse) < source.index("if (-not $FrontendOnly) {", reuse) < start
     script = tmp_path / "verify.ps1"
     script.write_text(
         "$ErrorActionPreference = 'Stop'\n"
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
         "$ProjectRoot = 'C:\\build with spaces'\n"
+        "$BackendDist = 'C:\\frozen backend'\n"
         "$FrozenExe = 'C:\\frozen backend\\workswarm.exe'\n"
-        "$BuildErrorLogName = 'error.log'\n"
         "$script:verifierIndex = 0\n"
-        "$expectedVerifiers = @('verify_gateway_adapter_bundle.py', 'verify_swarm_resources_bundle.py')\n"
+        "$expectedVerifiers = @('verify_gateway_adapter_bundle.py', 'verify_swarm_resources_bundle.py', "
+        "'verify_a2ui_bundle.py', 'verify_rsi_bundle.py', 'verify_gateway_extensions_bundle.py', "
+        "'verify_computer_use_bundle.py', 'verify_memory_bundle.py')\n"
         "function uv {\n"
-        "if ($args.Count -ne 6) { throw 'bad argument count' }\n"
         "if (($args[0..2] -join ' ') -cne 'run --no-sync python') { throw 'bad launcher' }\n"
         "$expectedPath = Join-Path $ProjectRoot ('scripts\\' + $expectedVerifiers[$script:verifierIndex])\n"
-        "if ($args[3] -cne $expectedPath) { throw 'unexpected verifier path' }\n"
+        "$bundlePath = Join-Path $ProjectRoot 'scripts\\verify_frozen_script.py'\n"
+        "if ($script:verifierIndex -in 2..5) {\n"
+        "if ($args.Count -ne 8 -or $args[3] -cne $bundlePath -or $args[6] -cne '--script' -or $args[7] -cne $expectedPath) { throw 'bad isolated verifier arguments' }\n"
+        "} elseif ($args.Count -ne 6 -or $args[3] -cne $expectedPath) { throw 'bad dedicated verifier arguments' }\n"
         "$script:verifierIndex++\n"
         "if ($args[4] -cne '--executable' -or $args[5] -cne $FrozenExe) { throw 'split executable path' }\n"
         f"$global:LASTEXITCODE = {exit_code}\n"

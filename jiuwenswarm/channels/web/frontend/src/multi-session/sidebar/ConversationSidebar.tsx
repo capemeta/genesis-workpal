@@ -755,6 +755,28 @@ function CronJobRow({
   );
 }
 
+const SKELETON_GROUPS = [3, 2, 4];
+
+/** Placeholder shown while the workspace list is loading for the first time. */
+function SidebarSkeleton() {
+  return (
+    <div className="conversation-sidebar__skeleton" aria-hidden data-testid="multi-session-sidebar-skeleton">
+      {SKELETON_GROUPS.map((rows, groupIndex) => (
+        <div key={groupIndex} className="conversation-sidebar__skeleton-group">
+          <span className="conversation-sidebar__skeleton-bar conversation-sidebar__skeleton-heading" />
+          {Array.from({ length: rows }, (_, rowIndex) => (
+            <span
+              key={rowIndex}
+              className="conversation-sidebar__skeleton-bar conversation-sidebar__skeleton-row"
+              style={{ width: `${86 - ((groupIndex * 3 + rowIndex) % 4) * 12}%` }}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ConversationSidebar({
   activeSessionId,
   revealSessionId,
@@ -807,6 +829,7 @@ export function ConversationSidebar({
     projectSessionTotals,
     sessionVisibility,
     pinnedSessions,
+    isLoadingProjects,
     expandedProjectIds,
     setSelectedProject,
     toggleProjectExpanded,
@@ -816,6 +839,9 @@ export function ConversationSidebar({
     collapseSessions,
     setWorkMode,
   } = useWorkspaceStore();
+
+  // Show a skeleton only for the very first load, not for background refreshes.
+  const showInitialSkeleton = isLoadingProjects && projects.length === 0 && pinnedSessions.length === 0;
 
   useEffect(() => {
     if (!workModeMenuOpen) return;
@@ -1421,6 +1447,10 @@ export function ConversationSidebar({
             />
           </div>
           <div className="conversation-sidebar__body" data-testid="multi-session-sidebar-body">
+            {showInitialSkeleton ? (
+              <SidebarSkeleton />
+            ) : (
+              <>
             {hasPinnedSection ? (
               <div
                 className="conversation-sidebar__group conversation-sidebar__group--pinned"
@@ -1561,6 +1591,8 @@ export function ConversationSidebar({
                 {defaultProject ? renderSessionPagination(defaultProject.project_id, false) : null}
               </div>
             </div>
+              </>
+            )}
           </div>
         </div>
         {pathDialogOpen ? (
