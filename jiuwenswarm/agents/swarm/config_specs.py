@@ -146,6 +146,7 @@ _COMMON_TOOL_NAMES: tuple[str, ...] = (
     registry.XIAOYI_PHONE,
     registry.CRON_TOOLS,
     registry.SEND_FILE,
+    registry.GENESIS_OFFICE_TOOLS,
 )
 
 # Parameterless code-profile rails (the code variant of the common rails plus
@@ -204,6 +205,7 @@ _CODE_TOOL_NAMES: tuple[str, ...] = (
     registry.CODE_EXTRA_TOOLS,
     registry.CRON_TOOLS,
     registry.SEND_FILE,
+    registry.GENESIS_OFFICE_TOOLS,
 )
 
 # Rails a scheduled-dispatch reviewer keeps from the teammate's set, per profile.

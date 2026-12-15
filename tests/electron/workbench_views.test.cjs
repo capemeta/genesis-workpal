@@ -1380,3 +1380,114 @@ test('embedded View keeps full layout, captures the clipped viewport, and forwar
   assert.equal(clipHost.visible, false);
   assert.equal(pageView.visible, false);
 });
+
+test('closing a popped-out standalone window docks the live page back without closing the main tab', async () => {
+  const mocks = createElectronMocks();
+  const createdWindows = [];
+  const createdViews = [];
+  class TrackingBaseWindow extends mocks.FakeBaseWindow {
+    constructor(opts) {
+      super(opts);
+      createdWindows.push(this);
+    }
+    simulateUserClose() {
+      const closeHandler = this.listeners.get('close');
+      let prevented = false;
+      if (closeHandler) {
+        closeHandler({ preventDefault: () => { prevented = true; } });
+      }
+      if (prevented) return false;
+      // Electron destroys any child views still attached when the native window closes.
+      for (const child of [...this.children]) {
+        child.closed = true;
+      }
+      this.children.clear();
+      this.destroyed = true;
+      const closedHandler = this.listeners.get('closed');
+      if (closedHandler) closedHandler();
+      return true;
+    }
+  }
+  class TrackingWebContentsView extends mocks.FakeWebContentsView {
+    constructor(opts) {
+      super(opts);
+      createdViews.push(this);
+    }
+  }
+
+  const stateEvents = [];
+  let ownerDestroyed = false;
+  mocks.owner.isDestroyed = () => ownerDestroyed;
+
+  const wb = createWorkbenchViews({
+    BaseWindow: TrackingBaseWindow,
+    WebContentsView: TrackingWebContentsView,
+    session: mocks.session,
+    shell: mocks.shell,
+    getOwner: () => mocks.owner,
+    onStateChanged: s => stateEvents.push(s),
+  });
+
+  // Open two tabs: tab A stays embedded and visible, tab B pops out into a standalone window.
+  await wb.open('tab-a', 'https://a.example.test/home', '应用 A', { embedded: true });
+  wb.setViewport('tab-a', { x: 0, y: 0, width: 900, height: 600 }, false);
+  await wb.open('tab-b', 'https://b.example.test/login', '政务数据协同平台', { embedded: true });
+  const tabAView = createdViews[0];
+  const tabBView = createdViews[1];
+
+  assert.equal(wb.popout('tab-b'), true);
+  assert.equal(createdWindows.length, 1);
+  const firstStandalone = createdWindows[0];
+  assert.equal(firstStandalone.children.has(tabBView), true);
+  assert.equal(tabBView.visible, true);
+
+  // User clicks the close button on the standalone window.
+  stateEvents.length = 0;
+  assert.equal(firstStandalone.simulateUserClose(), true);
+
+  // Tab B must remain open (never emitted closed: true), re-embedded, hidden so it doesn't cover tab A,
+  // and reusing the exact same live WebContentsView without destroying or reloading it.
+  assert.equal(stateEvents.some(e => e.tabId === 'tab-b' && e.closed === true), false);
+  const tabBState = wb.listTabs().find(t => t.tabId === 'tab-b');
+  assert.ok(tabBState);
+  assert.equal(tabBState.embedded, true);
+  assert.equal(tabBState.visible, false);
+  assert.equal(tabBState.hibernated, false);
+  assert.equal(tabBView.closed, false);
+  assert.equal(tabBView.visible, false);
+  assert.equal(mocks.childViews.has(tabBView), true);
+  assert.equal(tabAView.visible, true);
+
+  // Switching to tab B in the main window shows the existing view without creating a new one.
+  assert.equal(wb.setViewport('tab-b', { x: 10, y: 20, width: 960, height: 640 }, false), true);
+  assert.equal(createdViews.length, 2);
+  assert.equal(tabBView.visible, true);
+  assert.equal(tabAView.visible, false);
+
+  // Popping tab B out again creates a fresh standalone window around the same live view.
+  assert.equal(wb.popout('tab-b'), true);
+  assert.equal(createdWindows.length, 2);
+  const secondStandalone = createdWindows[1];
+  assert.equal(secondStandalone.children.has(tabBView), true);
+  assert.equal(tabBView.visible, true);
+
+  // Explicitly closing the tab via main-window tab close button closes both the tab and standalone window.
+  stateEvents.length = 0;
+  assert.equal(wb.close('tab-b'), true);
+  assert.equal(secondStandalone.isDestroyed(), true);
+  assert.equal(tabBView.closed, true);
+  assert.equal(wb.listTabs().some(t => t.tabId === 'tab-b'), false);
+  assert.equal(stateEvents.some(e => e.tabId === 'tab-b' && e.closed === true), true);
+
+  // Opening directly with embedded: false creates a standalone window, and if main owner is already destroyed
+  // when that standalone window closes, the tab cleans up normally.
+  await wb.open('tab-c', 'https://c.example.test/app', '直开独立窗', { embedded: false });
+  assert.equal(createdWindows.length, 3);
+  const thirdStandalone = createdWindows[2];
+  assert.equal(wb.listTabs().find(t => t.tabId === 'tab-c').embedded, false);
+  ownerDestroyed = true;
+  stateEvents.length = 0;
+  assert.equal(thirdStandalone.simulateUserClose(), true);
+  assert.equal(wb.listTabs().some(t => t.tabId === 'tab-c'), false);
+  assert.equal(stateEvents.some(e => e.tabId === 'tab-c' && e.closed === true), true);
+});

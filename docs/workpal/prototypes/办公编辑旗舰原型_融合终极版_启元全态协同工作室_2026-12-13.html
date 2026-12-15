@@ -1,0 +1,1866 @@
+<!doctype html>
+<html lang="zh-CN" data-shell="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorkPal 融合终极版 · 启元全态办公协同工作室（旗舰原型）</title>
+<style>
+  :root {
+    --rail-bg: #f0f4fa;
+    --shell-bg: #f4f7fb;
+    --surface: #ffffff;
+    --surface-glass: rgba(255, 255, 255, 0.90);
+    --subtle: #eef3fa;
+    --hover: #e5edf8;
+    --line: #dfe7f2;
+    --line-strong: #c6d3e6;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #64748b;
+    --blue: #2563eb;
+    --blue-dark: #1d4ed8;
+    --blue-soft: rgba(37, 99, 235, 0.08);
+    --blue-ring: rgba(37, 99, 235, 0.24);
+    --amber: #9a3412;
+    --amber-line: #d97706;
+    --amber-bg: #fffbeb;
+    --teal: #0f766e;
+    --teal-bg: #f0fdfa;
+    --red: #b42318;
+    --red-bg: #fef2f2;
+    --red-line: #fecdca;
+    --stage-bg: #e9eff7;
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.04);
+    --shadow-lg: 0 20px 52px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.06);
+    --font-ui: "PingFang SC", "Microsoft YaHei UI", -apple-system, "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --font-serif: "Songti SC", "SimSun", Georgia, serif;
+    --chat-width: 368px;
+  }
+
+  /* 暗色外壳（严格保持文档纸张/表格原稿保色） */
+  html[data-shell="dark"] {
+    --rail-bg: #0b111e;
+    --shell-bg: #101726;
+    --surface: #162033;
+    --surface-glass: rgba(22, 32, 51, 0.90);
+    --subtle: #1d2a42;
+    --hover: #253552;
+    --line: #283752;
+    --line-strong: #394d70;
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --muted: #94a3b8;
+    --blue: #3b82f6;
+    --blue-dark: #60a5fa;
+    --blue-soft: rgba(59, 130, 246, 0.16);
+    --amber: #fbbf24;
+    --amber-bg: rgba(245, 158, 11, 0.15);
+    --teal: #2dd4bf;
+    --teal-bg: rgba(45, 212, 191, 0.14);
+    --red: #f87171;
+    --red-bg: rgba(239, 68, 68, 0.16);
+    --red-line: rgba(248, 113, 113, 0.40);
+    --stage-bg: #0a101c;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    font: 13.5px/1.55 var(--font-ui);
+    color: var(--ink);
+    background: var(--shell-bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button {
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: 7px;
+    padding: 5px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button:disabled { opacity: 0.40; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--blue-ring);
+  }
+  button svg { width: 15px; height: 15px; flex-shrink: 0; }
+
+  .btn-primary { background: var(--blue); color: #fff; font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: var(--blue-dark); }
+  .btn-outline { border-color: var(--line-strong); background: var(--surface); color: var(--ink-2); }
+  .btn-outline:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
+  .btn-amber { background: #d97706; color: #fff; font-weight: 600; }
+  .btn-amber:hover:not(:disabled) { background: #b45309; }
+  .btn-teal { background: #0f766e; color: #fff; font-weight: 600; }
+  .btn-teal:hover:not(:disabled) { background: #115e59; }
+  .btn-danger-soft { background: var(--red-bg); color: var(--red); border-color: var(--red-line); font-weight: 500; }
+  .btn-icon { width: 30px; height: 30px; padding: 0; }
+  .btn-active {
+    background: var(--blue-soft) !important;
+    border-color: rgba(37, 99, 235, 0.35) !important;
+    color: var(--blue) !important;
+    font-weight: 600;
+  }
+
+  /* ==================== 三态工作台总布局 ====================
+     态 1: split    -> 左导航轨(52px) + 左侧问答(可拖拽宽) + 分隔条 + 右侧办公编辑框
+     态 2: wide     -> 左导航轨(52px) + 隐藏左侧问答 + 宽展办公编辑框
+     态 3: maximize -> 优雅全屏工作室（隐藏系统轨与问答，建筑级悬浮顶栏 + 极致画布舞台）
+  */
+  .app {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+  }
+  .app.view-maximize {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+  .app.view-maximize .sys-rail {
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+    border-right: 0;
+  }
+
+  /* 最左 52px WorkPal 真实窄轨 */
+  .sys-rail {
+    background: var(--rail-bg);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 0;
+    gap: 6px;
+    z-index: 20;
+    transition: opacity 160ms ease;
+  }
+  .brand-cube {
+    width: 32px; height: 32px; border-radius: 9px;
+    background: var(--blue); color: #fff;
+    display: grid; place-items: center;
+    font-weight: 750; font-size: 13.5px;
+    margin-bottom: 10px;
+    box-shadow: 0 3px 10px rgba(37, 99, 235, 0.25);
+  }
+  .rail-item {
+    width: 38px; height: 38px; border-radius: 9px; padding: 0;
+    color: var(--muted); flex-direction: column; gap: 2px;
+    font-size: 10px;
+  }
+  .rail-item.active { background: var(--surface); color: var(--blue); box-shadow: var(--shadow-xs); font-weight: 600; }
+  .rail-spacer { flex: 1; }
+
+  /* 主内容容器（左问答 + 拖拽线 + 右办公框） */
+  .main-arena {
+    display: grid;
+    grid-template-columns: var(--chat-width) 5px minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+  }
+  .app.view-wide .main-arena,
+  .app.view-maximize .main-arena {
+    grid-template-columns: 0px 0px minmax(0, 1fr);
+  }
+  .app.view-wide .chat-panel,
+  .app.view-maximize .chat-panel,
+  .app.view-wide .splitter,
+  .app.view-maximize .splitter {
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+    border: 0;
+  }
+
+  /* 拖拽分栏手柄 */
+  .splitter {
+    background: transparent;
+    cursor: col-resize;
+    position: relative;
+    z-index: 15;
+  }
+  .splitter::after {
+    content: "";
+    position: absolute;
+    inset: 0 2px;
+    background: var(--line);
+    transition: background-color 140ms ease;
+  }
+  .splitter:hover::after, .splitter.dragging::after {
+    background: var(--blue);
+    inset: 0 1px;
+  }
+
+  /* ==================== 左侧：WorkPal 主问答协同面板 ==================== */
+  .chat-panel {
+    display: grid;
+    grid-template-rows: 46px minmax(0, 1fr) auto;
+    background: var(--shell-bg);
+    min-height: 0;
+    min-width: 0;
+    transition: opacity 150ms ease;
+  }
+  .chat-top {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px 0 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    gap: 8px;
+  }
+  .chat-top-title {
+    display: flex; align-items: center; gap: 7px;
+    font-weight: 650; font-size: 13px; min-width: 0;
+  }
+  .live-bind {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; font-weight: 600;
+    color: var(--teal); background: var(--teal-bg);
+    padding: 2px 7px; border-radius: 99px;
+  }
+  .live-bind::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  .chat-body {
+    overflow-y: auto;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .user-msg {
+    align-self: flex-end;
+    max-width: 88%;
+    background: var(--blue);
+    color: #fff;
+    padding: 10px 13px;
+    border-radius: 13px 4px 13px 13px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .user-ref-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; background: rgba(255, 255, 255, 0.18);
+    padding: 1px 6px; border-radius: 4px; margin-bottom: 4px;
+  }
+  .ai-turn { display: flex; flex-direction: column; gap: 8px; }
+  .ai-turn-head {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--ink-2);
+  }
+  .ai-dot {
+    width: 20px; height: 20px; border-radius: 6px;
+    background: var(--blue-soft); color: var(--blue);
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  }
+  .ai-text { padding-left: 26px; font-size: 13px; line-height: 1.65; color: var(--ink-2); }
+
+  /* 合并范围授权徽条 */
+  .auth-scope-strip {
+    margin-left: 26px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: 11.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .auth-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .mono-pill {
+    font-family: var(--font-mono); font-size: 11px;
+    background: var(--subtle); color: var(--ink);
+    padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line);
+  }
+
+  /* 聊天内建议卡 */
+  .chat-proposal {
+    margin-left: 26px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-left: 3px solid var(--amber-line);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    box-shadow: var(--shadow-xs);
+  }
+  .chat-proposal.applied { border-left-color: var(--teal); }
+  .chat-proposal.stale   { border-left-color: var(--red); background: var(--red-bg); }
+  .chat-proposal.skipped { border-left-color: var(--muted); opacity: 0.78; }
+  .cp-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; font-weight: 650; }
+  .cp-tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; font-weight: 600; }
+  .cp-tag.pending { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(217,119,6,.3); }
+  .cp-tag.applied { background: var(--teal-bg); color: var(--teal); }
+  .cp-tag.stale   { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-line); }
+  .cp-tag.skipped { background: var(--subtle); color: var(--muted); }
+  .code-line {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--subtle); border: 1px solid var(--line);
+    padding: 6px 8px; border-radius: 6px; overflow-x: auto;
+  }
+  .cp-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* 底部输入盒 */
+  .chat-composer {
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .ref-token {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--blue-soft); color: var(--blue);
+    border: 1px solid rgba(37, 99, 235, 0.22);
+    padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
+    align-self: flex-start;
+  }
+  .input-shell {
+    display: flex; align-items: flex-end; gap: 6px;
+    border: 1px solid var(--line-strong); border-radius: 10px;
+    padding: 6px 8px; background: var(--shell-bg);
+  }
+  .input-shell:focus-within { border-color: var(--blue); background: var(--surface); box-shadow: 0 0 0 2.5px var(--blue-ring); }
+  .input-shell textarea {
+    flex: 1; border: 0; background: transparent; resize: none;
+    min-height: 24px; max-height: 80px; font-size: 13px; padding: 2px;
+  }
+  .input-shell textarea:focus { box-shadow: none; }
+
+  /* ==================== 右侧办公编辑框（可放大至极致全屏工作室） ==================== */
+  .office-panel {
+    display: grid;
+    grid-template-rows: auto auto auto auto minmax(0, 1fr) 30px;
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface);
+    position: relative;
+  }
+
+  /* Row 1: 文档标签 + 视图切换（含最大化按钮） */
+  .office-tabbar {
+    min-height: 46px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+  /* 最大化态：顶栏升级为建筑级 52px 悬浮融合工作室控制条 */
+  .app.view-maximize .office-tabbar {
+    min-height: 52px;
+    padding: 0 20px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(18px);
+  }
+  .tabbar-left, .tabbar-right {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  .tabbar-left { flex: 1; }
+  .doc-tabs {
+    display: flex; align-items: center; gap: 3px;
+    overflow-x: auto; scrollbar-width: none; min-width: 0;
+  }
+  .doc-tabs::-webkit-scrollbar { display: none; }
+  .d-tab {
+    height: 32px; padding: 0 10px; border-radius: 8px;
+    font-size: 12.5px; color: var(--muted);
+    border: 1px solid transparent;
+  }
+  .d-tab:hover { background: var(--subtle); color: var(--ink); }
+  .d-tab.active {
+    background: var(--shell-bg);
+    border-color: var(--line-strong);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-xs);
+  }
+  .fmt-ico {
+    width: 17px; height: 17px; border-radius: 4px;
+    color: #fff; font-size: 10px; font-weight: 700;
+    display: inline-grid; place-items: center; flex-shrink: 0;
+  }
+  .fmt-ico.xlsx { background: #107c41; }
+  .fmt-ico.docx { background: #2563eb; }
+  .fmt-ico.pptx { background: #c2410c; }
+  .fmt-ico.pdf  { background: #dc2626; }
+  .dot-dirty { width: 6px; height: 6px; border-radius: 50%; background: #d97706; }
+
+  /* 视图三态胶囊（分栏 / 藏问答 / 最大化） */
+  .viewport-seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--subtle);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .viewport-seg button {
+    padding: 3px 8px;
+    font-size: 11.5px;
+    border-radius: 6px;
+    color: var(--muted);
+  }
+  .viewport-seg button.active {
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* Row 2: Read-First 主动作栏（查看原值 / 所有更改 / 版本恢复 / 撤销 / 保存） */
+  .action-bar {
+    min-height: 42px;
+    padding: 5px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--shell-bg);
+    flex-wrap: wrap;
+  }
+  .app.view-maximize .action-bar { padding: 6px 20px; }
+  .action-left, .action-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .mode-seg {
+    display: inline-flex; background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: 7px; padding: 2px;
+  }
+  .mode-seg button { padding: 2px 9px; font-size: 12px; border-radius: 5px; color: var(--muted); }
+  .mode-seg button.active { background: var(--blue); color: #fff; font-weight: 600; }
+
+  /* 生命周期徽标 */
+  .lc-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; padding: 3px 9px; border-radius: 99px;
+    background: var(--surface); border: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .lc-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); }
+  .lc-pill.dirty .lc-dot { background: #d97706; }
+  .lc-pill.dirty { background: var(--amber-bg); color: var(--amber); border-color: rgba(217,119,6,.3); }
+  .lc-pill.conflict .lc-dot { background: var(--red); }
+  .lc-pill.conflict { background: var(--red-bg); color: var(--red); border-color: var(--red-line); }
+
+  .badge-num {
+    font-size: 10.5px; font-weight: 700;
+    background: var(--amber-bg); color: var(--amber);
+    border: 1px solid rgba(217,119,6,.3);
+    padding: 0 5px; border-radius: 99px;
+  }
+  .btn-active .badge-num { background: var(--blue); color: #fff; border-color: transparent; }
+
+  /* Row 3: 公式栏（仅编辑态 Excel 显示，可附格式快捷按钮） */
+  .fx-bar {
+    display: flex; align-items: center; height: 34px;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+  }
+  .fx-bar.hidden { display: none; }
+  .fx-addr {
+    width: 78px; height: 100%; display: grid; place-items: center;
+    font-family: var(--font-mono); font-weight: 650; font-size: 12px;
+    border-right: 1px solid var(--line); flex-shrink: 0;
+  }
+  .fx-sym {
+    width: 32px; height: 100%; display: grid; place-items: center;
+    font: italic 600 14px Georgia, serif; color: var(--muted);
+    border-right: 1px solid var(--line); flex-shrink: 0;
+  }
+  .fx-bar input {
+    flex: 1; height: 100%; border: 0; background: transparent;
+    padding: 0 10px; font-family: var(--font-mono); font-size: 12.5px;
+  }
+  .fx-bar input:focus { box-shadow: none; background: var(--blue-soft); }
+  .fx-tip {
+    padding: 0 12px; font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* Row 4: 外部冲突预警条 */
+  .conflict-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 8px 16px;
+    background: var(--red-bg); color: var(--red);
+    border-bottom: 1px solid var(--red-line); font-size: 12.5px; flex-wrap: wrap;
+  }
+  .conflict-bar.hidden { display: none; }
+
+  /* Row 5: 核心文档舞台 + 滑出式「所有更改 & 版本恢复」无挤压抽屉 */
+  .stage-host {
+    position: relative;
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--stage-bg);
+  }
+  .stage-scroll {
+    flex: 1;
+    overflow: auto;
+    padding: 18px 20px 104px;
+    position: relative;
+    transition: padding 180ms ease, margin-right 200ms ease;
+  }
+  .app.view-maximize .stage-scroll {
+    padding: 26px 40px 116px;
+  }
+  .app.drawer-docked .stage-scroll {
+    margin-right: 368px;
+  }
+
+  /* 防闪烁过渡罩 */
+  .swap-veil {
+    position: absolute; inset: 0; z-index: 35;
+    background: rgba(255, 255, 255, 0.62); backdrop-filter: blur(2px);
+    display: none; place-items: center;
+  }
+  .swap-veil.show { display: grid; }
+  .swap-box {
+    background: var(--surface); border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-md); border-radius: 99px;
+    padding: 8px 16px; font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .spin {
+    width: 14px; height: 14px; border: 2px solid var(--line-strong);
+    border-top-color: var(--blue); border-radius: 50%;
+    animation: rot 650ms linear infinite;
+  }
+  @keyframes rot { to { transform: rotate(360deg); } }
+
+  /* Excel 纯白舞台卡片（在右侧框紧凑优雅，在最大化时舒展展示全 8 列） */
+  .sheet-card {
+    background: #ffffff;
+    color: #0f172a;
+    border-radius: 10px;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+    margin: 0 auto;
+    max-width: 1200px;
+    overflow: visible;
+    position: relative;
+  }
+  .sheet-card-head {
+    padding: 14px 18px 12px;
+    border-bottom: 1px solid #e6ecf5;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap;
+  }
+  .sheet-card-head h2 { margin: 0; font-size: 16.5px; font-weight: 650; color: #0f172a; }
+  .app.view-maximize .sheet-card-head h2 { font-size: 18px; }
+  .sheet-table-scroll { overflow-x: auto; }
+  .grid {
+    width: 100%;
+    min-width: 640px;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .grid th {
+    background: #f5f7fb; border: 1px solid #e2e8f0; height: 26px;
+    font-size: 11.5px; color: #64748b; font-weight: 500; text-align: center;
+    user-select: none;
+  }
+  .grid td {
+    border: 1px solid #e7edf5; height: 39px; padding: 0 11px;
+    text-align: right; position: relative; background: #fff;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
+  }
+  .grid td.left { text-align: left; }
+  .grid tr.hd td { background: #f2f6fc; font-weight: 600; font-size: 12.5px; color: #334155; }
+  .grid tr.tot td { background: #f8fafc; font-weight: 650; border-top: 2px solid #cbd5e1; }
+  .grid td.editable { cursor: cell; }
+  .grid td.editable:hover { background: #f7faff; }
+  .grid td.sel {
+    background: rgba(37, 99, 235, 0.06) !important;
+    box-shadow: inset 0 0 0 1.5px #2563eb;
+  }
+  /* 依赖溯源蓝框（悬停「所有更改」条目时联动亮起） */
+  .grid td.dep-src {
+    background: #eff6ff !important;
+    box-shadow: inset 0 0 0 2px #1d4ed8 !important;
+    color: #1e40af;
+    font-weight: 650;
+  }
+  /* 待审琥珀虚线态 */
+  .grid td.sug {
+    background: #fffbeb !important;
+    color: #9a3412;
+    font-weight: 650;
+    outline: 1.5px dashed #d97706;
+    outline-offset: -2px;
+  }
+  .grid td.sug-focus {
+    background: #fde68a !important;
+    box-shadow: inset 0 0 0 2.5px #c2410c !important;
+  }
+  .grid td.applied { background: #f0fdfa !important; color: #0f766e; font-weight: 650; }
+  .grid td.alert   { background: #fef2f2 !important; color: #b42318; font-weight: 650; }
+  .d4-marker {
+    position: absolute; top: 3px; left: 4px;
+    width: 6px; height: 6px; border-radius: 50%; background: #2563eb; opacity: .7;
+  }
+  .inline-edit {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    border: 2px solid #2563eb; padding: 0 9px; text-align: right;
+    font: 600 13.5px var(--font-ui); background: #fff; color: #0f172a; z-index: 5;
+  }
+
+  /* 扩展列仅在宽展/最大化态优雅显露，右侧窄框自动清爽聚焦核心 6 列 */
+  .wide-only { display: none; }
+  .app.view-wide .wide-only,
+  .app.view-maximize .wide-only { display: table-cell; }
+
+  /* 画布内锚定的「就地审阅胶囊」（右侧框/最大化态都零转头操作） */
+  .inplace-bar {
+    margin: 14px 16px 0;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    box-shadow: var(--shadow-md);
+  }
+  .inplace-bar.stale   { background: #7f1d1d; }
+  .inplace-bar.applied { background: #0f4c45; }
+  .inplace-bar button { color: #e2e8f0; padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+  .inplace-bar button:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .inplace-bar .ib-primary { background: #2563eb; color: #fff; font-weight: 600; }
+  .inplace-bar .ib-primary:hover { background: #3b82f6; }
+  .inplace-bar .ib-amber { background: #f59e0b; color: #0f172a; font-weight: 700; }
+  .ib-dot { width: 8px; height: 8px; border-radius: 50%; background: #fbbf24; flex-shrink: 0; }
+  .inplace-bar.applied .ib-dot { background: #2dd4bf; }
+  .inplace-bar.stale   .ib-dot { background: #fca5a5; }
+
+  /* 内嵌经营对比图表 */
+  .sheet-chart {
+    margin: 16px 18px 18px;
+    padding: 14px 16px;
+    border: 1px solid #e6ecf5;
+    border-radius: 9px;
+    background: #fafcff;
+  }
+  .chart-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+  .c-row {
+    display: grid; grid-template-columns: 52px 1fr 64px;
+    align-items: center; gap: 10px; font-size: 12px; color: #334155;
+  }
+  .c-track { display: flex; flex-direction: column; gap: 3px; }
+  .c-bar { height: 7px; border-radius: 0 3px 3px 0; transition: width 220ms ease; }
+
+  /* Word / PPT / PDF 舞台 */
+  .word-paper {
+    width: min(100%, 780px); margin: 0 auto; background: #fff; color: #1e293b;
+    padding: 46px 58px; border-radius: 6px; border: 1px solid #dce4ef;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+    font: 15.5px/2 var(--font-serif);
+  }
+  .word-paper h1 { font-size: 21px; text-align: center; margin: 12px 0 20px; color: #0f172a; }
+  .word-paper p { text-indent: 2em; margin: 10px 0; }
+  .w-del { background: #fee2e2; color: #991b1b; text-decoration: line-through; padding: 1px 4px; border-radius: 3px; }
+  .w-ins { background: #fef3c7; color: #9a3412; border-bottom: 2px dashed #d97706; padding: 1px 4px; font-weight: 600; }
+  .w-ins.done { background: #ccfbf1; color: #0f766e; border-bottom: 0; }
+
+  .ppt-studio {
+    display: grid; grid-template-columns: 1fr; gap: 16px; max-width: 1120px; margin: 0 auto;
+  }
+  .app.view-wide .ppt-studio,
+  .app.view-maximize .ppt-studio { grid-template-columns: 146px minmax(0, 1fr); align-items: start; }
+  .ppt-thumbs { display: none; flex-direction: column; gap: 10px; }
+  .app.view-wide .ppt-thumbs,
+  .app.view-maximize .ppt-thumbs { display: flex; }
+  .p-thumb {
+    background: #fff; border: 2px solid transparent; border-radius: 8px;
+    padding: 6px; text-align: left; display: flex; flex-direction: column; gap: 4px;
+    font-size: 11px; color: #475569;
+  }
+  .p-thumb.active { border-color: #2563eb; box-shadow: var(--shadow-xs); }
+  .p-mini {
+    aspect-ratio: 16/9; border-radius: 4px; background: #0f294d; color: #fff;
+    padding: 6px; font-size: 8.5px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .ppt-stage {
+    aspect-ratio: 16/9; background: linear-gradient(145deg, #0d2240, #163b6d);
+    color: #fff; border-radius: 12px; padding: 40px 48px;
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column; justify-content: space-between;
+  }
+
+  .pdf-card {
+    max-width: 760px; margin: 0 auto; background: #fff; color: #1e293b;
+    padding: 42px 50px; border-radius: 6px; border: 1px solid #dce4ef;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+  }
+  .pdf-roi {
+    margin-top: 16px; border: 2px dashed #2563eb; background: rgba(37, 99, 235, 0.04);
+    border-radius: 9px; padding: 16px; cursor: pointer;
+  }
+
+  /* ==================== 右侧无挤压滑出抽屉（所有更改 / 版本与恢复） ==================== */
+  .utility-drawer {
+    position: absolute;
+    top: 10px; right: 10px; bottom: 10px;
+    width: 356px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--line-strong);
+    border-radius: 13px;
+    box-shadow: var(--shadow-lg);
+    display: grid;
+    grid-template-rows: 44px minmax(0, 1fr) auto;
+    z-index: 28;
+    transform: translateX(calc(100% + 20px));
+    transition: transform 200ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .app.drawer-open .utility-drawer { transform: translateX(0); }
+  .app.drawer-docked .utility-drawer {
+    top: 0; right: 0; bottom: 0; width: 368px;
+    border-radius: 0; border-top: 0; border-right: 0; border-bottom: 0;
+    box-shadow: none; transform: translateX(0);
+  }
+  .ud-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px 0 12px; border-bottom: 1px solid var(--line);
+  }
+  .ud-tabs { display: flex; gap: 4px; }
+  .ud-tab {
+    padding: 5px 9px; font-size: 12.5px; color: var(--muted); border-radius: 7px;
+  }
+  .ud-tab.active { background: var(--blue-soft); color: var(--blue); font-weight: 650; }
+  .ud-body {
+    overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .ud-foot {
+    padding: 10px 12px; border-top: 1px solid var(--line);
+    background: var(--subtle); display: flex; flex-direction: column; gap: 6px;
+  }
+
+  /* 抽屉内的审阅条目与版本项 */
+  .chg-item {
+    background: var(--surface); border: 1px solid var(--line);
+    border-left: 3px solid var(--amber-line);
+    border-radius: 9px; padding: 9px 11px;
+    cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .chg-item:hover, .chg-item.hov { background: var(--amber-bg); border-color: var(--amber-line); }
+  .chg-item.applied { border-left-color: var(--teal); }
+  .chg-item.stale   { border-left-color: var(--red); background: var(--red-bg); }
+  .chg-diff {
+    display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px;
+    align-items: center; font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .v-old { background: var(--subtle); color: var(--muted); text-decoration: line-through; padding: 3px 7px; border-radius: 5px; }
+  .v-new { background: var(--amber-bg); color: var(--amber); font-weight: 650; padding: 3px 7px; border-radius: 5px; }
+  .chg-item.applied .v-new { background: var(--teal-bg); color: var(--teal); }
+
+  .ver-card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 12px; font-size: 12px;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .ver-card.current { border-color: var(--blue); box-shadow: 0 0 0 1px rgba(37,99,235,.15); }
+  .ver-top { display: flex; justify-content: space-between; align-items: center; }
+
+  /* 隐藏问答 / 最大化态时的底部悬浮轻指令浮岛（优雅不打扰） */
+  .zen-dock {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    z-index: 22;
+    width: min(620px, calc(100% - 32px));
+    background: var(--surface-glass);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow-lg);
+    padding: 7px 10px;
+    display: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .app.view-wide .zen-dock,
+  .app.view-maximize .zen-dock { display: flex; }
+  .app.drawer-docked .zen-dock { left: calc(50% - 184px); }
+  .zen-dock input {
+    flex: 1; border: 0; background: transparent; font-size: 13px; padding: 3px 4px;
+  }
+  .zen-dock input:focus { box-shadow: none; }
+
+  /* 底部状态条 */
+  .office-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; border-top: 1px solid var(--line);
+    background: var(--surface); font-size: 11.5px; color: var(--muted);
+  }
+  .sheet-tabs-row { display: flex; align-items: center; gap: 4px; }
+  .st-btn { padding: 2px 9px; font-size: 11.5px; border-radius: 4px; color: var(--muted); }
+  .st-btn.active { background: var(--subtle); color: var(--blue); font-weight: 600; border: 1px solid var(--line); }
+
+  /* 原生 Office / WPS 接力弹窗 */
+  dialog {
+    border: 1px solid var(--line-strong); border-radius: 14px;
+    padding: 20px 22px; max-width: min(92vw, 430px);
+    background: var(--surface); color: var(--ink);
+    box-shadow: var(--shadow-lg);
+  }
+  dialog::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(2px); }
+
+  /* 悬浮公式提示气泡 */
+  .hover-tip {
+    position: fixed; z-index: 60; pointer-events: none;
+    background: #0f172a; color: #f8fafc; border-radius: 8px;
+    padding: 7px 10px; font-size: 11.5px; box-shadow: var(--shadow-lg);
+    display: none; max-width: 280px;
+  }
+  .hover-tip.show { display: block; }
+  .hover-tip code { display: block; margin-top: 3px; color: #fbbf24; font-family: var(--font-mono); }
+
+  @media (max-width: 960px) {
+    .app { grid-template-columns: 0px minmax(0, 1fr); }
+    .sys-rail { display: none; }
+    .main-arena { grid-template-columns: 0px 0px minmax(0, 1fr); }
+    .chat-panel, .splitter { display: none; }
+    .zen-dock { display: flex !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app view-split" id="app">
+  <!-- 最左 WorkPal 极简导航轨 -->
+  <nav class="sys-rail" aria-label="WorkPal 导航">
+    <div class="brand-cube" title="启元 WorkPal">W</div>
+    <button class="rail-item active" title="任务与协同">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>
+      <span>任务</span>
+    </button>
+    <button class="rail-item" title="资料库">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
+      <span>资料</span>
+    </button>
+    <button class="rail-item" title="工作台">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>台</span>
+    </button>
+    <div class="rail-spacer"></div>
+    <button class="rail-item" id="btnRailTheme" title="暗色外壳（保原稿纸色）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      <span>暗壳</span>
+    </button>
+  </nav>
+
+  <!-- 中左问答 + 拖拽分隔线 + 右侧办公编辑框 -->
+  <div class="main-arena" id="mainArena">
+    <!-- 左侧：主问答协同区（可一键隐藏） -->
+    <aside class="chat-panel" aria-label="WorkPal 问答协同">
+      <div class="chat-top">
+        <div class="chat-top-title">
+          <span>普通执行会话</span>
+          <span class="live-bind" id="chatBind">已绑定 · r12</span>
+        </div>
+        <button class="btn-icon" id="btnHideChat" title="隐藏左侧问答，宽展文档">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+      </div>
+      <div class="chat-body" id="chatBody"></div>
+      <div class="chat-composer">
+        <span class="ref-token" id="chatRefToken">引用：区域经营分析.xlsx · E4:E7</span>
+        <div class="input-shell">
+          <textarea id="chatInput" rows="1" placeholder="选中文档区域向 AI 提问或输入要求…"></textarea>
+          <button class="btn-primary" id="btnChatSend" style="padding:5px 11px;font-size:12px">发送</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 可拖拽调节宽度的分隔条 -->
+    <div class="splitter" id="splitter" title="拖动调节问答与文档框宽度（双击重置）"></div>
+
+    <!-- 右侧：全态办公编辑框（支持分栏 / 隐藏问答 / 优雅最大化） -->
+    <section class="office-panel" aria-label="Office 在线编辑工作区">
+      <!-- 1. 顶部文档标签 + 视图三态切换 -->
+      <header class="office-tabbar">
+        <div class="tabbar-left">
+          <button class="btn-outline" id="btnShowChatQuick" style="display:none;padding:4px 9px;font-size:12px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 18 6-6-6-6"/></svg>
+            <span>展开问答</span>
+          </button>
+          <div class="doc-tabs" id="docTabs"></div>
+        </div>
+
+        <div class="tabbar-right">
+          <div class="viewport-seg" role="group" aria-label="工作区视窗模式">
+            <button id="vpSplit" class="active" title="左侧问答 + 右侧办公框">分栏</button>
+            <button id="vpWide" title="隐藏左侧问答，办公框宽展">藏问答</button>
+            <button id="vpMax" title="优雅最大化全屏工作室">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              <span>最大化</span>
+            </button>
+          </div>
+          <button class="btn-icon btn-outline" id="btnTopTheme" title="暗色外壳（保原稿纸色）" aria-label="暗色外壳">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 2. Read-First 主命令条（功能齐全且不拥挤） -->
+      <div class="action-bar">
+        <div class="action-left">
+          <div class="mode-seg" role="group" aria-label="阅读与编辑模式">
+            <button id="btnModeRead">阅读</button>
+            <button id="btnModeEdit" class="active">编辑</button>
+          </div>
+          <button class="btn-outline" id="btnPeek" title="点击或按住瞬时对比原值与建议">查看原值</button>
+          <button class="btn-outline" id="btnAllChanges">
+            <span>所有更改</span>
+            <span class="badge-num" id="changesBadge">4</span>
+          </button>
+          <button class="btn-outline" id="btnVersions">
+            <span>版本与恢复</span>
+          </button>
+          <button class="btn-outline" id="btnNativeOpen" title="交棒本机 MS Office / WPS 插件继续重度编辑">本机打开</button>
+        </div>
+
+        <div class="action-right">
+          <button class="btn-icon btn-outline" id="btnUndo" title="撤销 (Ctrl+Z)" aria-label="撤销">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          </button>
+          <button class="btn-icon btn-outline" id="btnRedo" title="重做 (Ctrl+Y)" aria-label="重做">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 14 5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+          </button>
+          <span class="lc-pill" id="savePill"><span class="lc-dot"></span><span id="savePillText">未保存 · r12</span></span>
+          <button class="btn-primary" id="btnSave">保存</button>
+        </div>
+      </div>
+
+      <!-- 3. 公式编辑栏 -->
+      <div class="fx-bar" id="fxBar">
+        <div class="fx-addr" id="fxAddr">E4:E7</div>
+        <div class="fx-sym">fx</div>
+        <input id="fxInput" value='=IF(C4=0,"",(D4-C4)/C4)' aria-label="公式编辑栏">
+        <span class="fx-tip">双击 D4 手改数值测过期 · 悬停「所有更改」高亮蓝色依赖源</span>
+      </div>
+
+      <!-- 4. 外部版本冲突条 -->
+      <div class="conflict-bar hidden" id="conflictBar" role="alert">
+        <span><strong>源文件已被外部更新至 v8</strong> — 已阻止自动覆盖，本地修改（r<span id="cfRev"></span>）安全保留在恢复点中。</span>
+        <div style="display:flex;gap:6px">
+          <button class="btn-outline" id="btnSaveCopy">另存为新副本</button>
+          <button class="btn-danger-soft" id="btnDiscardReload">放弃草稿重载</button>
+        </div>
+      </div>
+
+      <!-- 5. 文档舞台 + 无挤压滑出式「所有更改 & 版本与恢复」检查器 -->
+      <div class="stage-host">
+        <div class="swap-veil" id="swapVeil">
+          <div class="swap-box"><span class="spin"></span>正在无闪烁加载编辑引擎并同步选区…</div>
+        </div>
+
+        <main class="stage-scroll" id="stageScroll"></main>
+
+        <!-- 无挤压滑出检查器（可一键切换停靠） -->
+        <aside class="utility-drawer" id="utilityDrawer" aria-label="变更审阅与版本恢复">
+          <div class="ud-head">
+            <div class="ud-tabs">
+              <button class="ud-tab active" data-ud="changes">所有更改 <span class="badge-num" id="udChgCount">4</span></button>
+              <button class="ud-tab" data-ud="versions">版本与恢复</button>
+            </div>
+            <div style="display:flex;gap:3px">
+              <button class="btn-outline" id="btnDockDrawer" style="font-size:11px;padding:3px 7px">停靠</button>
+              <button id="btnCloseDrawer" style="padding:3px 7px" aria-label="关闭抽屉">✕</button>
+            </div>
+          </div>
+          <div class="ud-body" id="udBody"></div>
+          <div class="ud-foot" id="udFoot"></div>
+        </aside>
+
+        <!-- 隐藏问答 / 最大化态时的优雅悬浮协同指令浮岛 -->
+        <div class="zen-dock" id="zenDock">
+          <span class="mono-pill" id="zenRef">E4:E7</span>
+          <input id="zenInput" placeholder="在专注/最大化模式下直接向 AI 发送指令，或点右侧查看问答…">
+          <button class="btn-outline" id="btnZenOpenChat" style="font-size:12px;padding:4px 9px">切回分栏</button>
+          <button class="btn-primary" id="btnZenSend" style="font-size:12px;padding:5px 12px">发送</button>
+        </div>
+      </div>
+
+      <!-- 6. 底部状态条 -->
+      <footer class="office-foot">
+        <div class="sheet-tabs-row" id="footLeft"></div>
+        <div style="display:flex;align-items:center;gap:12px" id="footRight"></div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 原生 Office / WPS 接力确认框 -->
+  <dialog id="nativeDlg">
+    <h3 style="margin:0 0 8px;font-size:15.5px">交棒至本机 Office / WPS 专业编辑</h3>
+    <p style="margin:0 0 12px;font-size:13px;color:var(--ink-2);line-height:1.65">
+      检测到本机已安装 WorkPal Office/WPS 加载项。打开原生程序前将先处理未保存修改、释放当前在线写租约，并在右侧任务窗格附带本次对话摘要，避免并发写冲突。
+    </p>
+    <div style="padding:9px 11px;border-radius:8px;background:var(--subtle);font-size:12px;color:var(--muted);margin-bottom:16px">
+      目标文档：<strong style="color:var(--ink)" id="nativeDocName"></strong><br>
+      策略：保留原件安全，返回工作台时自动核验最新文件版本。
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn-outline" id="btnCloseNative">取消</button>
+      <button class="btn-primary" id="btnConfirmNative">保存并交棒本机打开</button>
+    </div>
+  </dialog>
+
+  <!-- 悬浮公式气泡 -->
+  <div class="hover-tip" id="hoverTip"></div>
+</div>
+
+<script>
+// ========== 统一融合态状态机（覆盖设计文档 A01–A26 核心场景） ==========
+const BASE_DATA = [
+  { row: 4, region: '华东', city: '上海', target: 450, prev: 400, curr: 480, margin: '34.2%', owner: '陈明' },
+  { row: 5, region: '华南', city: '广州', target: 100, prev: 0,   curr: 80,  margin: '28.5%', owner: '林悦' },
+  { row: 6, region: '华北', city: '北京', target: 310, prev: 300, curr: 270, margin: '31.0%', owner: '周衡' },
+  { row: 7, region: '西南', city: '成都', target: 240, prev: 200, curr: 250, margin: '32.8%', owner: '许宁' },
+];
+
+const state = {
+  viewMode: 'split', // split | wide | maximize
+  activeDocId: 'doc_xlsx',
+  drawerOpen: false,
+  drawerDocked: false,
+  drawerTab: 'changes', // changes | versions
+  hoveredRow: null,
+  peekOriginal: false,
+  darkShell: false,
+  editingD4: false,
+  copySeq: 0,
+  docs: [
+    {
+      id: 'doc_xlsx', name: '区域经营分析.xlsx', format: 'xlsx', source: '任务产物',
+      mode: 'edit', rev: 12, savedRev: 11, fileVer: 'v7', epoch: 3, conflict: false,
+      sel: 'E4:E7', d4: 480, step1Applied: false, step2Applied: false,
+      proposal: {
+        id: 'pr_1', digest: 'sha256:9f4a…c21e', status: 'pending', baseRev: 12,
+        step: 1, read: 'C4:D7', write: 'E4:E7', formula: '=IF(C4=0,"",(D4-C4)/C4)',
+      },
+      snapshots: [
+        { rev: 12, label: '草稿恢复点 · r12', time: '2 秒前', d4: 480, s1: false, s2: false, note: '手改确认 D4 = 480，已登记提案 pr_1' },
+        { rev: 11, label: '已落盘基线 · v7', time: '3 分钟前', d4: 480, s1: false, s2: false, note: '初始打开 OOXML 完整基线' },
+      ],
+      past: [], future: [],
+    },
+    {
+      id: 'doc_docx', name: '第三季度经营简报.docx', format: 'docx', source: '资料库',
+      mode: 'edit', rev: 4, savedRev: 4, fileVer: 'v3', epoch: 1, conflict: false,
+      sel: '一、经营概况 · 第 2 段', status: 'pending', applied: false,
+      snapshots: [
+        { rev: 4, label: '已落盘基线 · v3', time: '5 分钟前', applied: false, note: '打开资料库公文，AI 生成段落替换建议' }
+      ],
+      past: [], future: [],
+    },
+    {
+      id: 'doc_pptx', name: '季度经营例会.pptx', format: 'pptx', source: '任务产物',
+      mode: 'edit', rev: 6, savedRev: 6, fileVer: 'v2', epoch: 1, conflict: false,
+      sel: '第 3 页 · 标题文本框 #2', status: 'pending', applied: false,
+      snapshots: [
+        { rev: 6, label: '已落盘基线 · v2', time: '8 分钟前', applied: false, note: '定位 slide3 shape #2，母版与动画已保护' }
+      ],
+      past: [], future: [],
+    },
+    {
+      id: 'doc_pdf', name: '2026Q3 行业对标研报.pdf', format: 'pdf', source: '资料库 · 只读',
+      mode: 'read', rev: 1, savedRev: 1, fileVer: 'v1', epoch: 1, conflict: false,
+      sel: 'P12 · 图表 3-2', cropped: false,
+      snapshots: [{ rev: 1, label: '只读研读 · v1', time: '刚刚', note: 'PDF.js 文本层就绪，支持区域框选引用' }],
+      past: [], future: [],
+    },
+  ]
+};
+
+const docOf = () => state.docs.find(d => d.id === state.activeDocId) || state.docs[0];
+const calcPct = (p, c) => p === 0 ? '' : (((c - p) / p) * 100).toFixed(1) + '%';
+const rowsOf = d => BASE_DATA.map(r => r.row === 4 ? { ...r, curr: d.d4 } : { ...r });
+
+function addSnapshot(d, label, note) {
+  d.snapshots.unshift({
+    rev: d.rev, label, time: '刚刚',
+    d4: d.d4, s1: d.step1Applied, s2: d.step2Applied, applied: d.applied, note
+  });
+}
+
+function pushUndo(d, entry) {
+  d.past.push(entry);
+  d.future = [];
+  d.rev += 1;
+}
+
+function editD4(d, raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 9999 || n === d.d4) return;
+  pushUndo(d, { kind: 'd4', before: d.d4, after: n });
+  d.d4 = n;
+  if (d.proposal.status === 'pending') {
+    d.proposal.status = 'stale';
+    addSnapshot(d, `草稿恢复点 · r${d.rev}`, `手改 D4 为 ${n}，旧提案 ${d.proposal.id} 自动失效`);
+  } else {
+    addSnapshot(d, `草稿恢复点 · r${d.rev}`, `手改 D4 为 ${n}`);
+  }
+  render();
+}
+
+function recalc(d) {
+  d.proposal.status = 'pending';
+  d.proposal.baseRev = d.rev;
+  d.proposal.id = 'pr_' + (Math.floor(Math.random() * 80) + 10);
+  addSnapshot(d, `重算提案 · ${d.proposal.id}`, `按最新内存 r${d.rev}（D4=${d.d4}）重新预演`);
+  render();
+}
+
+function applyChanges(d) {
+  if (d.format === 'xlsx') {
+    if (d.proposal.status !== 'pending') return;
+    if (d.proposal.step === 1) {
+      pushUndo(d, { kind: 's1', before: d.step1Applied, after: true });
+      d.step1Applied = true; d.proposal.status = 'applied';
+      addSnapshot(d, `已应用（未保存）· r${d.rev}`, '整批应用 4 条增长率公式（单步撤销组）');
+    } else {
+      pushUndo(d, { kind: 's2', before: d.step2Applied, after: true });
+      d.step2Applied = true; d.proposal.status = 'applied';
+      addSnapshot(d, `已应用（未保存）· r${d.rev}`, '应用华北负增长警示标红（E6）');
+    }
+  } else if (d.format === 'docx' || d.format === 'pptx') {
+    if (d.status !== 'pending') return;
+    pushUndo(d, { kind: 'doc', before: d.applied, after: true });
+    d.applied = true; d.status = 'applied';
+    addSnapshot(d, `已应用（未保存）· r${d.rev}`, '应用 AI 改写建议');
+  }
+  state.peekOriginal = false;
+  render();
+}
+
+function nextStep(d) {
+  d.proposal = {
+    id: 'pr_2', digest: 'sha256:3b1d…8a04', status: 'pending', baseRev: d.rev,
+    step: 2, read: 'C4:E7', write: 'E6', formula: '条件强调：华北增长率 -10.0% (< 0%) 标红警示',
+  };
+  d.sel = 'E6';
+  addSnapshot(d, `发起下一步 · pr_2`, '用户主动发起第 2 步：标记负增长异常区域');
+  render();
+}
+
+function undo(d) {
+  const e = d.past.pop(); if (!e) return;
+  d.future.push(e); d.rev += 1;
+  if (d.format === 'xlsx') {
+    if (e.kind === 'd4') { d.d4 = e.before; if (d.proposal.status === 'pending') d.proposal.status = 'stale'; }
+    if (e.kind === 's1') { d.step1Applied = e.before; d.proposal.status = 'pending'; d.proposal.baseRev = d.rev; }
+    if (e.kind === 's2') { d.step2Applied = e.before; d.proposal.status = 'pending'; d.proposal.baseRev = d.rev; }
+  } else { d.applied = e.before; d.status = 'pending'; }
+  addSnapshot(d, `撤销 · r${d.rev}`, '执行单步撤销（保留未受影响的手改内容）');
+  render();
+}
+
+function redo(d) {
+  const e = d.future.pop(); if (!e) return;
+  d.past.push(e); d.rev += 1;
+  if (d.format === 'xlsx') {
+    if (e.kind === 'd4') d.d4 = e.after;
+    if (e.kind === 's1') { d.step1Applied = e.after; d.proposal.status = 'applied'; }
+    if (e.kind === 's2') { d.step2Applied = e.after; d.proposal.status = 'applied'; }
+  } else { d.applied = e.after; d.status = 'applied'; }
+  addSnapshot(d, `重做 · r${d.rev}`, '重做上一步操作');
+  render();
+}
+
+function restoreSnapshot(d, idx) {
+  const snap = d.snapshots[idx];
+  if (!snap || d.format === 'pdf') return;
+  if (d.format === 'xlsx') {
+    pushUndo(d, { kind: 'd4', before: d.d4, after: snap.d4 });
+    d.d4 = snap.d4;
+    d.step1Applied = Boolean(snap.s1);
+    d.step2Applied = Boolean(snap.s2);
+    d.proposal.status = d.step1Applied ? 'applied' : 'pending';
+    d.proposal.baseRev = d.rev;
+  } else {
+    d.applied = Boolean(snap.applied);
+    d.status = d.applied ? 'applied' : 'pending';
+    d.rev += 1;
+  }
+  addSnapshot(d, `已恢复快照 · r${d.rev}`, `从「${snap.label}」恢复内容（尚未自动覆盖磁盘）`);
+  render();
+}
+
+function save(d) {
+  if (d.conflict || d.rev === d.savedRev || d.format === 'pdf') return;
+  d.fileVer = 'v' + (parseInt(d.fileVer.slice(1), 10) + 1);
+  d.savedRev = d.rev;
+  addSnapshot(d, `已正式落盘 · ${d.fileVer}`, `条件提交校验通过（If-Match），已保存修订 r${d.rev}`);
+  render();
+}
+
+function saveAsCopy(d) {
+  state.copySeq += 1;
+  const c = JSON.parse(JSON.stringify(d));
+  c.id = d.id + '_cp_' + state.copySeq;
+  c.name = d.name.replace(/(\.[^.]+)$/, `（副本 ${state.copySeq}）$1`);
+  c.source = '资料库独立副本';
+  c.conflict = false; c.fileVer = 'v1'; c.savedRev = c.rev; c.past = []; c.future = [];
+  c.snapshots = [{ rev: c.rev, label: '独占创建副本 · v1', time: '刚刚', d4: c.d4, s1: c.step1Applied, s2: c.step2Applied, note: `由 ${d.name} 另存，原标签与脏状态完整保留` }];
+  state.docs.push(c);
+  state.activeDocId = c.id;
+  render();
+}
+
+function openDrawer(tab) {
+  if (state.drawerOpen && state.drawerTab === tab) {
+    state.drawerOpen = false;
+  } else {
+    state.drawerOpen = true;
+    state.drawerTab = tab;
+  }
+  render();
+}
+
+// ========== 渲染函数 ==========
+function renderTabs() {
+  const wrap = document.getElementById('docTabs');
+  const map = { xlsx: 'X', docx: 'W', pptx: 'P', pdf: 'PDF' };
+  wrap.innerHTML = state.docs.map(d => `
+    <button class="d-tab ${d.id === state.activeDocId ? 'active' : ''}" data-doc="${d.id}">
+      <span class="fmt-ico ${d.format}">${map[d.format]}</span>
+      <span>${d.name}</span>
+      ${d.rev !== d.savedRev ? '<span class="dot-dirty" title="未保存修改"></span>' : ''}
+    </button>
+  `).join('');
+  wrap.querySelectorAll('[data-doc]').forEach(b => b.onclick = () => {
+    state.activeDocId = b.dataset.doc; state.editingD4 = false; state.peekOriginal = false; state.hoveredRow = null; render();
+  });
+}
+
+function renderChat(d) {
+  document.getElementById('chatBind').textContent = d.format === 'pdf' ? '只读研读' : `已绑定 · r${d.rev}`;
+  document.getElementById('chatRefToken').textContent = `引用：${d.name} · ${d.sel}`;
+  const body = document.getElementById('chatBody');
+
+  if (d.format === 'xlsx') {
+    const p = d.proposal;
+    const tagTxt = { pending: '待审阅', applied: '已应用', stale: '已过期', skipped: '已跳过' }[p.status];
+    body.innerHTML = `
+      <div class="user-msg">
+        <div class="user-ref-pill">${d.name} · ${p.write}</div>
+        <div>${p.step === 1
+          ? '帮我补齐四个区域的增长率公式，上期为零时留空，不要出现除零错误。'
+          : '继续下一步：把增长率为负数的区域高亮标红，方便管理层一眼看出。'}</div>
+      </div>
+      <div class="ai-turn">
+        <div class="ai-turn-head"><span class="ai-dot">AI</span><span>经营分析助手</span></div>
+        <div class="ai-text">
+          ${p.step === 1
+            ? `已读取最新内存 <strong>r${p.baseRev}</strong>（华东本期 <strong>${d.d4}</strong> 万）。华南上期为 0，已用 <code>IF(C5=0,"",…)</code> 留空保护。可点右侧「所有更改」逐格核对依赖脉络。`
+            : `已复核重算结果：华北增长率为 <strong>-10.0%</strong>，建议对 <code>E6</code> 添加红底警示。`}
+        </div>
+        <div class="auth-scope-strip">
+          <div class="auth-row"><span style="color:var(--muted)">受控范围授权</span><span style="color:var(--teal);font-weight:600">✓ 同范围已复用 · AST 校验通过</span></div>
+          <div class="auth-row"><span class="mono-pill">读 ${p.read}</span><span class="mono-pill">写 ${p.write}</span></div>
+        </div>
+        <div class="chat-proposal ${p.status}">
+          <div class="cp-head">
+            <span>${p.step === 1 ? '增长率公式建议（4 格）' : '负增长警示建议（1 格）'}</span>
+            <span class="cp-tag ${p.status}">${tagTxt}</span>
+          </div>
+          <div class="code-line">${p.formula}</div>
+          <div class="cp-actions">
+            ${p.status === 'pending' ? `
+              <button class="btn-primary" id="cpApply">${p.step === 1 ? '应用 4 条公式' : '应用警示'}</button>
+              <button class="btn-outline" id="cpInspect">查看所有更改</button>
+              <button class="btn-outline" id="cpSkip">跳过</button>
+            ` : p.status === 'stale' ? `
+              <button class="btn-amber" id="cpRecalc">按最新值 r${d.rev} 重算</button>
+            ` : p.status === 'applied' ? `
+              <button class="btn-outline" id="cpUndo">单步撤销</button>
+              ${p.step === 1 ? `<button class="btn-primary" id="cpNext">继续下一步</button>` : `<span style="color:var(--teal);font-size:12px">✓ 全部步骤已核验</span>`}
+            ` : `<button class="btn-outline" id="cpRecalc">重新生成</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    body.querySelector('#cpApply')?.addEventListener('click', () => applyChanges(d));
+    body.querySelector('#cpInspect')?.addEventListener('click', () => { state.drawerOpen = true; state.drawerTab = 'changes'; render(); });
+    body.querySelector('#cpSkip')?.addEventListener('click', () => { d.proposal.status = 'skipped'; render(); });
+    body.querySelector('#cpRecalc')?.addEventListener('click', () => recalc(d));
+    body.querySelector('#cpUndo')?.addEventListener('click', () => undo(d));
+    body.querySelector('#cpNext')?.addEventListener('click', () => nextStep(d));
+  } else if (d.format === 'docx' || d.format === 'pptx') {
+    const st = d.status;
+    body.innerHTML = `
+      <div class="user-msg">
+        <div class="user-ref-pill">${d.name} · ${d.sel}</div>
+        <div>${d.format === 'docx' ? '把第二段改得更具体，写明主要增量来源，保持公文口径。' : '把第 3 页标题改成一句带核心数据的结论，保持母版和图表不变。'}</div>
+      </div>
+      <div class="ai-turn">
+        <div class="ai-turn-head"><span class="ai-dot">AI</span><span>${d.format === 'docx' ? '公文润色助手' : '演示文稿助手'}</span></div>
+        <div class="ai-text">已生成结构化改写建议，点击右侧「查看原值」或「所有更改」可逐项核验对照。</div>
+        <div class="chat-proposal ${st}">
+          <div class="cp-head"><span>${d.format === 'docx' ? '段落改写建议（1 处）' : '标题文本框改写（shape #2）'}</span><span class="cp-tag ${st}">${st === 'pending' ? '待审阅' : '已应用'}</span></div>
+          <div class="cp-actions">
+            ${st === 'pending' ? `<button class="btn-primary" id="cpDocApply">批准并应用</button>` : `<button class="btn-outline" id="cpDocUndo">单步撤销</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    body.querySelector('#cpDocApply')?.addEventListener('click', () => applyChanges(d));
+    body.querySelector('#cpDocUndo')?.addEventListener('click', () => undo(d));
+  } else {
+    body.innerHTML = `
+      <div class="ai-turn">
+        <div class="ai-turn-head"><span class="ai-dot">AI</span><span>研报研读助手</span></div>
+        <div class="ai-text">PDF 为只读研读模式。点击右侧图表的蓝色虚线框可截取区域引用到本会话，绝不自动上传整份 PDF。</div>
+      </div>
+      ${d.cropped ? `
+      <div class="user-msg"><div class="user-ref-pill">研报.pdf · P12 图表框选截图</div><div>对比行业均值与我司华东区 20% 增长率。</div></div>
+      <div class="ai-turn"><div class="ai-turn-head"><span class="ai-dot">AI</span><span>研报研读助手</span></div><div class="ai-text">行业华东 Q3 均值 <strong>+14.2%</strong>，我司华东区（+20.0%）跑赢行业 <strong>5.8 个百分点</strong>；华北（-10.0%）需重点复盘。</div></div>` : ''}
+    `;
+  }
+}
+
+function renderChrome(d) {
+  const app = document.getElementById('app');
+  app.className = `app view-${state.viewMode}` + (state.drawerOpen ? ' drawer-open' : '') + (state.drawerOpen && state.drawerDocked ? ' drawer-docked' : '');
+  document.documentElement.dataset.shell = state.darkShell ? 'dark' : 'light';
+
+  document.getElementById('vpSplit').classList.toggle('active', state.viewMode === 'split');
+  document.getElementById('vpWide').classList.toggle('active', state.viewMode === 'wide');
+  document.getElementById('vpMax').classList.toggle('active', state.viewMode === 'maximize');
+  document.getElementById('btnShowChatQuick').style.display = state.viewMode === 'split' ? 'none' : 'inline-flex';
+
+  const isPdf = d.format === 'pdf';
+  const dirty = d.rev !== d.savedRev;
+  document.getElementById('btnModeRead').classList.toggle('active', d.mode === 'read');
+  document.getElementById('btnModeEdit').classList.toggle('active', d.mode === 'edit');
+  document.getElementById('btnModeEdit').disabled = isPdf;
+
+  const hasPending = (d.format === 'xlsx' && d.proposal.status === 'pending')
+    || ((d.format === 'docx' || d.format === 'pptx') && d.status === 'pending');
+  const peekBtn = document.getElementById('btnPeek');
+  peekBtn.style.display = hasPending ? 'inline-flex' : 'none';
+  peekBtn.classList.toggle('btn-amber', state.peekOriginal);
+  peekBtn.textContent = state.peekOriginal ? '正在看原值（点击还原）' : '查看原值';
+
+  const chgCount = d.format === 'xlsx' ? (d.proposal.step === 1 ? 4 : 1) : (isPdf ? 0 : 1);
+  document.getElementById('changesBadge').textContent = String(chgCount);
+  document.getElementById('udChgCount').textContent = String(chgCount);
+  document.getElementById('btnAllChanges').classList.toggle('btn-active', state.drawerOpen && state.drawerTab === 'changes');
+  document.getElementById('btnVersions').classList.toggle('btn-active', state.drawerOpen && state.drawerTab === 'versions');
+
+  document.getElementById('btnUndo').disabled = d.past.length === 0;
+  document.getElementById('btnRedo').disabled = d.future.length === 0;
+  document.getElementById('btnSave').disabled = isPdf || !dirty || d.conflict;
+  document.getElementById('btnNativeOpen').disabled = isPdf;
+
+  const pill = document.getElementById('savePill');
+  const pTxt = document.getElementById('savePillText');
+  pill.className = 'lc-pill' + (d.conflict ? ' conflict' : dirty ? ' dirty' : '');
+  if (d.conflict) pTxt.textContent = '外部版本冲突';
+  else if (dirty) pTxt.textContent = `未保存 · r${d.rev}`;
+  else pTxt.textContent = `已保存 · ${d.fileVer}`;
+
+  document.getElementById('fxBar').classList.toggle('hidden', d.format !== 'xlsx' || d.mode !== 'edit');
+  if (d.format === 'xlsx') {
+    document.getElementById('fxAddr').textContent = state.hoveredRow ? 'E' + state.hoveredRow : d.sel;
+    document.getElementById('fxInput').value = d.sel === 'D4'
+      ? String(d.d4)
+      : state.hoveredRow
+        ? `=IF(C${state.hoveredRow}=0,"",(D${state.hoveredRow}-C${state.hoveredRow})/C${state.hoveredRow})`
+        : d.proposal.formula;
+  }
+
+  document.getElementById('conflictBar').classList.toggle('hidden', !d.conflict);
+  if (d.conflict) document.getElementById('cfRev').textContent = String(d.rev);
+  document.getElementById('zenRef').textContent = d.sel;
+}
+
+function renderStage(d) {
+  const sc = document.getElementById('stageScroll');
+  if (d.format === 'xlsx') {
+    const rList = rowsOf(d);
+    const tP = rList.reduce((a, r) => a + r.prev, 0);
+    const tC = rList.reduce((a, r) => a + r.curr, 0);
+    const tT = rList.reduce((a, r) => a + r.target, 0);
+    const p = d.proposal;
+    const showSug1 = p.status === 'pending' && p.step === 1 && !state.peekOriginal;
+    const showSug2 = p.status === 'pending' && p.step === 2 && !state.peekOriginal;
+
+    sc.innerHTML = `
+      <div class="sheet-card">
+        <div class="sheet-card-head">
+          <div>
+            <h2>第三季度区域经营分析表</h2>
+            <span style="font-size:12px;color:#64748b">单位：万元 · 切换「藏问答 / 最大化」可自动展露季度目标、毛利率与负责人全 8 列</span>
+          </div>
+          <span style="font-family:var(--font-mono);font-size:11.5px;color:#64748b">基线 ${d.fileVer} · 内存 r${d.rev}</span>
+        </div>
+
+        <div class="sheet-table-scroll">
+          <table class="grid">
+            <thead>
+              <tr>
+                <th style="width:40px"></th>
+                <th>A 区域</th><th>B 城市</th>
+                <th class="wide-only">季度目标</th>
+                <th>C 上期</th><th>D 本期</th><th>E 增长率</th>
+                <th class="wide-only">毛利率</th><th class="wide-only">负责人</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="hd">
+                <th>3</th><td class="left">大区</td><td class="left">中心城市</td>
+                <td class="wide-only">目标（万）</td>
+                <td>上期实绩</td><td>本期实绩</td><td>环比增长率</td>
+                <td class="wide-only">综合毛利</td><td class="wide-only left">区域负责人</td>
+              </tr>
+              ${rList.map(r => {
+                const g = calcPct(r.prev, r.curr);
+                const isDep = state.hoveredRow === r.row;
+                const eCls = [
+                  'editable',
+                  (d.sel === 'E4:E7' || d.sel === 'E' + r.row) ? 'sel' : '',
+                  showSug1 ? 'sug' : '',
+                  isDep && (showSug1 || d.step1Applied) ? 'sug-focus' : '',
+                  d.step1Applied && !showSug2 ? 'applied' : '',
+                  (r.row === 6 && (d.step2Applied || showSug2)) ? 'alert' : '',
+                ].filter(Boolean).join(' ');
+                const eFormula = `=IF(C${r.row}=0,"",(D${r.row}-C${r.row})/C${r.row})`;
+                return `
+                  <tr>
+                    <th>${r.row}</th>
+                    <td class="left">${r.region}</td>
+                    <td class="left">${r.city}</td>
+                    <td class="wide-only">${r.target}</td>
+                    <td class="${isDep ? 'dep-src' : ''}">${r.prev}</td>
+                    <td class="editable ${d.sel === 'D4' && r.row === 4 ? 'sel' : ''} ${isDep ? 'dep-src' : ''}" data-cell="D${r.row}">
+                      ${r.row === 4 ? '<span class="d4-marker" title="双击手改 D4"></span>' : ''}
+                      ${state.editingD4 && r.row === 4
+                        ? `<input class="inline-edit" id="d4Box" type="number" value="${r.curr}">`
+                        : r.curr}
+                    </td>
+                    <td class="${eCls}" data-cell="E${r.row}" data-formula="${(d.step1Applied || showSug1) ? eFormula : ''}">
+                      ${(d.step1Applied || showSug1) ? (g === '' ? '—' : g) : ''}
+                    </td>
+                    <td class="wide-only">${r.margin}</td>
+                    <td class="wide-only left">${r.owner}</td>
+                  </tr>
+                `;
+              }).join('')}
+              <tr class="tot">
+                <th>8</th><td class="left">合计</td><td class="left">4 个大区</td>
+                <td class="wide-only">${tT}</td>
+                <td>${tP}</td><td>${tC}</td>
+                <td>${(d.step1Applied || showSug1) ? calcPct(tP, tC) : ''}</td>
+                <td class="wide-only">32.4%</td><td class="wide-only left">—</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 融合亮点：画布内就地审阅微条（在右侧框和最大化态都能零转头操作） -->
+        <div class="inplace-bar ${p.status}">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span class="ib-dot"></span>
+            <span>
+              ${p.status === 'pending'
+                ? `<strong>${p.step === 1 ? 'AI 建议（E4:E7）' : 'AI 下一步（E6 警示）'}</strong> · 华东 ${calcPct(400, d.d4)}，华南除零留空`
+                : p.status === 'stale'
+                  ? `<strong>检测到手改 D4=${d.d4}，旧提案已失效</strong> · 请按最新值 r${d.rev} 重算`
+                  : p.status === 'applied'
+                    ? `<strong>已应用到内存（r${d.rev}，尚未保存）</strong> · 支持单步撤销`
+                    : `已跳过当前建议`}
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            ${p.status === 'pending' ? `
+              <button class="ib-primary" id="ibApply">${p.step === 1 ? '应用 4 条公式' : '应用警示'}</button>
+              <button id="ibPeek">${state.peekOriginal ? '看建议' : '看原值'}</button>
+              <button id="ibAll">所有更改</button>
+              <button id="ibSkip">跳过</button>
+            ` : p.status === 'stale' ? `
+              <button class="ib-amber" id="ibRecalc">按最新值重算</button>
+            ` : p.status === 'applied' ? `
+              <button id="ibUndo">撤销整批</button>
+              ${p.step === 1 ? `<button class="ib-primary" id="ibNext">继续下一步：负增长标红</button>` : ''}
+            ` : `<button class="ib-primary" id="ibRecalc">重新生成</button>`}
+          </div>
+        </div>
+
+        <div class="sheet-chart">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px">
+            <strong>各区域销售额对比（原包图表实时联动）</strong>
+            <span style="color:#64748b">灰：上期 · 蓝：本期（万元）</span>
+          </div>
+          <div class="chart-list">
+            ${rList.map(r => `
+              <div class="c-row">
+                <span>${r.region}</span>
+                <div class="c-track">
+                  <div class="c-bar" style="width:${Math.min(100, r.prev / 5.5)}%;background:#cbd5e1"></div>
+                  <div class="c-bar" style="width:${Math.min(100, r.curr / 5.5)}%;background:#2563eb"></div>
+                </div>
+                <span style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${r.curr} 万</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    sc.querySelectorAll('[data-cell]').forEach(td => {
+      td.onclick = () => { if (!state.editingD4) { d.sel = td.dataset.cell.startsWith('E') ? 'E4:E7' : td.dataset.cell; render(); } };
+      if (td.dataset.cell === 'D4' && d.mode === 'edit') {
+        td.ondblclick = () => {
+          d.sel = 'D4'; state.editingD4 = true; render();
+          const b = document.getElementById('d4Box'); if (b) { b.focus(); b.select(); }
+        };
+      }
+      if (td.dataset.formula) {
+        td.onmousemove = ev => {
+          const tip = document.getElementById('hoverTip');
+          tip.innerHTML = `<strong>${td.dataset.cell} · ${d.step1Applied ? '已应用公式' : 'AI 预演建议'}</strong><code>${td.dataset.formula}</code>`;
+          tip.style.left = (ev.clientX + 14) + 'px';
+          tip.style.top = (ev.clientY + 14) + 'px';
+          tip.classList.add('show');
+        };
+        td.onmouseleave = () => document.getElementById('hoverTip').classList.remove('show');
+      }
+    });
+    const d4Box = document.getElementById('d4Box');
+    if (d4Box) {
+      const done = () => { const v = d4Box.value; state.editingD4 = false; editD4(d, v); };
+      d4Box.onblur = done;
+      d4Box.onkeydown = e => { if (e.key === 'Enter') done(); if (e.key === 'Escape') { state.editingD4 = false; render(); } };
+    }
+    sc.querySelector('#ibApply')?.addEventListener('click', () => applyChanges(d));
+    sc.querySelector('#ibPeek')?.addEventListener('click', () => { state.peekOriginal = !state.peekOriginal; render(); });
+    sc.querySelector('#ibAll')?.addEventListener('click', () => { state.drawerOpen = true; state.drawerTab = 'changes'; render(); });
+    sc.querySelector('#ibSkip')?.addEventListener('click', () => { d.proposal.status = 'skipped'; render(); });
+    sc.querySelector('#ibRecalc')?.addEventListener('click', () => recalc(d));
+    sc.querySelector('#ibUndo')?.addEventListener('click', () => undo(d));
+    sc.querySelector('#ibNext')?.addEventListener('click', () => nextStep(d));
+
+    document.getElementById('footLeft').innerHTML = `
+      <button class="st-btn active">销售明细</button>
+      <button class="st-btn">趋势汇总</button>
+      <button class="st-btn">假设参数</button>
+    `;
+    document.getElementById('footRight').innerHTML = `<span>选区 ${d.sel}</span><span>合计 ${tC} 万</span><span>100%</span>`;
+  } else if (d.format === 'docx') {
+    const showDiff = d.status === 'pending' && !state.peekOriginal;
+    sc.innerHTML = `
+      <article class="word-paper">
+        <div style="display:flex;justify-content:space-between;font:12px var(--font-ui);color:#64748b;border-bottom:1px solid #cbd5e1;padding-bottom:6px">
+          <span>经营管理部 · 内部简报</span><span>2026 年 12 月</span>
+        </div>
+        <h1>第三季度区域经营分析简报</h1>
+        <p>本季度四个大区合计实现销售额 1,080 万元，较上季度增长 20.0%。</p>
+        <p>${showDiff
+          ? `<span class="w-del">各区域的销售表现有所改善。</span> <span class="w-ins">本期销售额合计增加 180 万元，其中华东与华南分别贡献 80 万元增量，成为主要增长引擎。</span>`
+          : d.applied ? `<span class="w-ins done">本期销售额合计增加 180 万元，其中华东与华南分别贡献 80 万元增量，成为主要增长引擎。</span>`
+          : `各区域的销售表现有所改善。`}</p>
+        <div class="inplace-bar ${d.status}" style="margin:24px 0 0">
+          <span>${d.status === 'pending' ? 'AI 段落建议（非 Word 原生修订）' : '已应用段落替换（单步可撤销）'}</span>
+          <div style="display:flex;gap:6px">
+            ${d.status === 'pending' ? `<button class="ib-primary" id="wApply">采用替换</button><button id="wPeek">${state.peekOriginal ? '看建议' : '看原值'}</button>` : `<button id="wUndo">撤销</button>`}
+          </div>
+        </div>
+      </article>
+    `;
+    sc.querySelector('#wApply')?.addEventListener('click', () => applyChanges(d));
+    sc.querySelector('#wPeek')?.addEventListener('click', () => { state.peekOriginal = !state.peekOriginal; render(); });
+    sc.querySelector('#wUndo')?.addEventListener('click', () => undo(d));
+    document.getElementById('footLeft').innerHTML = `<span>第 1 / 1 页 · 宋体（已匹配）</span>`;
+    document.getElementById('footRight').innerHTML = `<span>适应页宽 · 100%</span>`;
+  } else if (d.format === 'pptx') {
+    const showDiff = d.status === 'pending' && !state.peekOriginal;
+    sc.innerHTML = `
+      <div class="ppt-studio">
+        <div class="ppt-thumbs">
+          <div class="p-thumb"><div class="p-mini"><b>封面</b><span>Q3 经营例会</span></div><span>1</span></div>
+          <div class="p-thumb"><div class="p-mini"><b>大盘</b><span>1,080 万</span></div><span>2</span></div>
+          <div class="p-thumb active"><div class="p-mini"><b>区域拆解</b><span>华东 480W</span></div><span>3</span></div>
+        </div>
+        <div class="ppt-stage">
+          <div style="display:flex;justify-content:space-between;opacity:.7;font-size:12px"><span>Q3 区域经营复盘</span><span>SLIDE 03 / 12 · 最大化自动展开缩略图</span></div>
+          <div style="border:${d.applied ? '2px solid #2dd4bf' : '2px dashed #fbbf24'};padding:16px 20px;border-radius:10px;background:rgba(255,255,255,0.06)">
+            <div style="font-size:11.5px;color:#fbbf24;margin-bottom:6px">shape #2 · 标题文本框（局部 OOXML 写回）</div>
+            <h1 style="margin:0;font-size:27px">${(d.applied || showDiff) ? '华东领跑 Q3 增长：单区营收达 480 万元，环比提升 20%' : '各区域销售表现'}</h1>
+          </div>
+          <div class="inplace-bar ${d.status}" style="margin:0">
+            <span>${d.status === 'pending' ? '仅改写标题，保留图表与母版动画' : '已应用标题改写'}</span>
+            ${d.status === 'pending' ? `<button class="ib-primary" id="pApply">应用改写</button>` : `<button id="pUndo">撤销</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    sc.querySelector('#pApply')?.addEventListener('click', () => applyChanges(d));
+    sc.querySelector('#pUndo')?.addEventListener('click', () => undo(d));
+    document.getElementById('footLeft').innerHTML = `<span>局部 OOXML 写回 · 母版锁定保护</span>`;
+    document.getElementById('footRight').innerHTML = `<span>第 3 / 12 页 · 16:9</span>`;
+  } else {
+    sc.innerHTML = `
+      <div class="pdf-card">
+        <h2 style="margin-top:0">2026Q3 行业区域增速对标（P12 · 只读）</h2>
+        <p style="color:#475569;line-height:1.8">PDF 研读模式下，点击下方蓝色虚线框截取单张图表引用给 AI，不自动上传整份文档。</p>
+        <div class="pdf-roi" id="pdfRoi">
+          <strong>${d.cropped ? '✓ 已截取图表 3-2 发送至问答会话' : '点击截取图表 3-2（华东行业均值 +14.2%，华北 -1.4%）'}</strong>
+        </div>
+      </div>
+    `;
+    sc.querySelector('#pdfRoi')?.addEventListener('click', () => { d.cropped = true; render(); });
+    document.getElementById('footLeft').innerHTML = `<span>PDF.js 文本层就绪 · 只读保护</span>`;
+    document.getElementById('footRight').innerHTML = `<span>第 12 / 48 页</span>`;
+  }
+}
+
+function renderDrawer(d) {
+  document.querySelectorAll('[data-ud]').forEach(t => t.classList.toggle('active', t.dataset.ud === state.drawerTab));
+  document.getElementById('btnDockDrawer').textContent = state.drawerDocked ? '转为悬浮' : '停靠';
+  const body = document.getElementById('udBody');
+  const foot = document.getElementById('udFoot');
+
+  if (state.drawerTab === 'changes') {
+    if (d.format === 'xlsx') {
+      const rList = rowsOf(d);
+      const p = d.proposal;
+      body.innerHTML = `
+        <div class="ver-card">
+          <div class="ver-top"><strong>受控范围与依赖审计</strong><span style="color:var(--teal);font-weight:600;font-size:11px">✓ AST 校验通过</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <span class="mono-pill">读 ${p.read}</span>
+            <span class="mono-pill">写 ${p.write}</span>
+            <span style="font-size:11px;color:var(--muted)">悬停下方条目高亮画布依赖</span>
+          </div>
+        </div>
+        ${p.step === 1 ? rList.map(r => {
+          const g = calcPct(r.prev, r.curr);
+          return `
+            <div class="chg-item ${p.status} ${state.hoveredRow === r.row ? 'hov' : ''}" data-hrow="${r.row}">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600">
+                <span>E${r.row} · ${r.region}（${r.city}）</span>
+                <span style="font-size:11px;color:var(--blue)">依赖 C${r.row}, D${r.row}</span>
+              </div>
+              <div class="chg-diff">
+                <span class="v-old">原值：空</span>
+                <span style="color:var(--muted)">→</span>
+                <span class="v-new">${g === '' ? '""（零除留空）' : g}</span>
+              </div>
+              <div style="font-family:var(--font-mono);font-size:11px;color:var(--muted)">=IF(C${r.row}=0,"",(D${r.row}-C${r.row})/C${r.row})</div>
+            </div>
+          `;
+        }).join('') : `
+          <div class="chg-item ${p.status}" data-hrow="6">
+            <div style="display:flex;justify-content:space-between;font-weight:600;font-size:12.5px"><span>E6 · 华北负增长警示</span><span style="color:var(--red)">-10.0%</span></div>
+            <div class="chg-diff"><span class="v-old">默认底色</span><span>→</span><span class="v-new" style="color:var(--red)">警示红底标注</span></div>
+          </div>
+        `}
+      `;
+      body.querySelectorAll('[data-hrow]').forEach(el => {
+        el.onmouseenter = () => { state.hoveredRow = Number(el.dataset.hrow); renderStage(d); renderChrome(d); };
+        el.onmouseleave = () => { state.hoveredRow = null; renderStage(d); renderChrome(d); };
+      });
+      foot.innerHTML = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${p.status === 'pending'
+            ? `<button class="btn-primary" style="flex:1" id="udApply">${p.step === 1 ? '批准并应用全部（4）' : '批准并应用'}</button><button class="btn-outline" id="udPeek">${state.peekOriginal ? '看建议' : '看原值'}</button>`
+            : p.status === 'stale'
+              ? `<button class="btn-amber" style="flex:1" id="udRecalc">按最新值 r${d.rev} 重算</button>`
+              : `<button class="btn-outline" id="udUndo">单步撤销</button>${p.step === 1 ? `<button class="btn-primary" style="flex:1" id="udNext">继续下一步</button>` : ''}`}
+        </div>
+        <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10.5px;color:var(--muted)">
+          <span>${p.id} · ${p.digest}</span><span>有效期 09:42</span>
+        </div>
+      `;
+      foot.querySelector('#udApply')?.addEventListener('click', () => applyChanges(d));
+      foot.querySelector('#udPeek')?.addEventListener('click', () => { state.peekOriginal = !state.peekOriginal; render(); });
+      foot.querySelector('#udRecalc')?.addEventListener('click', () => recalc(d));
+      foot.querySelector('#udUndo')?.addEventListener('click', () => undo(d));
+      foot.querySelector('#udNext')?.addEventListener('click', () => nextStep(d));
+    } else if (d.format === 'docx' || d.format === 'pptx') {
+      body.innerHTML = `
+        <div class="chg-item ${d.status}">
+          <div style="display:flex;justify-content:space-between;font-weight:600;font-size:12.5px"><span>${d.sel}</span><span>${d.status === 'pending' ? '待审' : '已应用'}</span></div>
+          <div style="font-size:12px;color:var(--ink-2)">完整保留未改动段落、样式与母版，作为单步撤销组提交。</div>
+        </div>
+      `;
+      foot.innerHTML = d.status === 'pending'
+        ? `<button class="btn-primary" id="udDocApply">批准并应用</button>`
+        : `<button class="btn-outline" id="udDocUndo">撤销本次应用</button>`;
+      foot.querySelector('#udDocApply')?.addEventListener('click', () => applyChanges(d));
+      foot.querySelector('#udDocUndo')?.addEventListener('click', () => undo(d));
+    } else {
+      body.innerHTML = `<div class="ver-card">当前 PDF 为只读文档，无写更改记录。</div>`;
+      foot.innerHTML = `<span style="font-size:11.5px;color:var(--muted)">权限：read, render</span>`;
+    }
+  } else {
+    // 版本与恢复面板
+    body.innerHTML = `
+      <div class="ver-card">
+        <div class="ver-top"><strong>持久化与恢复点</strong><span style="color:var(--muted);font-size:11px">当前基线 ${d.fileVer}</span></div>
+        <div style="font-size:12px;color:var(--ink-2)">草稿自动保存在受控隔离子目录，不覆盖原件；点击下方任意历史修订可一键恢复。</div>
+      </div>
+      ${d.snapshots.map((s, i) => `
+        <div class="ver-card ${i === 0 ? 'current' : ''}">
+          <div class="ver-top"><strong>${s.label}</strong><span style="font-size:11px;color:var(--muted)">${s.time}</span></div>
+          <div style="color:var(--ink-2)">${s.note}</div>
+          ${i > 0 && d.format !== 'pdf' ? `<div style="margin-top:4px"><button class="btn-outline" style="font-size:11.5px;padding:3px 8px" data-restore="${i}">恢复到此修订</button></div>` : ''}
+        </div>
+      `).join('')}
+    `;
+    body.querySelectorAll('[data-restore]').forEach(btn => {
+      btn.onclick = () => restoreSnapshot(d, Number(btn.dataset.restore));
+    });
+    foot.innerHTML = `
+      <div style="display:flex;gap:6px">
+        <button class="btn-outline" style="flex:1;font-size:12px" id="udSimConflict">${d.conflict ? '解除外部冲突' : '模拟外部更改'}</button>
+        <button class="btn-primary" style="flex:1;font-size:12px" id="udSaveCopy" ${d.format === 'pdf' ? 'disabled' : ''}>另存为新副本</button>
+      </div>
+    `;
+    foot.querySelector('#udSimConflict').onclick = () => { if (d.format !== 'pdf') { d.conflict = !d.conflict; render(); } };
+    foot.querySelector('#udSaveCopy').onclick = () => saveAsCopy(d);
+  }
+}
+
+function render() {
+  const d = docOf();
+  renderTabs();
+  renderChat(d);
+  renderChrome(d);
+  renderStage(d);
+  renderDrawer(d);
+}
+
+// ========== 拖拽分隔条（左问答 ↔ 右办公框） ==========
+(() => {
+  const sp = document.getElementById('splitter');
+  let dragging = false;
+  sp.onmousedown = (e) => {
+    if (state.viewMode !== 'split') return;
+    dragging = true;
+    sp.classList.add('dragging');
+    e.preventDefault();
+  };
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const w = Math.max(290, Math.min(520, e.clientX - 52));
+    document.documentElement.style.setProperty('--chat-width', w + 'px');
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    sp.classList.remove('dragging');
+  });
+  sp.ondblclick = () => document.documentElement.style.setProperty('--chat-width', '368px');
+})();
+
+// ========== 全局事件绑定 ==========
+document.getElementById('vpSplit').onclick = () => { state.viewMode = 'split'; render(); };
+document.getElementById('vpWide').onclick  = () => { state.viewMode = 'wide'; render(); };
+document.getElementById('vpMax').onclick   = () => { state.viewMode = state.viewMode === 'maximize' ? 'split' : 'maximize'; render(); };
+document.getElementById('btnHideChat').onclick = () => { state.viewMode = 'wide'; render(); };
+document.getElementById('btnShowChatQuick').onclick = () => { state.viewMode = 'split'; render(); };
+document.getElementById('btnZenOpenChat').onclick = () => { state.viewMode = 'split'; render(); };
+
+document.getElementById('btnRailTheme').onclick = () => { state.darkShell = !state.darkShell; render(); };
+document.getElementById('btnTopTheme').onclick  = () => { state.darkShell = !state.darkShell; render(); };
+
+document.getElementById('btnPeek').onclick = () => { state.peekOriginal = !state.peekOriginal; render(); };
+document.getElementById('btnAllChanges').onclick = () => openDrawer('changes');
+document.getElementById('btnVersions').onclick   = () => openDrawer('versions');
+document.getElementById('btnCloseDrawer').onclick = () => { state.drawerOpen = false; render(); };
+document.getElementById('btnDockDrawer').onclick = () => { state.drawerDocked = !state.drawerDocked; render(); };
+document.querySelectorAll('[data-ud]').forEach(t => t.onclick = () => { state.drawerTab = t.dataset.ud; render(); });
+
+document.getElementById('btnUndo').onclick = () => undo(docOf());
+document.getElementById('btnRedo').onclick = () => redo(docOf());
+document.getElementById('btnSave').onclick = () => save(docOf());
+document.getElementById('btnSaveCopy').onclick = () => saveAsCopy(docOf());
+document.getElementById('btnDiscardReload').onclick = () => {
+  const d = docOf(); d.conflict = false; d.fileVer = 'v8'; d.savedRev = d.rev; render();
+};
+
+document.getElementById('btnModeRead').onclick = () => { const d = docOf(); d.mode = 'read'; state.editingD4 = false; render(); };
+document.getElementById('btnModeEdit').onclick = () => {
+  const d = docOf();
+  if (d.format === 'pdf' || d.mode === 'edit') return;
+  const v = document.getElementById('swapVeil');
+  v.classList.add('show');
+  setTimeout(() => { d.mode = 'edit'; v.classList.remove('show'); render(); }, 340);
+};
+
+// 本机 Office / WPS 接力弹窗
+const nativeDlg = document.getElementById('nativeDlg');
+document.getElementById('btnNativeOpen').onclick = () => {
+  document.getElementById('nativeDocName').textContent = docOf().name;
+  nativeDlg.showModal();
+};
+document.getElementById('btnCloseNative').onclick = () => nativeDlg.close();
+document.getElementById('btnConfirmNative').onclick = () => {
+  const d = docOf();
+  save(d);
+  addSnapshot(d, `已交棒本机 Office/WPS`, '已释放线上写租约，等待本机返回后核对版本');
+  nativeDlg.close();
+  state.drawerOpen = true; state.drawerTab = 'versions';
+  render();
+};
+
+// 输入框与公式栏
+document.getElementById('fxInput').onkeydown = e => {
+  const d = docOf();
+  if (e.key === 'Enter' && d.format === 'xlsx' && d.sel === 'D4') editD4(d, e.target.value);
+};
+document.getElementById('btnChatSend').onclick = () => {
+  const inp = document.getElementById('chatInput');
+  if (!inp.value.trim()) return;
+  const d = docOf();
+  if (d.format === 'xlsx' && d.proposal.status !== 'pending') recalc(d);
+  inp.value = ''; render();
+};
+document.getElementById('btnZenSend').onclick = () => {
+  const inp = document.getElementById('zenInput');
+  if (!inp.value.trim()) return;
+  const d = docOf();
+  if (d.format === 'xlsx' && d.proposal.status !== 'pending') recalc(d);
+  inp.value = ''; state.drawerOpen = true; state.drawerTab = 'changes'; render();
+};
+
+window.addEventListener('keydown', e => {
+  const d = docOf();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(d); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)) { e.preventDefault(); undo(d); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) && !['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)) { e.preventDefault(); redo(d); }
+  else if (e.key === 'Escape') {
+    if (state.drawerOpen) { state.drawerOpen = false; render(); }
+    else if (state.viewMode === 'maximize') { state.viewMode = 'split'; render(); }
+  }
+});
+
+render();
+</script>
+</body>
+</html>

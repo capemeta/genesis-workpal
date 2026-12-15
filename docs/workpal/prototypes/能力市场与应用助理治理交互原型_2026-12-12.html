@@ -37,6 +37,14 @@ hr{border:0;border-top:1px solid var(--line);width:100%;margin:0}.scene{backgrou
 textarea{width:100%;cursor:text;resize:vertical}#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#152e4c;color:white;padding:10px 22px;border-radius:12px;max-width:95vw}#toast:empty{display:none}
 @media(max-width:980px){.grid{grid-template-columns:235px minmax(0,1fr)}.pad{padding:20px}main{padding:0 16px 30px}.split{grid-template-columns:1fr}header{gap:6px}nav{order:3;width:100%;gap:5px}}
 @media(max-width:760px){.grid{grid-template-columns:1fr}.pad{padding:16px}.tabs,.actions{padding:10px 16px;gap:12px}.tabs button{font-size:14px}h1{font-size:23px}h2{font-size:19px}th,td{padding:10px 6px}aside button{padding:12px 16px}aside .cap{display:none}nav button{padding:6px 9px}.actions small{width:100%}.row{gap:7px}select{max-width:100%}}
+.releasehead{margin:20px 0}.releasegrid{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(315px,1fr);gap:20px;align-items:start}
+.targetrow,.releaselabel{display:grid;grid-template-columns:1.35fr 1fr .85fr 1fr;gap:8px;align-items:center;padding:17px 20px;text-align:left}
+.releaselabel{background:#f6f8fc;color:#54677e;font-size:13px;padding-block:10px}
+.targetrow{width:100%;border:0;border-radius:0;border-bottom:1px solid var(--line);font-size:14px}
+.targetrow[aria-pressed=true]{background:#edf5ff;box-shadow:inset 4px 0 var(--blue)}
+.targetrow:focus-visible{outline-offset:-4px}.targetrow small{display:block}.danger{color:#b72630;border-color:#edc1c3}
+@media(max-width:1050px){.releasegrid{grid-template-columns:1fr}}
+@media(max-width:640px){.releaselabel{display:none}.targetrow{grid-template-columns:1.3fr 1fr;padding:12px 16px}.targetrow>span:nth-child(3):before{content:'制品 · ';color:#576e89}.releasepanel .row{gap:10px}}
 </style>
 </head>
 <body>
@@ -141,12 +149,51 @@ function share(){
  <div><button class="primary" onclick="shared=!shared;render();msg(shared?'已模拟共享':'已撤销共享')">${shared?'撤销共享':'确认上传快照并分享'}</button></div></article>
  <article class="pad stack"><h2>对方在哪里看到</h2><div class="scene stack"><h3>共享给我</h3>${shared?`<strong>合同条款核对</strong><p>${people[who]} 获得 ${days} 天试用权，到期自动失效。</p>`:'<p>暂无来自本次分享的内容</p>'}</div><h3>企业市场</h3><p>个人分享不影响市场。本技能另有一份面向法务部的发布申请，${items[1].result||'正在等待审核'}。</p><div><button onclick="selected=1;tab=0;gotoPage(0)">查看独立上架申请</button></div></article></div>`
 }
-function build(){
- return `<div class="bar"><h1>WorkPal 客户端发版</h1><small>示例角色　平台发布人</small></div><div class="split"><article class="pad stack"><h2>Windows x64</h2><p>企业专版 · 受控下载</p><table><thead><tr><th>渠道</th><th>构建</th><th>范围</th></tr></thead><tbody><tr><td>稳定</td><td>2.3.0</td><td>受管设备</td></tr><tr><td>试点</td><td>2.3.1</td><td>${release===2?'已撤回':release===1?'已暂停':'IT 内测组'}</td></tr></tbody></table>
- <div class="row">${release===2?'试点构建已撤回，等待更高序号修复。':`<button class="primary" onclick="release=1-release;render()">${release?'恢复试点':'暂停试点'}</button><button onclick="withdraw()">撤回构建</button>`}</div></article>
- <article class="pad stack"><div class="bar"><h2>试点构建 2.3.1</h2>${badge(['试点中','已暂停','已撤回'][release],release?'wait':'')}</div><p>签名和摘要验证通过　·　12 台受管设备</p><hr><h3>8 台已升级</h3><p>保持已安装版本。如需修复，发布更高序号构建。</p><h3>4 台未升级</h3><p>${release?'停止提供试点下载，继续使用稳定版本。':'检查更新时可获取试点包。'}</p><div class="note">仅供流程演示，不会触发真实下载或设备更新。</div></article></div>`
+const targets=[
+ ['Windows','x86_64 · EXE','自有更新','已验证','试点中',''],
+ ['macOS','arm64 · DMG','自有更新','待验证','未开放','尚缺重启健康报告，暂不开放升级。'],
+ ['银河麒麟 V10','SP1 · arm64','系统仓库','已验证','由 IT 管理','企业软件仓库已同步，未取得设备安装回执。'],
+ ['HarmonyOS PC','arm64','应用市场','已验证','渠道审核中','等待正式分发确认，不能将送审结果计作安装完成。']
+]
+const personalTarget=['Windows','x86_64 · EXE','自有更新','已验证','全量开放','公开稳定包，未启用个人安装统计。']
+let edition=0,platformIndex=0,ratio=5
+function chooseRelease(e,i){
+ edition=e;platformIndex=i;render()
+ document.querySelector('#target-'+i).focus({preventScroll:true})
 }
-function withdraw(){show('撤回试点构建','<p>停止新下载并阻止缓存安装。已升级的 8 台设备不会自动降级。</p>','确认撤回',()=>{release=2;modal.close();render()})}
+function build(){
+ const rows=edition?[personalTarget]:targets
+ const current=rows[platformIndex],trial=!edition&&platformIndex===0
+ const state=['试点中','已暂停','已撤回','已全量'][release]
+ const stage=i=>!edition&&i===0?state:rows[i][4]
+ const ready=trial&&release===0
+ return `<div class="bar"><h1>客户端发版</h1><small>平台发行员 · 模拟环境</small></div>
+ <div class="bar releasehead"><div class="row">${['企业版','个人版'].map((ed,i)=>`<button aria-pressed="${i===edition}" class="${i===edition?'primary':''}" onclick="chooseRelease(${i},0)">${ed}</button>`).join('')}</div><strong>常规系列　/　稳定渠道　/　2.3.1</strong></div>
+ <div class="releasegrid">
+ <article><div class="bar cap"><h3>发布目标</h3><small>构建 231　·　${rows.length} 项</small></div>
+ <div class="releaselabel"><span>系统与架构</span><span>管理方式</span><span>制品验证</span><span>投放状态</span></div>
+ ${rows.map((x,i)=>`<button id="target-${i}" class="targetrow" aria-pressed="${i===platformIndex}" onclick="chooseRelease(${edition},${i})"><span><strong>${x[0]}</strong><small>${x[1]}</small></span><span>${x[2]}</span><span>${x[3]}</span><span>${badge(stage(i),stage(i).match(/暂停|撤回|审核|未开放/)?'wait':i===0?'':'blue')}</span></button>`).join('')}
+ <p class="cap"><small>选择目标查看验证依据、投放范围和设备结果。</small></p></article>
+ <article class="pad stack releasepanel" aria-live="polite"><div class="bar"><h2>${current[0]}</h2>${badge(stage(platformIndex),trial&&release!==0&&release!==3?'wait':'blue')}</div>
+ <p>${current[1]}　·　${current[2]}</p>
+ ${trial?`<div class="note">${release===2?'构建 231 已封禁。请确认安全基线并安排更高构建修复。':release===3?'构建 231 已成为全量基线，设备将分批检查更新。':release===1?'停止新的试点下载和安装许可。已安装设备保持原状。':'稳定基线 230　→　试点 231'}</div>
+ <h3>${ratio===100?'全量设备':(release===2?'撤回前试点':'试点范围')} · ${ratio}%</h3>
+ <div class="bar"><span>已健康启动</span><strong>8 台</strong></div>
+ <div class="bar"><span>已确认未升级</span><strong>${ratio===100?230:ratio===5?2:50} 台</strong></div>
+ <div class="bar"><span>未报告</span><strong>2 台</strong></div>
+ <small>演示设备组共 240 台。健康启动需新版本回执。</small>
+ <hr><div class="row">${ready&&ratio===5?'<button class="primary" onclick="releaseAction(4)">扩大至 25%</button>':''}${ready?'<button onclick="releaseAction(3)">晋升全量</button>':''}
+ ${release<2?`<button onclick="releaseAction(${release?0:1})">${release?'恢复试点':'暂停试点'}</button>`:''}
+ ${release!==2?'<button class="danger" onclick="releaseAction(2)">撤回产物</button>':''}</div>`: `<div class="note">${current[5]}</div><h3>设备结果</h3><p>未知 · 未收到健康回执</p>`}
+ </article></div>`
+}
+function releaseAction(n){
+ const label=['恢复试点','暂停试点','撤回产物','晋升全量','扩大至 25%'][n]
+ const effect=['重新核验通过后，继续原分组试点。','停止新发放，不改变已安装版本。','停止该包后续授权。已交接的安装无法追回，8 台已升级设备不会自动降级。'+(release===3?'稳定基线将被封禁，须另行发布已验证的安全基线。':'未升级设备可继续使用合格基线 230。'),'基线从 230 切换为 231。受众扩大到 240 台，2 台尚未报告，请先确认已有验证证据。','使用同一分组规则，示例试点设备从 12 台增至 60 台。其余设备继续使用基线 230。'][n]
+ show(label,'<strong>企业版 · Windows x86_64 · 构建 231</strong><p>'+effect+'</p><small>只演示操作，不会修改实际投放。</small>','确认'+label,()=>{if(n===4)ratio=25;else release=n;if(n===3)ratio=100;modal.close();chooseRelease(0,0);msg('模拟完成 · '+label)})
+}
+if(location.hash==='#release')page=3
+
 render()
 </script>
 </body>

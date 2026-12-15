@@ -10,6 +10,7 @@ import {
   resolvePendingAttachmentStatusText,
   resolveReadyAttachmentMetaText,
   resolveThinkingStatusLabel,
+  resolveWorkbenchReviewNotice,
   resolveWorkbenchTurnOutcome,
   shouldShowAutomationTimeline,
   shouldShowEmbeddedLiveBar,
@@ -201,4 +202,177 @@ test('resolveThinkingStatusLabel progresses calmly without mentioning page inspe
   assert.equal(resolveThinkingStatusLabel(0), '正在思考…');
   assert.equal(resolveThinkingStatusLabel(4), '正在思考与处理…');
   assert.equal(resolveThinkingStatusLabel(10), '仍在深度处理中…');
+});
+
+test('resolveWorkbenchReviewNotice stays silent for normal chat, navigation, and failed/cancelled turns', () => {
+  assert.equal(
+    resolveWorkbenchReviewNotice({ role: 'user', content: '合计 1000 元' }),
+    null,
+  );
+  assert.equal(
+    resolveWorkbenchReviewNotice({ role: 'assistant', content: '你好，我可以帮你查询或操作当前业务系统。' }),
+    null,
+  );
+  assert.equal(
+    resolveWorkbenchReviewNotice({
+      role: 'assistant',
+      content: '已为你打开报销审批页面，共显示 3 个标签页。',
+      stepTrace: [{ step: 1, type: 'click', label: '点击报销审批', status: 'done' }],
+    }),
+    null,
+  );
+  assert.equal(
+    resolveWorkbenchReviewNotice({
+      role: 'assistant',
+      content: '执行失败，请重试',
+      error: true,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveWorkbenchReviewNotice({
+      role: 'assistant',
+      content: '已中止执行',
+      error: true,
+      errorCode: 'TURN_CANCELLED',
+    }),
+    null,
+  );
+});
+
+test('resolveWorkbenchReviewNotice elevates caution tier for objective uncertainty signals with priority order', () => {
+  const incomplete = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已尝试抓取数据，部分未完成',
+    turnOutcome: 'incomplete',
+    usedVisualFallback: true,
+  });
+  assert.deepEqual(incomplete, {
+    level: 'caution',
+    primaryReason: 'incomplete_turn',
+    reasons: ['incomplete_turn', 'visual_extract'],
+  });
+
+  const partial = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已生成统计趋势图',
+    pageTrend: {
+      rowCount: 60,
+      excludedCount: 0,
+      coverage: {
+        status: 'partial',
+        channel: 'api_capture',
+        sourceKind: 'api',
+        capturedPages: 3,
+        capturedRows: 60,
+        expectedRows: 200,
+      },
+    },
+  });
+  assert.deepEqual(partial, {
+    level: 'caution',
+    primaryReason: 'partial_coverage',
+    reasons: ['partial_coverage'],
+    partialCoverage: { capturedRows: 60, expectedRows: 200 },
+  });
+
+  const vision = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已识别发票金额为 1,280.00 元',
+    usedVisualFallback: true,
+  });
+  assert.equal(vision?.level, 'caution');
+  assert.equal(vision?.primaryReason, 'visual_extract');
+
+  const stepErr = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已完成导出',
+    timeline: [
+      { id: '1', kind: 'tool', status: 'error', toolName: 'browser_click' },
+      { id: '2', kind: 'tool', status: 'done', toolName: 'read_api_data' },
+    ],
+  });
+  assert.equal(stepErr?.level, 'caution');
+  assert.equal(stepErr?.primaryReason, 'step_error');
+
+  const uiExcel = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已导出表格',
+    excelArtifact: {
+      run_id: 'r1',
+      filename: 'list.xlsx',
+      file_path: '/tmp/list.xlsx',
+      raw_json_path: '/tmp/list.json',
+      checksum: 'abc',
+      source_channel: 'ui',
+      pages_fetched: 2,
+      columns: ['单号'],
+      summary: { total_records: 20, group_by: null, groups: [], sums: {}, avgs: {} },
+      preview_rows: [],
+    },
+  });
+  assert.equal(uiExcel?.level, 'caution');
+  assert.equal(uiExcel?.primaryReason, 'ui_table_extract');
+});
+
+test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliverables, and key numeric summaries without duplicating fill-plan notices', () => {
+  const directFill = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已为您填写报销单金额与事由。',
+    timeline: [{ id: '1', kind: 'tool', status: 'done', toolName: 'browser_fill' }],
+  });
+  assert.deepEqual(directFill, {
+    level: 'subtle',
+    primaryReason: 'form_written',
+    reasons: ['form_written'],
+  });
+
+  // When a fillPlan card already displays its own guard/applied note, do not duplicate form_written.
+  const guardedFillPlan = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已为您生成填报方案，请确认后提交。',
+    fillPlan: [{ field_id: 'f1', label: '金额', value: '500', source_reason: '发票' }],
+    requiresHumanSubmit: true,
+    timeline: [{ id: '1', kind: 'tool', status: 'done', toolName: 'browser_fill' }],
+  });
+  assert.equal(guardedFillPlan, null);
+
+  const apiExcel = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已完成全部数据导出。',
+    excelArtifact: {
+      run_id: 'r2',
+      filename: 'orders.xlsx',
+      file_path: '/tmp/orders.xlsx',
+      raw_json_path: '/tmp/orders.json',
+      checksum: 'def',
+      source_channel: 'api',
+      pages_fetched: 4,
+      columns: ['单号'],
+      summary: { total_records: 120, group_by: null, groups: [], sums: {}, avgs: {} },
+      preview_rows: [],
+    },
+  });
+  assert.deepEqual(apiExcel, {
+    level: 'subtle',
+    primaryReason: 'data_deliverable',
+    reasons: ['data_deliverable'],
+  });
+
+  const amountSummary = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '本月差旅报销共计 14 笔，合计金额 38,420.50 元，较上月环比增长 12.4%。',
+  });
+  assert.deepEqual(amountSummary, {
+    level: 'subtle',
+    primaryReason: 'numeric_summary',
+    reasons: ['numeric_summary'],
+  });
+
+  const markdownTableSummary = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '| 部门 | 报销金额 |\n| --- | --- |\n| 研发部 | 12000 |\n| 市场部 | 8500 |',
+  });
+  assert.equal(markdownTableSummary?.level, 'subtle');
+  assert.equal(markdownTableSummary?.primaryReason, 'numeric_summary');
 });

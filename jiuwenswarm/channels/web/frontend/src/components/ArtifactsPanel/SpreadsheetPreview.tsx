@@ -25,6 +25,76 @@ type Viewport = { width: number; height: number; scrollLeft: number; scrollTop: 
 const ROW_HEADER_WIDTH = 48;
 const COLUMN_HEADER_HEIGHT = 28;
 const AXIS_OVERSCAN = 2;
+const MIN_AUTO_COLUMN_WIDTH = 88;
+const MAX_AUTO_COLUMN_WIDTH = 280;
+const MIN_DEFAULT_ROW_HEIGHT = 28;
+const AUTO_FIT_MAX_ROWS = 200;
+
+function estimateCellVisualWidth(text: string): number {
+  if (!text) return 0;
+  let maxLineWidth = 0;
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    let width = 0;
+    for (let i = 0; i < line.length; i += 1) {
+      const code = line.charCodeAt(i);
+      // CJK / full-width glyphs take roughly twice the advance of Latin/digit glyphs.
+      width += code > 0x2e7f ? 13 : 7.5;
+    }
+    if (width > maxLineWidth) maxLineWidth = width;
+  }
+  return Math.ceil(maxLineWidth);
+}
+
+/**
+ * Preserves explicit `<col width>` definitions (including hidden columns = 0) while
+ * auto-fitting unstyled columns (e.g. AI/openpyxl/pandas generated workbooks) so
+ * Chinese & tabular text renders spaciously instead of truncating at Excel's raw 59px default.
+ */
+function buildDisplayColumnSizes(sheet: SpreadsheetSheetData): SpreadsheetSheetData['columnSizes'] {
+  const explicitCols = new Set<number>();
+  const sizes: SpreadsheetSheetData['columnSizes'] = [];
+  for (const item of sheet.columnSizes) {
+    explicitCols.add(item.index);
+    sizes.push(item);
+  }
+  if (explicitCols.size >= sheet.columnCount) return sizes;
+
+  const multiColMergedCells = new Set<string>();
+  for (const merge of sheet.merges) {
+    if (merge.right > merge.left) {
+      for (let r = merge.top; r <= merge.bottom; r += 1) {
+        for (let c = merge.left; c <= merge.right; c += 1) {
+          multiColMergedCells.add(cellKey(r, c));
+        }
+      }
+    }
+  }
+
+  const maxWidths = new Map<number, number>();
+  const sampleLimit = Math.min(sheet.rows.length, AUTO_FIT_MAX_ROWS);
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const row = sheet.rows[i];
+    for (const cell of row.cells) {
+      if (explicitCols.has(cell.column)) continue;
+      if (!cell.text || multiColMergedCells.has(cellKey(cell.row, cell.column))) continue;
+      const estimated = estimateCellVisualWidth(cell.text) + 26;
+      const prev = maxWidths.get(cell.column) ?? 0;
+      if (estimated > prev) maxWidths.set(cell.column, estimated);
+    }
+  }
+
+  for (let col = 1; col <= sheet.columnCount; col += 1) {
+    if (explicitCols.has(col)) continue;
+    const contentWidth = maxWidths.get(col) ?? 0;
+    const filterPadding =
+      sheet.autoFilter && col >= sheet.autoFilter.left && col <= sheet.autoFilter.right ? 18 : 0;
+    const baseline = Math.max(sheet.defaultColumnWidth, MIN_AUTO_COLUMN_WIDTH);
+    const width = Math.min(MAX_AUTO_COLUMN_WIDTH, Math.max(baseline, contentWidth + filterPadding));
+    sizes.push({ index: col, size: width });
+  }
+  return sizes;
+}
 
 function PreviewMessage({ children, danger = false }: { children: string; danger?: boolean }) {
   return (
@@ -248,8 +318,16 @@ function WorksheetGrid({ sheet, styles }: { sheet: SpreadsheetSheetData; styles:
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const [viewport, setViewport] = useState<Viewport>({ width: 0, height: 0, scrollLeft: 0, scrollTop: 0 });
-  const rowMetrics = useMemo(() => buildAxisMetrics(sheet.rowCount, sheet.defaultRowHeight, sheet.rowSizes), [sheet]);
-  const columnMetrics = useMemo(() => buildAxisMetrics(sheet.columnCount, sheet.defaultColumnWidth, sheet.columnSizes), [sheet]);
+  const effectiveDefaultRowHeight = Math.max(sheet.defaultRowHeight, MIN_DEFAULT_ROW_HEIGHT);
+  const displayColumnSizes = useMemo(() => buildDisplayColumnSizes(sheet), [sheet]);
+  const rowMetrics = useMemo(
+    () => buildAxisMetrics(sheet.rowCount, effectiveDefaultRowHeight, sheet.rowSizes),
+    [sheet.rowCount, effectiveDefaultRowHeight, sheet.rowSizes],
+  );
+  const columnMetrics = useMemo(
+    () => buildAxisMetrics(sheet.columnCount, Math.max(sheet.defaultColumnWidth, MIN_AUTO_COLUMN_WIDTH), displayColumnSizes),
+    [sheet.columnCount, sheet.defaultColumnWidth, displayColumnSizes],
+  );
   const cellMap = useMemo(() => {
     const map = new Map<string, SpreadsheetCellData>();
     sheet.rows.forEach(row => row.cells.forEach(cell => map.set(cellKey(cell.row, cell.column), cell)));
@@ -440,7 +518,7 @@ function renderCell(
     width,
     height,
     justifyContent: cell?.alignRight ? 'flex-end' : 'flex-start',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     ...documentStyle,
   };
   const content = cell?.hyperlink ? (
@@ -472,7 +550,7 @@ function renderCell(
         undefined
       }
       className={clsx(
-        'absolute flex min-w-0 overflow-hidden px-2 text-xs text-text',
+        'absolute flex min-w-0 overflow-hidden px-2.5 text-[12.5px] text-text',
         sheet.showGridLines ? 'border-b border-r border-border' : 'border-b border-r border-transparent',
       )}
       style={style}

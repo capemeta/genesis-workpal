@@ -65,6 +65,7 @@ import {
   peekTaskArtifactsCache,
   peekTreeCache,
 } from './libraryCache';
+import { createBlankOfficeDocument, type BlankOfficeFormat } from '../office/core/officeApi';
 import { dispatchLibraryToChat } from './libraryChatBridge';
 import './library.css';
 
@@ -83,7 +84,7 @@ interface FolderDialogState {
 }
 
 interface NameDialogState {
-  mode: 'folder' | 'markdown' | 'rename';
+  mode: 'folder' | 'markdown' | 'rename' | 'office_xlsx' | 'office_docx' | 'office_pptx';
   parentPath?: string;
   targetPath?: string;
   isDir?: boolean;
@@ -215,6 +216,7 @@ export function LibraryPage({
 
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [previewItem, setPreviewItem] = useState<LibraryItem | null>(null);
+  const [openPreviewInOfficeEdit, setOpenPreviewInOfficeEdit] = useState(false);
   const [categoryDialog, setCategoryDialog] = useState<LibraryItem | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const [nameDraft, setNameDraft] = useState('');
@@ -546,9 +548,11 @@ export function LibraryPage({
       setView('folder');
       setCurrentFolder(item.path);
       setPreviewItem(null);
+      setOpenPreviewInOfficeEdit(false);
       setSelectedKeys(new Set());
       return;
     }
+    setOpenPreviewInOfficeEdit(false);
     setPreviewItem(item);
     void recordLibraryRecent({
       key: item.key,
@@ -573,7 +577,46 @@ export function LibraryPage({
       } else if (nameDialog.mode === 'markdown') {
         const parent = nameDialog.parentPath ?? currentFolder;
         const res = await createLibraryTextFile(parent, trimmed, `# ${trimmed.replace(/\.md$/i, '')}\n\n`);
+        setOpenPreviewInOfficeEdit(false);
         setPreviewItem(res.item);
+      } else if (
+        nameDialog.mode === 'office_xlsx' ||
+        nameDialog.mode === 'office_docx' ||
+        nameDialog.mode === 'office_pptx'
+      ) {
+        const fmt: BlankOfficeFormat =
+          nameDialog.mode === 'office_xlsx'
+            ? 'xlsx'
+            : nameDialog.mode === 'office_docx'
+              ? 'docx'
+              : 'pptx';
+        const parent = nameDialog.parentPath ?? currentFolder;
+        const res = await createBlankOfficeDocument({
+          format: fmt,
+          source: 'library',
+          folder: parent,
+          name: trimmed,
+          title: trimmed,
+        });
+        const created = res.created;
+        const createdItem: LibraryItem = {
+          key: `library:${created.path}`,
+          source: 'library',
+          path: created.path,
+          abs_path: created.path,
+          name: created.name,
+          is_dir: false,
+          size: created.size,
+          mtime_ms: Date.now(),
+          mime_type: created.mimeType,
+          category: fmt === 'docx' ? 'document' : 'sheet_slide',
+          file_type: fmt === 'xlsx' ? 'spreadsheet' : fmt === 'docx' ? 'document' : 'presentation',
+          editable: false,
+          is_favorite: false,
+        };
+        setOpenPreviewInOfficeEdit(true);
+        setPreviewItem(createdItem);
+        showToast(tLib('createdOfficeToast', lang, { name: created.name }));
       } else if (nameDialog.mode === 'rename' && nameDialog.targetPath) {
         await renameLibraryEntry(nameDialog.targetPath, trimmed);
       }
@@ -584,7 +627,7 @@ export function LibraryPage({
     } finally {
       setNameSubmitting(false);
     }
-  }, [currentFolder, nameDialog, nameDraft, nameSubmitting, refreshAll]);
+  }, [currentFolder, lang, nameDialog, nameDraft, nameSubmitting, refreshAll, showToast]);
 
   const handleUploadFiles = useCallback(
     async (fileList: FileList | File[], targetDir: string) => {
@@ -919,7 +962,11 @@ export function LibraryPage({
           lang={lang}
           item={previewItem}
           siblings={activeItemsList}
-          onClose={() => setPreviewItem(null)}
+          initialOfficeEdit={openPreviewInOfficeEdit}
+          onClose={() => {
+            setPreviewItem(null);
+            setOpenPreviewInOfficeEdit(false);
+          }}
           onSelectSibling={(nextItem) => handleOpenItem(nextItem)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onAddToChat={(list, targetMode, prompt) => void handleAddToChat(list, targetMode, prompt)}
@@ -957,6 +1004,27 @@ export function LibraryPage({
               setCurrentFolder(parent);
               setView('folder');
               openNameDialog({ mode: 'markdown', parentPath: parent, initialValue: '' });
+            }}
+            onStartCreateOffice={(format, parent) => {
+              setCurrentFolder(parent);
+              setView('folder');
+              const defaultName =
+                format === 'xlsx'
+                  ? lang.startsWith('en')
+                    ? 'Untitled Sheet'
+                    : '未命名表格'
+                  : format === 'docx'
+                    ? lang.startsWith('en')
+                      ? 'Untitled Document'
+                      : '未命名文档'
+                    : lang.startsWith('en')
+                      ? 'Untitled Slides'
+                      : '未命名演示文稿';
+              openNameDialog({
+                mode: format === 'xlsx' ? 'office_xlsx' : format === 'docx' ? 'office_docx' : 'office_pptx',
+                parentPath: parent,
+                initialValue: defaultName,
+              });
             }}
             onTriggerUpload={handleTriggerUpload}
             onChatWithFolder={(fp) => void handleChatWithFolder(fp)}
@@ -1190,7 +1258,13 @@ export function LibraryPage({
                       ? 'folder'
                       : nameDialog.mode === 'markdown'
                         ? 'markdown'
-                        : 'other'
+                        : nameDialog.mode === 'office_xlsx'
+                          ? 'spreadsheet'
+                          : nameDialog.mode === 'office_docx'
+                            ? 'document'
+                            : nameDialog.mode === 'office_pptx'
+                              ? 'presentation'
+                              : 'other'
                   }
                   isDir={nameDialog.mode === 'folder' || Boolean(nameDialog.isDir)}
                   name={nameDialog.mode === 'rename' ? nameDialog.initialValue : undefined}
@@ -1201,7 +1275,13 @@ export function LibraryPage({
                     ? tLib('newFolder', lang)
                     : nameDialog.mode === 'markdown'
                       ? tLib('newMarkdown', lang)
-                      : tLib('rename', lang)}
+                      : nameDialog.mode === 'office_xlsx'
+                        ? tLib('newXlsx', lang)
+                        : nameDialog.mode === 'office_docx'
+                          ? tLib('newDocx', lang)
+                          : nameDialog.mode === 'office_pptx'
+                            ? tLib('newPptx', lang)
+                            : tLib('rename', lang)}
                 </h3>
               </div>
               <button type="button" className="gl-icon-btn" onClick={() => setNameDialog(null)}>
@@ -1226,7 +1306,9 @@ export function LibraryPage({
                 placeholder={
                   nameDialog.mode === 'folder'
                     ? tLib('folderNamePlaceholder', lang)
-                    : tLib('markdownNamePlaceholder', lang)
+                    : nameDialog.mode === 'markdown'
+                      ? tLib('markdownNamePlaceholder', lang)
+                      : tLib('officeNamePlaceholder', lang)
                 }
                 onChange={(e) => {
                   setNameDraft(e.target.value);

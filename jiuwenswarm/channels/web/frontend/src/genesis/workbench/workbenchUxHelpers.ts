@@ -158,3 +158,182 @@ export function resolveThinkingStatusLabel(elapsedSec: number): string {
   if (elapsedSec >= 3) return '正在思考与处理…';
   return '正在思考…';
 }
+
+export type WorkbenchReviewNoticeLevel = 'caution' | 'subtle';
+
+export type WorkbenchReviewNoticeReason =
+  | 'incomplete_turn'
+  | 'partial_coverage'
+  | 'visual_extract'
+  | 'step_error'
+  | 'ui_table_extract'
+  | 'form_written'
+  | 'data_deliverable'
+  | 'numeric_summary';
+
+export interface WorkbenchReviewNotice {
+  level: WorkbenchReviewNoticeLevel;
+  primaryReason: WorkbenchReviewNoticeReason;
+  reasons: WorkbenchReviewNoticeReason[];
+  partialCoverage?: {
+    capturedRows: number;
+    expectedRows?: number;
+  };
+}
+
+const WRITE_STEP_TYPE_RE =
+  /^(?:fill|select|type|input|browser_fill|browser_select|browser_type|apply_fill_plan|fill_form)$/i;
+const WRITE_TOOL_NAME_RE =
+  /(?:^|_)(?:fill|select|type|input|fill_form|apply_fill_plan|set_field|edit_record|update_record)(?:$|_)/i;
+const CURRENCY_VALUE_RE = /(?:¥|￥|RMB|CNY|USD|\$)\s*\d[\d,]*(?:\.\d+)?/i;
+const MONETARY_UNIT_RE = /\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|元|美元|港元|欧元)/;
+const AGGREGATE_METRIC_RE =
+  /(?:合计|总计|小计|总额|总金额|净额|税额|余额|应付|应收|同比|环比|增长率|毛利率|净利率|占比|汇总|统计结果|共计|均值|平均)[^\n。！？!?]{0,16}\d[\d,]*(?:\.\d+)?/;
+const QUANT_TABLE_HEADER_RE =
+  /(?:金额|数量|单价|合计|总计|占比|比例|税额|费用|收入|支出|成本|利润|条数|笔数|人数|均值|同比|环比|amount|total|sum|count|rate|ratio|price|cost|revenue)/i;
+
+function hasKeyNumericSummary(content: string): boolean {
+  const trimmed = (content || '').trim();
+  if (trimmed.length < 16) return false;
+  if (CURRENCY_VALUE_RE.test(trimmed)) return true;
+  if (MONETARY_UNIT_RE.test(trimmed)) return true;
+  if (AGGREGATE_METRIC_RE.test(trimmed)) return true;
+
+  // Detect Markdown summary tables that contain quantitative headers and numeric rows.
+  const tableLines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('|') && line.endsWith('|'));
+  if (tableLines.length >= 4 && QUANT_TABLE_HEADER_RE.test(tableLines[0])) {
+    const numericRows = tableLines.slice(2).filter((row) => /\d/.test(row));
+    if (numericRows.length >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Determine whether a completed assistant message warrants an inline human-review notice.
+ * Returns null for ordinary chat, navigation, failed/cancelled turns, or already-guarded
+ * fill plans so users never suffer from alert fatigue.
+ */
+export function resolveWorkbenchReviewNotice(
+  message: Pick<
+    WorkbenchAssistantMessage,
+    | 'role'
+    | 'content'
+    | 'turnOutcome'
+    | 'error'
+    | 'errorCode'
+    | 'usedVisualFallback'
+    | 'fillPlan'
+    | 'fillAppliedCount'
+    | 'requiresHumanSubmit'
+    | 'stepTrace'
+    | 'timeline'
+    | 'pageTrend'
+    | 'analysisCharts'
+    | 'excelArtifact'
+    | 'artifacts'
+  >,
+): WorkbenchReviewNotice | null {
+  if (message.role !== 'assistant') return null;
+
+  const outcome = resolveWorkbenchTurnOutcome(message);
+  if (outcome === 'failed' || outcome === 'cancelled') return null;
+
+  const charts = [
+    ...(message.pageTrend ? [message.pageTrend] : []),
+    ...(message.analysisCharts || []).map((entry) => entry.chart),
+  ];
+
+  const hasContent = Boolean((message.content || '').trim());
+  const hasStructuredDeliverable =
+    Boolean(message.excelArtifact) ||
+    Boolean(message.artifacts && message.artifacts.some((a) => ['excel', 'docx', 'pptx', 'pdf'].includes(a.kind))) ||
+    charts.length > 0;
+  const hasFillPlan = Boolean(message.fillPlan && message.fillPlan.length > 0);
+
+  if (!hasContent && !hasStructuredDeliverable && !hasFillPlan) return null;
+
+  // Tier 1 (Caution): objective incompleteness, non-deterministic extraction, or step error.
+  const cautionReasons: WorkbenchReviewNoticeReason[] = [];
+  let partialCoverage: WorkbenchReviewNotice['partialCoverage'];
+
+  if (outcome === 'incomplete') {
+    cautionReasons.push('incomplete_turn');
+  }
+
+  const partialChart = charts.find((chart) => chart.coverage?.status === 'partial');
+  if (partialChart?.coverage) {
+    cautionReasons.push('partial_coverage');
+    partialCoverage = {
+      capturedRows: partialChart.coverage.capturedRows,
+      expectedRows: partialChart.coverage.expectedRows,
+    };
+  }
+
+  const usedVision =
+    message.usedVisualFallback === true ||
+    charts.some((chart) => chart.coverage?.channel === 'vision_extract');
+  if (usedVision) {
+    cautionReasons.push('visual_extract');
+  }
+
+  const hasStepError =
+    Boolean(message.timeline?.some((span) => span.status === 'error')) ||
+    Boolean(message.stepTrace?.some((step) => step.status === 'error'));
+  if (hasStepError) {
+    cautionReasons.push('step_error');
+  }
+
+  if (message.excelArtifact?.source_channel === 'ui') {
+    cautionReasons.push('ui_table_extract');
+  }
+
+  if (cautionReasons.length > 0) {
+    return {
+      level: 'caution',
+      primaryReason: cautionReasons[0],
+      reasons: cautionReasons.slice(0, 2),
+      ...(partialCoverage ? { partialCoverage } : {}),
+    };
+  }
+
+  // Tier 2 (Subtle): normal execution that writes form fields, delivers data artifacts, or summarizes key figures.
+  const hasFillPlanCardNotice = Boolean(
+    hasFillPlan && (message.requiresHumanSubmit || (message.fillAppliedCount != null && message.fillAppliedCount > 0)),
+  );
+  const hasCompletedWriteStep =
+    Boolean(message.stepTrace?.some((step) => step.status === 'done' && WRITE_STEP_TYPE_RE.test(step.type || ''))) ||
+    Boolean(
+      message.timeline?.some(
+        (span) => span.kind === 'tool' && span.status === 'done' && WRITE_TOOL_NAME_RE.test(span.toolName || ''),
+      ),
+    );
+
+  if (hasCompletedWriteStep && !hasFillPlanCardNotice) {
+    return {
+      level: 'subtle',
+      primaryReason: 'form_written',
+      reasons: ['form_written'],
+    };
+  }
+
+  if (hasStructuredDeliverable) {
+    return {
+      level: 'subtle',
+      primaryReason: 'data_deliverable',
+      reasons: ['data_deliverable'],
+    };
+  }
+
+  if (!hasFillPlan && hasKeyNumericSummary(message.content || '')) {
+    return {
+      level: 'subtle',
+      primaryReason: 'numeric_summary',
+      reasons: ['numeric_summary'],
+    };
+  }
+
+  return null;
+}

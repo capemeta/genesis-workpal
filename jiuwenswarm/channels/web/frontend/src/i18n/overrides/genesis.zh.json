@@ -127,6 +127,34 @@
     "confirmCompleted": "我已在业务页面核实操作完成，继续",
     "reviewOriginalVersion": "技能已改版，请先核对原操作结果"
   },
+  "workbenchReview": {
+    "composerDisclaimer": "AI 生成内容仅供参考，重要数据请人工复核",
+    "reason": {
+      "incompleteTurn": "本轮未全部完成，请对照业务系统核对数据完整性",
+      "partialCoverage": "仅覆盖部分数据（已采 {{captured}} 条），汇总结果请核对全量列表",
+      "partialCoverageTotal": "仅覆盖部分数据（已采 {{captured}} / {{expected}} 条），汇总结果请核对全量列表",
+      "visualExtract": "含视觉识别提取，关键金额、编号与日期请人工复核",
+      "stepError": "执行中存在步骤异常，建议对照业务页面核对结果",
+      "uiTableExtract": "数据来自页面提取，使用前请核对条数与关键字段",
+      "formWritten": "涉及表单写入，提交前请核对关键字段",
+      "dataDeliverable": "涉及业务数据与产物，流转或上报前请人工复核",
+      "numericSummary": "涉及关键数值汇总，使用前请以业务系统为准"
+    },
+    "fillAppliedNote": "已预填至左侧页面，请逐项核对关键字段后再提交",
+    "approval": {
+      "ariaLabel": "高危操作人工确认",
+      "title": "高危操作已暂停 · 请人工确认",
+      "verifyGuide": "请先核对左侧业务页面中的关键数据，确认无误后再继续。",
+      "targetLabel": "目标控件：",
+      "pageLabel": "所在页面：",
+      "reasonLabel": "拦截原因：",
+      "fieldsLabel": "待生效字段（{{count}} 项）：",
+      "fieldsMore": "另有 {{count}} 项请在左侧页面核对",
+      "manualDone": "我已手动点击，继续",
+      "approveOnce": "仅本次授权点击",
+      "abort": "中止"
+    }
+  },
   "workbenchReport": {
     "choose": "选择要移交的核对报告",
     "openDraft": "移交到任务空间草稿",

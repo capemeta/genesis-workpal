@@ -12,6 +12,7 @@ const BRIDGED_PREFIXES = [
   '/api/genesis/workbench',
   '/api/genesis/automation',
   '/api/genesis/channels',
+  '/api/genesis/office',
 ];
 
 function waitForPort(port: number, timeoutMs = 8000): Promise<boolean> {

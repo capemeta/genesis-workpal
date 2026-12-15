@@ -5,7 +5,7 @@
 
 import { isEnterprise } from '../../edition';
 import { needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
-import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
+import { executeDesktopSave, saveBlobWithResult, type DesktopSaveApiResult } from '../../utils/desktopSave';
 import { artifactDownloadUrl } from '../../components/ArtifactsPanel/filePreviewModel';
 import { openLibraryEntry, revealLibraryEntry } from '../library/libraryApi';
 
@@ -102,6 +102,43 @@ export async function revealArtifactInFolder(
   }
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('data_url_encode_failed'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('data_url_encode_failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Saves binary bytes via a native OS "Save As..." directory picker:
+ * - Electron desktop: `dialog.showSaveDialog` via `pywebview.api.download_file(dataUrl, filename)` (atomic write + reveals in Explorer/Finder)
+ * - Chromium browser: `window.showSaveFilePicker` (with fallback to standard download)
+ */
+export async function saveBinaryFileWithDialog(
+  bytes: ArrayBuffer | Uint8Array,
+  filename: string,
+  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+): Promise<'saved' | 'cancelled' | 'failed'> {
+  const blobPart = bytes instanceof Uint8Array ? new Uint8Array(bytes) : bytes;
+  const blob = new Blob([blobPart], { type: mimeType });
+  const pywebviewApi = typeof window !== 'undefined' ? (window as DesktopSaveWindow).pywebview?.api : undefined;
+  if (pywebviewApi?.download_file) {
+    try {
+      const dataUrl = await blobToDataUrl(blob);
+      return await executeDesktopSave(() => pywebviewApi.download_file!(dataUrl, filename));
+    } catch {
+      return 'failed';
+    }
+  }
+  const result = await saveBlobWithResult(blob, filename, { preferBrowserFilePicker: true });
+  return result.outcome;
+}
+
 export async function downloadArtifactFile(
   artifact: Pick<LocalActionArtifact, 'name' | 'path' | 'downloadUrl'>,
 ): Promise<'saved' | 'cancelled' | 'failed'> {
@@ -120,6 +157,21 @@ export async function downloadArtifactFile(
   const pywebviewApi = typeof window !== 'undefined' ? (window as DesktopSaveWindow).pywebview?.api : undefined;
   if (pywebviewApi?.download_file) {
     return executeDesktopSave(() => pywebviewApi.download_file!(downloadUrl, artifact.name || 'download'));
+  }
+
+  const hasBrowserPicker =
+    typeof window !== 'undefined' &&
+    typeof (window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function';
+  if (hasBrowserPicker) {
+    try {
+      const resp = await fetch(downloadUrl, { credentials: 'same-origin', cache: 'no-store' });
+      if (!resp.ok) return 'failed';
+      const blob = await resp.blob();
+      const result = await saveBlobWithResult(blob, artifact.name || 'download', { preferBrowserFilePicker: true });
+      return result.outcome;
+    } catch {
+      // Fall back to direct browser download below.
+    }
   }
 
   const link = document.createElement('a');

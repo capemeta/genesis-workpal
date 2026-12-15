@@ -14,6 +14,7 @@ from jiuwenswarm.genesis_automation.router import dispatch_genesis_automation_re
 from jiuwenswarm.genesis_channels.router import dispatch_genesis_channels_request
 from jiuwenswarm.genesis_models.proxy_state import register_local_proxy
 from jiuwenswarm.genesis_models.router import dispatch_genesis_models_request
+from jiuwenswarm.genesis_office.router import dispatch_genesis_office_request
 from jiuwenswarm.genesis_skills.router import dispatch_genesis_skills_request
 from jiuwenswarm.genesis_workbench.router import (
     GENESIS_WORKBENCH_PREFIX,
@@ -59,6 +60,8 @@ class _GenesisAuthDevHandler(BaseHTTPRequestHandler):
         if dispatch_genesis_automation_request(self, parsed):
             return
         if dispatch_genesis_channels_request(self, parsed):
+            return
+        if dispatch_genesis_office_request(self, parsed):
             return
         self._write_json(404, {"code": "NOT_FOUND", "error": "not_found"})
 

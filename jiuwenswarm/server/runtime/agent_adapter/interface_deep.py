@@ -3050,6 +3050,7 @@ class JiuWenSwarmDeepAdapter:
         self._dreaming_started = False
         self._dreaming_mode: str = "agent"
         self._send_file_toolkit: SendFileToolkit | None = None
+        self._genesis_office_toolkit: Any | None = None
         self._session_messaging_toolkit: SessionMessagingToolkit | None = None
         self._session_messaging_route_rail: SessionMessagingRouteRail | None = None
         self._runtime_state_write_task: asyncio.Task[None] | None = None
@@ -15139,6 +15140,83 @@ class JiuWenSwarmDeepAdapter:
                     require_execution_authorization=require_send_authorization,
                     language=send_file_language,
                 )
+
+        if not self._leaves_out(Capability.FILE_DELIVERY) and session_id:
+            try:
+                from jiuwenswarm.genesis_office.agent_tools import (
+                    OFFICE_TOOL_NAMES,
+                    GenesisOfficeToolkit,
+                    resolve_active_office_format,
+                )
+
+                active_fmt = resolve_active_office_format(
+                    session_id,
+                    project_dir=self._project_dir,
+                    user_id=_CRON_TOOL_USER_ID.get(),
+                )
+                ability_manager = getattr(self._instance, "ability_manager", None)
+                existing_names = {
+                    getattr(existing, "name", "")
+                    for existing in (ability_manager.list() or [])
+                } if ability_manager is not None else set()
+
+                if active_fmt is None:
+                    to_remove = existing_names & OFFICE_TOOL_NAMES
+                    if to_remove and ability_manager is not None:
+                        remover = getattr(ability_manager, "remove_ability", None) or getattr(
+                            ability_manager, "remove", None
+                        )
+                        removed: set[str] = set()
+                        for tool_name in to_remove:
+                            if remover is not None:
+                                try:
+                                    remover(tool_name)
+                                    removed.add(tool_name)
+                                except Exception:  # noqa: BLE001
+                                    logger.debug(
+                                        "[JiuWenSwarmDeepAdapter] office tool remove skipped for %s",
+                                        tool_name,
+                                        exc_info=True,
+                                    )
+                        if removed:
+                            self._prune_tool_cards(removed)
+                else:
+                    if self._genesis_office_toolkit is None:
+                        self._genesis_office_toolkit = GenesisOfficeToolkit(
+                            session_id=session_id,
+                            user_id=_CRON_TOOL_USER_ID.get(),
+                            project_dir=self._project_dir,
+                        )
+                    else:
+                        self._genesis_office_toolkit.update_runtime_context(
+                            session_id=session_id,
+                            user_id=_CRON_TOOL_USER_ID.get(),
+                            project_dir=self._project_dir,
+                        )
+                    desired_tools = self._genesis_office_toolkit.get_tools(doc_format=active_fmt)
+                    desired_names = {t.card.name for t in desired_tools}
+                    stale_names = (existing_names & OFFICE_TOOL_NAMES) - desired_names
+                    if stale_names and ability_manager is not None:
+                        remover = getattr(ability_manager, "remove_ability", None) or getattr(
+                            ability_manager, "remove", None
+                        )
+                        removed_stale: set[str] = set()
+                        for tool_name in stale_names:
+                            if remover is not None:
+                                try:
+                                    remover(tool_name)
+                                    removed_stale.add(tool_name)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        if removed_stale:
+                            self._prune_tool_cards(removed_stale)
+                    for office_tool in desired_tools:
+                        if office_tool.card.name not in existing_names:
+                            self._register_agent_owned_tool(office_tool, self._tool_owner_id())
+                            if ability_manager is not None:
+                                ability_manager.add(office_tool.card)
+            except Exception:
+                logger.debug("[JiuWenSwarmDeepAdapter] genesis_office tools skipped", exc_info=True)
 
     def _drop_heartbeat_tools(self, channel: str) -> None:
         """把已注册的心跳工具从模型可见工具集里摘掉（渠道不支持心跳）。

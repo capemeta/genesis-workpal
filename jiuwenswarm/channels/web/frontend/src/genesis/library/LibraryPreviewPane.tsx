@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   Check,
   ChevronDown,
   Columns2,
@@ -12,14 +13,37 @@ import {
   MessageSquarePlus,
   Minimize2,
   Pencil,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
   Star,
   Tag,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { FilePreview, type PreviewArtifact } from '../../components/ArtifactsPanel/FilePreview';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
+import { toast } from '../../components/ui/Toast/toastStore';
+import { downloadArtifactFile } from '../office/localFileActions';
+import {
+  clearLiveStudioCache,
+  hasUnsavedLiveStudioChanges,
+  XlsxStudioWorkspace,
+} from '../office/studio/XlsxStudioWorkspace';
+import {
+  clearLiveDocxStudioCache,
+  DocxStudioWorkspace,
+  hasUnsavedLiveDocxChanges,
+} from '../office/studio/DocxStudioWorkspace';
+import {
+  clearLivePdfStudyCache,
+  PdfStudyWorkspace,
+} from '../office/studio/PdfStudyWorkspace';
+import {
+  clearLivePptxStudioCache,
+  hasUnsavedLivePptxChanges,
+  PptxStudioWorkspace,
+} from '../office/studio/PptxStudioWorkspace';
 import { FileTypeBadge } from './FileTypeBadge';
 import { getCategoryLabel, tLib } from './i18n';
 import {
@@ -45,6 +69,7 @@ interface LibraryPreviewPaneProps {
   onArchiveArtifact?: (item: LibraryItem) => void;
   onContentSaved?: (updated: LibraryItem) => void;
   onChangeCategory?: (item: LibraryItem, nextCategory: EditableLibraryCategory | null) => void;
+  initialOfficeEdit?: boolean;
 }
 
 const EDITABLE_CATEGORIES: EditableLibraryCategory[] = [
@@ -68,13 +93,17 @@ export function LibraryPreviewPane({
   onArchiveArtifact,
   onContentSaved,
   onChangeCategory,
+  initialOfficeEdit = false,
 }: LibraryPreviewPaneProps) {
+  const { t } = useTranslation();
   const [editorMode, setEditorMode] = useState<EditorMode>('read');
+  const [xlsxEditMode, setXlsxEditMode] = useState(initialOfficeEdit);
   const [draftContent, setDraftContent] = useState('');
   const [savedContent, setSavedContent] = useState('');
   const [loadingText, setLoadingText] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveTick, setSaveTick] = useState(0);
+  const [xlsxReloadSignal, setXlsxReloadSignal] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
@@ -83,15 +112,38 @@ export function LibraryPreviewPane({
   const isDirty = editorMode !== 'read' && draftContent !== savedContent;
   const isMarkdown = item.file_type === 'markdown';
   const canEdit = item.source === 'library' && item.editable;
+  const canEditXlsx =
+    !item.is_dir &&
+    /\.xlsx$/i.test(item.name) &&
+    (item.source === 'library' || item.source === 'artifact');
+  const canEditDocx =
+    !item.is_dir &&
+    /\.docx$/i.test(item.name) &&
+    (item.source === 'library' || item.source === 'artifact');
+  const canEditPptx =
+    !item.is_dir &&
+    /\.pptx$/i.test(item.name) &&
+    (item.source === 'library' || item.source === 'artifact');
+  const canStudyPdf =
+    !item.is_dir &&
+    /\.pdf$/i.test(item.name) &&
+    (item.source === 'library' || item.source === 'artifact');
+  const canEditOffice = canEditXlsx || canEditDocx || canEditPptx || canStudyPdf;
 
   // Reset editor state whenever active item changes.
   useEffect(() => {
     setEditorMode('read');
+    setXlsxEditMode(Boolean(initialOfficeEdit && (canEditXlsx || canEditDocx || canEditPptx)));
     setDraftContent('');
     setSavedContent('');
+    setXlsxReloadSignal(0);
     setAiMenuOpen(false);
     setCategoryMenuOpen(false);
-  }, [item.key]);
+    clearLiveStudioCache();
+    clearLiveDocxStudioCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+    clearLivePptxStudioCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+    clearLivePdfStudyCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+  }, [item.key, initialOfficeEdit, canEditXlsx, canEditDocx, canEditPptx]);
 
   // Load text content when entering edit/split mode.
   useEffect(() => {
@@ -143,6 +195,8 @@ export function LibraryPreviewPane({
       if (e.key === 'Escape') {
         if (fullscreen) {
           setFullscreen(false);
+        } else if (xlsxEditMode) {
+          setXlsxEditMode(false);
         } else if (editorMode !== 'read') {
           setEditorMode('read');
         } else {
@@ -150,7 +204,7 @@ export function LibraryPreviewPane({
         }
         return;
       }
-      if (typing) return;
+      if (typing || xlsxEditMode) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         const idx = fileSiblings.findIndex((s) => s.key === item.key);
         if (idx < 0 || fileSiblings.length <= 1) return;
@@ -164,7 +218,7 @@ export function LibraryPreviewPane({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [editorMode, canEdit, fullscreen, fileSiblings, item.key, handleSave, onClose, onSelectSibling]);
+  }, [editorMode, xlsxEditMode, canEdit, fullscreen, fileSiblings, item.key, handleSave, onClose, onSelectSibling]);
 
   const previewArtifact: PreviewArtifact = useMemo(() => {
     // Append saveTick to cache-bust FilePreview immediately after inline Markdown save.
@@ -179,13 +233,20 @@ export function LibraryPreviewPane({
     };
   }, [item.key, item.name, item.mime_type, item.source, item.path, item.size, saveTick]);
 
+  const handleReload = useCallback(() => {
+    setSaveTick((n) => n + 1);
+    if (canEditOffice && xlsxEditMode) {
+      setXlsxReloadSignal((n) => n + 1);
+    }
+    toast.open({ content: t('office.studio.reloadedLatest'), variant: 'info' });
+  }, [canEditOffice, xlsxEditMode, t]);
+
   const handleDownload = () => {
-    const link = document.createElement('a');
-    link.href = buildRawFileUrl(item.source, item.path, true);
-    link.download = item.name;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    void downloadArtifactFile({
+      name: item.name,
+      path: item.path,
+      downloadUrl: buildRawFileUrl(item.source, item.path, true),
+    });
   };
 
   const handleReveal = () => {
@@ -254,6 +315,42 @@ export function LibraryPreviewPane({
           </div>
 
           <div className="gl-preview-actions">
+            {canEditOffice && (
+              <div className="gl-segmented" role="group" aria-label={t('office.studio.modeSwitcher')}>
+                <button
+                  type="button"
+                  className={`gl-segmented-btn${!xlsxEditMode ? ' is-active' : ''}`}
+                  data-testid="library-xlsx-mode-preview"
+                  onClick={() => {
+                    const src = item.source === 'library' ? 'library' : 'artifact';
+                    const dirty = canStudyPdf
+                      ? false
+                      : canEditDocx
+                        ? hasUnsavedLiveDocxChanges(item.path, src)
+                        : canEditPptx
+                          ? hasUnsavedLivePptxChanges(item.path, src)
+                          : hasUnsavedLiveStudioChanges(item.path, src);
+                    if (xlsxEditMode && dirty) {
+                      toast.open({ content: t('office.studio.previewShowsLastSavedHint'), variant: 'info' });
+                    }
+                    setXlsxEditMode(false);
+                  }}
+                >
+                  <Eye size={13} />
+                  <span>{t('office.studio.modePreview')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`gl-segmented-btn${xlsxEditMode ? ' is-active' : ''}`}
+                  data-testid="library-xlsx-mode-edit"
+                  onClick={() => setXlsxEditMode(true)}
+                >
+                  {canStudyPdf ? <BookOpen size={13} /> : <Pencil size={13} />}
+                  <span>{canStudyPdf ? t('office.pdf.modeStudy') : t('office.studio.modeEdit')}</span>
+                </button>
+              </div>
+            )}
+
             {canEdit && (
               <div className="gl-segmented">
                 <button
@@ -358,6 +455,16 @@ export function LibraryPreviewPane({
             >
               <Star size={15} fill={item.is_favorite ? 'currentColor' : 'none'} />
             </button>
+            <button
+              type="button"
+              className="gl-icon-btn"
+              data-testid="library-preview-reload"
+              title={t('office.studio.reloadFileTooltip')}
+              aria-label={t('office.studio.reloadFileTooltip')}
+              onClick={handleReload}
+            >
+              <RefreshCw size={15} />
+            </button>
             <button type="button" className="gl-icon-btn" title={tLib('download', lang)} onClick={handleDownload}>
               <Download size={15} />
             </button>
@@ -376,7 +483,67 @@ export function LibraryPreviewPane({
         </header>
 
         <div className="gl-preview-body">
-          {editorMode === 'read' ? (
+          {canEditOffice && xlsxEditMode ? (
+            <div className="gl-preview-full-wrap">
+              {canStudyPdf ? (
+                <PdfStudyWorkspace
+                  key={`lib-study:${item.key}:${item.source}:${item.path}`}
+                  artifactName={item.name}
+                  artifactPath={item.path}
+                  source={item.source === 'library' ? 'library' : 'artifact'}
+                  isFullscreen={fullscreen}
+                  reloadSignal={xlsxReloadSignal}
+                  onFallbackToPreview={() => {
+                    clearLivePdfStudyCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+                    setXlsxEditMode(false);
+                  }}
+                  onDispatchCitationPrompt={(prompt) => onAddToChat([item], 'current', prompt)}
+                />
+              ) : canEditPptx ? (
+                <PptxStudioWorkspace
+                  key={`lib-edit:${item.key}:${item.source}:${item.path}`}
+                  artifactName={item.name}
+                  artifactPath={item.path}
+                  source={item.source === 'library' ? 'library' : 'artifact'}
+                  isFullscreen={fullscreen}
+                  reloadSignal={xlsxReloadSignal}
+                  onFallbackToPreview={() => {
+                    clearLivePptxStudioCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+                    setXlsxEditMode(false);
+                  }}
+                  onSaved={() => setSaveTick((n) => n + 1)}
+                />
+              ) : canEditDocx ? (
+                <DocxStudioWorkspace
+                  key={`lib-edit:${item.key}:${item.source}:${item.path}`}
+                  artifactName={item.name}
+                  artifactPath={item.path}
+                  source={item.source === 'library' ? 'library' : 'artifact'}
+                  isFullscreen={fullscreen}
+                  reloadSignal={xlsxReloadSignal}
+                  onFallbackToPreview={() => {
+                    clearLiveDocxStudioCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+                    setXlsxEditMode(false);
+                  }}
+                  onSaved={() => setSaveTick((n) => n + 1)}
+                />
+              ) : (
+                <XlsxStudioWorkspace
+                  key={`lib-edit:${item.key}:${item.source}:${item.path}`}
+                  artifactName={item.name}
+                  artifactPath={item.path}
+                  source={item.source === 'library' ? 'library' : 'artifact'}
+                  isFullscreen={fullscreen}
+                  reloadSignal={xlsxReloadSignal}
+                  onFallbackToPreview={() => {
+                    clearLiveStudioCache(item.path, item.source === 'library' ? 'library' : 'artifact');
+                    setXlsxEditMode(false);
+                  }}
+                  onSaved={() => setSaveTick((n) => n + 1)}
+                />
+              )}
+            </div>
+          ) : editorMode === 'read' ? (
             <div className={isMarkdown ? 'gl-preview-prose-wrap' : 'gl-preview-full-wrap'}>
               <FilePreview artifact={previewArtifact} />
             </div>

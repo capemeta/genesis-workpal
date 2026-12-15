@@ -129,6 +129,34 @@
     "confirmCompleted": "I checked the business system and confirmed the action was completed",
     "reviewOriginalVersion": "The skill changed. Check the outcome of the original action first."
   },
+  "workbenchReview": {
+    "composerDisclaimer": "AI responses may err — verify critical data.",
+    "reason": {
+      "incompleteTurn": "This turn did not fully finish — verify data completeness in the business system.",
+      "partialCoverage": "Partial data only ({{captured}} rows captured) — check the full list before relying on totals.",
+      "partialCoverageTotal": "Partial data only ({{captured}} / {{expected}} rows captured) — check the full list before relying on totals.",
+      "visualExtract": "Uses visual recognition — verify key amounts, IDs, and dates manually.",
+      "stepError": "Some steps encountered errors — cross-check results against the business page.",
+      "uiTableExtract": "Extracted from the page view — verify row counts and key fields before use.",
+      "formWritten": "Form fields were updated — review key values before submitting.",
+      "dataDeliverable": "Contains business data or deliverables — review before sharing or reporting.",
+      "numericSummary": "Contains key numeric totals — confirm figures against the business system."
+    },
+    "fillAppliedNote": "Prefilled into the page on the left — verify key fields before submitting.",
+    "approval": {
+      "ariaLabel": "Manual confirmation for high-risk action",
+      "title": "High-risk action paused · Confirmation required",
+      "verifyGuide": "Review the key data on the business page to the left before continuing.",
+      "targetLabel": "Target control:",
+      "pageLabel": "Page URL:",
+      "reasonLabel": "Reason:",
+      "fieldsLabel": "Fields to apply ({{count}}):",
+      "fieldsMore": "{{count}} more on the left page",
+      "manualDone": "I clicked it manually, continue",
+      "approveOnce": "Allow click once",
+      "abort": "Stop"
+    }
+  },
   "workbenchReport": {
     "choose": "Select reconciliation reports to transfer",
     "openDraft": "Transfer to a Task Space draft",

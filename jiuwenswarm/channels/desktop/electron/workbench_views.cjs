@@ -879,13 +879,45 @@ function createWorkbenchViews({
     return view;
   };
 
+  const reembedFromStandaloneWindow = (tabId, entry, win) => {
+    if (entries.get(tabId) !== entry) return false;
+    const owner = getOwner();
+    if (!owner || owner.isDestroyed()) return false;
+    if (entry.embedded) return true;
+    const liveView = entry.view && !entry.view.webContents.isDestroyed() ? entry.view : null;
+    if (liveView) {
+      liveView.setVisible(false);
+      try {
+        if (win && !win.isDestroyed()) {
+          win.contentView.removeChildView(liveView);
+        }
+      } catch {
+        // View may already be detached from the closing standalone window.
+      }
+      detachViewFromContainers(entry);
+      const host = ensureEmbeddedHost(owner);
+      if (host) {
+        host.addChildView(liveView);
+      }
+    } else {
+      entry.view = null;
+    }
+    entry.embedded = true;
+    entry.visible = false;
+    entry.lastActiveAt = Date.now();
+    emitState(tabId, entry);
+    return true;
+  };
+
   const presentMode = (tabId, entry, embedded) => {
     const owner = getOwner();
     if (!owner || owner.isDestroyed()) throw new Error('Main window unavailable');
     const view = ensureViewAttached(tabId, entry);
-    if (entry.embedded !== embedded) {
+    if (entry.embedded !== embedded || (!embedded && (!entry.window || entry.window.isDestroyed()))) {
       detachViewFromContainers(entry);
       if (embedded) {
+        view.setVisible(false);
+        entry.visible = false;
         const host = ensureEmbeddedHost(owner);
         if (host) {
           host.addChildView(view);
@@ -904,9 +936,19 @@ function createWorkbenchViews({
           });
           win.setMenuBarVisibility(false);
           win.on('resize', () => resizeStandaloneWindow(entry));
+          win.on('close', () => {
+            // Closing a standalone window returns the live page to its main-window tab
+            // instead of closing the tab; detach the view before the native window tears down.
+            reembedFromStandaloneWindow(tabId, entry, win);
+          });
           win.on('closed', () => {
+            if (entry.window === win) {
+              entry.window = null;
+            }
             if (entries.get(tabId) === entry && !entry.embedded) {
-              close(tabId);
+              if (!reembedFromStandaloneWindow(tabId, entry, win)) {
+                close(tabId);
+              }
             }
           });
           entry.window = win;
@@ -1022,7 +1064,7 @@ function createWorkbenchViews({
         other.visible = false;
       }
     }
-    const wasHibernated = !entry.view;
+    const wasHibernated = !entry.view || entry.view.webContents.isDestroyed();
     const view = ensureViewAttached(id, entry);
     if (wasHibernated && entry.lastUrl) {
       void view.webContents.loadURL(entry.lastUrl).catch(() => {});

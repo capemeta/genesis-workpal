@@ -56,6 +56,7 @@ SEND_FILE = "swarm.send_file"
 SESSION_MESSAGING_TOOLS = "swarm.session_messaging_tools"
 ORGANIZATION_MODEL_TOOLS = "swarm.organization_model_tools"
 ORGANIZATION_OWNER_INBOX_TOOLS = "swarm.organization_owner_inbox_tools"
+GENESIS_OFFICE_TOOLS = "swarm.genesis_office_tools"
 
 
 @harness_element(kind=ElementKind.TOOL, name=ORGANIZATION_OWNER_INBOX_TOOLS,
@@ -357,13 +358,48 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
         return []
 
 
+@harness_element(
+    kind=ElementKind.TOOL,
+    name=GENESIS_OFFICE_TOOLS,
+    description="Leader-only controlled Office collaboration tools (Excel & Word, dynamically gated by active session).",
+)
+def build_genesis_office_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
+    """Mount proposal-only Office tools matching the active document when AI collab is enabled."""
+    _ = params
+    if str(getattr(ctx, "role", "") or "") != "leader":
+        return []
+    try:
+        from jiuwenswarm.genesis_office.agent_tools import (
+            GenesisOfficeToolkit,
+            resolve_active_office_format,
+        )
+
+        session_id = str(getattr(ctx, "session_id", "") or "chat_default")
+        user_id = str(getattr(ctx, "user_id", "") or "") or None
+        project_dir = getattr(ctx, "project_dir", None)
+        active_fmt = resolve_active_office_format(session_id, project_dir=project_dir, user_id=user_id)
+        if active_fmt is None:
+            return []
+        toolkit = GenesisOfficeToolkit(
+            session_id=session_id,
+            user_id=user_id,
+            project_dir=project_dir,
+        )
+        return list(toolkit.get_tools(doc_format=active_fmt))
+    except Exception as exc:
+        logger.debug("[swarm.genesis_office_tools] skipped: %s", exc)
+        return []
+
+
 __all__ = [
     "CRON_TOOLS",
     "SEND_FILE",
     "SESSION_MESSAGING_TOOLS",
     "ORGANIZATION_MODEL_TOOLS",
+    "GENESIS_OFFICE_TOOLS",
     "build_organization_model_tools",
     "build_cron_tools",
     "build_send_file_tools",
     "build_session_messaging_tools",
+    "build_genesis_office_tools",
 ]

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorkPal · 经营分析与审阅交互原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#162841;background:white;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;--line:#dce4f0;--blue:#215ad9;--muted:#52647d;--wash:#f4f7fc;--ink:#172942;--gold:#92400e;--honey:#fff5d9}
+button{font:inherit;cursor:pointer;color:inherit;border:1px solid transparent;border-radius:7px;background:none;padding:6px 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+button:hover{background:#eaf0fa}button:focus-visible{outline:3px solid #1d64dd;outline-offset:2px}button:disabled{color:#788698;cursor:default;background:transparent}button svg{width:17px;height:17px}
+.solid,.solid:hover{background:var(--blue);color:white;font-weight:600}.solid:hover{background:#164bbd}.line{border-color:#cdd9ea;background:white}.text{color:var(--blue)}.muted,small{color:var(--muted);font-size:12px}.spacer{flex:1}.row{display:flex;gap:8px;align-items:center}.wrap{flex-wrap:wrap}
+#app{grid-template-columns:minmax(0,1fr);height:100vh;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header{display:flex;align-items:center;min-height:53px;border-bottom:1px solid var(--line);padding:0 16px;gap:12px}
+.brand{font-weight:680;font-size:16px;letter-spacing:-.4px;margin-right:6px}.brand img{width:29px;height:29px}.brand b{color:var(--blue);font-size:13px;letter-spacing:0}
+nav{display:flex;align-self:stretch;gap:3px;min-width:0;overflow:auto;scrollbar-width:none}
+nav button{padding:0 15px;border-radius:0;border-bottom:2px solid transparent;font-size:13px;color:#485a72}
+nav button[aria-pressed=true]{color:#123673;background:#f4f8ff;border-bottom-color:var(--blue);font-weight:600}
+.ico{display:inline-grid;place-items:center;color:white;font:700 12px 'Segoe UI',sans-serif;border-radius:3px;width:18px;height:21px}.x{background:#108156}.w{background:#225dd0}.p{background:#cb5130}
+main{display:grid;grid-template-columns:clamp(320px,26%,400px) minmax(0,1fr);min-height:0}
+aside{background:var(--wash);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:auto}
+aside>div{padding:19px 21px}.chathead{border-bottom:1px solid var(--line);padding:12px 21px;min-height:51px}
+.bubble{padding:12px 15px;margin:3px 0 24px 12%;background:#e2edff;border-radius:13px 3px 13px 13px;line-height:1.75;color:#162f54}
+.assistant{color:var(--blue);font-weight:650}.assistant svg{width:20px}p{margin:10px 0 15px}.proposal{border-left:3px solid #d99623;padding:4px 0 4px 13px;margin:20px 0 16px}
+.proposal strong{color:var(--gold)}.proposal code{display:block;overflow-wrap:anywhere;font:13px/1.7 Consolas,monospace;white-space:normal}.proposal p{margin:7px 0}.sidebottom{margin-top:auto;font-size:13px;color:var(--muted);padding-top:0}.sidebottom button{padding-left:0}
+section{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;min-height:0;min-width:0}
+.bar{padding:7px 16px;border-bottom:1px solid var(--line);min-height:51px;font-size:13px;flex-wrap:wrap}
+.bar small{font-size:13px}.bar button{padding:5px 10px}.status{color:#157252}.dirty{color:#8a4808}.warn{color:#ac321e}
+.notice{background:#fff1ed;color:#922510;padding:8px 12px;font-size:13px;flex-wrap:wrap}.notice:empty{padding:0}
+.canvas{overflow:auto;min-height:0;background:#ecf1f8;position:relative}.stage{min-width:680px;min-height:100%;background:white}
+.fx{padding:6px 12px;font-size:13px;border-bottom:1px solid var(--line)}.fx em{color:var(--muted);padding:0 13px;border-left:1px solid var(--line);font:italic 16px Georgia,serif}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;table-layout:fixed}
+th,td{border:1px solid #e0e7f1;height:38px;padding:0 16px;text-align:right;white-space:nowrap}
+th{background:#f4f7fb;font:12px "Segoe UI",sans-serif;color:#566880;text-align:center;height:27px;padding:0}
+tr td:nth-child(2){text-align:left}tr.hd td{background:#f0f6ff;color:#354c69;font-weight:600;font-size:13px}
+tr.report td{height:60px;font-size:21px;color:#183760;text-align:left;font-weight:650;letter-spacing:.2px}
+tr.total td{font-weight:650;background:#f5f8fc}td.target{border-inline:2px solid var(--blue);background:#f1f6ff}tr.first td.target{border-top:2px solid var(--blue)}tr.last td.target{border-bottom:2px solid var(--blue)}
+.pending{color:var(--gold);background:var(--honey);outline:1px dashed #c47d14;outline-offset:-2px}
+td.target.pending{background:var(--honey);font-weight:600}.chart{margin:26px 7% 0;padding-bottom:18px}.chartrow{display:grid;grid-template-columns:64px minmax(0,1fr) 54px;gap:12px;align-items:center;margin-top:13px;font-size:12px}.chartrow span:last-child{text-align:right;font-variant-numeric:tabular-nums}.bars{background:repeating-linear-gradient(90deg,#e7edf7 0 1px,transparent 1px 25%)}.bars i{display:block;height:9px;background:#316be3;margin:2px 0;border-radius:0 3px 3px 0}.bars i:first-child{background:#bdcfee}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.paper,.slide{background:white;margin:28px auto;box-shadow:0 2px 12px #19334f14;width:min(90%,780px)}
+.paper{padding:7% 9%;min-height:900px;line-height:2.05;font:16px/2.05 "SimSun","Songti SC",serif;color:#1e293b}
+.paper h1{font-size:1.65em;text-align:center;line-height:1.5}.paper h2{font-size:1.13em;margin:24px 0 2px}.paper p{text-indent:2em}.paper small{display:block;border-bottom:1px solid #b5c6dc;padding-bottom:7px;font-family:"Microsoft YaHei",sans-serif}.paper del{color:#a24335}.paper .pending{padding:4px 2px}
+.slide{width:min(92%,1080px);aspect-ratio:16/9;padding:5%;container-type:inline-size;position:relative;overflow:hidden;background:#112e53;color:#fff}
+.slide h1{font-size:5.6cqw;line-height:1.4;margin:4cqw 0 1cqw;display:inline-block}.slide p{color:#c7ddf9;font-size:2.45cqw;margin:0}.slide .chart{margin:4cqw 0;padding:0}.slide .chartrow{font-size:2.1cqw;margin-top:1.6cqw;grid-template-columns:12cqw 1fr 11cqw}.slide .bars{background:none}.slide .bars i{background:#75def3;height:2cqw}.slide .bars i:first-child{display:none}.slide .row{font-size:1.8cqw;letter-spacing:.1em}
+.foot,footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:7px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}.foot{background:white}footer{background:#f6f8fc;padding:4px 14px}footer button{padding:3px 7px}.focus main{grid-template-columns:minmax(0,1fr)}.focus aside,.mobile{display:none}
+@media(max-width:999px){main{grid-template-columns:minmax(0,1fr)}aside{display:none;position:fixed;inset:0 auto 0 0;z-index:5;width:min(370px,95vw);box-shadow:8px 0 32px #0f213630}.review aside{display:flex}.mobile{display:inline-flex}.desktop{display:none}header{gap:4px;padding-inline:8px}.brand b{display:none}nav button{padding:0 8px}}
+@media(max-width:720px){header{flex-wrap:wrap;padding-top:6px}nav{order:5;width:100%;height:43px}.brand b{display:inline}.bar{padding:5px 9px;gap:5px}.bar button{padding:3px;min-height:40px}button{min-height:40px}.paper{font-size:14px;padding:6%;margin:12px auto}.slide{width:98%;margin-top:12px}.foot{padding:5px 9px}footer{gap:2px;padding:4px 9px}.notice{gap:2px}.fx{position:sticky;left:0}.canvas:has(.slide){display:grid;align-items:center}}
+@media(max-width:720px){
+.stage{min-width:0}.chart{margin:18px 12px}.fx{font-size:12px}
+table{font-size:12px}th,td{padding:0 4px;height:34px}th{height:24px}
+table col:first-child{width:26px!important}table col:nth-child(3){width:0}table tr>*:nth-child(3){visibility:hidden;padding:0;overflow:hidden}
+tr.hd td{font-size:12px;white-space:normal;line-height:1.3}
+tr.report td{font-size:17px;height:46px}.bar>small{max-width:18%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+footer{justify-content:center}.foot{gap:4px}.foot span{font-size:11px}
+}
+.editcell{padding:1px 4px;color:#164eaf;font-size:inherit;font-weight:600;text-decoration:underline dotted;text-underline-offset:4px;min-height:0}
+dialog{border:1px solid var(--line);border-radius:14px;padding:24px;max-width:min(94vw,380px);color:var(--ink);box-shadow:0 16px 64px #12295226}dialog::backdrop{background:#102a4c4a}
+dialog input{font:inherit;width:100%;padding:8px;border:1px solid #8599b6;border-radius:6px;margin:10px 0 20px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="amountDialog" aria-labelledby="editTitle">
+<form id="amountForm"><b id="editTitle">修改 D4 · 华东本期销售额</b><p>仅修改这份表格。已有建议将按新数值重新核算，简报和幻灯片仍保留原稿。</p>
+<label>销售额（万元）<input type="number" required min="0" max="500" step="1" id="amount" aria-describedby="amountHelp"></label>
+<p id="amountHelp" class="muted">示例允许 0 到 500 的整数。</p>
+<div class="row"><button type="submit" class="solid">确认修改</button><button type="button" id="dismiss">取消</button></div></form></dialog>
+<script>
+const app=document.querySelector('#app');
+const paths={
+  focus:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
+  undo:'M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v3',
+  star:'M10 4c0 6 3 9 9 9-6 0-9 3-9 9 0-6-3-9-9-9 6 0 9-3 9-9Zm9-3v6m-3-3h6',
+  check:'m5 12 4 4L19 6',close:'m6 6 12 12M6 18 18 6',
+  save:'M4 4h13l3 3v13H4ZM8 4v6h8V4M8 20v-6h8v6'
+};
+function svg(k){return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'}
+const names=['区域经营分析.xlsx','经营简报.docx','季度例会.pptx'];
+const refs=['销售明细 · E4:E7','一、经营概况 · 第 2 段','第 3 页 · 标题文本框'];
+const chat=['帮我补齐四个区域的增长率。上期为零时留空。','把第二段改得更具体，说明增量主要来自哪个区域。','把这一页的标题改成一句有数据支撑的结论。'];
+const notes=['用本期与上期的差额除以上期。华东增长 20%，华南上期为零，按要求留空。','四个区域合计增加 180 万元，华东和华南各增加 80 万元。我保留了原文的统计口径。','华东本期 480 万元，高于另外三个区域。只改标题，图表和模板保持原样。'];
+const original=['原区域为空','各区域的销售表现有所改善。','各区域销售表现'];
+const changed=['=IF(C4=0,"",(D4-C4)/C4)','本期销售额增加 180 万元，其中华东和华南各贡献 80 万元。','华东销售额达 480 万元，位列第一'];
+const rows=[['华东','上海',400,480,'20.0%'],['华南','广州',0,80,''],['华北','北京',300,270,'−10.0%'],['西南','成都',200,250,'25.0%']];
+const actions=['应用 4 条公式','替换段落','替换标题'];
+let ix=0,focus=false,drawer=false;
+const init=(format)=>({format,amount:480,stage:'pending',conflict:false,compare:false,copy:0,revision:0,savedRevision:0,past:[],future:[]});
+const sessions=names.map((_,format)=>init(format));
+let active=0,copySequence=0;
+function title(s){return names[s.format]+(s.copy?'（副本 '+s.copy+'）':'')}
+function dirtyDoc(s){return s.revision!==s.savedRevision}
+function change(s,kind,next){
+ const key=kind==='manual'?'amount':'stage';
+ s.past.push({kind,key,before:kind==='manual'?s.amount:'undone',after:next});
+ s.future=[];
+ s[key]=next;
+ if(kind==='manual'&&s.stage==='pending')s.stage='stale';
+ s.revision++;
+}
+function step(s,redo){
+ const entry=(redo?s.future:s.past).pop();
+ if(!entry)return;
+ (redo?s.past:s.future).push(entry);
+ s[entry.key]=redo?entry.after:entry.before;
+ if(entry.kind==='manual'&&s.stage==='pending')s.stage='stale';
+ s.revision++;
+ s.compare=false;
+}
+function btn(id,label,cls='',icon='',off=false){return '<button data-do="'+id+'" class="'+cls+'" '+(off?'disabled':'')+'>'+(icon?svg(icon):'')+label+'</button>'}
+function sales(){
+ const amount=sessions[active].amount;
+ return [['华东','上海',400,amount,((amount-400)/4).toFixed(1)+'%'],...rows.slice(1)];
+}
+function chart(slide=false){
+return '<div class="chart">'+(slide?'':'<div class="row"><b>各区域销售额</b><span class="spacer"></span><small><i class="dot" style="background:#bdcfee"></i>上期　<i class="dot" style="background:#316be3"></i>本期（万元）</small></div>')+ (slide?rows:sales()).map(r=>'<div class="chartrow"><span>'+r[0]+'</span><div class="bars"><i style="width:'+r[2]/5+'%"></i><i style="width:'+r[3]/5+'%"></i></div><span>'+r[3]+'</span></div>').join('')+'</div>'}
+function sheet(show,mark){
+return '<div class="stage"><div class="fx row"><b style="width:76px;text-align:center">E4:E7</b><em>fx</em>'+(show?changed[0]:'')+'</div><table aria-label="销售明细，单位万元"><colgroup><col style="width:42px"><col><col><col><col><col></colgroup><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th></tr><tr class="report"><th>1</th><td colspan="5">第三季度区域经营分析　<small>单位为万元</small></td></tr><tr><th>2</th><td colspan="5"></td></tr><tr class="hd"><th>3</th><td>区域</td><td>中心城市</td><td>上期销售额</td><td>本期销售额</td><td>增长率</td></tr>'+sales().map((r,k)=>'<tr class="'+(k===0?'first':k===3?'last':'')+'"><th>'+(k+4)+'</th>'+r.slice(0,4).map((x,j)=>'<td>'+(k===0&&j===3?'<button class="editcell" data-do="edit" aria-label="修改 D4 华东销售额 '+x+'">'+x+'</button>':x)+'</td>').join('')+'<td class="target '+mark+'">'+(show?r[4]:'')+'</td></tr>').join('')+'<tr class="total"><th>8</th><td>合计</td><td></td><td>900</td><td>'+(600+sessions[active].amount).toLocaleString('en-US')+'</td><td>'+((sessions[active].amount-300)/9).toFixed(1)+'%</td></tr></table>'+chart()+'</div>'}
+function word(show,mark){
+return '<article class="paper"><small>经营管理部　／　内部简报　　　　　　　　　2026 年 10 月</small><h1>第三季度区域经营简报</h1><h2>一、经营概况</h2><p>本季度四个区域合计实现销售额 1,080 万元，较上季度增长 20%。其中，华东区域本期销售额为 480 万元。</p><p>'+(mark?'<del>'+original[1]+'</del> ':'')+'<span class="'+mark+'">'+(show?changed[1]:original[1])+'</span></p><h2>二、区域跟进</h2><p>华北区域本期销售额较上季度减少 30 万元。建议复核重点客户的交付计划，并在下次例会更新回款进展。</p><p>华南区域上期暂无销售额，增长率留空。本期数据纳入总额统计。</p></article>'}
+function deck(show,mark){
+return '<article class="slide"><div class="row">区域经营例会<span class="spacer"></span>2026　/　第三季度</div><h1 class="'+mark+'">'+(show?changed[2]:original[2])+'</h1><p>本期销售额　（万元）</p>'+chart(true)+'</article>'}
+function render(){
+ const s=sessions[active],pending=s.stage==='pending',applied=s.stage==='applied',dirty=dirtyDoc(s);
+ const canUndoAI=s.past.at(-1)?.kind==='ai';
+ const show=applied||(pending&&!s.compare),mark=pending&&show?'pending':'';
+ const state=s.conflict?'有外部更改':dirty?'尚未保存':s.copy?'副本已保存':pending?'原件已保存':'已保存';
+ app.className=(focus?'focus ':'')+(drawer?'review':'');
+ const tabs=sessions.map((doc,i)=>'<button data-do="tab'+i+'" aria-pressed="'+(active===i)+'"><span class="ico '+['x','w','p'][doc.format]+'">'+'XWP'[doc.format]+'</span>'+title(doc)+(doc.conflict?' !':dirtyDoc(doc)?' •':'')+'</button>').join('');
+ const preview=s.stage==='stale'?'<div class="proposal"><strong>建议已过期</strong><p>D4 已改为 '+s.amount+' 万元。重新计算后才能应用，手动修改会保留。</p>'+btn('recalc','重新计算','solid','',s.conflict)+'</div>':pending?'<div class="proposal"><strong>待审阅　'+refs[ix]+'</strong><p>'+(ix?'<span class="muted">原文</span><br>'+original[ix]+'<br><span class="muted">建议</span><br>'+changed[ix]:'<code>'+changed[0]+'</code><small>按行更新引用，保留原有百分比格式。</small>')+'</p>'+btn('compare',s.compare?'看建议':'看原值','text')+'</div><div class="row wrap">'+btn('apply',actions[ix],'solid','check',s.conflict)+btn('skip','跳过','line')+'</div>':'<div class="proposal"><strong>'+(applied?'已应用到文档':s.stage==='skipped'?'已跳过这条建议':'已撤销改动')+'</strong><p>'+refs[ix]+'</p>'+(applied?(canUndoAI?btn('undo','撤销本次修改','line','undo'):'<small>请用文档工具栏按顺序撤销。</small>'):btn('again','重新生成建议','line','',s.conflict))+'</div>';
+ const alert=s.conflict?'<b>文件已在其他位置更改</b><span>不会覆盖原件，另存不含待审建议。</span><span class="spacer"></span>'+btn('copy','另存当前内容','line')+btn('resolve','查看处理方式','text'):'';
+ app.innerHTML='<header><div class="brand row"><img alt="" src="../../../jiuwenswarm/channels/web/frontend/public/genesis/logo@48x48.png">启元AI <b>WorkPal</b></div><nav aria-label="已打开文档">'+tabs+'</nav><span class="spacer"></span>'+btn('focus',focus?'返回对话':'专注','desktop','focus')+btn('review',pending?'查看建议':'查看对话','line mobile','star')+'</header>'+
+ '<main><aside aria-label="AI 对话"><div class="chathead row"><b>季度经营复盘</b><span class="spacer"></span><small>当前对话</small>'+btn('close','收起','mobile','close')+'</div><div><div class="bubble">'+chat[ix]+'</div><div class="row assistant">'+svg('star')+'WorkPal</div><p>'+(ix===0&&s.stage==='stale'?'数据已发生变化。':ix===0?'华东增长率为 '+sales()[0][4]+'。华南上期为零，按要求留空。':notes[ix])+'</p>'+preview+'</div><div class="sidebottom">本次引用<br><b>'+title(s)+'</b><br>'+refs[ix]+'</div></aside>'+
+ '<section><div class="bar row"><small>资料库 / 经营分析</small><span class="spacer"></span><span role="status" class="'+(s.conflict?'warn':dirty?'dirty':'status')+'">'+state+'</span>'+(ix===0?btn('edit','修改 D4','text'):'')+(focus?btn('focus','查看对话','text','star'):'')+btn('undo','撤销','','undo',!s.past.length)+(s.future.length?btn('redo','重做'):'' )+btn('save','保存','line','save',!dirty||s.conflict)+'</div>'+
+ '<div class="notice row" role="alert">'+alert+'</div><div class="canvas">'+[sheet,word,deck][ix](show,mark)+'</div><div class="foot"><b>'+refs[ix]+'</b><span>'+(mark?'虚线内为建议，尚未应用':pending?'正在查看原值':s.stage==='stale'?'建议已过期':'当前文档内容')+'</span></div></section></main>'+
+ '<footer><span>交互原型 · 示例数据仅在本页有效</span><div class="row">'+btn('conflict','模拟外部更改','text','',s.conflict)+btn('reset',s.copy?'关闭示例副本':'重置当前示例','line')+'</div></footer>';
+ app.querySelector('nav [aria-pressed=true]').scrollIntoView({block:'nearest',inline:'nearest'});
+ if(drawer&&innerWidth<1000){
+  for(const node of app.querySelectorAll('header,section,footer'))node.inert=true;
+  app.querySelector('aside').setAttribute('role','dialog');
+  app.querySelector('aside').setAttribute('aria-modal','true');
+ }
+}
+function act(id){
+ const s=sessions[active];
+ if(id.startsWith('tab')){active=Number(id.slice(3));ix=sessions[active].format;drawer=false}
+ if(id==='focus'){focus=!focus;drawer=false}
+ if(id==='review')drawer=true;
+ if(id==='close')drawer=false;
+ if(id==='compare'){s.compare=!s.compare;drawer=false}
+ if(id==='apply'&&!s.conflict&&s.stage==='pending'){change(s,'ai','applied');drawer=false}
+ if(id==='skip'){s.stage='skipped';s.future=[];drawer=false}
+ if(id==='again'){s.stage='pending';s.compare=false;s.future=[]}
+ if(id==='undo'||id==='redo'){step(s,id==='redo');drawer=false}
+ if(id==='edit'){const input=document.getElementById('amount');input.value=s.amount;document.getElementById('amountDialog').showModal();input.select();return}
+ if(id==='recalc'&&!s.conflict){s.stage='pending';s.compare=false;s.future=[];drawer=false}
+ if(id==='save'&&!s.conflict){s.savedRevision=s.revision}
+ if(id==='conflict')s.conflict=true;
+ if(id==='copy'&&s.conflict){
+  const copy=init(ix);
+  copy.copy=++copySequence;
+  copy.amount=s.amount;
+  copy.stage=s.stage==='applied'?'applied':'skipped';
+  active=sessions.push(copy)-1;
+  drawer=false;
+ }
+ if(id==='resolve'){window.alert('当前文档已停止覆盖原文件。另存会保留当前已应用的内容，不包含待审建议。真实产品还会提供版本对比与重新加载。');return}
+ if(id==='reset'){if(s.copy){sessions.splice(active,1);active=ix}else sessions[active]=init(ix);drawer=false}
+ render();
+ const next=drawer?'close':id==='apply'?'save':innerWidth<1000&&['close','compare','recalc','skip'].includes(id)?'review':id;
+ const el=app.querySelector('[data-do="'+next+'"]:not(:disabled)');(el||app.querySelector('nav [aria-pressed=true]')).focus({preventScroll:true});
+}
+const dialog=document.getElementById('amountDialog');
+document.getElementById('amountForm').addEventListener('submit',e=>{
+ e.preventDefault();
+ const s=sessions[active],amount=document.getElementById('amount').valueAsNumber;
+ if(s.amount!==amount){
+  change(s,'manual',amount);
+ }
+ dialog.close();render();
+ app.querySelector('[data-do=edit]').focus();
+});
+document.getElementById('dismiss').onclick=()=>dialog.close();
+app.addEventListener('click',event=>{const b=event.target.closest('button');if(b)act(b.dataset.do)});
+document.addEventListener('keydown',event=>{
+ if(dialog.open||event.isComposing)return;
+ if(event.key==='Escape'){if(drawer)act('close');else if(focus)act('focus')}
+ if(event.ctrlKey||event.metaKey){
+  if(event.key.toLowerCase()==='s'){event.preventDefault();act('save')}
+  if(event.key.toLowerCase()==='z'){event.preventDefault();act(event.shiftKey?'redo':'undo')}
+ }
+});
+matchMedia('(max-width:999px)').addEventListener('change',()=>{drawer=false;focus=false;render()});
+render();
+</script>
+</body></html>

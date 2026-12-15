@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Clock,
   FilePlus2,
+  FileSpreadsheet,
+  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -11,6 +13,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Presentation,
   Sparkles,
   Star,
   Trash2,
@@ -35,6 +38,7 @@ interface LibrarySidebarProps {
   onSelectView: (view: LibraryViewMode, folderPath?: string) => void;
   onStartCreateFolder: (parentPath: string) => void;
   onStartCreateMarkdown: (parentPath: string) => void;
+  onStartCreateOffice?: (format: 'xlsx' | 'docx' | 'pptx', parentPath: string) => void;
   onTriggerUpload: (targetFolder: string) => void;
   onChatWithFolder: (folderPath: string) => void;
   onRenameFolder: (folderPath: string, currentName: string) => void;
@@ -54,6 +58,7 @@ export function LibrarySidebar({
   onSelectView,
   onStartCreateFolder,
   onStartCreateMarkdown,
+  onStartCreateOffice,
   onTriggerUpload,
   onChatWithFolder,
   onRenameFolder,
@@ -255,6 +260,50 @@ export function LibrarySidebar({
                 <FilePlus2 size={15} />
                 <span>{tLib('newMarkdown', lang)}</span>
               </button>
+              {onStartCreateOffice && (
+                <>
+                  <div className="gl-dropdown-sep" />
+                  <button
+                    type="button"
+                    className="gl-dropdown-item"
+                    data-testid="library-new-xlsx"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      onSelectView('folder', activeTargetFolder);
+                      onStartCreateOffice('xlsx', activeTargetFolder);
+                    }}
+                  >
+                    <FileSpreadsheet size={15} />
+                    <span>{tLib('newXlsx', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gl-dropdown-item"
+                    data-testid="library-new-docx"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      onSelectView('folder', activeTargetFolder);
+                      onStartCreateOffice('docx', activeTargetFolder);
+                    }}
+                  >
+                    <FileText size={15} />
+                    <span>{tLib('newDocx', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gl-dropdown-item"
+                    data-testid="library-new-pptx"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      onSelectView('folder', activeTargetFolder);
+                      onStartCreateOffice('pptx', activeTargetFolder);
+                    }}
+                  >
+                    <Presentation size={15} />
+                    <span>{tLib('newPptx', lang)}</span>
+                  </button>
+                </>
+              )}
               <div className="gl-dropdown-sep" />
               <button
                 type="button"

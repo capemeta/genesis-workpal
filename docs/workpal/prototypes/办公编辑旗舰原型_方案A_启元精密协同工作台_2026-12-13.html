@@ -1,0 +1,2054 @@
+<!doctype html>
+<html lang="zh-CN" data-shell="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorkPal 方案 A · 启元精密协同工作台（旗舰原型）</title>
+<style>
+  :root {
+    --shell-bg: #f4f7fc;
+    --shell-elevated: #ffffff;
+    --shell-subtle: #edf2fa;
+    --shell-hover: #e7eef9;
+    --border: #dfe7f3;
+    --border-strong: #c8d5e8;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-muted: #64748b;
+    --blue: #2563eb;
+    --blue-hover: #1d4ed8;
+    --blue-soft: rgba(37, 99, 235, 0.08);
+    --blue-ring: rgba(37, 99, 235, 0.24);
+    --amber: #b45309;
+    --amber-border: #d97706;
+    --amber-bg: #fffbeb;
+    --amber-soft: rgba(217, 119, 6, 0.11);
+    --green: #15803d;
+    --green-bg: #ecfdf5;
+    --red: #b42318;
+    --red-bg: #fef2f2;
+    --red-border: #fecdca;
+    --stage-backdrop: #e9eff7;
+    --paper-bg: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.10);
+    --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.16);
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --font-ui: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --font-serif: "Songti SC", "SimSun", Georgia, serif;
+  }
+
+  /* 暗色外壳 + 原稿纸张保色模式 */
+  html[data-shell="dark"] {
+    --shell-bg: #111827;
+    --shell-elevated: #182234;
+    --shell-subtle: #1f2b40;
+    --shell-hover: #26354f;
+    --border: #2a3952;
+    --border-strong: #3a4d6e;
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --blue: #3b82f6;
+    --blue-hover: #60a5fa;
+    --blue-soft: rgba(59, 130, 246, 0.16);
+    --stage-backdrop: #0b1220;
+    --green: #34d399;
+    --green-bg: rgba(16, 185, 129, 0.14);
+    --amber: #fbbf24;
+    --amber-bg: rgba(245, 158, 11, 0.15);
+    --red: #f87171;
+    --red-bg: rgba(239, 68, 68, 0.15);
+    --red-border: rgba(248, 113, 113, 0.4);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    font: 13.5px/1.55 var(--font-ui);
+    color: var(--ink);
+    background: var(--shell-bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button {
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  }
+  button:hover:not(:disabled) { background: var(--shell-hover); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--blue-ring);
+  }
+  button:disabled { opacity: 0.42; cursor: not-allowed; }
+  button svg { width: 15px; height: 15px; flex-shrink: 0; }
+
+  .btn-primary {
+    background: var(--blue);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--blue-hover); }
+  .btn-outline {
+    border-color: var(--border-strong);
+    background: var(--shell-elevated);
+    color: var(--ink-2);
+  }
+  .btn-outline:hover:not(:disabled) { background: var(--shell-subtle); color: var(--ink); }
+  .btn-amber {
+    background: #d97706;
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-amber:hover:not(:disabled) { background: #b45309; }
+  .btn-danger-soft {
+    background: var(--red-bg);
+    color: var(--red);
+    border-color: var(--red-border);
+    font-weight: 500;
+  }
+  .btn-icon { width: 30px; height: 30px; padding: 0; }
+
+  /* 整体骨架 */
+  .app {
+    display: grid;
+    grid-template-rows: 46px minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  /* 顶部工作台栏 */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 14px;
+    background: var(--shell-elevated);
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 650;
+    font-size: 14px;
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--blue);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+  }
+  .brand-sub {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--blue);
+    background: var(--blue-soft);
+    padding: 1px 7px;
+    border-radius: 99px;
+  }
+  .topbar-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
+
+  /* 文档标签栏 */
+  .doc-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .doc-tabs::-webkit-scrollbar { display: none; }
+  .doc-tab {
+    height: 32px;
+    padding: 0 10px 0 9px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    position: relative;
+  }
+  .doc-tab:hover { background: var(--shell-subtle); color: var(--ink); }
+  .doc-tab.active {
+    background: var(--shell-bg);
+    border-color: var(--border-strong);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+  }
+  .fmt-badge {
+    width: 17px;
+    height: 17px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .fmt-xlsx { background: #107c41; }
+  .fmt-docx { background: #2563eb; }
+  .fmt-pptx { background: #c2410c; }
+  .fmt-pdf  { background: #dc2626; }
+  .tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #d97706;
+    flex-shrink: 0;
+  }
+  .tab-dot.clean { background: transparent; }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* 主体双栏 */
+  .workspace {
+    display: grid;
+    grid-template-columns: 372px minmax(0, 1fr);
+    min-height: 0;
+    position: relative;
+  }
+  .app.focus-mode .workspace {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+  .app.focus-mode .chat-pane {
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+    border-right: 0;
+  }
+
+  /* 左侧对话协同栏 */
+  .chat-pane {
+    display: grid;
+    grid-template-rows: 44px minmax(0, 1fr) auto;
+    background: var(--shell-bg);
+    border-right: 1px solid var(--border);
+    min-height: 0;
+    transition: opacity 150ms ease;
+  }
+  .chat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--shell-elevated);
+  }
+  .chat-header-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .bind-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--green);
+    background: var(--green-bg);
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-weight: 500;
+  }
+  .bind-chip::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .chat-stream {
+    overflow-y: auto;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .msg-user {
+    align-self: flex-end;
+    max-width: 88%;
+    background: var(--blue);
+    color: #fff;
+    padding: 10px 13px;
+    border-radius: 13px 4px 13px 13px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .msg-user .ref-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(255, 255, 255, 0.18);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    margin-bottom: 4px;
+  }
+  .msg-ai {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .msg-ai-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .ai-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--blue-soft);
+    color: var(--blue);
+    display: grid;
+    place-items: center;
+  }
+  .msg-ai-body {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--ink-2);
+    padding-left: 26px;
+  }
+
+  /* 合并范围授权微条 */
+  .scope-bar {
+    margin-left: 26px;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--shell-elevated);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .scope-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .scope-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink);
+    background: var(--shell-subtle);
+    padding: 2px 7px;
+    border-radius: 5px;
+  }
+  .scope-reuse {
+    font-size: 11px;
+    color: var(--green);
+    font-weight: 500;
+  }
+
+  /* 建议审阅卡片 */
+  .proposal-card {
+    margin-left: 26px;
+    background: var(--shell-elevated);
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--amber-border);
+    border-radius: var(--radius-md);
+    padding: 12px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+  .proposal-card.applied { border-left-color: var(--green); }
+  .proposal-card.stale { border-left-color: var(--red); background: var(--red-bg); }
+  .proposal-card.skipped { border-left-color: var(--ink-muted); opacity: 0.78; }
+
+  .proposal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .proposal-title {
+    font-weight: 650;
+    font-size: 12.5px;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .status-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 99px;
+  }
+  .status-tag.pending { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(217, 119, 6, 0.3); }
+  .status-tag.applied { background: var(--green-bg); color: var(--green); }
+  .status-tag.stale   { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-border); }
+  .status-tag.skipped { background: var(--shell-subtle); color: var(--ink-muted); }
+
+  .formula-code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--shell-subtle);
+    color: var(--ink);
+    padding: 7px 9px;
+    border-radius: 6px;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+  }
+  .diff-mini {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .diff-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 3px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .diff-line:hover { background: var(--shell-subtle); }
+  .diff-val-old { color: var(--ink-muted); text-decoration: line-through; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .diff-val-new { color: var(--amber); font-weight: 650; font-variant-numeric: tabular-nums; }
+  .proposal-card.applied .diff-val-new { color: var(--green); }
+
+  .proposal-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .proposal-meta {
+    font-size: 11px;
+    color: var(--ink-muted);
+    display: flex;
+    justify-content: space-between;
+    border-top: 1px dashed var(--border);
+    padding-top: 7px;
+  }
+
+  /* 底部输入区 */
+  .composer-wrap {
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--shell-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer-refs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ref-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--blue-soft);
+    color: var(--blue);
+    border: 1px solid rgba(37, 99, 235, 0.25);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .ref-chip button { padding: 0 2px; height: 16px; color: inherit; }
+  .composer-box {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    padding: 6px 8px;
+    background: var(--shell-bg);
+  }
+  .composer-box:focus-within {
+    border-color: var(--blue);
+    background: var(--shell-elevated);
+    box-shadow: 0 0 0 2.5px var(--blue-ring);
+  }
+  .composer-box textarea {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    resize: none;
+    min-height: 24px;
+    max-height: 84px;
+    line-height: 1.5;
+    font-size: 13px;
+    padding: 2px;
+  }
+  .composer-box textarea:focus { box-shadow: none; }
+
+  /* 右侧文档主工作区 */
+  .doc-pane {
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr) 30px;
+    min-height: 0;
+    min-width: 0;
+    background: var(--shell-elevated);
+    position: relative;
+  }
+
+  /* 文档身份与操作顶栏 (44px Read-First) */
+  .doc-bar {
+    min-height: 44px;
+    padding: 6px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--shell-elevated);
+  }
+  .doc-bar-left, .doc-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .doc-source {
+    font-size: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mode-switch {
+    display: inline-flex;
+    background: var(--shell-subtle);
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+  }
+  .mode-switch button {
+    padding: 3px 9px;
+    font-size: 12px;
+    border-radius: 5px;
+    color: var(--ink-muted);
+  }
+  .mode-switch button.active {
+    background: var(--shell-elevated);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+  }
+  .save-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    padding: 3px 8px;
+    border-radius: 99px;
+    background: var(--shell-subtle);
+  }
+  .save-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+  }
+  .save-indicator.dirty .save-dot { background: #d97706; }
+  .save-indicator.dirty { color: var(--amber); background: var(--amber-bg); }
+  .save-indicator.conflict .save-dot { background: var(--red); }
+  .save-indicator.conflict { color: var(--red); background: var(--red-bg); }
+
+  /* 按需折叠的格式工具栏 + 公式栏 */
+  .format-ribbon {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--shell-bg);
+    font-size: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .format-ribbon.hidden { display: none; }
+  .ribbon-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding-right: 8px;
+    border-right: 1px solid var(--border);
+  }
+  .ribbon-group:last-child { border-right: 0; }
+  .fx-bar {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    height: 34px;
+    border-bottom: 1px solid var(--border);
+    background: var(--shell-elevated);
+    font-size: 12.5px;
+  }
+  .fx-bar.hidden { display: none; }
+  .fx-addr {
+    width: 82px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--ink);
+    border-right: 1px solid var(--border);
+    height: 100%;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .fx-icon {
+    width: 34px;
+    text-align: center;
+    font: italic 600 14px Georgia, serif;
+    color: var(--ink-muted);
+    border-right: 1px solid var(--border);
+    height: 100%;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .fx-input {
+    flex: 1;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0 12px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+  .fx-input:focus { box-shadow: none; background: var(--blue-soft); }
+
+  /* 冲突/通知条 */
+  .conflict-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--red-bg);
+    border-bottom: 1px solid var(--red-border);
+    color: var(--red);
+    font-size: 12.5px;
+    flex-wrap: wrap;
+  }
+  .conflict-banner.hidden { display: none; }
+
+  /* 画布舞台 */
+  .stage-wrap {
+    overflow: auto;
+    background: var(--stage-backdrop);
+    position: relative;
+    padding: 20px 24px 56px;
+  }
+  .stage-wrap.sheet-stage { padding: 0; background: #ffffff; }
+
+  /* 预览→编辑防闪烁过渡层 */
+  .swap-veil {
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.55);
+    backdrop-filter: blur(2px);
+    display: none;
+    place-items: center;
+    z-index: 30;
+  }
+  .swap-veil.show { display: grid; }
+  .swap-pill {
+    background: var(--shell-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    border-radius: 99px;
+    padding: 8px 16px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--blue);
+    border-radius: 50%;
+    animation: spin 650ms linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Excel 表格舞台（始终保持白纸高可读性） */
+  .sheet-canvas {
+    min-width: 740px;
+    background: #ffffff;
+    color: #0f172a;
+    position: relative;
+    padding-bottom: 36px;
+  }
+  .grid-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .grid-table th {
+    background: #f6f8fb;
+    border: 1px solid #e2e8f0;
+    color: #64748b;
+    font-weight: 500;
+    font-size: 11.5px;
+    height: 26px;
+    text-align: center;
+    user-select: none;
+  }
+  .grid-table td {
+    border: 1px solid #e5ebf3;
+    height: 36px;
+    padding: 0 12px;
+    text-align: right;
+    position: relative;
+    user-select: none;
+    background: #ffffff;
+    transition: background-color 110ms ease;
+  }
+  .grid-table td.left { text-align: left; }
+  .grid-table tr.row-title td {
+    height: 54px;
+    font-size: 18px;
+    font-weight: 650;
+    color: #0f172a;
+    text-align: left;
+    border-bottom: 2px solid #cbd5e1;
+    background: #ffffff;
+  }
+  .grid-table tr.row-head td {
+    background: #f1f5fb;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: #334155;
+    text-align: right;
+  }
+  .grid-table tr.row-head td.left { text-align: left; }
+  .grid-table tr.row-total td {
+    background: #f8fafc;
+    font-weight: 650;
+    border-top: 2px solid #cbd5e1;
+  }
+  .grid-table td.editable-cell { cursor: cell; }
+  .grid-table td.editable-cell:hover { background: #f8fbff; }
+  .grid-table td.selected {
+    background: rgba(37, 99, 235, 0.07) !important;
+    box-shadow: inset 0 0 0 1.5px #2563eb;
+  }
+  .grid-table td.suggested {
+    background: #fffbeb !important;
+    color: #92400e;
+    font-weight: 600;
+    outline: 1.5px dashed #d97706;
+    outline-offset: -2px;
+  }
+  .grid-table td.suggested.selected {
+    box-shadow: inset 0 0 0 2px #2563eb;
+  }
+  .grid-table td.applied-flash {
+    background: #ecfdf5 !important;
+    color: #15803d;
+    font-weight: 600;
+  }
+  .grid-table td.anomaly-mark {
+    background: #fef2f2 !important;
+    color: #b42318;
+    font-weight: 650;
+  }
+  .cell-editor-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 2px solid #2563eb;
+    padding: 0 10px;
+    text-align: right;
+    font: 600 13.5px var(--font-ui);
+    font-variant-numeric: tabular-nums;
+    background: #ffffff;
+    color: #0f172a;
+    z-index: 4;
+  }
+  .d4-hint {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #2563eb;
+    opacity: 0.65;
+  }
+
+  /* 选区旁轻量 AI 浮胶囊 */
+  .selection-pill {
+    position: absolute;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 99px;
+    background: #0f172a;
+    color: #ffffff;
+    box-shadow: var(--shadow-md);
+    font-size: 12px;
+    transition: opacity 140ms ease, transform 140ms ease;
+  }
+  .selection-pill.hidden { opacity: 0; pointer-events: none; transform: translateY(4px); }
+  .selection-pill button {
+    color: #e2e8f0;
+    padding: 3px 8px;
+    border-radius: 99px;
+    font-size: 11.5px;
+  }
+  .selection-pill button:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .selection-pill .pill-cta { background: #2563eb; color: #fff; font-weight: 600; }
+  .selection-pill .pill-cta:hover { background: #3b82f6; }
+
+  /* 悬浮公式检查气泡 */
+  .cell-tooltip {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    background: #0f172a;
+    color: #f8fafc;
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 12px;
+    box-shadow: var(--shadow-lg);
+    max-width: 280px;
+    display: none;
+  }
+  .cell-tooltip.show { display: block; }
+  .cell-tooltip code {
+    display: block;
+    margin-top: 4px;
+    color: #fbbf24;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+
+  /* 内嵌经营图表区 */
+  .sheet-chart-card {
+    margin: 24px 28px 0;
+    padding: 18px 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #fafcff;
+    color: #0f172a;
+  }
+  .chart-bars { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+  .chart-row {
+    display: grid;
+    grid-template-columns: 56px 1fr 70px;
+    align-items: center;
+    gap: 12px;
+    font-size: 12.5px;
+  }
+  .bar-track { display: flex; flex-direction: column; gap: 3px; }
+  .bar-fill { height: 8px; border-radius: 0 4px 4px 0; transition: width 220ms ease; }
+  .bar-prev { background: #cbd5e1; }
+  .bar-curr { background: #2563eb; }
+
+  /* Word 纸张舞台 */
+  .word-paper {
+    width: min(100%, 760px);
+    min-height: 820px;
+    margin: 0 auto;
+    background: #ffffff;
+    color: #1e293b;
+    padding: 52px 64px;
+    box-shadow: 0 2px 16px rgba(15, 23, 42, 0.08);
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    font: 15.5px/2 var(--font-serif);
+  }
+  .word-paper h1 { font-size: 22px; text-align: center; margin: 14px 0 22px; color: #0f172a; }
+  .word-paper h2 { font-size: 16.5px; margin: 22px 0 8px; color: #0f172a; }
+  .word-paper p { text-indent: 2em; margin: 10px 0; }
+  .word-del { background: #fee2e2; color: #991b1b; text-decoration: line-through; padding: 1px 4px; border-radius: 3px; }
+  .word-ins { background: #fef3c7; color: #92400e; border-bottom: 2px dashed #d97706; padding: 1px 4px; border-radius: 3px; font-weight: 600; }
+  .word-ins.done { background: #dcfce7; color: #166534; border-bottom: 0; }
+
+  /* PPT 幻灯片舞台 */
+  .ppt-layout {
+    display: grid;
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 18px;
+    max-width: 1080px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  .ppt-thumbs { display: flex; flex-direction: column; gap: 10px; }
+  .ppt-thumb {
+    border: 2px solid transparent;
+    border-radius: 7px;
+    background: #fff;
+    padding: 6px;
+    cursor: pointer;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: #334155;
+    font-size: 11px;
+  }
+  .ppt-thumb.active { border-color: #2563eb; box-shadow: var(--shadow-sm); }
+  .ppt-mini {
+    aspect-ratio: 16/9;
+    border-radius: 4px;
+    background: #0f294d;
+    color: #fff;
+    padding: 6px;
+    font-size: 8px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .ppt-slide-stage {
+    aspect-ratio: 16/9;
+    background: linear-gradient(145deg, #0d2240 0%, #143663 100%);
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 40px 48px;
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+  }
+  .ppt-shape {
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  .ppt-shape:hover { border-color: rgba(147, 197, 253, 0.55); }
+  .ppt-shape.selected { border-color: #60a5fa; background: rgba(59, 130, 246, 0.14); }
+  .ppt-shape.suggested { border: 2px dashed #fbbf24; background: rgba(251, 191, 36, 0.14); }
+  .ppt-shape-tag {
+    display: inline-block;
+    font-size: 11px;
+    background: #2563eb;
+    color: #fff;
+    padding: 1px 7px;
+    border-radius: 4px;
+    margin-bottom: 6px;
+  }
+
+  /* PDF 研读舞台 */
+  .pdf-page {
+    width: min(100%, 740px);
+    margin: 0 auto;
+    background: #ffffff;
+    color: #1e293b;
+    padding: 44px 52px;
+    border-radius: 4px;
+    box-shadow: 0 2px 16px rgba(15, 23, 42, 0.08);
+    border: 1px solid #e2e8f0;
+    position: relative;
+  }
+  .pdf-crop-box {
+    margin-top: 18px;
+    border: 2px dashed #2563eb;
+    background: rgba(37, 99, 235, 0.04);
+    border-radius: 8px;
+    padding: 16px;
+    position: relative;
+    cursor: pointer;
+  }
+  .pdf-crop-badge {
+    position: absolute;
+    top: -11px;
+    right: 12px;
+    background: #2563eb;
+    color: #fff;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-weight: 600;
+  }
+
+  /* 底部状态条 */
+  .doc-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    border-top: 1px solid var(--border);
+    background: var(--shell-bg);
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+  .sheet-tabs-bottom { display: flex; align-items: center; gap: 4px; }
+  .sheet-tab-btn {
+    padding: 2px 10px;
+    font-size: 11.5px;
+    border-radius: 4px;
+    color: var(--ink-muted);
+  }
+  .sheet-tab-btn.active {
+    background: var(--shell-elevated);
+    color: var(--blue);
+    font-weight: 600;
+    border: 1px solid var(--border);
+  }
+
+  /* 专注模式悬浮返回气泡 */
+  .focus-fab {
+    position: fixed;
+    left: 16px;
+    bottom: 42px;
+    z-index: 40;
+    background: #0f172a;
+    color: #fff;
+    border-radius: 99px;
+    padding: 8px 14px;
+    box-shadow: var(--shadow-lg);
+    font-size: 12.5px;
+    display: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .app.focus-mode .focus-fab { display: inline-flex; }
+  .fab-badge {
+    background: #f59e0b;
+    color: #0f172a;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 99px;
+  }
+
+  /* 响应式窄屏 */
+  @media (max-width: 960px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .chat-pane {
+      position: fixed;
+      inset: 46px auto 0 0;
+      width: min(370px, 92vw);
+      z-index: 45;
+      box-shadow: var(--shadow-lg);
+      transform: translateX(-104%);
+      transition: transform 180ms ease;
+    }
+    .app.drawer-open .chat-pane { transform: translateX(0); }
+    .ppt-layout { grid-template-columns: 1fr; }
+    .ppt-thumbs { flex-direction: row; overflow-x: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- 顶部主栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">W</span>
+      <span>启元 WorkPal</span>
+      <span class="brand-sub">方案 A · 精密协同</span>
+    </div>
+    <div class="topbar-sep"></div>
+    <nav class="doc-tabs" id="docTabs" aria-label="已打开文档"></nav>
+    <div class="topbar-right">
+      <button class="btn-outline" id="btnSimConflict" title="模拟外部程序改写了磁盘源文件">模拟外部更改</button>
+      <button class="btn-icon btn-outline" id="btnTheme" title="切换暗色外壳（保留原稿纸色）" aria-label="切换暗色外壳">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+      <button class="btn-outline" id="btnFocus">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        <span id="focusLabel">专注</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- 左侧：WorkPal 对话与协同审阅栏 -->
+    <aside class="chat-pane" aria-label="AI 协同对话">
+      <div class="chat-header">
+        <div class="chat-header-title">
+          <span>普通执行会话</span>
+        </div>
+        <span class="bind-chip" id="bindStatus">已绑定 · r12</span>
+      </div>
+
+      <div class="chat-stream" id="chatStream"></div>
+
+      <div class="composer-wrap">
+        <div class="composer-refs" id="composerRefs"></div>
+        <div class="composer-box">
+          <textarea id="composerInput" rows="1" placeholder="选中文档区域后向 AI 提问，或输入修改要求…"></textarea>
+          <button class="btn-primary" id="btnSend" style="padding:5px 12px;font-size:12.5px">发送</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧：Office 编辑器主舞台 -->
+    <main class="doc-pane">
+      <!-- Read-First 精简文档顶栏 -->
+      <div class="doc-bar">
+        <div class="doc-bar-left">
+          <div class="mode-switch" role="group" aria-label="阅读与编辑模式">
+            <button id="btnModeRead">阅读</button>
+            <button id="btnModeEdit" class="active">编辑</button>
+          </div>
+          <span class="doc-source" id="docSource">来源：任务产物 · v7</span>
+        </div>
+        <div class="doc-bar-right">
+          <button class="btn-outline" id="btnPeekOriginal" title="按住或点击切换对比原值与建议">看原值</button>
+          <button class="btn-icon btn-outline" id="btnUndo" title="撤销 (Ctrl+Z)" aria-label="撤销">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          </button>
+          <button class="btn-icon btn-outline" id="btnRedo" title="重做 (Ctrl+Y)" aria-label="重做">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 14 5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+          </button>
+          <span class="save-indicator" id="saveIndicator"><span class="save-dot"></span><span id="saveText">已保存 · v7</span></span>
+          <button class="btn-primary" id="btnSave">保存</button>
+        </div>
+      </div>
+
+      <!-- 按需展开的格式栏 & 公式栏 -->
+      <div class="format-ribbon" id="formatRibbon">
+        <span class="ribbon-group">
+          <button class="btn-outline" style="padding:2px 8px;font-size:12px">等线 11</button>
+          <button title="加粗"><b>B</b></button>
+          <button title="斜体"><i>I</i></button>
+        </span>
+        <span class="ribbon-group">
+          <button title="百分比格式">%</button>
+          <button title="千分位">,</button>
+          <button title="小数位">.00</button>
+        </span>
+        <span class="ribbon-group">
+          <button id="btnToggleRibbon" style="color:var(--ink-muted)">收起格式栏</button>
+        </span>
+        <span style="margin-left:auto;color:var(--ink-muted);font-size:11.5px">提示：双击 D4 可直接手改数字，体验旧提案实时失效</span>
+      </div>
+
+      <div class="fx-bar" id="fxBar">
+        <div class="fx-addr" id="fxAddr">E4:E7</div>
+        <div class="fx-icon">fx</div>
+        <input class="fx-input" id="fxInput" value='=IF(C4=0,"",(D4-C4)/C4)' aria-label="公式编辑栏">
+      </div>
+
+      <!-- 外部冲突恢复条 -->
+      <div class="conflict-banner hidden" id="conflictBanner" role="alert">
+        <span><strong>文件已在其他位置更改（外部版本 v8）</strong> — 已阻止自动覆盖，当前本地修改（r<span id="conflictRev"></span>）已保留在草稿中。</span>
+        <div style="display:flex;gap:6px">
+          <button class="btn-outline" id="btnSaveCopy">另存为新副本</button>
+          <button class="btn-danger-soft" id="btnDiscardReload">放弃草稿并重载</button>
+        </div>
+      </div>
+
+      <!-- 文档主舞台 -->
+      <div class="stage-wrap sheet-stage" id="stageWrap">
+        <div class="swap-veil" id="swapVeil">
+          <div class="swap-pill"><span class="spinner"></span>正在无闪烁挂载编辑引擎并对齐选区…</div>
+        </div>
+        <div id="stageContent"></div>
+      </div>
+
+      <!-- 底部状态条 -->
+      <div class="doc-footer">
+        <div class="sheet-tabs-bottom" id="footerLeft"></div>
+        <div style="display:flex;align-items:center;gap:14px" id="footerRight"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 专注模式悬浮提示 -->
+  <button class="focus-fab" id="focusFab">
+    <span>退出专注 · 返回对话</span>
+    <span class="fab-badge" id="fabBadge">1 待审</span>
+  </button>
+
+  <!-- 单元格悬浮公式气泡 -->
+  <div class="cell-tooltip" id="cellTooltip"></div>
+</div>
+
+<script>
+// ========== 统一状态机（忠实映射 WorkPal 办公编辑架构契约） ==========
+const BASE_ROWS = [
+  { id: 4, region: '华东', city: '上海', prev: 400, curr: 480 },
+  { id: 5, region: '华南', city: '广州', prev: 0,   curr: 80  },
+  { id: 6, region: '华北', city: '北京', prev: 300, curr: 270 },
+  { id: 7, region: '西南', city: '成都', prev: 200, curr: 250 },
+];
+
+const state = {
+  activeDocId: 'doc_xlsx',
+  focusMode: false,
+  darkShell: false,
+  ribbonCollapsed: false,
+  peekOriginal: false,
+  editingCell: null, // 'D4'
+  copyCount: 0,
+  docs: [
+    {
+      id: 'doc_xlsx',
+      name: '区域经营分析.xlsx',
+      format: 'xlsx',
+      source: '任务产物',
+      mode: 'edit', // read | edit
+      revision: 12,
+      savedRevision: 11,
+      draftRevision: 12,
+      fileVersion: 'v7',
+      bindingEpoch: 3,
+      conflict: false,
+      selection: 'E4:E7',
+      d4Value: 480,
+      formulasApplied: false,
+      anomalyApplied: false,
+      scopeReused: true,
+      proposal: {
+        id: 'pr_1',
+        status: 'pending', // pending | applied | stale | skipped
+        baseRevision: 12,
+        step: 1,
+        readScope: 'C4:D7',
+        writeScope: 'E4:E7',
+        formula: '=IF(C4=0,"",(D4-C4)/C4)',
+      },
+      past: [],
+      future: [],
+    },
+    {
+      id: 'doc_docx',
+      name: '第三季度经营简报.docx',
+      format: 'docx',
+      source: '资料库 · 经营管理部',
+      mode: 'edit',
+      revision: 4,
+      savedRevision: 4,
+      draftRevision: 4,
+      fileVersion: 'v3',
+      bindingEpoch: 1,
+      conflict: false,
+      selection: '一、经营概况 · 第 2 段',
+      applied: false,
+      proposalStatus: 'pending',
+      past: [],
+      future: [],
+    },
+    {
+      id: 'doc_pptx',
+      name: '季度经营例会.pptx',
+      format: 'pptx',
+      source: '任务产物',
+      mode: 'edit',
+      revision: 6,
+      savedRevision: 6,
+      draftRevision: 6,
+      fileVersion: 'v2',
+      bindingEpoch: 1,
+      conflict: false,
+      slide: 3,
+      selection: '第 3 页 · 标题文本框 #2',
+      applied: false,
+      proposalStatus: 'pending',
+      past: [],
+      future: [],
+    },
+    {
+      id: 'doc_pdf',
+      name: '2026Q3 行业对标研报.pdf',
+      format: 'pdf',
+      source: '资料库 · 只读研读',
+      mode: 'read',
+      revision: 1,
+      savedRevision: 1,
+      draftRevision: 1,
+      fileVersion: 'v1',
+      bindingEpoch: 1,
+      conflict: false,
+      selection: 'P12 · 图表 3-2（华东增速对比）',
+      croppedRefSent: false,
+      past: [],
+      future: [],
+    }
+  ]
+};
+
+const getDoc = () => state.docs.find(d => d.id === state.activeDocId) || state.docs[0];
+
+function calcGrowth(prev, curr) {
+  if (prev === 0) return '';
+  return (((curr - prev) / prev) * 100).toFixed(1) + '%';
+}
+
+function getSheetRows(doc) {
+  return BASE_ROWS.map(r => r.id === 4 ? { ...r, curr: doc.d4Value } : { ...r });
+}
+
+function pushHistory(doc, entry) {
+  doc.past.push(entry);
+  doc.future = [];
+  doc.revision += 1;
+  doc.draftRevision = doc.revision;
+}
+
+function editD4(doc, nextVal) {
+  const num = Number(nextVal);
+  if (!Number.isFinite(num) || num < 0 || num > 9999 || num === doc.d4Value) return;
+  const before = doc.d4Value;
+  const prevStatus = doc.proposal.status;
+  pushHistory(doc, { type: 'd4', before, after: num, prevProposalStatus: prevStatus });
+  doc.d4Value = num;
+  if (doc.proposal.status === 'pending') {
+    doc.proposal.status = 'stale';
+  }
+  render();
+}
+
+function recalcProposal(doc) {
+  doc.proposal.status = 'pending';
+  doc.proposal.baseRevision = doc.revision;
+  doc.proposal.id = 'pr_' + (Math.floor(Math.random() * 90) + 10);
+  render();
+}
+
+function applyXlsxProposal(doc) {
+  if (doc.proposal.status !== 'pending') return;
+  if (doc.proposal.baseRevision !== doc.revision) {
+    doc.proposal.status = 'stale';
+    render();
+    return;
+  }
+  if (doc.proposal.step === 1) {
+    pushHistory(doc, { type: 'apply_step1', before: doc.formulasApplied, after: true });
+    doc.formulasApplied = true;
+    doc.proposal.status = 'applied';
+  } else {
+    pushHistory(doc, { type: 'apply_step2', before: doc.anomalyApplied, after: true });
+    doc.anomalyApplied = true;
+    doc.proposal.status = 'applied';
+  }
+  state.peekOriginal = false;
+  render();
+}
+
+function triggerNextStep(doc) {
+  doc.proposal = {
+    id: 'pr_step2',
+    status: 'pending',
+    baseRevision: doc.revision,
+    step: 2,
+    readScope: 'C4:E7',
+    writeScope: 'E6',
+    formula: '条件强调：华北增长率 -10.0% (< 0%) 标红警示并附注说明',
+  };
+  doc.selection = 'E6';
+  render();
+}
+
+function doUndo(doc) {
+  const entry = doc.past.pop();
+  if (!entry) return;
+  doc.future.push(entry);
+  if (doc.format === 'xlsx') {
+    if (entry.type === 'd4') {
+      doc.d4Value = entry.before;
+      if (doc.proposal.status === 'pending') doc.proposal.status = 'stale';
+    } else if (entry.type === 'apply_step1') {
+      doc.formulasApplied = entry.before;
+      doc.proposal.status = 'pending';
+      doc.proposal.baseRevision = doc.revision + 1;
+    } else if (entry.type === 'apply_step2') {
+      doc.anomalyApplied = entry.before;
+      doc.proposal.status = 'pending';
+      doc.proposal.baseRevision = doc.revision + 1;
+    }
+  } else if (doc.format === 'docx' || doc.format === 'pptx') {
+    doc.applied = entry.before;
+    doc.proposalStatus = 'pending';
+  }
+  doc.revision += 1;
+  doc.draftRevision = doc.revision;
+  render();
+}
+
+function doRedo(doc) {
+  const entry = doc.future.pop();
+  if (!entry) return;
+  doc.past.push(entry);
+  if (doc.format === 'xlsx') {
+    if (entry.type === 'd4') doc.d4Value = entry.after;
+    else if (entry.type === 'apply_step1') { doc.formulasApplied = entry.after; doc.proposal.status = 'applied'; }
+    else if (entry.type === 'apply_step2') { doc.anomalyApplied = entry.after; doc.proposal.status = 'applied'; }
+  } else if (doc.format === 'docx' || doc.format === 'pptx') {
+    doc.applied = entry.after;
+    doc.proposalStatus = 'applied';
+  }
+  doc.revision += 1;
+  doc.draftRevision = doc.revision;
+  render();
+}
+
+function saveDoc(doc) {
+  if (doc.conflict) return;
+  if (doc.revision === doc.savedRevision) return;
+  const nextVer = 'v' + (parseInt(doc.fileVersion.slice(1), 10) + 1);
+  doc.fileVersion = nextVer;
+  doc.savedRevision = doc.revision;
+  render();
+}
+
+function saveAsCopy(doc) {
+  state.copyCount += 1;
+  const copyId = doc.id + '_copy_' + state.copyCount;
+  const clone = JSON.parse(JSON.stringify(doc));
+  clone.id = copyId;
+  clone.name = doc.name.replace(/(\.[^.]+)$/, `（副本 ${state.copyCount}）$1`);
+  clone.source = '资料库副本（独立 ID）';
+  clone.conflict = false;
+  clone.fileVersion = 'v1';
+  clone.savedRevision = clone.revision;
+  clone.past = [];
+  clone.future = [];
+  state.docs.push(clone);
+  state.activeDocId = copyId;
+  render();
+}
+
+// ========== 渲染层 ==========
+function renderTabs() {
+  const wrap = document.getElementById('docTabs');
+  wrap.innerHTML = state.docs.map(d => {
+    const dirty = d.revision !== d.savedRevision;
+    const badgeMap = { xlsx: 'X', docx: 'W', pptx: 'P', pdf: 'PDF' };
+    return `
+      <button class="doc-tab ${d.id === state.activeDocId ? 'active' : ''}" data-doc="${d.id}">
+        <span class="fmt-badge fmt-${d.format}">${badgeMap[d.format]}</span>
+        <span>${d.name}</span>
+        <span class="tab-dot ${dirty ? '' : 'clean'}" title="${dirty ? '有未保存修改' : ''}"></span>
+      </button>
+    `;
+  }).join('');
+  wrap.querySelectorAll('[data-doc]').forEach(btn => {
+    btn.onclick = () => {
+      state.activeDocId = btn.dataset.doc;
+      state.editingCell = null;
+      state.peekOriginal = false;
+      render();
+    };
+  });
+}
+
+function renderChat(doc) {
+  const stream = document.getElementById('chatStream');
+  const refs = document.getElementById('composerRefs');
+  document.getElementById('bindStatus').textContent = doc.format === 'pdf'
+    ? '只读研读 · 不可写'
+    : `已绑定 · r${doc.revision} · 代次 ${doc.bindingEpoch}`;
+
+  if (doc.format === 'xlsx') {
+    const rows = getSheetRows(doc);
+    const p = doc.proposal;
+    const statusMap = { pending: '待审阅', applied: '已应用', stale: '版本已过期', skipped: '已跳过' };
+    const eastG = calcGrowth(400, doc.d4Value);
+    const northG = calcGrowth(300, 270);
+    const swG = calcGrowth(200, 250);
+
+    stream.innerHTML = `
+      <div class="msg-user">
+        <div class="ref-inline">区域经营分析.xlsx · ${p.writeScope}</div>
+        <div>${p.step === 1
+          ? '帮我补齐四个区域的增长率公式，上期为零时留空，不要出现除零错误。'
+          : '继续下一步：把增长率为负数的区域高亮标红，方便管理层一眼识别。'}</div>
+      </div>
+
+      <div class="msg-ai">
+        <div class="msg-ai-head">
+          <span class="ai-avatar">AI</span>
+          <span>经营分析助手</span>
+        </div>
+        <div class="msg-ai-body">
+          ${p.step === 1
+            ? `已读取最新内存修订 <strong>r${p.baseRevision}</strong>（含你刚核对的华东本期 <strong>${doc.d4Value}</strong> 万元）。华南上期为 0，已用 <code>IF(C5=0,"",…)</code> 留空保护。`
+            : `已核验上一步重算结果：华北增长率为 <strong>${northG}</strong>，建议对 <code>E6</code> 添加负增长警示标记。`}
+        </div>
+
+        <div class="scope-bar">
+          <div class="scope-row">
+            <span style="color:var(--ink-muted)">受控数据范围</span>
+            <span class="scope-reuse">${doc.scopeReused ? '✓ 同范围有效授权已复用' : '需单次确认'}</span>
+          </div>
+          <div class="scope-row">
+            <span class="scope-pill">读取 ${p.readScope}</span>
+            <span class="scope-pill">写入 ${p.writeScope}</span>
+          </div>
+        </div>
+
+        <div class="proposal-card ${p.status}">
+          <div class="proposal-head">
+            <span class="proposal-title">${p.step === 1 ? '公式填充建议（4 格）' : '负增长警示建议（1 格）'}</span>
+            <span class="status-tag ${p.status}">${statusMap[p.status]}</span>
+          </div>
+
+          <div class="formula-code">${p.formula}</div>
+
+          ${p.step === 1 ? `
+          <div class="diff-mini">
+            <div class="diff-line" data-focus-cell="E4"><span>E4 · 华东</span><span><span class="diff-val-old">空</span><span class="diff-val-new">${eastG}</span></span></div>
+            <div class="diff-line" data-focus-cell="E5"><span>E5 · 华南</span><span><span class="diff-val-old">空</span><span class="diff-val-new">""（零除保护）</span></span></div>
+            <div class="diff-line" data-focus-cell="E6"><span>E6 · 华北</span><span><span class="diff-val-old">空</span><span class="diff-val-new">${northG}</span></span></div>
+            <div class="diff-line" data-focus-cell="E7"><span>E7 · 西南</span><span><span class="diff-val-old">空</span><span class="diff-val-new">${swG}</span></span></div>
+          </div>` : `
+          <div class="diff-mini">
+            <div class="diff-line" data-focus-cell="E6"><span>E6 · 华北</span><span><span class="diff-val-old">-10.0%</span><span class="diff-val-new" style="color:var(--red)">-10.0%（警示红底）</span></span></div>
+          </div>`}
+
+          <div class="proposal-actions">
+            ${p.status === 'pending' ? `
+              <button class="btn-primary" id="btnApplyProposal">${p.step === 1 ? '应用 4 条公式' : '应用警示标记'}</button>
+              <button class="btn-outline" id="btnSkipProposal">跳过</button>
+            ` : p.status === 'stale' ? `
+              <button class="btn-amber" id="btnRecalcProposal">按最新值 r${doc.revision} 重新计算</button>
+              <span style="font-size:11.5px;color:var(--red)">检测到手改 D4，旧提案已自动作废</span>
+            ` : p.status === 'applied' ? `
+              <button class="btn-outline" id="btnUndoInline">撤销整次操作</button>
+              ${p.step === 1 ? `<button class="btn-primary" id="btnNextStep">继续下一步：标记异常项</button>` : `<span style="font-size:12px;color:var(--green)">✓ 全部步骤已核验应用</span>`}
+            ` : `
+              <button class="btn-outline" id="btnRecalcProposal">重新生成建议</button>
+            `}
+          </div>
+          <div class="proposal-meta">
+            <span>提案 ${p.id} · 基线 r${p.baseRevision}</span>
+            <span>单步可撤销 · 不自动覆盖磁盘</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    stream.querySelector('#btnApplyProposal')?.addEventListener('click', () => applyXlsxProposal(doc));
+    stream.querySelector('#btnSkipProposal')?.addEventListener('click', () => { doc.proposal.status = 'skipped'; render(); });
+    stream.querySelector('#btnRecalcProposal')?.addEventListener('click', () => recalcProposal(doc));
+    stream.querySelector('#btnUndoInline')?.addEventListener('click', () => doUndo(doc));
+    stream.querySelector('#btnNextStep')?.addEventListener('click', () => triggerNextStep(doc));
+    stream.querySelectorAll('[data-focus-cell]').forEach(el => {
+      el.onclick = () => { doc.selection = el.dataset.focusCell; render(); };
+    });
+  } else if (doc.format === 'docx') {
+    const st = doc.proposalStatus;
+    stream.innerHTML = `
+      <div class="msg-user">
+        <div class="ref-inline">经营简报.docx · ${doc.selection}</div>
+        <div>把第二段改得更具体，补充增量主要来自哪两个区域，保持公文简洁口径。</div>
+      </div>
+      <div class="msg-ai">
+        <div class="msg-ai-head"><span class="ai-avatar">AI</span><span>公文润色助手</span></div>
+        <div class="msg-ai-body">已保留统计口径与段落样式，仅替换选中段落文本（注：本处为 AI 建议对照，非 Word 原生修订标记）。</div>
+        <div class="proposal-card ${st}">
+          <div class="proposal-head">
+            <span class="proposal-title">段落替换建议（1 处）</span>
+            <span class="status-tag ${st}">${st === 'pending' ? '待审阅' : '已应用'}</span>
+          </div>
+          <div style="font-size:12.5px;line-height:1.6">
+            <div style="color:var(--ink-muted);text-decoration:line-through">各区域的销售表现有所改善。</div>
+            <div style="color:var(--ink);margin-top:4px;font-weight:500">本期销售额合计增加 180 万元，其中华东与华南分别贡献 80 万元增量，成为主要增长引擎。</div>
+          </div>
+          <div class="proposal-actions">
+            ${st === 'pending'
+              ? `<button class="btn-primary" id="btnApplyDocx">采用此段修改</button><button class="btn-outline" id="btnSkipDocx">跳过</button>`
+              : `<button class="btn-outline" id="btnUndoDocx">撤销替换</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    stream.querySelector('#btnApplyDocx')?.addEventListener('click', () => {
+      pushHistory(doc, { type: 'docx', before: false, after: true });
+      doc.applied = true; doc.proposalStatus = 'applied'; render();
+    });
+    stream.querySelector('#btnUndoDocx')?.addEventListener('click', () => doUndo(doc));
+  } else if (doc.format === 'pptx') {
+    const st = doc.proposalStatus;
+    stream.innerHTML = `
+      <div class="msg-user">
+        <div class="ref-inline">季度经营例会.pptx · ${doc.selection}</div>
+        <div>把第 3 页标题改成一句带数据结论的表达，不要改动图表和母版样式。</div>
+      </div>
+      <div class="msg-ai">
+        <div class="msg-ai-head"><span class="ai-avatar">AI</span><span>演示文稿助手</span></div>
+        <div class="msg-ai-body">仅局部重写 <code>slide3.xml</code> 中 <code>shape #2</code> 的文本节点，母版、配色与动画均原样保留。</div>
+        <div class="proposal-card ${st}">
+          <div class="proposal-head">
+            <span class="proposal-title">标题文本框改写（shape #2）</span>
+            <span class="status-tag ${st}">${st === 'pending' ? '待审阅' : '已应用'}</span>
+          </div>
+          <div class="formula-code">华东领跑 Q3 增长：单区营收达 480 万元，环比提升 20%</div>
+          <div class="proposal-actions">
+            ${st === 'pending'
+              ? `<button class="btn-primary" id="btnApplyPptx">应用标题修改</button>`
+              : `<button class="btn-outline" id="btnUndoPptx">撤销修改</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    stream.querySelector('#btnApplyPptx')?.addEventListener('click', () => {
+      pushHistory(doc, { type: 'pptx', before: false, after: true });
+      doc.applied = true; doc.proposalStatus = 'applied'; render();
+    });
+    stream.querySelector('#btnUndoPptx')?.addEventListener('click', () => doUndo(doc));
+  } else {
+    stream.innerHTML = `
+      <div class="msg-ai">
+        <div class="msg-ai-head"><span class="ai-avatar">AI</span><span>研报研读助手</span></div>
+        <div class="msg-ai-body">当前 PDF 为只读研读模式。点击右侧图表框选区域可将脱敏截图作为引用送入对话，绝不自动上传整份文档。</div>
+      </div>
+      ${doc.croppedRefSent ? `
+      <div class="msg-user">
+        <div class="ref-inline">研报.pdf · P12 图表框选截图</div>
+        <div>对比这张行业增速图表和我们的华东区 20% 增长率，总结差异。</div>
+      </div>
+      <div class="msg-ai">
+        <div class="msg-ai-head"><span class="ai-avatar">AI</span><span>研报研读助手</span></div>
+        <div class="msg-ai-body">行业 Q3 华东区均值增速为 <strong>14.2%</strong>，公司华东区（20.0%）跑赢行业 <strong>+5.8 个百分点</strong>；但华北区（-10.0%）低于行业均值 8.6%，建议纳入重点复盘。</div>
+      </div>` : ''}
+    `;
+  }
+
+  refs.innerHTML = `
+    <span class="ref-chip">
+      <span>引用：${doc.name} · ${doc.selection}</span>
+    </span>
+  `;
+}
+
+function renderDocChrome(doc) {
+  const dirty = doc.revision !== doc.savedRevision;
+  const isPdf = doc.format === 'pdf';
+  document.getElementById('btnModeRead').classList.toggle('active', doc.mode === 'read');
+  document.getElementById('btnModeEdit').classList.toggle('active', doc.mode === 'edit');
+  document.getElementById('btnModeEdit').disabled = isPdf;
+
+  document.getElementById('docSource').textContent = `${doc.source} · ${doc.fileVersion} · 内存 r${doc.revision}`;
+
+  const ind = document.getElementById('saveIndicator');
+  const txt = document.getElementById('saveText');
+  ind.className = 'save-indicator' + (doc.conflict ? ' conflict' : dirty ? ' dirty' : '');
+  if (doc.conflict) txt.textContent = '外部版本冲突';
+  else if (dirty) txt.textContent = `未保存（恢复点 r${doc.draftRevision}）`;
+  else txt.textContent = `已保存 · ${doc.fileVersion}`;
+
+  document.getElementById('btnSave').disabled = isPdf || !dirty || doc.conflict;
+  document.getElementById('btnUndo').disabled = doc.past.length === 0;
+  document.getElementById('btnRedo').disabled = doc.future.length === 0;
+
+  const hasPending = (doc.format === 'xlsx' && doc.proposal.status === 'pending')
+    || ((doc.format === 'docx' || doc.format === 'pptx') && doc.proposalStatus === 'pending');
+  const peekBtn = document.getElementById('btnPeekOriginal');
+  peekBtn.style.display = hasPending ? 'inline-flex' : 'none';
+  peekBtn.classList.toggle('btn-amber', state.peekOriginal);
+  peekBtn.textContent = state.peekOriginal ? '正在看原值' : '看原值';
+
+  document.getElementById('formatRibbon').classList.toggle('hidden', doc.mode !== 'edit' || isPdf || state.ribbonCollapsed);
+  document.getElementById('fxBar').classList.toggle('hidden', doc.format !== 'xlsx' || doc.mode !== 'edit');
+  if (doc.format === 'xlsx') {
+    document.getElementById('fxAddr').textContent = doc.selection;
+    const fx = document.getElementById('fxInput');
+    if (doc.selection === 'D4') fx.value = String(doc.d4Value);
+    else if (doc.selection.startsWith('E')) fx.value = (doc.formulasApplied || doc.proposal.status === 'pending') ? doc.proposal.formula : '';
+    else fx.value = '';
+  }
+
+  const banner = document.getElementById('conflictBanner');
+  banner.classList.toggle('hidden', !doc.conflict);
+  if (doc.conflict) document.getElementById('conflictRev').textContent = String(doc.revision);
+
+  document.getElementById('fabBadge').textContent = hasPending ? '1 待审' : '同步中';
+  document.getElementById('focusLabel').textContent = state.focusMode ? '退出专注' : '专注';
+}
+
+function renderStage(doc) {
+  const wrap = document.getElementById('stageWrap');
+  const content = document.getElementById('stageContent');
+  wrap.classList.toggle('sheet-stage', doc.format === 'xlsx');
+
+  if (doc.format === 'xlsx') {
+    const rows = getSheetRows(doc);
+    const totalCurr = rows.reduce((s, r) => s + r.curr, 0);
+    const totalPrev = rows.reduce((s, r) => s + r.prev, 0);
+    const totalG = calcGrowth(totalPrev, totalCurr);
+    const showPending = doc.proposal.status === 'pending' && doc.proposal.step === 1 && !state.peekOriginal;
+    const showStep2Pending = doc.proposal.status === 'pending' && doc.proposal.step === 2 && !state.peekOriginal;
+
+    content.innerHTML = `
+      <div class="sheet-canvas" id="sheetCanvas">
+        <div class="selection-pill ${doc.mode === 'edit' ? '' : 'hidden'}" id="selectionPill" style="top:148px;right:24px">
+          <span style="padding:0 6px;color:#94a3b8;font-family:var(--font-mono)">${doc.selection}</span>
+          <button class="pill-cta" id="pillAskAi">✦ AI 处理选区</button>
+          <button id="pillExplain">解释公式</button>
+        </div>
+        <table class="grid-table">
+          <colgroup>
+            <col style="width:42px"><col style="width:16%"><col style="width:16%">
+            <col style="width:20%"><col style="width:20%"><col style="width:22%">
+          </colgroup>
+          <thead>
+            <tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th></tr>
+          </thead>
+          <tbody>
+            <tr class="row-title"><th>1</th><td colspan="5">第三季度区域经营分析表 <span style="font-size:12px;font-weight:400;color:#64748b;margin-left:8px">单位：万元 · 实时公式引擎</span></td></tr>
+            <tr><th>2</th><td colspan="5" style="height:18px;background:#fafcff"></td></tr>
+            <tr class="row-head"><th>3</th><td class="left">区域</td><td class="left">中心城市</td><td>上期销售额</td><td>本期销售额</td><td>环比增长率</td></tr>
+            ${rows.map(r => {
+              const g = calcGrowth(r.prev, r.curr);
+              const eAddr = 'E' + r.id;
+              const dAddr = 'D' + r.id;
+              const isESelected = doc.selection === 'E4:E7' || doc.selection === eAddr;
+              const isD4Selected = doc.selection === 'D4' && r.id === 4;
+              const isEditingD4 = state.editingCell === 'D4' && r.id === 4;
+              const eCls = [
+                'editable-cell',
+                isESelected ? 'selected' : '',
+                showPending ? 'suggested' : '',
+                doc.formulasApplied && !showStep2Pending ? 'applied-flash' : '',
+                (r.id === 6 && (doc.anomalyApplied || showStep2Pending)) ? 'anomaly-mark' : '',
+              ].filter(Boolean).join(' ');
+              const eDisplay = (doc.formulasApplied || showPending) ? (g === '' ? '—' : g) : '';
+              return `
+                <tr>
+                  <th>${r.id}</th>
+                  <td class="left">${r.region}</td>
+                  <td class="left">${r.city}</td>
+                  <td>${r.prev.toLocaleString('en-US')}</td>
+                  <td class="editable-cell ${isD4Selected ? 'selected' : ''}" data-cell="${dAddr}">
+                    ${r.id === 4 ? '<span class="d4-hint" title="双击直接编辑 D4"></span>' : ''}
+                    ${isEditingD4
+                      ? `<input class="cell-editor-input" id="d4InlineInput" type="number" value="${r.curr}">`
+                      : r.curr.toLocaleString('en-US')}
+                  </td>
+                  <td class="${eCls}" data-cell="${eAddr}" data-tip="${(doc.formulasApplied || showPending) ? `=IF(C${r.id}=0,&quot;&quot;,(D${r.id}-C${r.id})/C${r.id})` : ''}">
+                    ${eDisplay}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+            <tr class="row-total">
+              <th>8</th><td class="left">合计</td><td class="left">4 个大区</td>
+              <td>${totalPrev.toLocaleString('en-US')}</td>
+              <td>${totalCurr.toLocaleString('en-US')}</td>
+              <td>${(doc.formulasApplied || showPending) ? totalG : ''}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="sheet-chart-card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="font-size:13.5px">各区域销售额对比（原包内嵌图表实时联动）</strong>
+            <span style="font-size:12px;color:#64748b">灰：上期 · 蓝：本期（万元）</span>
+          </div>
+          <div class="chart-bars">
+            ${rows.map(r => `
+              <div class="chart-row">
+                <span>${r.region}</span>
+                <div class="bar-track">
+                  <div class="bar-fill bar-prev" style="width:${Math.min(100, r.prev / 5.5)}%"></div>
+                  <div class="bar-fill bar-curr" style="width:${Math.min(100, r.curr / 5.5)}%"></div>
+                </div>
+                <span style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${r.curr} 万</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 绑定单元格选择与 D4 双击行内编辑
+    content.querySelectorAll('[data-cell]').forEach(td => {
+      td.onclick = () => {
+        if (state.editingCell) return;
+        const addr = td.dataset.cell;
+        doc.selection = addr.startsWith('E') ? 'E4:E7' : addr;
+        render();
+      };
+      if (td.dataset.cell === 'D4' && doc.mode === 'edit') {
+        td.ondblclick = () => {
+          doc.selection = 'D4';
+          state.editingCell = 'D4';
+          render();
+          const inp = document.getElementById('d4InlineInput');
+          if (inp) { inp.focus(); inp.select(); }
+        };
+      }
+      if (td.dataset.tip) {
+        td.onmousemove = (ev) => {
+          const tip = document.getElementById('cellTooltip');
+          tip.innerHTML = `<strong>${td.dataset.cell} · ${doc.formulasApplied ? '已应用公式' : 'AI 预演建议'}</strong><code>${td.dataset.tip}</code>`;
+          tip.style.left = (ev.clientX + 14) + 'px';
+          tip.style.top = (ev.clientY + 14) + 'px';
+          tip.classList.add('show');
+        };
+        td.onmouseleave = () => document.getElementById('cellTooltip').classList.remove('show');
+      }
+    });
+
+    const d4Input = document.getElementById('d4InlineInput');
+    if (d4Input) {
+      const commit = () => {
+        const val = d4Input.value;
+        state.editingCell = null;
+        editD4(doc, val);
+      };
+      d4Input.onblur = commit;
+      d4Input.onkeydown = (e) => {
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') { state.editingCell = null; render(); }
+      };
+    }
+
+    content.querySelector('#pillAskAi')?.addEventListener('click', () => {
+      const inp = document.getElementById('composerInput');
+      inp.value = `请检查 ${doc.selection} 的计算逻辑与异常波动`;
+      inp.focus();
+    });
+    content.querySelector('#pillExplain')?.addEventListener('click', () => {
+      const inp = document.getElementById('composerInput');
+      inp.value = `请用一句话解释 ${doc.selection} 中分母为零时的处理规则`;
+      inp.focus();
+    });
+
+    document.getElementById('footerLeft').innerHTML = `
+      <button class="sheet-tab-btn active">销售明细</button>
+      <button class="sheet-tab-btn">趋势汇总</button>
+      <button class="sheet-tab-btn">假设参数</button>
+    `;
+    document.getElementById('footerRight').innerHTML = `
+      <span>选区：${doc.selection}</span>
+      <span>合计：${totalCurr.toLocaleString('en-US')} 万</span>
+      <span>100%</span>
+    `;
+  } else if (doc.format === 'docx') {
+    const showDiff = doc.proposalStatus === 'pending' && !state.peekOriginal;
+    content.innerHTML = `
+      <article class="word-paper">
+        <div style="display:flex;justify-content:space-between;font:12px var(--font-ui);color:#64748b;border-bottom:1px solid #cbd5e1;padding-bottom:8px">
+          <span>经营管理部 · 内部简报</span><span>2026 年 12 月</span>
+        </div>
+        <h1>第三季度区域经营分析简报</h1>
+        <h2>一、经营概况</h2>
+        <p>本季度四个大区合计实现销售额 1,080 万元，较上季度增长 20.0%。其中华东区域保持核心压舱石地位，单区贡献 480 万元。</p>
+        <p>
+          ${showDiff
+            ? `<span class="word-del">各区域的销售表现有所改善。</span> <span class="word-ins">本期销售额合计增加 180 万元，其中华东与华南分别贡献 80 万元增量，成为主要增长引擎。</span>`
+            : doc.applied
+              ? `<span class="word-ins done">本期销售额合计增加 180 万元，其中华东与华南分别贡献 80 万元增量，成为主要增长引擎。</span>`
+              : `各区域的销售表现有所改善。`}
+        </p>
+        <h2>二、风险与跟进</h2>
+        <p>华北区域本期销售额较上季度回落 30 万元（-10.0%）。建议复核重点客户交付排期，并在下次例会前更新回款进展。</p>
+      </article>
+    `;
+    document.getElementById('footerLeft').innerHTML = `<span>第 1 / 1 页 · 字体：宋体（已匹配）</span>`;
+    document.getElementById('footerRight').innerHTML = `<span>100% · 适应页宽</span>`;
+  } else if (doc.format === 'pptx') {
+    const showDiff = doc.proposalStatus === 'pending' && !state.peekOriginal;
+    const titleText = (doc.applied || showDiff) ? '华东领跑 Q3 增长：单区营收达 480 万元，环比提升 20%' : '各区域销售表现';
+    content.innerHTML = `
+      <div class="ppt-layout">
+        <div class="ppt-thumbs">
+          <div class="ppt-thumb"><div class="ppt-mini"><b>封面</b><span>Q3 经营例会</span></div><span>1</span></div>
+          <div class="ppt-thumb"><div class="ppt-mini"><b>大盘</b><span>1,080 万元</span></div><span>2</span></div>
+          <div class="ppt-thumb active"><div class="ppt-mini"><b>区域拆解</b><span>华东 480W</span></div><span>3</span></div>
+        </div>
+        <div class="ppt-slide-stage">
+          <div style="display:flex;justify-content:space-between;font-size:12px;opacity:.72;letter-spacing:.08em">
+            <span>Q3 区域经营复盘</span><span>SLIDE 03 / 12</span>
+          </div>
+          <div class="ppt-shape ${showDiff ? 'suggested' : 'selected'}" id="pptTitleShape">
+            <span class="ppt-shape-tag">shape #2 · 标题文本框${showDiff ? '（待审改写）' : ''}</span>
+            <h1 style="margin:4px 0 0;font-size:26px;line-height:1.35">${titleText}</h1>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:16px">
+            ${BASE_ROWS.map(r => `
+              <div style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:12px">
+                <div style="font-size:12px;opacity:.75">${r.region}</div>
+                <div style="font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums">${r.curr}<span style="font-size:12px;font-weight:400"> 万</span></div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('footerLeft').innerHTML = `<span>局部 OOXML 写回 · 母版与动画已锁定保护</span>`;
+    document.getElementById('footerRight').innerHTML = `<span>第 3 / 12 页 · 16:9</span>`;
+  } else {
+    content.innerHTML = `
+      <div class="pdf-page">
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:#64748b;margin-bottom:14px">
+          <span>2026Q3 行业对标研究报告（只读）</span><span>P12 / 48</span>
+        </div>
+        <h2 style="margin:0 0 10px;font-size:18px;color:#0f172a">3.2 重点区域季度营收增速对标</h2>
+        <p style="font-size:14px;line-height:1.8;color:#334155">2026 年第三季度，行业华东区平均环比增速达 14.2%，华南区受益于新渠道放量保持高增长；华北区受季节性交付波动影响小幅回落至 -1.4%。</p>
+        <div class="pdf-crop-box" id="pdfCropBox">
+          <span class="pdf-crop-badge">${doc.croppedRefSent ? '✓ 已引用至对话' : '点击框选图表引用给 AI'}</span>
+          <strong style="font-size:13px;color:#0f172a">图表 3-2：2026Q3 行业各区域环比增速均值</strong>
+          <div class="chart-bars">
+            <div class="chart-row"><span>华东均值</span><div class="bar-track"><div class="bar-fill bar-curr" style="width:71%"></div></div><span style="text-align:right;font-weight:600">+14.2%</span></div>
+            <div class="chart-row"><span>西南均值</span><div class="bar-track"><div class="bar-fill bar-curr" style="width:62%"></div></div><span style="text-align:right;font-weight:600">+12.4%</span></div>
+            <div class="chart-row"><span>华北均值</span><div class="bar-track"><div class="bar-fill bar-prev" style="width:18%;background:#ef4444"></div></div><span style="text-align:right;font-weight:600;color:#b42318">-1.4%</span></div>
+          </div>
+        </div>
+      </div>
+    `;
+    content.querySelector('#pdfCropBox')?.addEventListener('click', () => {
+      doc.croppedRefSent = true;
+      render();
+    });
+    document.getElementById('footerLeft').innerHTML = `<span>PDF.js 文本层就绪 · 仅发送用户确认的截取区域</span>`;
+    document.getElementById('footerRight').innerHTML = `<span>第 12 / 48 页 · 100%</span>`;
+  }
+}
+
+function render() {
+  const doc = getDoc();
+  document.documentElement.dataset.shell = state.darkShell ? 'dark' : 'light';
+  document.getElementById('app').classList.toggle('focus-mode', state.focusMode);
+  renderTabs();
+  renderChat(doc);
+  renderDocChrome(doc);
+  renderStage(doc);
+}
+
+// ========== 全局事件绑定 ==========
+document.getElementById('btnTheme').onclick = () => { state.darkShell = !state.darkShell; render(); };
+document.getElementById('btnFocus').onclick = () => { state.focusMode = !state.focusMode; render(); };
+document.getElementById('focusFab').onclick = () => { state.focusMode = false; render(); };
+document.getElementById('btnUndo').onclick = () => doUndo(getDoc());
+document.getElementById('btnRedo').onclick = () => doRedo(getDoc());
+document.getElementById('btnSave').onclick = () => saveDoc(getDoc());
+document.getElementById('btnSaveCopy').onclick = () => saveAsCopy(getDoc());
+document.getElementById('btnDiscardReload').onclick = () => {
+  const doc = getDoc();
+  doc.conflict = false;
+  doc.fileVersion = 'v8';
+  doc.d4Value = 480;
+  doc.formulasApplied = false;
+  doc.savedRevision = doc.revision;
+  render();
+};
+document.getElementById('btnSimConflict').onclick = () => {
+  const doc = getDoc();
+  if (doc.format === 'pdf') return;
+  doc.conflict = !doc.conflict;
+  render();
+};
+document.getElementById('btnPeekOriginal').onclick = () => {
+  state.peekOriginal = !state.peekOriginal;
+  render();
+};
+document.getElementById('btnToggleRibbon').onclick = () => {
+  state.ribbonCollapsed = !state.ribbonCollapsed;
+  render();
+};
+document.getElementById('btnModeRead').onclick = () => {
+  const doc = getDoc();
+  doc.mode = 'read';
+  state.editingCell = null;
+  render();
+};
+document.getElementById('btnModeEdit').onclick = () => {
+  const doc = getDoc();
+  if (doc.format === 'pdf' || doc.mode === 'edit') return;
+  const veil = document.getElementById('swapVeil');
+  veil.classList.add('show');
+  setTimeout(() => {
+    doc.mode = 'edit';
+    veil.classList.remove('show');
+    render();
+  }, 360);
+};
+document.getElementById('fxInput').onkeydown = (e) => {
+  const doc = getDoc();
+  if (e.key === 'Enter' && doc.format === 'xlsx' && doc.selection === 'D4') {
+    editD4(doc, e.target.value);
+  }
+};
+document.getElementById('btnSend').onclick = () => {
+  const inp = document.getElementById('composerInput');
+  const val = inp.value.trim();
+  if (!val) return;
+  const doc = getDoc();
+  if (doc.format === 'xlsx' && doc.proposal.status !== 'pending') recalcProposal(doc);
+  inp.value = '';
+  render();
+};
+window.addEventListener('keydown', (e) => {
+  const doc = getDoc();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveDoc(doc);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+    if (document.activeElement?.tagName !== 'TEXTAREA' && document.activeElement?.tagName !== 'INPUT') {
+      e.preventDefault();
+      doUndo(doc);
+    }
+  } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+    if (document.activeElement?.tagName !== 'TEXTAREA' && document.activeElement?.tagName !== 'INPUT') {
+      e.preventDefault();
+      doRedo(doc);
+    }
+  } else if (e.key === 'Escape' && state.focusMode) {
+    state.focusMode = false;
+    render();
+  }
+});
+
+render();
+</script>
+</body>
+</html>

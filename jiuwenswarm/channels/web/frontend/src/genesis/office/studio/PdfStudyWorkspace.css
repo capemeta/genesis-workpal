@@ -1,0 +1,359 @@
+/* WorkPal PDF Study & Anchored Citation Workspace (§8.4, office.pdfStudy)
+ * Inherits unified shell/topbar/drawer/footer/popover tokens from XlsxStudioWorkspace.css
+ * and outline rail tokens from DocxStudioWorkspace.css.
+ */
+
+.pdf-studio__mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-muted);
+  gap: 2px;
+}
+
+.pdf-studio__mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.pdf-studio__mode-btn:hover {
+  color: var(--color-text-strong);
+}
+
+.pdf-studio__mode-btn--active {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-link);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.pdf-studio__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.pdf-studio__page-input {
+  width: 38px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-strong);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+}
+
+.pdf-studio__page-input:focus {
+  border-color: var(--color-border-accent);
+}
+
+.pdf-studio__zoom-label {
+  min-width: 40px;
+  text-align: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.pdf-studio__search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border-default);
+  background: var(--color-surface-subtle);
+  flex-shrink: 0;
+}
+
+.pdf-studio__search-input {
+  flex: 1;
+  min-width: 120px;
+  max-width: 320px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-strong);
+  font-size: 12px;
+  outline: none;
+}
+
+.pdf-studio__search-input:focus {
+  border-color: var(--color-border-accent);
+}
+
+.pdf-studio__search-count {
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Main virtualized PDF canvas */
+.pdf-studio__canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 16px 36px;
+  background: var(--color-surface-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.pdf-studio__page-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pdf-studio__page-frame {
+  position: relative;
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  user-select: none;
+}
+
+.pdf-studio__page-frame--region {
+  cursor: crosshair;
+}
+
+.pdf-studio__page-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pdf-studio__page-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  background: #ffffff;
+}
+
+.pdf-studio__page-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+/* Pixel-aligned transparent interactive text layer */
+.pdf-studio__text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  user-select: text;
+  cursor: text;
+}
+
+.pdf-studio__text-layer--disabled {
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-studio__text-span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  overflow: hidden;
+  line-height: 1;
+  transform-origin: left top;
+}
+
+.pdf-studio__text-span::selection {
+  background: rgba(37, 99, 235, 0.28);
+  color: transparent;
+}
+
+/* Search highlights & pinned citation overlays */
+.pdf-studio__overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.pdf-studio__search-hit {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.42);
+  border-radius: 2px;
+}
+
+.pdf-studio__search-hit--active {
+  background: rgba(249, 115, 22, 0.42);
+  box-shadow: 0 0 0 1.5px #ea580c;
+}
+
+.pdf-studio__anchor-box {
+  position: absolute;
+  border: 1.5px solid #d97706;
+  background: rgba(245, 158, 11, 0.14);
+  border-radius: 3px;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pdf-studio__anchor-box:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.pdf-studio__anchor-box--flash {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+  animation: pdfAnchorPulse 1.1s ease-out;
+}
+
+@keyframes pdfAnchorPulse {
+  0% {
+    box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.42);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+  }
+}
+
+/* Live marquee drag box (Region Selection) */
+.pdf-studio__marquee {
+  position: absolute;
+  z-index: 5;
+  border: 1.5px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.pdf-studio__marquee-tag {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Region crop preview inside unified SelectionCommentPopover */
+.pdf-studio__crop-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-subtle);
+}
+
+.pdf-studio__crop-thumb {
+  width: 52px;
+  height: 36px;
+  object-fit: contain;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-default);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.pdf-studio__crop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.pdf-studio__crop-hint {
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+}
+
+/* Citations Drawer extensions */
+.pdf-studio__citation-thumb {
+  width: 100%;
+  max-height: 92px;
+  object-fit: contain;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-default);
+  background: #ffffff;
+  margin-top: 4px;
+}
+
+.pdf-studio__citation-excerpt {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.pdf-studio__drawer-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--color-border-default);
+  background: var(--color-surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Narrow container responsive collapse matching Excel & Word */
+@container (max-width: 580px) {
+  .pdf-studio__mode-label,
+  .pdf-studio__btn-label {
+    display: none;
+  }
+
+  .pdf-studio__zoom-label {
+    display: none;
+  }
+}

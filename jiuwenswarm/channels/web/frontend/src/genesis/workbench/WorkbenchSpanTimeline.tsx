@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { WorkbenchAutomationRunState, WorkbenchExecutionSpan, WorkbenchTurnOutcome } from './types';
 import { resolveActiveMicroStep } from './workbenchUxHelpers';
+import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
 
 function formatSpanDuration(ms?: number): string {
   if (!ms || ms <= 0) return '';
@@ -391,48 +392,11 @@ export function LiveSpanTimelineCard({
       ) : null}
 
       {run.status === 'waiting_approval' && run.pendingApproval ? (
-        <div className="gwb-ai-approval-card gwb-ai-approval-card--inset" role="alertdialog" aria-label="高危操作人工确认">
-          <div className="gwb-ai-approval-card__head">
-            <ShieldAlert size={14} />
-            <span>高危操作已暂停 · 请人工确认</span>
-          </div>
-          <div className="gwb-ai-approval-card__detail">
-            <div>
-              <strong>目标控件：</strong>「{run.pendingApproval.targetText}」
-            </div>
-            <div className="gwb-ai-approval-card__url">
-              <strong>所在页面：</strong>
-              {run.pendingApproval.pageUrl || tabUrl}
-            </div>
-            <div>
-              <strong>拦截原因：</strong>
-              {run.pendingApproval.reason}
-            </div>
-          </div>
-          <div className="gwb-ai-plan-actions gwb-ai-plan-actions--wrap">
-            <button
-              type="button"
-              className="gwb-btn-secondary gwb-btn-sm"
-              onClick={() => onResolveApproval('manual_done')}
-            >
-              我已手动点击，继续
-            </button>
-            <button
-              type="button"
-              className="gwb-btn-primary gwb-btn-sm"
-              onClick={() => onResolveApproval('approve_once')}
-            >
-              仅本次授权点击
-            </button>
-            <button
-              type="button"
-              className="gwb-btn-secondary gwb-btn-sm"
-              onClick={() => onResolveApproval('abort')}
-            >
-              中止
-            </button>
-          </div>
-        </div>
+        <WorkbenchApprovalCard
+          approval={run.pendingApproval}
+          tabUrl={tabUrl}
+          onResolve={onResolveApproval}
+        />
       ) : (
         <div className="gwb-exec-card__foot">
           <span className="gwb-exec-card__foot-hint">按 Esc 可中止当前执行</span>

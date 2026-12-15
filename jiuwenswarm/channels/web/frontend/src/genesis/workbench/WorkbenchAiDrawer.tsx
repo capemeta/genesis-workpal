@@ -54,6 +54,8 @@ import { WorkbenchReportHandoff } from './WorkbenchReportHandoff';
 import { WorkbenchMentionMenu, type WorkbenchMentionItem } from './WorkbenchMentionMenu';
 import { WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
 import { CompletedSpanTimelineCard, LiveSpanTimelineCard, WorkbenchTurnStatus } from './WorkbenchSpanTimeline';
+import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
+import { WorkbenchReviewNotice } from './WorkbenchReviewNotice';
 import { applyAtMentionSelection, filterMentionableTabs, findAtMentionTrigger } from './mentionUtils';
 import { getApiBase } from '../../utils/env';
 import {
@@ -83,6 +85,7 @@ import { resolveWorkbenchTraceDisplayChannel } from './stepChannel';
 import {
   resolveActiveMicroStep,
   resolvePendingAttachmentStatusText,
+  resolveWorkbenchReviewNotice,
   resolveWorkbenchTurnOutcome,
   resolveReadyAttachmentMetaText,
   resolveThinkingStatusLabel,
@@ -478,48 +481,11 @@ function LiveAutomationCard({
 
       {/* High-Risk Human Approval Card */}
       {run.status === 'waiting_approval' && run.pendingApproval ? (
-        <div className="gwb-ai-approval-card gwb-ai-approval-card--inset" role="alertdialog" aria-label="高危操作人工确认">
-          <div className="gwb-ai-approval-card__head">
-            <ShieldAlert size={14} />
-            <span>高危操作已暂停 · 请人工确认</span>
-          </div>
-          <div className="gwb-ai-approval-card__detail">
-            <div>
-              <strong>目标控件：</strong>「{run.pendingApproval.targetText}」
-            </div>
-            <div className="gwb-ai-approval-card__url">
-              <strong>所在页面：</strong>
-              {run.pendingApproval.pageUrl || tabUrl}
-            </div>
-            <div>
-              <strong>拦截原因：</strong>
-              {run.pendingApproval.reason}
-            </div>
-          </div>
-          <div className="gwb-ai-plan-actions gwb-ai-plan-actions--wrap">
-            <button
-              type="button"
-              className="gwb-btn-secondary gwb-btn-sm"
-              onClick={() => onResolveApproval('manual_done')}
-            >
-              我已手动点击，继续
-            </button>
-            <button
-              type="button"
-              className="gwb-btn-primary gwb-btn-sm"
-              onClick={() => onResolveApproval('approve_once')}
-            >
-              仅本次授权点击
-            </button>
-            <button
-              type="button"
-              className="gwb-btn-secondary gwb-btn-sm"
-              onClick={() => onResolveApproval('abort')}
-            >
-              中止
-            </button>
-          </div>
-        </div>
+        <WorkbenchApprovalCard
+          approval={run.pendingApproval}
+          tabUrl={tabUrl}
+          onResolve={onResolveApproval}
+        />
       ) : (
         <div className="gwb-exec-card__foot">
           <span className="gwb-exec-card__foot-hint">按 Esc 可中止当前执行</span>
@@ -2837,6 +2803,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   }
 
                   const turnOutcome = resolveWorkbenchTurnOutcome(msg);
+                  const reviewNotice = resolveWorkbenchReviewNotice(msg);
                   return (
                   <div
                     key={msg.id}
@@ -3318,6 +3285,11 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             <ShieldAlert size={13} />
                             <span>已启用高危提交拦截：AI 仅负责填报并高亮表单，最终提交/审批请由您复核后手动点击。</span>
                           </div>
+                        ) : msg.fillAppliedCount != null && msg.fillAppliedCount > 0 ? (
+                          <div className="gwb-ai-plan-review-note">
+                            <ShieldCheck size={12} aria-hidden="true" />
+                            <span>{t('workbenchReview.fillAppliedNote')}</span>
+                          </div>
                         ) : null}
 
                         <div className="gwb-ai-plan-actions">
@@ -3344,6 +3316,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         </div>
                       </div>
                     ) : null}
+
+                    {reviewNotice ? <WorkbenchReviewNotice notice={reviewNotice} /> : null}
                   </div>
                   );
                 })}
@@ -3613,6 +3587,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div className="gwb-ai-composer-disclaimer" data-testid="workbench-composer-disclaimer">
+                {t('workbenchReview.composerDisclaimer')}
               </div>
 
               <input

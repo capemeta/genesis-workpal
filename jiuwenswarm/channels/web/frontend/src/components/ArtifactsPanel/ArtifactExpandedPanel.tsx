@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BookOpen,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   FolderOpen,
   Maximize2,
   Minimize2,
-  MoreHorizontal,
+  Pencil,
   RefreshCw,
-  Send,
-  Sparkles,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSessionArtifacts, ArtifactList } from '.';
@@ -29,10 +30,24 @@ import {
   revealArtifactInFolder,
 } from '../../genesis/office/localFileActions';
 import {
-  buildArtifactRefinePrompt,
-  getArtifactRefinePresets,
-} from '../../genesis/office/artifactRefinePresets';
-import { fillOfficeComposerDraft, sendOfficePrompt } from '../../genesis/office/officeChatBridge';
+  clearLiveStudioCache,
+  hasUnsavedLiveStudioChanges,
+  XlsxStudioWorkspace,
+} from '../../genesis/office/studio/XlsxStudioWorkspace';
+import {
+  clearLiveDocxStudioCache,
+  DocxStudioWorkspace,
+  hasUnsavedLiveDocxChanges,
+} from '../../genesis/office/studio/DocxStudioWorkspace';
+import {
+  clearLivePdfStudyCache,
+  PdfStudyWorkspace,
+} from '../../genesis/office/studio/PdfStudyWorkspace';
+import {
+  clearLivePptxStudioCache,
+  hasUnsavedLivePptxChanges,
+  PptxStudioWorkspace,
+} from '../../genesis/office/studio/PptxStudioWorkspace';
 import BackIcon from '../../assets/work-mode/back.svg?react';
 import ArrowLeftIcon from '../../assets/work-mode/arrow-left.svg?react';
 import ArrowRightIcon from '../../assets/work-mode/arrow-right.svg?react';
@@ -47,7 +62,7 @@ export function ArtifactExpandedPanel({
   selectedArtifactId?: string;
   onSelectArtifact: (artifactId: string) => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const artifacts = useSessionArtifacts();
   // 素材（session assets）不一定在消息产物里：只有走过 send_file_to_user 的才会进
   // buildArtifacts。点素材时先把它登记进 registry，这里查不到列表就回退查 registry，
@@ -58,13 +73,12 @@ export function ArtifactExpandedPanel({
   const hasPrev = selectedIndex > 0;
   const hasNext = Boolean(listedArtifact) && selectedIndex < artifacts.length - 1;
   const [, setInvalidPresentationIds] = useState<Set<string>>(() => new Set());
-  const [refineOpen, setRefineOpen] = useState(false);
-  const [refineText, setRefineText] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [editMode, setEditMode] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [editorReloadSignal, setEditorReloadSignal] = useState(0);
   const moreMenuRef = useRef<HTMLDivElement>(null);
-  const refineInputRef = useRef<HTMLInputElement>(null);
 
   const handlePresentationStructureInvalidChange = useCallback((artifactId: string, invalid: boolean) => {
     setInvalidPresentationIds(current => {
@@ -79,16 +93,13 @@ export function ArtifactExpandedPanel({
   // Reset transient toolbar overlays when switching active artifact.
   useEffect(() => {
     setMoreOpen(false);
-    setRefineText('');
+    setEditMode(false);
     setRefreshTick(0);
+    setEditorReloadSignal(0);
+    clearLiveStudioCache();
+    clearLivePdfStudyCache();
+    clearLivePptxStudioCache();
   }, [selectedArtifact?.id]);
-
-  // Focus refinement input when opening the quick-refine drawer.
-  useEffect(() => {
-    if (refineOpen) {
-      refineInputRef.current?.focus();
-    }
-  }, [refineOpen]);
 
   // Close more menu on outside pointerdown.
   useEffect(() => {
@@ -122,23 +133,65 @@ export function ArtifactExpandedPanel({
     [selectedArtifact],
   );
 
-  const refinePresets = useMemo(
-    () => (selectedArtifact ? getArtifactRefinePresets(selectedArtifact) : []),
-    [selectedArtifact],
-  );
-
   const isTextCopyable = useMemo(() => {
     if (!selectedArtifact) return false;
     return COPYABLE_TEXT_KINDS.has(previewKind(selectedArtifact));
   }, [selectedArtifact]);
 
+  const resolvedOfficeTarget = useMemo<{
+    path: string;
+    source: 'workspace' | 'library' | 'artifact';
+    format: 'xlsx' | 'docx' | 'pptx' | 'pdf';
+  } | null>(() => {
+    if (!selectedArtifact) return null;
+    const isXlsxName = /\.xlsx$/i.test(selectedArtifact.name) || /\.xlsx$/i.test(selectedArtifact.path ?? '');
+    const isDocxName = /\.docx$/i.test(selectedArtifact.name) || /\.docx$/i.test(selectedArtifact.path ?? '');
+    const isPptxName = /\.pptx$/i.test(selectedArtifact.name) || /\.pptx$/i.test(selectedArtifact.path ?? '');
+    const isPdfName = /\.pdf$/i.test(selectedArtifact.name) || /\.pdf$/i.test(selectedArtifact.path ?? '');
+    if (!isXlsxName && !isDocxName && !isPptxName && !isPdfName) return null;
+    const format: 'xlsx' | 'docx' | 'pptx' | 'pdf' = isDocxName
+      ? 'docx'
+      : isPptxName
+        ? 'pptx'
+        : isPdfName
+          ? 'pdf'
+          : 'xlsx';
+    if (selectedArtifact.path) {
+      return { path: selectedArtifact.path, source: 'artifact', format };
+    }
+    if (selectedArtifact.downloadUrl) {
+      try {
+        const u = new URL(selectedArtifact.downloadUrl, window.location.origin);
+        const qp = u.searchParams.get('path');
+        const qs = u.searchParams.get('source');
+        if (qp) {
+          const src = qs === 'library' ? 'library' : 'artifact';
+          return { path: qp, source: src, format };
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }, [selectedArtifact]);
+
+  const isOfficeEditable = Boolean(resolvedOfficeTarget);
+
+  // Use live on-disk .xlsx/.docx stream instead of send_file_to_user's frozen staged snapshot token
+  // so Preview & Save As immediately reflect online edits, version restores, and external edits.
+  const liveOfficeRawUrl = useMemo(() => {
+    if (!resolvedOfficeTarget) return null;
+    return `/api/genesis/office/raw?path=${encodeURIComponent(resolvedOfficeTarget.path)}&source=${encodeURIComponent(resolvedOfficeTarget.source)}&v=${refreshTick}`;
+  }, [resolvedOfficeTarget, refreshTick]);
+
   const handleDownload = useCallback(async () => {
     if (!selectedArtifact) return;
-    const outcome = await downloadArtifactFile(selectedArtifact);
+    const target = liveOfficeRawUrl ? { ...selectedArtifact, downloadUrl: liveOfficeRawUrl } : selectedArtifact;
+    const outcome = await downloadArtifactFile(target);
     if (outcome === 'failed') {
       toast.open({ content: t('artifacts.downloadFailed', { name: selectedArtifact.name }), variant: 'error' });
     }
-  }, [selectedArtifact, t]);
+  }, [selectedArtifact, liveOfficeRawUrl, t]);
 
   const handleOpenLocal = useCallback(async () => {
     if (!selectedArtifact) return;
@@ -190,34 +243,14 @@ export function ArtifactExpandedPanel({
     }
   }, [selectedArtifact, t]);
 
-  const handleRefreshPreview = useCallback(() => {
+  const handleReloadLatest = useCallback(() => {
     setMoreOpen(false);
     setRefreshTick(n => n + 1);
-    toast.open({ content: t('artifacts.office.previewRefreshed'), variant: 'info' });
-  }, [t]);
-
-  const handleSubmitRefine = useCallback(
-    (instructionOverride?: string) => {
-      if (!selectedArtifact) return;
-      const instruction = (instructionOverride ?? refineText).trim();
-      if (!instruction) return;
-      const prompt = buildArtifactRefinePrompt(selectedArtifact, instruction, i18n.language);
-      sendOfficePrompt({ text: prompt });
-      setRefineText('');
-      setRefineOpen(false);
-      setFullscreen(false);
-    },
-    [selectedArtifact, refineText, i18n.language],
-  );
-
-  const handleInsertRefineDraft = useCallback(() => {
-    if (!selectedArtifact) return;
-    const instruction = refineText.trim() || t('artifacts.office.refinePlaceholder');
-    const prompt = buildArtifactRefinePrompt(selectedArtifact, instruction, i18n.language);
-    fillOfficeComposerDraft({ text: prompt, replace: true });
-    setRefineOpen(false);
-    setFullscreen(false);
-  }, [selectedArtifact, refineText, i18n.language, t]);
+    if (editMode && resolvedOfficeTarget) {
+      setEditorReloadSignal(n => n + 1);
+    }
+    toast.open({ content: t('office.studio.reloadedLatest'), variant: 'info' });
+  }, [editMode, resolvedOfficeTarget, t]);
 
   const renderPreviewWorkspace = (isModal: boolean) => {
     if (!selectedArtifact) return null;
@@ -253,93 +286,127 @@ export function ArtifactExpandedPanel({
           </div>
 
           <div className="office-artifact-toolbar__actions">
-            <button
-              type="button"
-              className={`office-artifact-refine-btn${refineOpen ? ' is-active' : ''}`}
-              data-testid={isModal ? 'artifact-fullscreen-refine' : 'artifact-refine-toggle'}
-              title={t('artifacts.office.refineTooltip')}
-              onClick={() => setRefineOpen(open => !open)}
-            >
-              <Sparkles size={13} />
-              <span>{t('artifacts.office.refine')}</span>
-            </button>
-
-            {localActionsAvailable && (
-              <>
+            {isOfficeEditable && (
+              <div className="office-mode-segment" role="group" aria-label={t('office.studio.modeSwitcher')}>
                 <button
                   type="button"
-                  className="office-artifact-icon-btn"
-                  data-testid={isModal ? 'artifact-fullscreen-open-local' : 'artifact-open-local'}
-                  title={t('artifacts.office.openLocally')}
-                  aria-label={t('artifacts.office.openLocally')}
-                  onClick={() => void handleOpenLocal()}
+                  className={`office-mode-segment__btn${!editMode ? ' office-mode-segment__btn--active' : ''}`}
+                  data-testid={isModal ? 'artifact-fullscreen-mode-preview' : 'artifact-mode-preview'}
+                  onClick={() => {
+                    if (editMode && resolvedOfficeTarget && resolvedOfficeTarget.format !== 'pdf') {
+                      const dirty =
+                        resolvedOfficeTarget.format === 'docx'
+                          ? hasUnsavedLiveDocxChanges(resolvedOfficeTarget.path, resolvedOfficeTarget.source)
+                          : resolvedOfficeTarget.format === 'pptx'
+                            ? hasUnsavedLivePptxChanges(resolvedOfficeTarget.path, resolvedOfficeTarget.source)
+                            : hasUnsavedLiveStudioChanges(resolvedOfficeTarget.path, resolvedOfficeTarget.source);
+                      if (dirty) {
+                        toast.open({ content: t('office.studio.previewShowsLastSavedHint'), variant: 'info' });
+                      }
+                    }
+                    setEditMode(false);
+                  }}
                 >
-                  <ExternalLink size={15} />
+                  <Eye size={12} />
+                  <span>{t('office.studio.modePreview')}</span>
                 </button>
                 <button
                   type="button"
-                  className="office-artifact-icon-btn"
-                  data-testid={isModal ? 'artifact-fullscreen-reveal' : 'artifact-reveal-folder'}
-                  title={t('artifacts.office.openFolder')}
-                  aria-label={t('artifacts.office.openFolder')}
-                  onClick={() => void handleRevealInFolder()}
+                  className={`office-mode-segment__btn${editMode ? ' office-mode-segment__btn--active' : ''}`}
+                  data-testid={isModal ? 'artifact-fullscreen-mode-edit' : 'artifact-mode-edit'}
+                  onClick={() => setEditMode(true)}
                 >
-                  <FolderOpen size={15} />
+                  {resolvedOfficeTarget?.format === 'pdf' ? <BookOpen size={12} /> : <Pencil size={12} />}
+                  <span>
+                    {resolvedOfficeTarget?.format === 'pdf' ? t('office.pdf.modeStudy') : t('office.studio.modeEdit')}
+                  </span>
                 </button>
-              </>
+              </div>
             )}
 
-            <button
-              type="button"
-              className="office-artifact-icon-btn"
-              data-testid={isModal ? 'artifact-fullscreen-download' : 'artifact-download'}
-              title={t('artifacts.download')}
-              aria-label={t('artifacts.download')}
-              disabled={!canDownload}
-              onClick={() => void handleDownload()}
-            >
-              <Download size={15} />
-            </button>
-
-            <button
-              type="button"
-              className="office-artifact-icon-btn"
-              data-testid={isModal ? 'artifact-exit-fullscreen' : 'artifact-enter-fullscreen'}
-              title={isModal ? t('artifacts.office.exitFullscreen') : t('artifacts.office.fullscreen')}
-              aria-label={isModal ? t('artifacts.office.exitFullscreen') : t('artifacts.office.fullscreen')}
-              onClick={() => setFullscreen(v => !v)}
-            >
-              {isModal ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </button>
-
-            <div className="office-artifact-more-wrap" ref={isModal ? undefined : moreMenuRef}>
+            {/* Unified QwenWork-style "Open ▾" split button grouping open/reveal/download/more cleanly */}
+            <div className="office-open-split" ref={isModal ? undefined : moreMenuRef}>
               <button
                 type="button"
-                className="office-artifact-icon-btn"
+                className="office-open-split__main"
+                data-testid={isModal ? 'artifact-fullscreen-open-local' : 'artifact-open-local'}
+                title={localActionsAvailable ? t('artifacts.office.openLocally') : t('artifacts.download')}
+                disabled={!localActionsAvailable && !canDownload}
+                onClick={() => {
+                  setMoreOpen(false);
+                  if (localActionsAvailable) {
+                    void handleOpenLocal();
+                  } else {
+                    void handleDownload();
+                  }
+                }}
+              >
+                <FileIcon fileName={selectedArtifact.name} size={14} className="shrink-0" />
+                <span>{localActionsAvailable ? t('office.studio.openAction') : t('artifacts.download')}</span>
+              </button>
+              <button
+                type="button"
+                className="office-open-split__caret"
                 data-testid={isModal ? 'artifact-fullscreen-more' : 'artifact-more-actions'}
                 title={t('artifacts.office.moreActions')}
                 aria-label={t('artifacts.office.moreActions')}
                 aria-expanded={moreOpen}
                 onClick={() => setMoreOpen(open => !open)}
               >
-                <MoreHorizontal size={15} />
+                <ChevronDown size={13} />
               </button>
+
               {moreOpen && (
-                <div className="office-artifact-more-menu" role="menu" data-testid="artifact-more-menu">
+                <div className="office-open-split__menu" role="menu" data-testid="artifact-more-menu">
+                  {localActionsAvailable && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="office-open-split__item"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void handleOpenLocal();
+                        }}
+                      >
+                        <ExternalLink size={14} />
+                        <span>{t('office.studio.openWithDefaultApp')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="office-open-split__item"
+                        data-testid={isModal ? 'artifact-fullscreen-reveal' : 'artifact-reveal-folder'}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void handleRevealInFolder();
+                        }}
+                      >
+                        <FolderOpen size={14} />
+                        <span>{t('artifacts.office.openFolder')}</span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
-                    className="office-artifact-more-item"
-                    onClick={handleRefreshPreview}
+                    className="office-open-split__item"
+                    data-testid={isModal ? 'artifact-fullscreen-download' : 'artifact-download'}
+                    disabled={!canDownload}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      void handleDownload();
+                    }}
                   >
-                    <RefreshCw size={14} />
-                    <span>{t('artifacts.office.refreshPreview')}</span>
+                    <Download size={14} />
+                    <span>{t('office.studio.saveAsDownload')}</span>
                   </button>
+                  <div className="office-open-split__sep" />
                   {selectedArtifact.path && (
                     <button
                       type="button"
                       role="menuitem"
-                      className="office-artifact-more-item"
+                      className="office-open-split__item"
                       onClick={() => void handleCopyPath()}
                     >
                       <Copy size={14} />
@@ -350,19 +417,19 @@ export function ArtifactExpandedPanel({
                     <button
                       type="button"
                       role="menuitem"
-                      className="office-artifact-more-item"
+                      className="office-open-split__item"
                       onClick={() => void handleCopyContent()}
                     >
                       <FileText size={14} />
                       <span>{t('artifacts.office.copyContent')}</span>
                     </button>
                   )}
-                  {(hasPrev || hasNext) && <div className="office-artifact-more-sep" />}
+                  {(hasPrev || hasNext) && <div className="office-open-split__sep" />}
                   {hasPrev && (
                     <button
                       type="button"
                       role="menuitem"
-                      className="office-artifact-more-item"
+                      className="office-open-split__item"
                       onClick={() => {
                         setMoreOpen(false);
                         onSelectArtifact(artifacts[selectedIndex - 1].id);
@@ -376,7 +443,7 @@ export function ArtifactExpandedPanel({
                     <button
                       type="button"
                       role="menuitem"
-                      className="office-artifact-more-item"
+                      className="office-open-split__item"
                       onClick={() => {
                         setMoreOpen(false);
                         onSelectArtifact(artifacts[selectedIndex + 1].id);
@@ -389,6 +456,28 @@ export function ArtifactExpandedPanel({
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              className="office-artifact-icon-btn"
+              data-testid={isModal ? 'artifact-fullscreen-reload' : 'artifact-reload'}
+              title={t('office.studio.reloadFileTooltip')}
+              aria-label={t('office.studio.reloadFileTooltip')}
+              onClick={handleReloadLatest}
+            >
+              <RefreshCw size={14} />
+            </button>
+
+            <button
+              type="button"
+              className="office-artifact-icon-btn"
+              data-testid={isModal ? 'artifact-exit-fullscreen' : 'artifact-enter-fullscreen'}
+              title={isModal ? t('artifacts.office.exitFullscreen') : t('artifacts.office.fullscreen')}
+              aria-label={isModal ? t('artifacts.office.exitFullscreen') : t('artifacts.office.fullscreen')}
+              onClick={() => setFullscreen(v => !v)}
+            >
+              {isModal ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
 
             {!isModal && (
               <>
@@ -420,73 +509,82 @@ export function ArtifactExpandedPanel({
           </div>
         </div>
 
-        {refineOpen && (
-          <div className="office-refine-drawer shrink-0" data-testid="artifact-refine-drawer">
-            <div className="office-refine-drawer__presets">
-              {refinePresets.map(preset => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="office-refine-chip"
-                  data-testid={`artifact-refine-chip-${preset.id}`}
-                  onClick={() => {
-                    const text = t(preset.instructionKey);
-                    setRefineText(text);
-                    refineInputRef.current?.focus();
-                  }}
-                >
-                  {t(preset.labelKey)}
-                </button>
-              ))}
-            </div>
-            <form
-              className="office-refine-drawer__form"
-              onSubmit={event => {
-                event.preventDefault();
-                handleSubmitRefine();
-              }}
-            >
-              <input
-                ref={isModal ? undefined : refineInputRef}
-                type="text"
-                className="office-refine-input"
-                data-testid="artifact-refine-input"
-                value={refineText}
-                onChange={event => setRefineText(event.target.value)}
-                placeholder={t('artifacts.office.refinePlaceholder')}
-              />
-              <button
-                type="button"
-                className="office-refine-draft-btn"
-                data-testid="artifact-refine-fill-draft"
-                disabled={!refineText.trim()}
-                title={t('artifacts.office.insertToComposer')}
-                onClick={handleInsertRefineDraft}
-              >
-                {t('artifacts.office.insertToComposerShort')}
-              </button>
-              <button
-                type="submit"
-                className="office-refine-send-btn"
-                data-testid="artifact-refine-send"
-                disabled={!refineText.trim()}
-              >
-                <Send size={12} />
-                <span>{t('artifacts.office.sendRefine')}</span>
-              </button>
-            </form>
-          </div>
-        )}
-
         <div
           className={isModal ? 'office-artifact-fullscreen-body' : 'min-h-0 flex-1 overflow-hidden bg-transparent p-3'}
           data-testid={isModal ? 'artifact-fullscreen-surface' : 'artifact-preview-surface'}
         >
-          <FilePreview
-            key={previewKey}
-            artifact={selectedArtifact}
-            onPresentationStructureInvalidChange={handlePresentationStructureInvalidChange}
-          />
+          {editMode && resolvedOfficeTarget ? (
+            !isModal && fullscreen ? (
+              <div className="flex h-full min-h-[240px] items-center justify-center p-6 text-sm text-text-muted">
+                {t('office.studio.editingInFullscreenNotice')}
+              </div>
+            ) : resolvedOfficeTarget.format === 'pdf' ? (
+              <PdfStudyWorkspace
+                key={`study:${selectedArtifact.id}:${resolvedOfficeTarget.source}:${resolvedOfficeTarget.path}`}
+                artifactName={selectedArtifact.name}
+                artifactPath={resolvedOfficeTarget.path}
+                source={resolvedOfficeTarget.source}
+                isFullscreen={isModal}
+                reloadSignal={editorReloadSignal}
+                onFallbackToPreview={() => {
+                  clearLivePdfStudyCache(resolvedOfficeTarget.path, resolvedOfficeTarget.source);
+                  setEditMode(false);
+                }}
+              />
+            ) : resolvedOfficeTarget.format === 'pptx' ? (
+              <PptxStudioWorkspace
+                key={`edit:${selectedArtifact.id}:${resolvedOfficeTarget.source}:${resolvedOfficeTarget.path}`}
+                artifactName={selectedArtifact.name}
+                artifactPath={resolvedOfficeTarget.path}
+                source={resolvedOfficeTarget.source}
+                isFullscreen={isModal}
+                reloadSignal={editorReloadSignal}
+                onFallbackToPreview={() => {
+                  clearLivePptxStudioCache(resolvedOfficeTarget.path, resolvedOfficeTarget.source);
+                  setEditMode(false);
+                }}
+                onSaved={() => setRefreshTick((n) => n + 1)}
+              />
+            ) : resolvedOfficeTarget.format === 'docx' ? (
+              <DocxStudioWorkspace
+                key={`edit:${selectedArtifact.id}:${resolvedOfficeTarget.source}:${resolvedOfficeTarget.path}`}
+                artifactName={selectedArtifact.name}
+                artifactPath={resolvedOfficeTarget.path}
+                source={resolvedOfficeTarget.source}
+                isFullscreen={isModal}
+                reloadSignal={editorReloadSignal}
+                onFallbackToPreview={() => {
+                  clearLiveDocxStudioCache(resolvedOfficeTarget.path, resolvedOfficeTarget.source);
+                  setEditMode(false);
+                }}
+                onSaved={() => setRefreshTick((n) => n + 1)}
+              />
+            ) : (
+              <XlsxStudioWorkspace
+                key={`edit:${selectedArtifact.id}:${resolvedOfficeTarget.source}:${resolvedOfficeTarget.path}`}
+                artifactName={selectedArtifact.name}
+                artifactPath={resolvedOfficeTarget.path}
+                source={resolvedOfficeTarget.source}
+                isFullscreen={isModal}
+                reloadSignal={editorReloadSignal}
+                onFallbackToPreview={() => {
+                  clearLiveStudioCache(resolvedOfficeTarget.path, resolvedOfficeTarget.source);
+                  setEditMode(false);
+                }}
+                onSaved={() => setRefreshTick((n) => n + 1)}
+              />
+            )
+          ) : (
+            <FilePreview
+              key={previewKey}
+              artifact={
+                liveOfficeRawUrl
+                  ? { ...selectedArtifact, downloadUrl: liveOfficeRawUrl }
+                  : selectedArtifact
+              }
+              onPresentationStructureInvalidChange={handlePresentationStructureInvalidChange}
+            />
+          )}
         </div>
       </>
     );

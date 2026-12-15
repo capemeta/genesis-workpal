@@ -1,0 +1,471 @@
+/* WorkPal Online Word (.docx) Studio — Unified Office Studio Shell + A4 Paper + Git Diff Review */
+
+.docx-studio {
+  outline: none;
+}
+
+.docx-studio__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Left collapsible Document Outline Rail */
+.docx-studio__outline {
+  width: 212px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--color-border-default);
+  background: var(--color-surface-shell);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.docx-studio__outline--overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 12;
+  box-shadow: var(--effect-shadow-lg);
+}
+
+.docx-studio__outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--color-border-default);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.docx-studio__outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.docx-studio__outline-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.docx-studio__outline-item:hover {
+  background: var(--color-surface-panel-hover);
+  color: var(--color-text-strong);
+}
+
+.docx-studio__outline-item--active {
+  background: var(--color-action-primary-subtle);
+  color: var(--color-text-link);
+  font-weight: 600;
+}
+
+.docx-studio__outline-item--lvl2 {
+  padding-left: 18px;
+  font-size: 11.5px;
+}
+
+.docx-studio__outline-item--lvl3 {
+  padding-left: 28px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+/* Scrollable Paper Canvas */
+.docx-studio__canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding: clamp(14px, 2.5vw, 28px) clamp(10px, 2.5vw, 24px);
+  background: var(--color-surface-content);
+}
+
+/* Authentic A4 Paper Surface */
+.docx-studio__paper {
+  width: 100%;
+  max-width: 794px;
+  min-height: 820px;
+  margin: 0 auto;
+  padding: clamp(22px, 4.5vw, 56px) clamp(20px, 5vw, 64px);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #111827;
+}
+
+.docx-studio__ai-writing-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--color-text-link);
+  background: linear-gradient(90deg, var(--color-action-primary-subtle), transparent);
+  border-bottom: 1px solid var(--color-border-accent);
+}
+
+/* Paragraph Block */
+.docx-studio__para-wrap {
+  position: relative;
+  border-radius: 6px;
+  padding: 5px 10px 5px 12px;
+  border-left: 3px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.docx-studio__para-wrap:hover {
+  background: rgba(37, 99, 235, 0.025);
+}
+
+.docx-studio__para-wrap--active {
+  background: rgba(37, 99, 235, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.18);
+}
+
+/* Git-style Left Gutter Semantics */
+.docx-studio__para-wrap--modified {
+  border-left-color: #d97706;
+  background: rgba(245, 158, 11, 0.045);
+}
+
+.docx-studio__para-wrap--added {
+  border-left-color: #16a34a;
+  background: rgba(22, 163, 74, 0.055);
+}
+
+.docx-studio__para-wrap--proposal {
+  border-left-color: #2563eb;
+  background: rgba(37, 99, 235, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.24);
+  animation: docxProposalReveal 260ms ease-out;
+}
+
+.docx-studio__para-wrap--proposal-accepted {
+  border-left-color: #16a34a;
+  background: rgba(22, 163, 74, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(22, 163, 74, 0.28);
+}
+
+.docx-studio__para-wrap--proposal-rejected {
+  border-left-color: #dc2626;
+  background: rgba(220, 38, 38, 0.04);
+  opacity: 0.72;
+}
+
+.docx-studio__para-wrap--protected {
+  background: var(--color-surface-muted);
+  border-left-color: var(--color-border-strong);
+  cursor: not-allowed;
+}
+
+@keyframes docxProposalReveal {
+  from {
+    opacity: 0.45;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docx-studio__para-wrap--proposal {
+    animation: none;
+  }
+}
+
+/* Authentic Word Heading & Body Typography */
+.docx-studio__para-content {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  color: inherit;
+  line-height: 1.72;
+  font-size: 14.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  display: block;
+}
+
+.docx-studio__para-content--heading1 {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.4;
+  margin-top: 10px;
+  margin-bottom: 4px;
+  color: #0f172a;
+}
+
+.docx-studio__para-content--heading2 {
+  font-size: 17.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  margin-top: 8px;
+  margin-bottom: 2px;
+  color: #1e293b;
+}
+
+.docx-studio__para-content--heading3 {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  margin-top: 6px;
+  color: #1e293b;
+}
+
+.docx-studio__para-content--placeholder {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.docx-studio__list-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.docx-studio__list-marker {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  user-select: none;
+  line-height: 1.72;
+  font-size: 14px;
+  min-width: 16px;
+}
+
+.docx-studio__image-wrap {
+  margin: 6px 0;
+}
+
+.docx-studio__inline-img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+
+/* Git-Style Inline Diff Tokens (Deleted Red / Added Green) */
+.docx-diff-del {
+  background: #fee2e2;
+  color: #b91c1c;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  border-radius: 3px;
+  padding: 0 2px;
+  margin: 0 1px;
+}
+
+.docx-diff-ins {
+  background: #dcfce7;
+  color: #15803d;
+  text-decoration: none;
+  font-weight: 500;
+  border-radius: 3px;
+  padding: 0 2px;
+  margin: 0 1px;
+}
+
+/* Per-paragraph floating AI Review Action Strip */
+.docx-studio__para-review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--color-border-accent);
+  font-size: 11px;
+}
+
+.docx-studio__para-review-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--color-text-link);
+}
+
+.docx-studio__para-review-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.docx-studio__mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.docx-studio__mini-btn--accept:hover,
+.docx-studio__mini-btn--accept-active {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #15803d;
+}
+
+.docx-studio__mini-btn--reject:hover,
+.docx-studio__mini-btn--reject-active {
+  background: #fee2e2;
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
+/* Word Embedded Table */
+.docx-studio__table-wrap {
+  margin: 10px 0;
+  overflow-x: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+}
+
+.docx-studio__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.docx-studio__table td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  vertical-align: top;
+  min-width: 80px;
+}
+
+.docx-studio__table tr:first-child td {
+  background: #f8fafc;
+}
+
+/* Dual-Pane Synchronized Word Version Compare Modal */
+.docx-vmodal__pane-canvas {
+  padding: 16px;
+  background: var(--color-surface-content);
+}
+
+.docx-vmodal__paper {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 28px;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  box-shadow: 0 1px 6px rgba(15, 23, 42, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.docx-vmodal__para {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border-left: 3px solid transparent;
+  transition: background-color 120ms ease, outline-color 120ms ease;
+}
+
+.docx-vmodal__para--compact {
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.docx-vmodal__para--left-diff {
+  border-left-color: #dc2626;
+  background: rgba(254, 226, 226, 0.35);
+}
+
+.docx-vmodal__para--right-diff {
+  border-left-color: #16a34a;
+  background: rgba(220, 252, 231, 0.38);
+}
+
+.docx-vmodal__para--style {
+  border-left-color: #d97706;
+  background: rgba(254, 243, 199, 0.25);
+}
+
+.docx-vmodal__para--empty-slot {
+  border-left-color: var(--color-border-default);
+  background: var(--color-surface-muted);
+  opacity: 0.65;
+}
+
+.docx-vmodal__para--focused {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: -1px;
+}
+
+.docx-vmodal__para-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.docx-vmodal__pid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.docx-compare__inline {
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Responsive paper padding inside unified office-studio container */
+@container office-studio (max-width: 520px) {
+  .docx-studio__paper {
+    padding: 18px 16px;
+  }
+}

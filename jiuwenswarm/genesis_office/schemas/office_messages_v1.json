@@ -1,0 +1,1134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workpal:office:messages:v1",
+  "title": "WorkPal 办公编辑核心消息 v1（设计草案）",
+  "description": "v1 设计草案。examples 前九项为 E4 的成功流程，最后一项为独立失败。示例标识、摘要和票据均为占位。结构校验之外还要校验主体、关联、时间、格式能力、依赖、版本、摘要、配额与锚点。",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "not": {
+        "pattern": "[^A-Za-z0-9_-]"
+      }
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "not": {
+        "pattern": "[^A-Za-z0-9_-]"
+      }
+    },
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "editSessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "bindingEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "documentId",
+        "editSessionId",
+        "bindingEpoch"
+      ],
+      "additionalProperties": false
+    },
+    "Scope": {
+      "enum": [
+        "read",
+        "propose",
+        "apply",
+        "save",
+        "save_copy",
+        "undo",
+        "render"
+      ]
+    },
+    "Rect": {
+      "type": "object",
+      "properties": {
+        "sheetId": {
+          "$ref": "#/$defs/Id"
+        },
+        "rowStart": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048575
+        },
+        "rowEnd": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "colStart": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16383
+        },
+        "colEnd": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        }
+      },
+      "required": [
+        "sheetId",
+        "rowStart",
+        "rowEnd",
+        "colStart",
+        "colEnd"
+      ],
+      "additionalProperties": false
+    },
+    "Span": {
+      "type": "object",
+      "properties": {
+        "partId": {
+          "$ref": "#/$defs/Id"
+        },
+        "paragraphId": {
+          "$ref": "#/$defs/Id"
+        },
+        "startUtf16": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "endUtf16": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "textDigest": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "partId",
+        "paragraphId",
+        "startUtf16",
+        "endUtf16",
+        "textDigest"
+      ],
+      "additionalProperties": false
+    },
+    "Shape": {
+      "type": "object",
+      "properties": {
+        "slideId": {
+          "$ref": "#/$defs/Id"
+        },
+        "shapeId": {
+          "$ref": "#/$defs/Id"
+        },
+        "textDigest": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "slideId",
+        "shapeId",
+        "textDigest"
+      ],
+      "additionalProperties": false
+    },
+    "Selection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "xlsx.range"
+            },
+            "range": {
+              "$ref": "#/$defs/Rect"
+            }
+          },
+          "required": [
+            "kind",
+            "range"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "docx.span"
+            },
+            "span": {
+              "$ref": "#/$defs/Span"
+            }
+          },
+          "required": [
+            "kind",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "pptx.shape"
+            },
+            "shape": {
+              "$ref": "#/$defs/Shape"
+            }
+          },
+          "required": [
+            "kind",
+            "shape"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "pdf.region"
+            },
+            "page": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            },
+            "box": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          },
+          "required": [
+            "kind",
+            "page",
+            "box"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CellValue": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32767
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Action": {
+      "enum": [
+        "xlsx.set_values",
+        "xlsx.set_formula",
+        "docx.replace_text",
+        "pptx.set_text"
+      ]
+    },
+    "Change": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "xlsx.set_values"
+            },
+            "range": {
+              "$ref": "#/$defs/Rect"
+            },
+            "values": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1000,
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "$ref": "#/$defs/CellValue"
+                }
+              }
+            }
+          },
+          "required": [
+            "action",
+            "range",
+            "values"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "xlsx.set_formula"
+            },
+            "range": {
+              "$ref": "#/$defs/Rect"
+            },
+            "formula": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^=[^\\r\\n\\u0000]+$",
+              "not": {
+                "pattern": "[\\r\\n\\u0000]"
+              }
+            }
+          },
+          "required": [
+            "action",
+            "range",
+            "formula"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "docx.replace_text"
+            },
+            "span": {
+              "$ref": "#/$defs/Span"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 16384
+            }
+          },
+          "required": [
+            "action",
+            "span",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "pptx.set_text"
+            },
+            "shape": {
+              "$ref": "#/$defs/Shape"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 16384
+            }
+          },
+          "required": [
+            "action",
+            "shape",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "STALE_REVISION",
+            "STALE_BINDING",
+            "SOURCE_CHANGED",
+            "NOT_ALLOWED",
+            "UNSUPPORTED",
+            "LIMIT_EXCEEDED",
+            "OPERATION_MISMATCH",
+            "EDITOR_GONE",
+            "FILE_BUSY",
+            "EXPORT_FAILED",
+            "UNKNOWN_OUTCOME",
+            "INVALID_REQUEST",
+            "UPGRADE_REQUIRED",
+            "APPROVAL_EXPIRED"
+          ]
+        },
+        "detail_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^office[.][a-zA-Z0-9_.]+$",
+          "not": {
+            "pattern": "[^A-Za-z0-9_.]"
+          }
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "detail_params": {
+          "description": "仅用于内部诊断，不供展示或翻译插值。不得包含路径、选区、业务值或正文。",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "unit": {
+              "enum": [
+                "operations",
+                "cells",
+                "bytes"
+              ]
+            }
+          }
+        }
+      },
+      "required": [
+        "code",
+        "detail_key",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    "ChangeBatch": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/Change"
+      },
+      "oneOf": [
+        {
+          "items": {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "xlsx.set_values",
+                  "xlsx.set_formula"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "items": {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "docx.replace_text"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "items": {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "pptx.set_text"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.session"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "format": {
+          "enum": [
+            "xlsx",
+            "docx",
+            "pptx",
+            "pdf"
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "fileVersion": {
+          "$ref": "#/$defs/Version"
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 7,
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "uniqueItems": true
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "uniqueItems": true
+        },
+        "savedRevision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "format",
+        "revision",
+        "fileVersion",
+        "scopes",
+        "actions",
+        "savedRevision"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "xlsx"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "enum": [
+                    "xlsx.set_values",
+                    "xlsx.set_formula"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "docx"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "enum": [
+                    "docx.replace_text"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "pptx"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "enum": [
+                    "pptx.set_text"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "pdf"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "actions": {
+                "maxItems": 0
+              },
+              "scopes": {
+                "items": {
+                  "enum": [
+                    "read",
+                    "save_copy",
+                    "render"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.selection"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "selection": {
+          "$ref": "#/$defs/Selection"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "revision",
+        "selection"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.propose"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "changes": {
+          "$ref": "#/$defs/ChangeBatch"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "expectedRevision",
+        "changes"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.proposed"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/Id"
+        },
+        "proposalDigest": {
+          "$ref": "#/$defs/Version"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "expectedRevision",
+        "proposalId",
+        "proposalDigest",
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.apply"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/Id"
+        },
+        "proposalDigest": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "expectedRevision",
+        "proposalId",
+        "proposalDigest"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.granted"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "expectedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/Id"
+        },
+        "proposalDigest": {
+          "$ref": "#/$defs/Version"
+        },
+        "associationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "changes": {
+          "$ref": "#/$defs/ChangeBatch"
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "not": {
+            "pattern": "[^a-zA-Z0-9_-]"
+          }
+        },
+        "executeBefore": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "expectedRevision",
+        "proposalId",
+        "proposalDigest",
+        "associationId",
+        "changes",
+        "ticket",
+        "executeBefore"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.applied"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "undoable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "revision",
+        "undoable"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.save"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "snapshotRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "baseFileVersion": {
+          "$ref": "#/$defs/Version"
+        },
+        "contentDigest": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "snapshotRevision",
+        "baseFileVersion",
+        "contentDigest"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.saved"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "savedRevision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "fileVersion": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "savedRevision",
+        "fileVersion"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "const": "office.failed"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "error": {
+          "$ref": "#/$defs/Problem"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "type",
+        "binding",
+        "operationId",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "type": "office.session",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "format": "xlsx",
+      "revision": 12,
+      "fileVersion": "v7",
+      "scopes": [
+        "read",
+        "propose",
+        "apply",
+        "save",
+        "undo"
+      ],
+      "actions": [
+        "xlsx.set_formula"
+      ],
+      "savedRevision": 11
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.selection",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "revision": 12,
+      "selection": {
+        "kind": "xlsx.range",
+        "range": {
+          "sheetId": "s_east",
+          "rowStart": 3,
+          "rowEnd": 4,
+          "colStart": 4,
+          "colEnd": 5
+        }
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.propose",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_p",
+      "expectedRevision": 12,
+      "changes": [
+        {
+          "action": "xlsx.set_formula",
+          "range": {
+            "sheetId": "s_east",
+            "rowStart": 3,
+            "rowEnd": 4,
+            "colStart": 4,
+            "colEnd": 5
+          },
+          "formula": "=IF(C4=0,\"\",(D4-C4)/C4)"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.proposed",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_p",
+      "expectedRevision": 12,
+      "proposalId": "pr_1",
+      "proposalDigest": "digest_A",
+      "expiresAt": "2026-12-13T03:10:00Z"
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.apply",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_a",
+      "expectedRevision": 12,
+      "proposalId": "pr_1",
+      "proposalDigest": "digest_A"
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.granted",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_a",
+      "expectedRevision": 12,
+      "proposalId": "pr_1",
+      "proposalDigest": "digest_A",
+      "associationId": "chat_link_1",
+      "changes": [
+        {
+          "action": "xlsx.set_formula",
+          "range": {
+            "sheetId": "s_east",
+            "rowStart": 3,
+            "rowEnd": 4,
+            "colStart": 4,
+            "colEnd": 5
+          },
+          "formula": "=IF(C4=0,\"\",(D4-C4)/C4)"
+        }
+      ],
+      "ticket": "example_only_never_authorize",
+      "executeBefore": "2026-12-13T03:01:15Z"
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.applied",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_a",
+      "revision": 13,
+      "undoable": true
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.save",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_s",
+      "snapshotRevision": 13,
+      "baseFileVersion": "v7",
+      "contentDigest": "digest_B"
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.saved",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_s",
+      "savedRevision": 13,
+      "fileVersion": "v8"
+    },
+    {
+      "schemaVersion": 1,
+      "type": "office.failed",
+      "binding": {
+        "documentId": "doc_A",
+        "editSessionId": "ed_C",
+        "bindingEpoch": 3
+      },
+      "operationId": "op_old",
+      "error": {
+        "code": "STALE_REVISION",
+        "detail_key": "office.error.staleRevision",
+        "retryable": false
+      }
+    }
+  ]
+}

@@ -235,6 +235,8 @@ for _relative in (
     "channels/process_cli/protocol/schema.json",
     "agents/harness/common/auto_harness/issue_fix/code_rule.txt",
     "server/runtime/agent_adapter/browser_runtime_network_guard.js",
+    "genesis_office/schemas/office_messages_v1.json",
+    "genesis_workbench/profiles/default_workbench_agent.yaml",
 ):
     datas.append((
         str(Path(project_root, "jiuwenswarm", _relative)),
@@ -347,6 +349,8 @@ for lazy_package in (
     "jiuwenswarm.server.client_attachments",
     # An app template's rail file imports its rail (jiuwenswarm.office.rails) at load time.
     "jiuwenswarm.office",
+    # WorkPal online Office collaboration router and agent tools are imported lazily.
+    "jiuwenswarm.genesis_office",
 ):
     lazy_runtime_submodules += collect_submodules(lazy_package)
 
