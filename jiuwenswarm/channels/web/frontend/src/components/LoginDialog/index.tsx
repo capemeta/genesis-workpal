@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { FEATURE_UPSTREAM_FREE_MODELS } from '../../featureFlags';
 import { listLoginModels, type LoginModelInfo } from '../../services/authClient';
 import { useAuthStore } from '../../stores/authStore';
 import { writeClipboard } from '../../utils/writeClipboard';
@@ -54,10 +55,12 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
   const isOpen = open ?? selfOpen;
 
   useEffect(() => {
+    if (!FEATURE_UPSTREAM_FREE_MODELS) return;
     if (!initialized) void refresh();
   }, [initialized, refresh]);
 
   useEffect(() => {
+    if (!FEATURE_UPSTREAM_FREE_MODELS) return;
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ reason?: string }>).detail;
       setReason(detail?.reason ?? null);
@@ -118,7 +121,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     if (await writeClipboard(userId)) setOpenidCopied(true);
   }, [userId]);
 
-  if (!enabled) return null;
+  if (!FEATURE_UPSTREAM_FREE_MODELS || !enabled) return null;
 
   const busy = phase !== 'idle';
   const statusText =

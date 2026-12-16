@@ -1,0 +1,2 @@
+# Reserved pip constraints for Linux ARM64 (AArch64).
+# Most wheels are available directly from PyPI manylinux_aarch64.

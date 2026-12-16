@@ -1,0 +1,2 @@
+# Reserved pip constraints for LoongArch64 New World (ABI 2.0).
+# Add overrides only when a package lacks a compatible loongarch64 wheel.

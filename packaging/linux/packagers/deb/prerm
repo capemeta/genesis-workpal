@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -e
+
+# Never remove user data under ~/.jiuwenswarm or ~/WorkPal on uninstall/upgrade.
+exit 0

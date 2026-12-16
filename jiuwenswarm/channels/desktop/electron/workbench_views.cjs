@@ -15,7 +15,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { hasLiveLease } = require('./browser_panels.cjs');
+const {
+  hasLiveLease,
+  webContentsCanGoBack,
+  webContentsCanGoForward,
+  webContentsGoBack,
+  webContentsGoForward,
+  getCachedDevToolsTargetId,
+  resolveDevToolsTargetId,
+} = require('./browser_panels.cjs');
 
 const WORKBENCH_PARTITION = 'persist:genesis-workbench';
 const SESSION_COOKIE_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -547,8 +555,8 @@ function createWorkbenchViews({
       sandbox: Boolean(entry.sandbox),
       pinnedOrigin: entry.pinnedOrigin || null,
       source: entry.source || 'personal',
-      canGoBack: Boolean(contents && contents.navigationHistory && contents.navigationHistory.canGoBack()),
-      canGoForward: Boolean(contents && contents.navigationHistory && contents.navigationHistory.canGoForward()),
+      canGoBack: webContentsCanGoBack(contents),
+      canGoForward: webContentsCanGoForward(contents),
       lastActiveAt: entry.lastActiveAt || 0,
     };
   };
@@ -833,7 +841,7 @@ function createWorkbenchViews({
         } else {
           template.push(
             { label: '刷新页面', click: () => contents.reload() },
-            { label: '返回', enabled: Boolean(contents.navigationHistory?.canGoBack()), click: () => contents.navigationHistory?.goBack() },
+            { label: '返回', enabled: webContentsCanGoBack(contents), click: () => webContentsGoBack(contents) },
           );
         }
         try {
@@ -865,6 +873,9 @@ function createWorkbenchViews({
     const view = new WebContentsView({ webPreferences });
     entry.view = view;
     attachViewListeners(tabId, entry, view);
+    if (typeof view.webContents.getOrCreateDevToolsTargetId !== 'function') {
+      void resolveDevToolsTargetId(view.webContents);
+    }
     const owner = getOwner();
     if (entry.embedded) {
       const host = ensureEmbeddedHost(owner);
@@ -1155,20 +1166,12 @@ function createWorkbenchViews({
 
   const goBack = tabId => {
     const entry = entries.get(String(tabId || '').trim());
-    if (entry?.view && !entry.view.webContents.isDestroyed() && entry.view.webContents.navigationHistory?.canGoBack()) {
-      entry.view.webContents.navigationHistory.goBack();
-      return true;
-    }
-    return false;
+    return Boolean(entry?.view && webContentsGoBack(entry.view.webContents));
   };
 
   const goForward = tabId => {
     const entry = entries.get(String(tabId || '').trim());
-    if (entry?.view && !entry.view.webContents.isDestroyed() && entry.view.webContents.navigationHistory?.canGoForward()) {
-      entry.view.webContents.navigationHistory.goForward();
-      return true;
-    }
-    return false;
+    return Boolean(entry?.view && webContentsGoForward(entry.view.webContents));
   };
 
   const reload = tabId => {
@@ -1300,9 +1303,7 @@ function createWorkbenchViews({
     const entry = entries.get(id);
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return null;
     const contents = entry.view.webContents;
-    const targetId = typeof contents.getOrCreateDevToolsTargetId === 'function'
-      ? contents.getOrCreateDevToolsTargetId()
-      : null;
+    const targetId = getCachedDevToolsTargetId(contents);
     if (!targetId) return null;
     return {
       tabId: id,
@@ -1447,10 +1448,20 @@ function createWorkbenchViews({
     if (!acquireLease(id, { leaseId, ownerPid, ownerType: 'mcp' }).ok) return null;
     const view = ensureViewAttached(id, entry);
     const contents = view.webContents;
-    const targetId = contents && !contents.isDestroyed() && typeof contents.getOrCreateDevToolsTargetId === 'function'
-      ? contents.getOrCreateDevToolsTargetId()
-      : null;
+    const targetId = getCachedDevToolsTargetId(contents);
     if (!targetId) {
+      if (typeof contents?.getOrCreateDevToolsTargetId !== 'function' && contents?.debugger) {
+        return resolveDevToolsTargetId(contents).then(resolvedId => {
+          if (!resolvedId) {
+            releaseLease(id, leaseId);
+            return null;
+          }
+          return {
+            targetId: String(resolvedId),
+            leases: entry.leases,
+          };
+        });
+      }
       releaseLease(id, leaseId);
       return null;
     }

@@ -222,7 +222,7 @@ export default function ModelPicker({
   ];
   // 企业版隐藏「获取限时免费模型」；个人版仅在活动 active 时展示。
   const showFreeModelsCta =
-    !isEnterprise() && !excludeFreeModels && campaign.state === 'active' && freeModels.length === 0;
+    FEATURE_UPSTREAM_FREE_MODELS && !isEnterprise() && !excludeFreeModels && campaign.state === 'active' && freeModels.length === 0;
   const showGenesisLoginCta =
     !excludeFreeModels &&
     !FEATURE_UPSTREAM_FREE_MODELS &&

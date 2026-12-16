@@ -93,11 +93,21 @@ def _is_writable_tasks_dir(target: Path) -> bool:
                 probe_parent = parent
             if not probe_parent.is_dir():
                 return False
-        # Probe real directory creation because os.access() is unreliable against
-        # Windows ACLs and Controlled Folder Access.
+        # Probe real directory creation AND file write because os.access() is
+        # unreliable against Windows ACLs / Controlled Folder Access and some
+        # Linux MAC/LSM modules (e.g. Kylin KySec file protect) allow mkdir()
+        # yet deny file creation inside protected directories such as ~/文档.
         probe = probe_parent / f".write-probe-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         probe.mkdir()
-        probe.rmdir()
+        try:
+            probe_file = probe / ".probe"
+            probe_file.write_bytes(b"")
+            probe_file.unlink()
+        finally:
+            try:
+                probe.rmdir()
+            except OSError:
+                pass
         return True
     except OSError:
         return False

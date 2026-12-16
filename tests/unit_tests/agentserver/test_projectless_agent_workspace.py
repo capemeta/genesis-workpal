@@ -886,3 +886,23 @@ async def test_deep_code_profile_keeps_a_bound_workspace_snapshot(tmp_path, monk
     assert paths.is_projectless is True
     await adapter._apply_runtime_config(adapter._RuntimeConfig(session_id="s1", mode=mode), bind_request=False)
     assert adapter._session_workspace_snapshot is paths
+
+
+def test_is_writable_tasks_dir_rejects_mkdir_only_protected_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Simulates Kylin KySec where mkdir succeeds but file creation raises PermissionError."""
+    protected_docs = tmp_path / "文档"
+    protected_docs.mkdir()
+    real_write_bytes = Path.write_bytes
+
+    def deny_write_in_probe(self: Path, data: bytes) -> int:
+        if self.name == ".probe" and protected_docs in self.parents:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", deny_write_in_probe)
+
+    assert projectless_workspace._is_writable_tasks_dir(protected_docs / "JiuwenSwarm") is False
+    # Probe directory must be cleaned up even when file write fails.
+    assert list(protected_docs.iterdir()) == []

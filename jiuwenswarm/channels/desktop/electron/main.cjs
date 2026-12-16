@@ -15,7 +15,18 @@ const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
 const { registerMediaDevicePermissions } = require('./media_device_permissions.cjs');
 const { createApplicationPresentation } = require('./application_presentation.cjs');
-const { SHARED_BROWSER_PARTITION, panelIdentity, hasLiveLease, evictionCandidates, createTargetHandler } = require('./browser_panels.cjs');
+const {
+  SHARED_BROWSER_PARTITION,
+  panelIdentity,
+  hasLiveLease,
+  evictionCandidates,
+  createTargetHandler,
+  webContentsCanGoBack,
+  webContentsCanGoForward,
+  webContentsGoBack,
+  webContentsGoForward,
+  resolveDevToolsTargetId,
+} = require('./browser_panels.cjs');
 const { createBrowserDownloadService } = require('./browser_downloads.cjs');
 const { createDownloadBubbleController } = require('./browser_download_bubble.cjs');
 const { createShutdownReceipt, completeShutdownReceipt, recordShutdownOutcome } = require('./update_shutdown.cjs');
@@ -1166,13 +1177,17 @@ function resolveLogoSvg() {
 }
 
 function resolveIconPath() {
-  const iconFile = process.platform === 'win32' ? 'logo.ico' : 'logo.icns';
-  const bundledIcon = path.join(__dirname, iconFile);
-  if (fsSync.existsSync(bundledIcon)) return bundledIcon;
-  const genesisIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'genesis', iconFile);
-  if (fsSync.existsSync(genesisIcon)) return genesisIcon;
-  const publicIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', iconFile);
-  if (fsSync.existsSync(publicIcon)) return publicIcon;
+  const iconFiles = process.platform === 'win32'
+    ? ['logo.ico']
+    : (process.platform === 'darwin' ? ['logo.icns'] : ['logo.png', 'logo@128x128.png']);
+  for (const iconFile of iconFiles) {
+    const bundledIcon = path.join(__dirname, iconFile);
+    if (fsSync.existsSync(bundledIcon)) return bundledIcon;
+    const genesisIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'genesis', iconFile);
+    if (fsSync.existsSync(genesisIcon)) return genesisIcon;
+    const publicIcon = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', iconFile);
+    if (fsSync.existsSync(publicIcon)) return publicIcon;
+  }
   const fallback = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'genesis', 'logo.ico');
   return fsSync.existsSync(fallback) ? fallback : undefined;
 }
@@ -1616,14 +1631,13 @@ function currentBrowserState(entry) {
       canGoForward: false,
     };
   }
-  const history = view.webContents.navigationHistory;
   return {
     ...identity,
     url: view.webContents.getURL(),
     title: view.webContents.getTitle(),
     loading: view.webContents.isLoading(),
-    canGoBack: history.canGoBack(),
-    canGoForward: history.canGoForward(),
+    canGoBack: webContentsCanGoBack(view.webContents),
+    canGoForward: webContentsCanGoForward(view.webContents),
   };
 }
 
@@ -1722,9 +1736,11 @@ async function initializeBrowserCdp() {
   try {
     // A free port is only a candidate: Chromium may lose the bind race. Match
     // an ID obtained directly from our window, rather than any CDP listener.
+    const targetId = await resolveDevToolsTargetId(window.webContents);
+    if (!targetId) throw new Error('Unable to resolve Electron CDP targetId');
     await waitForOwnedCdpTarget({
       port: cdpPort,
-      targetId: window.webContents.getOrCreateDevToolsTargetId(),
+      targetId,
     });
     if (shuttingDown || mainWindow !== window || window.isDestroyed()) return false;
     hasCdp = true;
@@ -1968,7 +1984,8 @@ async function initializeBrowserView(entry) {
   } catch (error) {
     console.warn('[electron] sideview about:blank load failed', { sessionId: key, error });
   }
-  entry.targetId = view.webContents.getOrCreateDevToolsTargetId();
+  entry.targetId = await resolveDevToolsTargetId(view.webContents);
+  if (!entry.targetId) throw new Error('Unable to resolve sideview CDP targetId');
   await waitForCdpTarget(entry.targetId);
   // 后台加载最后浏览的页面（视图被回收过则还原，否则默认页）：失败（如离线/
   // 代理受限）不影响启动，也不影响浏览器 Agent 的 target 绑定——TargetID 随
@@ -3627,15 +3644,15 @@ function registerIpcHandlers() {
   });
   registerHandler('browser:go-back', sessionId => {
     const entry = browserViews.get(normalizeBrowserSessionId(sessionId));
-    if (entry?.view && entry.view.webContents.navigationHistory.canGoBack()) {
-      entry.view.webContents.navigationHistory.goBack();
+    if (entry?.view) {
+      webContentsGoBack(entry.view.webContents);
     }
     return currentBrowserState(entry);
   });
   registerHandler('browser:go-forward', sessionId => {
     const entry = browserViews.get(normalizeBrowserSessionId(sessionId));
-    if (entry?.view && entry.view.webContents.navigationHistory.canGoForward()) {
-      entry.view.webContents.navigationHistory.goForward();
+    if (entry?.view) {
+      webContentsGoForward(entry.view.webContents);
     }
     return currentBrowserState(entry);
   });
@@ -3960,7 +3977,7 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     if (mainWindow.isMinimized()) mainWindow.restore();
-    if (process.platform === 'darwin') mainWindow.show();
+    if (process.platform === 'darwin' || process.platform === 'linux') mainWindow.show();
     mainWindow.focus();
   });
 

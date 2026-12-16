@@ -121,6 +121,7 @@ import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../fea
 import { toast } from '../ui/Toast/toastStore';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
+import { FEATURE_UPSTREAM_FREE_MODELS } from '../../featureFlags';
 import { requestLogin, useAuthStore } from '../../stores/authStore';
 import type { PromptSuggestionBox } from '../../hooks/usePromptSuggestionBox';
 import { webClient, webRequest } from '../../services/webClient';
@@ -1468,7 +1469,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   const shouldShowHumanShare = !isEnterprise() && mode === 'team' && teamHumanShareCommands.length > 0;
   const [humanShareOpen, setHumanShareOpen] = React.useState(false);
   const isAuthorized = useAuthStore((state) => state.islogin);
-  const showFreeModelsCampaign = !isEnterprise() && !isAuthorized;
+  const showFreeModelsCampaign = FEATURE_UPSTREAM_FREE_MODELS && !isEnterprise() && !isAuthorized;
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [topicBubbleActive, setTopicBubbleActive] = useState(false);
   const showTopicBubble = topicBubbleActive && recommendationState === 'disabled';

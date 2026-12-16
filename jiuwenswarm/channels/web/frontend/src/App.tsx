@@ -127,7 +127,11 @@ import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
 import type { CodeReviewTarget } from './features/code-mode/types';
 
-import { FEATURE_APP_UPDATER_UI, FEATURE_PERSONAL_CONTEXT_UI } from './featureFlags';
+import {
+  FEATURE_APP_UPDATER_UI,
+  FEATURE_PERSONAL_CONTEXT_UI,
+  FEATURE_UPSTREAM_FREE_MODELS,
+} from './featureFlags';
 import {
   beginHistoryRestore,
   fetchHistoryCursorBatch,
@@ -6110,7 +6114,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
           useInstalledExpertRef={openInstalledExpertRef}
           confirmDiscardSettings={confirmDiscardSettings}
         />
-        <LoginDialog />
+        {FEATURE_UPSTREAM_FREE_MODELS && <LoginDialog />}
         <GenesisLoginDialog />
       </>
     );
@@ -6757,7 +6761,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         </div>
       )}
 
-      {authToastVisible && (
+      {FEATURE_UPSTREAM_FREE_MODELS && authToastVisible && (
         <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="app-auth-toast">
           <div className="app-session-toast animate-rise" data-testid="app-auth-toast-message">
             {t('auth.huawei.loginSuccessToast')}
@@ -6881,7 +6885,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       )}
 
       {/* 登录弹窗：默认不显示，由 requestLogin() 等事件唤起 */}
-      <LoginDialog />
+      {FEATURE_UPSTREAM_FREE_MODELS && <LoginDialog />}
       <GenesisLoginDialog />
     </div>
     </WebUISlotProvider>

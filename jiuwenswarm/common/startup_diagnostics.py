@@ -52,6 +52,14 @@ _NATIVE_IMPORT_CHECKS: tuple[tuple[str, str], ...] = (
     ("chromadb_rust_bindings", "ChromaDB Rust 扩展"),
 )
 
+# Native extensions that are optional on Linux targets (e.g. LoongArch64
+# distributions where chromadb is deferred) and may be legitimately absent.
+_LINUX_OPTIONAL_NATIVE_IMPORTS: frozenset[str] = frozenset(
+    {
+        "chromadb_rust_bindings",
+    }
+)
+
 # Known system-level prerequisites for native extensions checked by doctor.
 # Keep this mapping narrow: it is also used to decide which single failure can
 # be presented as the root blocker after a child import error.
@@ -181,6 +189,31 @@ def run_doctor(
                     status="ok",
                 )
             )
+        except ModuleNotFoundError as exc:
+            if (
+                current_platform.startswith("linux")
+                and module_name in _LINUX_OPTIONAL_NATIVE_IMPORTS
+                and exc.name == module_name
+            ):
+                checks.append(
+                    _check_result(
+                        name=module_name,
+                        display_name=display_name,
+                        kind="native_import",
+                        status="skipped",
+                        message=f"Optional on Linux: {exc}",
+                    )
+                )
+            else:
+                checks.append(
+                    _check_result(
+                        name=module_name,
+                        display_name=display_name,
+                        kind="native_import",
+                        status="failed",
+                        message=f"{type(exc).__name__}: {exc}",
+                    )
+                )
         except Exception as exc:  # noqa: BLE001 - every import failure is diagnostic data
             checks.append(
                 _check_result(

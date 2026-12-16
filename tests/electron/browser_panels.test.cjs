@@ -4,7 +4,18 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { panelIdentity, hasLiveLease, evictionCandidates, createTargetHandler } = require('../../jiuwenswarm/channels/desktop/electron/browser_panels.cjs');
+const {
+  panelIdentity,
+  hasLiveLease,
+  evictionCandidates,
+  createTargetHandler,
+  webContentsCanGoBack,
+  webContentsCanGoForward,
+  webContentsGoBack,
+  webContentsGoForward,
+  getCachedDevToolsTargetId,
+  resolveDevToolsTargetId,
+} = require('../../jiuwenswarm/channels/desktop/electron/browser_panels.cjs');
 const { acquireTarget, filterServerMessage, blockedToolResponse } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
 
 test('both Electron packagers include the browser panel runtime', () => {
@@ -151,4 +162,56 @@ test('MCP target acquisition/release is authenticated, lazy and member-scoped', 
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN: 'wrong' }), /403/);
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_SESSION_ID: '' }), /SESSION_ID/);
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_TARGET_RESOLVER: 'http://example.com' }), /loopback/);
+});
+
+test('navigation and CDP targetId helpers support both Electron 31 and Electron 32+ WebContents', async () => {
+  // Electron 31 exposes a partial navigationHistory object without canGoBack/goBack
+  // and keeps navigation methods directly on WebContents.
+  const calls = [];
+  const e31Contents = {
+    isDestroyed: () => false,
+    navigationHistory: { getActiveIndex: () => 1, length: () => 2 },
+    canGoBack: () => true,
+    canGoForward: () => false,
+    goBack: () => calls.push('e31:back'),
+    goForward: () => calls.push('e31:forward'),
+    debugger: {
+      attached: false,
+      isAttached() { return this.attached; },
+      attach(version) { calls.push(`attach:${version}`); this.attached = true; },
+      detach() { calls.push('detach'); this.attached = false; },
+      async sendCommand(cmd) {
+        calls.push(`cmd:${cmd}`);
+        return { targetInfo: { targetId: 'E31-TARGET-ID' } };
+      },
+    },
+  };
+  assert.equal(webContentsCanGoBack(e31Contents), true);
+  assert.equal(webContentsCanGoForward(e31Contents), false);
+  assert.equal(webContentsGoBack(e31Contents), true);
+  assert.equal(webContentsGoForward(e31Contents), false);
+  assert.equal(getCachedDevToolsTargetId(e31Contents), null);
+  assert.equal(await resolveDevToolsTargetId(e31Contents), 'E31-TARGET-ID');
+  assert.equal(getCachedDevToolsTargetId(e31Contents), 'E31-TARGET-ID');
+  assert.deepEqual(calls, ['e31:back', 'attach:1.3', 'cmd:Target.getTargetInfo', 'detach']);
+
+  // Electron 32+ prefers navigationHistory.* and getOrCreateDevToolsTargetId().
+  const e43Calls = [];
+  const e43Contents = {
+    isDestroyed: () => false,
+    navigationHistory: {
+      canGoBack: () => true,
+      canGoForward: () => true,
+      goBack: () => e43Calls.push('e43:back'),
+      goForward: () => e43Calls.push('e43:forward'),
+    },
+    getOrCreateDevToolsTargetId: () => 'E43-TARGET-ID',
+  };
+  assert.equal(webContentsCanGoBack(e43Contents), true);
+  assert.equal(webContentsCanGoForward(e43Contents), true);
+  assert.equal(webContentsGoBack(e43Contents), true);
+  assert.equal(webContentsGoForward(e43Contents), true);
+  assert.equal(getCachedDevToolsTargetId(e43Contents), 'E43-TARGET-ID');
+  assert.equal(await resolveDevToolsTargetId(e43Contents), 'E43-TARGET-ID');
+  assert.deepEqual(e43Calls, ['e43:back', 'e43:forward']);
 });

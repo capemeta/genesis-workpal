@@ -26,6 +26,7 @@ import {
   openExternal,
   status as fetchStatus,
 } from '../services/authClient';
+import { FEATURE_UPSTREAM_FREE_MODELS } from '../featureFlags';
 import {
   classifyCampaignError,
   classifyTransportError,
@@ -440,6 +441,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
  * 事件由 `LoginDialog` 监听，避免和 App.tsx 的状态耦合。
  */
 export function requestLogin(reason?: string): void {
+  if (!FEATURE_UPSTREAM_FREE_MODELS) return;
   window.dispatchEvent(new CustomEvent('jiuwen:auth-required', { detail: { reason } }));
 }
 

@@ -79,7 +79,11 @@ const desktopApi = Object.freeze({
   showItemInFolder: filePath => invoke('desktop:show-item-in-folder', filePath),
   describeDroppedFiles: files => {
     // File objects cannot cross IPC. Resolve their native paths in the preload.
-    const paths = Array.from(files, file => webUtils.getPathForFile(file));
+    const paths = Array.from(files, file => (
+      webUtils && typeof webUtils.getPathForFile === 'function'
+        ? webUtils.getPathForFile(file)
+        : (file?.path || '')
+    ));
     if (!paths.length || paths.some(filePath => !filePath)) {
       return Promise.resolve([]);
     }

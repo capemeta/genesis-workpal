@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -e
+
+APP_HOME="/opt/workpal"
+
+if [[ -f "${APP_HOME}/workpal" ]]; then
+    chmod 0755 "${APP_HOME}/workpal" || true
+fi
+if [[ -f "${APP_HOME}/workpal-launcher.sh" ]]; then
+    chmod 0755 "${APP_HOME}/workpal-launcher.sh" || true
+fi
+if [[ -f "${APP_HOME}/resources/backend/workswarm" ]]; then
+    chmod 0755 "${APP_HOME}/resources/backend/workswarm" || true
+fi
+if [[ -f "${APP_HOME}/resources/backend/openjiuwen-team-mcp" ]]; then
+    chmod 0755 "${APP_HOME}/resources/backend/openjiuwen-team-mcp" || true
+fi
+if [[ -d "${APP_HOME}/resources/node-runtime/bin" ]]; then
+    chmod 0755 "${APP_HOME}/resources/node-runtime/bin/"* || true
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+
+exit 0

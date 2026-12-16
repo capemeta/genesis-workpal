@@ -227,3 +227,45 @@ def test_native_startup_failure_detection_is_conservative() -> None:
             "message": "Timed out waiting for http://127.0.0.1:7860",
         }
     )
+
+
+def test_doctor_skips_absent_optional_chromadb_on_linux_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "data"))
+
+    def missing_chroma(name: str) -> object:
+        if name == "chromadb_rust_bindings":
+            raise ModuleNotFoundError(
+                "No module named 'chromadb_rust_bindings'",
+                name="chromadb_rust_bindings",
+            )
+        return object()
+
+    linux_result = diagnostics.run_doctor(
+        import_module=missing_chroma,
+        platform_name="linux",
+    )
+    assert linux_result["status"] == "ok"
+    linux_checks = {check["name"]: check for check in linux_result["checks"]}
+    assert linux_checks["chromadb_rust_bindings"]["status"] == "skipped"
+
+    win_result = diagnostics.run_doctor(
+        import_module=missing_chroma,
+        platform_name="win32",
+        windows_dll_loader=lambda _name: object(),
+    )
+    assert win_result["status"] == "environment_error"
+    win_checks = {check["name"]: check for check in win_result["checks"]}
+    assert win_checks["chromadb_rust_bindings"]["status"] == "failed"
+
+    def broken_chroma(name: str) -> object:
+        if name == "chromadb_rust_bindings":
+            raise ImportError("libstdc++.so.6: version GLIBCXX_3.4.29 not found")
+        return object()
+
+    broken_linux = diagnostics.run_doctor(
+        import_module=broken_chroma,
+        platform_name="linux",
+    )
+    assert broken_linux["status"] == "environment_error"

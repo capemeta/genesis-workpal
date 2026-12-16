@@ -1,0 +1,23 @@
+# Verified pip constraints for LoongArch64 Old World (ABI 1.0, Kylin V10 SP1, GCC 8.3, Python 3.12.8).
+# Used ONLY by Linux LoongArch64 packaging; never modifies root pyproject.toml or uv.lock.
+
+# NumPy 2.x requires GCC >= 8.4/10.3; 1.26.4 hits Loongnix cp312 prebuilt wheel and satisfies >=1.24,<3.
+numpy<2
+
+# a4p requires >=45, agent-gateway requires <51; built on Kylin with static OpenSSL 3.3.2 (zero host libssl.so.3 dep).
+cryptography>=45,<51
+
+# orjson 3.13+ requires rustc 1.95; build 3.10.18 with CARGO_PROFILE_RELEASE_LTO=false on LoongArch64.
+orjson<3.11
+
+# Avoid caio 1.0 io_uring incompatibilities on Linux 5.4 kernel.
+caio<1.0
+aiofile==3.9.0
+
+# Loongnix official cp312 prebuilt wheel baseline.
+pandas==2.2.3
+grpcio==1.64.1
+pillow==12.3.0
+sqlite-vec==0.1.6
+tree-sitter-pwsh==0.38.1
+tree-sitter-batch==0.11.1

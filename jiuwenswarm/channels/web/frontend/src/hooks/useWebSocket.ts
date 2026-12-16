@@ -101,6 +101,7 @@ import {
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
+import { FEATURE_UPSTREAM_FREE_MODELS } from '../featureFlags';
 import { requestLogin } from '../stores/authStore';
 import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
@@ -6121,7 +6122,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
         // 选了免费模型但没登录 / 登录已过期（后端预检 interface_deep._model_config_error，
         // 或推理时被 APIG 认证器拒绝）：直接把登录框顶到用户面前，错误文案照常进对话。
-        if (payload.code === 'login_required') {
+        if (FEATURE_UPSTREAM_FREE_MODELS && payload.code === 'login_required') {
           requestLogin('login_required');
         }
         // §8 步骤4：Heartbeat 轮的 chat.error 按 run_id 去重（id=heartbeat-error-<run_id>），

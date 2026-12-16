@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=启元AI WorkPal
+Name[en]=WorkPal
+Comment=多智能体协同办公桌面应用
+Comment[en]=Multi-agent collaborative desktop workspace
+Exec=/usr/bin/workpal %U
+Icon=workpal
+Terminal=false
+Type=Application
+Categories=Office;Utility;Development;
+StartupNotify=true
+StartupWMClass=workpal

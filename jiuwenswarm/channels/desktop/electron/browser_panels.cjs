@@ -81,4 +81,115 @@ function createTargetHandler({ token, ensureView, getView, changed }) {
   };
 }
 
-module.exports = { SHARED_BROWSER_PARTITION, panelIdentity, hasLiveLease, evictionCandidates, createTargetHandler };
+const cachedDevToolsTargetIds = new WeakMap();
+const pendingDevToolsTargetLookups = new WeakMap();
+
+function isLiveWebContents(contents) {
+  return Boolean(contents && (typeof contents.isDestroyed !== 'function' || !contents.isDestroyed()));
+}
+
+function webContentsCanGoBack(contents) {
+  if (!isLiveWebContents(contents)) return false;
+  if (typeof contents.navigationHistory?.canGoBack === 'function') {
+    return Boolean(contents.navigationHistory.canGoBack());
+  }
+  return typeof contents.canGoBack === 'function' ? Boolean(contents.canGoBack()) : false;
+}
+
+function webContentsCanGoForward(contents) {
+  if (!isLiveWebContents(contents)) return false;
+  if (typeof contents.navigationHistory?.canGoForward === 'function') {
+    return Boolean(contents.navigationHistory.canGoForward());
+  }
+  return typeof contents.canGoForward === 'function' ? Boolean(contents.canGoForward()) : false;
+}
+
+function webContentsGoBack(contents) {
+  if (!webContentsCanGoBack(contents)) return false;
+  if (typeof contents.navigationHistory?.goBack === 'function') {
+    contents.navigationHistory.goBack();
+    return true;
+  }
+  if (typeof contents.goBack === 'function') {
+    contents.goBack();
+    return true;
+  }
+  return false;
+}
+
+function webContentsGoForward(contents) {
+  if (!webContentsCanGoForward(contents)) return false;
+  if (typeof contents.navigationHistory?.goForward === 'function') {
+    contents.navigationHistory.goForward();
+    return true;
+  }
+  if (typeof contents.goForward === 'function') {
+    contents.goForward();
+    return true;
+  }
+  return false;
+}
+
+function getCachedDevToolsTargetId(contents) {
+  if (!isLiveWebContents(contents)) return null;
+  if (typeof contents.getOrCreateDevToolsTargetId === 'function') {
+    const id = contents.getOrCreateDevToolsTargetId();
+    return id ? String(id) : null;
+  }
+  return cachedDevToolsTargetIds.get(contents) || null;
+}
+
+async function resolveDevToolsTargetId(contents) {
+  const existing = getCachedDevToolsTargetId(contents);
+  if (existing) return existing;
+  if (!isLiveWebContents(contents)) return null;
+  const dbg = contents.debugger;
+  if (!dbg || typeof dbg.attach !== 'function' || typeof dbg.sendCommand !== 'function') {
+    return null;
+  }
+  const inflight = pendingDevToolsTargetLookups.get(contents);
+  if (inflight) return inflight;
+
+  const lookup = (async () => {
+    let attachedByUs = false;
+    try {
+      const alreadyAttached = typeof dbg.isAttached === 'function' ? dbg.isAttached() : false;
+      if (!alreadyAttached) {
+        dbg.attach('1.3');
+        attachedByUs = true;
+      }
+      const result = await dbg.sendCommand('Target.getTargetInfo');
+      const targetId = result?.targetInfo?.targetId ? String(result.targetInfo.targetId) : null;
+      if (targetId) cachedDevToolsTargetIds.set(contents, targetId);
+      return targetId;
+    } catch {
+      return null;
+    } finally {
+      if (attachedByUs && isLiveWebContents(contents) && typeof dbg.detach === 'function') {
+        try {
+          if (typeof dbg.isAttached !== 'function' || dbg.isAttached()) dbg.detach();
+        } catch {
+          // Ignore detach races on teardown.
+        }
+      }
+      pendingDevToolsTargetLookups.delete(contents);
+    }
+  })();
+
+  pendingDevToolsTargetLookups.set(contents, lookup);
+  return lookup;
+}
+
+module.exports = {
+  SHARED_BROWSER_PARTITION,
+  panelIdentity,
+  hasLiveLease,
+  evictionCandidates,
+  createTargetHandler,
+  webContentsCanGoBack,
+  webContentsCanGoForward,
+  webContentsGoBack,
+  webContentsGoForward,
+  getCachedDevToolsTargetId,
+  resolveDevToolsTargetId,
+};
