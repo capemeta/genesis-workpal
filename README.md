@@ -4,6 +4,7 @@
 > See the [WorkPal Office editing design (Chinese)](docs/workpal/顶层设计/WorkPal在线办公编辑与人机协同架构设计_2026-12-13.md) for the interaction prototype, message schema, and acceptance criteria.
 > See [genesis WorkPal UI & Productization Design](docs/workpal/产品化与UI视觉升级设计方案_2026-12-01.md) for UI, UX, and brand upgrade guidelines.
 > See [Platform Skill Integration Design](docs/workpal/Platform技能接入落地设计方案_2026-12-03.md) for Genesis Platform skill discovery, verified download, and pre-task online admission.
+> See [Domestic PC & Kylin V10 Adaptation Guide (Chinese)](docs/workpal/国产电脑适配/国产电脑与麒麟V10开发及跨平台适配最佳实践_2026-12-15.md) and [LoongArch64 Kylin V10 Live Status & AI Handoff Manual (Chinese)](docs/workpal/国产电脑适配/龙芯3A6000麒麟V10适配进展与实操台账_2026-12-16.md) for Kylin V10 / LoongArch64 setup, ABI 1.0/2.0 analysis, live target state, and cross-platform packaging.
 
 ---
 
