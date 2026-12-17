@@ -1014,13 +1014,18 @@ async def models_list_handler(
             models = await asyncio.to_thread(get_default_models, config)
         else:
             models = await asyncio.to_thread(get_available_models, config, auth_session)
-        # Overlay read-only Genesis Platform enterprise models without writing config.yaml.
+        # Overlay read-only Genesis Platform enterprise models from the local
+        # catalog cache only.  This handler is the fast path for the model
+        # picker and settings page; enterprise catalog network refresh is
+        # owned by /api/genesis/models (the UI then triggers models.list again).
+        # Waiting for the platform here could make even local models miss the
+        # frontend RPC timeout.
         from jiuwenswarm.genesis_models.catalog import (
             is_genesis_model_entry,
             list_genesis_model_entries,
         )
 
-        genesis_entries = await asyncio.to_thread(list_genesis_model_entries, allow_network=True)
+        genesis_entries = await asyncio.to_thread(list_genesis_model_entries, allow_network=False)
         if genesis_entries:
             existing_names = {
                 str(((item.get("model_client_config") or {}) if isinstance(item, dict) else {}).get("model_name") or "").strip()

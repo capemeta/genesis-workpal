@@ -141,7 +141,8 @@ test('keeps events suspended indefinitely when the release is leaked (JW-80 leak
 const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const restoreMarker = 'const performSessionRestore = useCallback(';
 const restoreStart = appSource.indexOf(restoreMarker);
-const restoreArrowStart = appSource.indexOf('async (targetSessionId: string', restoreStart);
+const restoreArrowMatch = /async\s*\(\s*targetSessionId: string/.exec(appSource.slice(restoreStart));
+const restoreArrowStart = restoreArrowMatch ? restoreStart + restoreArrowMatch.index : -1;
 const restoreBodyEnd = appSource.indexOf('\n    },\n    [\n      addMessage,', restoreArrowStart);
 assert.ok(
   restoreStart >= 0 && restoreArrowStart > restoreStart && restoreBodyEnd > restoreArrowStart,
@@ -175,6 +176,8 @@ test('cancelled restore releases the gate through the real App early-return path
     useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }) }) },
     useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => undefined }) },
     disposeInFlightHistoryHandles: () => {},
+    serverForegroundRef: { current: null },
+    isExternalChannelSession: () => false,
     mode: 'agent',
     isEnterprise: () => false,
   });
@@ -218,6 +221,8 @@ for (const scenario of [
       useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: scenario.mode }) }) },
       useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => ({ isProcessing: scenario.busy }) }) },
       disposeInFlightHistoryHandles: () => {},
+      serverForegroundRef: { current: null },
+      isExternalChannelSession: () => false,
       mode: scenario.mode,
       isEnterprise: () => scenario.enterprise,
       isTeamAgentMode: mode => mode === 'team',
@@ -236,3 +241,83 @@ for (const scenario of [
     assert.equal(history.has(previous) && previous !== 'target', false);
   });
 }
+
+test('a superseded switch records server foreground and the next switch hides it', async () => {
+  const received = [];
+  const gate = createSessionEventGate(incoming => received.push(incoming.payload.content));
+  const pendingReleases = new Map();
+  const releasePendingSessionEvents = sessionId => {
+    const release = pendingReleases.get(sessionId);
+    pendingReleases.delete(sessionId);
+    release?.();
+  };
+  let stillCurrent = true;
+  const switches = [];
+  const foreground = { current: null };
+  const sessionIdRef = { current: 'ui-current' };
+  const performSessionRestore = restoreHandler({
+    pendingSessionEventReleasesRef: { current: pendingReleases },
+    releasePendingSessionEvents,
+    webClient: { suspendSessionEvents: sessionId => gate.suspend(sessionId) },
+    setChatWelcomeVariant: () => {},
+    sessionIdRef,
+    serverForegroundRef: foreground,
+    useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }) }) },
+    useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => undefined }) },
+    disposeInFlightHistoryHandles: () => {},
+    isExternalChannelSession: () => false,
+    isTeamAgentMode: mode => mode === 'team',
+    isEnterprise: () => false,
+    mode: 'agent',
+    requestWithClientContextRetry: async (_request, _method, params) => {
+      switches.push(params);
+      stillCurrent = false; // the user picked a newer target during session.switch
+      return {};
+    },
+    request: async () => ({}),
+    sessionViewIdRef: { current: 'view' },
+  });
+
+  const outcome = await performSessionRestore(
+    'stale-target', 'agent', { session_id: 'stale-target', mode: 'agent' }, undefined,
+    { isStillCurrent: () => stillCurrent },
+  );
+  assert.equal(outcome, 'superseded');
+  assert.equal(sessionIdRef.current, 'ui-current');
+  assert.equal(pendingReleases.size, 0, 'stale restore must release its event gate');
+  assert.equal(switches[0].previous_session_id, 'ui-current');
+  assert.equal(foreground.current.sessionId, 'stale-target');
+  assert.equal(received.length, 0);
+
+  let checks = 0;
+  const next = restoreHandler({
+    pendingSessionEventReleasesRef: { current: new Map() },
+    releasePendingSessionEvents: () => {},
+    webClient: { suspendSessionEvents: () => () => {} },
+    setChatWelcomeVariant: () => {},
+    sessionIdRef,
+    serverForegroundRef: foreground,
+    useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }) }) },
+    useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => undefined }) },
+    disposeInFlightHistoryHandles: () => {},
+    isExternalChannelSession: () => false,
+    isTeamAgentMode: mode => mode === 'team',
+    isEnterprise: () => false,
+    mode: 'agent',
+    forcedHistoryRefreshRef: { current: new Set() },
+    metadataDowngradeAllowedRef: { current: new Set() },
+    requestWithClientContextRetry: async (_request, _method, params) => {
+      switches.push(params);
+      return {};
+    },
+    request: async () => ({}),
+    sessionViewIdRef: { current: 'view' },
+  });
+  await next('latest-target', 'agent', { session_id: 'latest-target', mode: 'agent' }, undefined, {
+    isStillCurrent: () => true,
+    // Stop after the switch request and flag updates, before unrelated rendering deps.
+    canActivate: () => ++checks === 1,
+  });
+  assert.equal(switches[1].session_id, 'latest-target');
+  assert.equal(switches[1].previous_session_id, 'stale-target');
+});

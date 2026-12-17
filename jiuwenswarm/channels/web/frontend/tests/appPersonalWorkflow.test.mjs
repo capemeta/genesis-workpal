@@ -216,6 +216,7 @@ test('Design routing keeps the real canvas session and does not persist a sideba
     setSessionId: value => calls.push(['session', value]), setActiveNav() {},
     setDesignSidebarCollapsed: value => calls.push(['canvas-sidebar', value]),
     setSecondarySidebarCollapsed: value => calls.push(['persistent-sidebar', value]),
+    invalidatePendingSessionRestore() {},
     setTeamAreaExpanded() {}, setSingleAgentPanelExpanded() {}, setToolPanelHidden() {},
     useWorkspaceStore: { getState: () => ({ setWorkMode: async () => {}, projects: [], setSelectedProject() {} }) },
   };
@@ -230,6 +231,7 @@ test('selecting a design session does not invoke the ordinary chat route restore
   const calls = [];
   const select = await callback('handleSelectDesignSession', {
     confirmLeaveSettings: () => true, isToolPanelAutoHideViewport: false,
+    invalidatePendingSessionRestore() {},
     setSelectedProject() {}, setActiveNav() {},
     navigate: route => calls.push(['navigate', route]),
     handleRestoreSession: sid => calls.push(['ordinary-restore', sid]),

@@ -11,6 +11,7 @@
     "invalidAddress": "请输入有效的 HTTP 或 HTTPS 网页地址。",
     "openFailed": "无法打开该网页，请检查地址或网络。",
     "blankHint": "在上方输入地址打开网页。",
+    "loadingApp": "正在加载「{{name}}」…",
     "openedInBackground": "已在新标签打开「{{title}}」",
     "switchedToOpenedTab": "已打开并切换至「{{title}}」"
   },

@@ -265,6 +265,9 @@ class RuntimeSupervisor:
         self._last_rx = 0.0
         self._worker_last_beat = 0.0
         self._worker_beat_received_at = 0.0
+        # Lower bound for worker beats inferred from a pong received after this
+        # process was unable to observe the Worker (typically host suspend).
+        self._worker_beat_floor = 0.0
         self._worker_stall_context: dict[str, Any] = {}
         self._worker_reports_beat = False
         self._stall_warned_at = 0.0
@@ -1406,6 +1409,7 @@ class RuntimeSupervisor:
         # The hello itself was produced by the Worker's event loop.
         self._worker_last_beat = self._last_rx
         self._worker_beat_received_at = self._last_rx
+        self._worker_beat_floor = 0.0
         self._worker_stall_context = {}
         self._worker_reports_beat = False
         self._stall_warned_at = 0.0
@@ -2169,10 +2173,23 @@ class RuntimeSupervisor:
         self._worker_beat_received_at = observed_at
         if reported:
             self._worker_reports_beat = True
-            self._worker_last_beat = observed_at - float(age)
+            inferred_beat = observed_at - float(age)
+            floor = self._worker_beat_floor
+            if floor and inferred_beat < floor:
+                # loop_beat_age also advanced while the host was suspended (or
+                # while this Supervisor loop was otherwise unable to observe).
+                # Count recovery from the resume baseline; a Worker that keeps
+                # stalling afterwards still ages past the normal thresholds.
+                self._worker_last_beat = floor
+            else:
+                if floor and inferred_beat >= floor:
+                    self._worker_beat_floor = 0.0
+                self._worker_last_beat = inferred_beat
             self._worker_stall_context = _bounded_stall_context(message.get("loop_stall"))
         else:
             self._worker_last_beat = observed_at
+            if self._worker_beat_floor and observed_at >= self._worker_beat_floor:
+                self._worker_beat_floor = 0.0
             self._worker_stall_context = {}
 
     def _finish_request(self, message: dict[str, Any]) -> None:
@@ -2669,6 +2686,12 @@ class RuntimeSupervisor:
             if generation != self._generation:
                 return
             now = time.monotonic()
+            if self._event_loop_lag >= _HEARTBEAT_TIMEOUT:
+                # The host was suspended or this loop missed many ticks. Pongs
+                # generated right after resume still carry the pre-suspend beat
+                # age, which must not be mistaken for a Worker stall.
+                self._worker_beat_floor = max(self._worker_beat_floor, now)
+                self._worker_last_beat = max(self._worker_last_beat, self._worker_beat_floor)
             conn = self._conn
             if conn is not None and hasattr(conn, "liveness_snapshot"):
                 received_at, beat = conn.liveness_snapshot()

@@ -763,6 +763,10 @@
   white-space: nowrap;
 }
 
+.gwb-open-tab__spinner {
+  flex-shrink: 0;
+}
+
 .gwb-open-tab__close {
   width: 16px;
   height: 16px;

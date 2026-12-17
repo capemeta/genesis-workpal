@@ -41,7 +41,7 @@ def patched(monkeypatch):
         monkeypatch.setattr(config_mod, "get_default_models", lambda _c=None: list(configured))
         monkeypatch.setattr(
             "jiuwenswarm.common.auth.model_catalog.list_login_model_entries",
-            lambda _s=None: list(login),
+            lambda _s=None, allow_refresh=True: list(login),
         )
 
     return _apply
@@ -98,13 +98,29 @@ def test_no_login_models_is_identical_to_configured(patched):
 def test_login_module_failure_is_non_fatal(monkeypatch):
     monkeypatch.setattr(config_mod, "get_default_models", lambda _c=None: [_configured("a")])
 
-    def _boom(_session_id=None):
+    def _boom(_session_id=None, allow_refresh=True):
         raise RuntimeError("catalog exploded")
 
     monkeypatch.setattr(
         "jiuwenswarm.common.auth.model_catalog.list_login_model_entries", _boom
     )
     assert [e["model_client_config"]["model_name"] for e in get_available_models(None, "sess-1")] == ["a"]
+
+
+def test_request_path_never_refreshes_login_catalog_over_network(monkeypatch):
+    seen: list[bool] = []
+    monkeypatch.setattr(config_mod, "get_default_models", lambda _c=None: [_configured("a")])
+
+    def fake(_session_id=None, allow_refresh=True):
+        seen.append(allow_refresh)
+        return [_login("glm-5")]
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.auth.model_catalog.list_login_model_entries", fake
+    )
+    names = [e["model_client_config"]["model_name"] for e in get_available_models(None, "sess-1")]
+    assert names == ["a", "glm-5"]
+    assert seen == [False]
 
 
 def test_login_entries_carry_marker(patched):

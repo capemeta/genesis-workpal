@@ -160,6 +160,7 @@ from jiuwenswarm.common.mcp_dynamic_token_patch import _registry_token_url
 from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
 from jiuwenswarm.common.mcp_dynamic_token_patch import mark_dynamic_token_server
 from jiuwenswarm.common.mcp_dynamic_token_patch import unmark_dynamic_token_server
+from jiuwenswarm.genesis_ssas.agent_moss_offload import install_agent_moss_offload
 from jiuwenswarm.runtime.client_tools import client_tool_request_event
 from jiuwenswarm.server.client_attachments.registry import Capability
 from jiuwenswarm.server.client_attachments.registry import conversation_app
@@ -11181,6 +11182,7 @@ class JiuWenSwarmDeepAdapter:
                         # SQLite 连接等资源泄漏(close Task 强引用防 GC)
                         _close_ssas_backend_in_background(candidate, loop, loop)
             backend: Any = shared_backend
+            install_agent_moss_offload(backend)
             if backend_created:
                 # initialize() 是 async; builder 链路可能在事件循环线程,
                 # 也可能在 worker 线程(asyncio.to_thread)内执行。

@@ -112,6 +112,8 @@ function isDefaultProject(project: ProjectInfo): boolean {
 
 interface ConversationSidebarProps {
   activeSessionId: string | null;
+  /** Session the user just clicked while its restore request is still in flight. */
+  pendingSessionId?: string | null;
   revealSessionId?: string | null;
   onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
@@ -146,6 +148,7 @@ interface ConversationListItemProps {
   onReveal?: (sessionId: string) => void;
   runtime?: ChatRuntime;
   active: boolean;
+  pending?: boolean;
   nested: boolean;
   unread: boolean;
   now: number;
@@ -194,6 +197,7 @@ function ConversationListItem({
   onReveal,
   runtime,
   active,
+  pending = false,
   nested,
   unread,
   now,
@@ -294,7 +298,7 @@ function ConversationListItem({
   return (
     <div
       ref={itemRef}
-      className={`conversation-list-item conversation-sidebar__row-el${active ? ' is-active' : ''}${menuOpen ? ' is-menu-open' : ''}${nested ? ' conversation-list-item--nested' : ''}`}
+      className={`conversation-list-item conversation-sidebar__row-el${active ? ' is-active' : ''}${pending ? ' is-pending' : ''}${menuOpen ? ' is-menu-open' : ''}${nested ? ' conversation-list-item--nested' : ''}`}
       data-testid="multi-session-conversation-list-item"
       data-variant={session.session_id}
     >
@@ -302,10 +306,18 @@ function ConversationListItem({
         type="button"
         className="conversation-list-item__main"
         onClick={onSelect}
+        aria-busy={pending || undefined}
         data-testid="multi-session-conversation-list-item-main"
       >
         {isExternalChannelSession(session) ? (
           <ChannelBadge platform={resolveSessionExternalPlatform(session)} size="xs" />
+        ) : null}
+        {pending ? (
+          <span
+            className="conversation-list-item__pending"
+            data-testid="multi-session-conversation-list-item-pending"
+            aria-hidden="true"
+          />
         ) : null}
         <span
           className="conversation-list-item__title"
@@ -779,6 +791,7 @@ function SidebarSkeleton() {
 
 export function ConversationSidebar({
   activeSessionId,
+  pendingSessionId = null,
   revealSessionId,
   onSessionRevealed,
   onNew,
@@ -1111,6 +1124,7 @@ export function ConversationSidebar({
         onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
         active={workMode === 'design' ? designActive : activeSessionId === session.session_id}
+        pending={pendingSessionId === session.session_id && activeSessionId !== session.session_id}
         nested={nested}
         unread={unreadSessions.has(session.session_id)}
         now={relativeTimeNow}
@@ -1161,6 +1175,7 @@ export function ConversationSidebar({
                   session={ts}
                   runtime={runtimes[ts.session_id]}
                   active={activeSessionId === ts.session_id}
+                  pending={pendingSessionId === ts.session_id && activeSessionId !== ts.session_id}
                   nested={false}
                   unread={unreadSessions.has(ts.session_id)}
                   now={relativeTimeNow}

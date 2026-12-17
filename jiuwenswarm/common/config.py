@@ -3110,7 +3110,10 @@ def get_available_models(
     try:
         from jiuwenswarm.common.auth.model_catalog import list_login_model_entries
 
-        login_entries = list_login_model_entries(session_id)
+        # Request-path reads must not perform synchronous catalog or token
+        # refresh HTTP calls.  Stale caches are still returned; background
+        # renewal owns freshness.  See agent_gateway.auth.model_catalog.
+        login_entries = list_login_model_entries(session_id, allow_refresh=False)
     except Exception as exc:  # noqa: BLE001 — 登录模型拿不到不该影响已配置模型
         logger.debug("Skip login-provided models: %s", exc)
         return _append_genesis_enterprise_models(configured)

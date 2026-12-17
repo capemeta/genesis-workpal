@@ -381,8 +381,10 @@ ssas:
   # SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序自动解析)
   ssas_home: ""
   storage_backend: sqlite
-  event_ttl_days: 30
+  event_ttl_days: 7
   alert_ttl_days: 90
+  report_file_ttl_days: 7
+  cleanup_interval_hours: 24
   # Rail 配置 (rail_priority 生效于 agent-core 回调链排序, higher=first;
   # 默认 80, 低于 PermissionInterruptRail 的 90)
   rail_priority: 80

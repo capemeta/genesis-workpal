@@ -243,6 +243,13 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             }
           : undefined,
       )
+      .then((applied) => {
+        // An optimistic tab has no native view yet; hide the previous tab's view
+        // so its stale page cannot cover the loading placeholder.
+        if (!applied && activeTab.loading) {
+          return wb.hideAll();
+        }
+      })
       .catch(() => {});
   }, [isPageActive, activeTab, overlaySuspended, drawerVisible, isOverlayMode]);
 
@@ -444,6 +451,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               key={tab.tabId}
               role="tab"
               aria-selected={isCurrent}
+              aria-busy={tab.loading}
               className={`gwb-open-tab${isCurrent ? ' gwb-open-tab--active' : ''}`}
               onClick={() => {
                 if (!tab.embedded) {
@@ -459,6 +467,9 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                   fallbackText={app.short_name || app.name}
                   size="xs"
                 />
+              ) : null}
+              {tab.loading ? (
+                <Loader2 size={12} className="gwb-open-tab__spinner gwb-spin" aria-hidden="true" />
               ) : null}
               <span className="gwb-open-tab__title">
                 {tab.title}
@@ -774,7 +785,15 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               ) : !activeTab.url ? (
                 <div className="gwb-embedded-placeholder">{t('workbenchTabs.blankHint')}</div>
               ) : activeTab.loading ? (
-                <div className="gwb-embedded-placeholder">正在加载「{activeTab.title}」…</div>
+                <div
+                  className="gwb-embedded-placeholder"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="workbench-tab-loading"
+                >
+                  <Loader2 size={20} className="gwb-spin" aria-hidden="true" />
+                  <span>{t('workbenchTabs.loadingApp', { name: activeTab.title })}</span>
+                </div>
               ) : null}
             </div>
 

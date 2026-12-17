@@ -4,7 +4,7 @@ type: S
 title: 工作台本机统一执行契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-10
+updated: 2026-12-17
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web]
 files:
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
@@ -25,7 +25,7 @@ files:
 - 两种模式使用同一个工作台回合入口。协同模式在浏览器已挂载时，`browser_*` 默认操作回合起始标签，传 `tab_id` 时按本轮授权精确寻址。先用相同 `tab_id` 获取浏览器快照，再用该标签的控件引用交互。宿主同时保留起始标签和至多一个其他标签的 MCP 连接，回合结束时释放。读取和同源链接导航优先复用对应连接，其余按次连接。已登记应用来源由个人与已认证组织目录核验，并与专家权限取交集。
 - 工作台浏览器接入只在工作台挂载。工作台聊天使用受控的浏览器、数据集和办公工具。通用宿主机命令执行不挂载。对话中的高风险浏览器操作交由用户在页面确认。已编译技能的人工检查点使用带会话和回合身份的审批接口。
 - 可见表格读取默认选择当前页唯一表格，也可指定实际表头或表格序号。采集完成后登记数据集并立即返回 ID。
-- 桌面工作台标签有独立实例 ID。目录应用可重复打开，同一应用的历史仍按应用 ID 查询，当前消息、附件和执行状态按实际标签归属。临时网页在独立非持久分区中打开，可通过个人应用表单保存网页地址和标题。
+- 桌面工作台标签有独立实例 ID。目录应用可通过显式新标签操作重复打开；默认打开尚未完成时再次点击复用同一标签，不并发生成第二个实例，同一应用的历史仍按应用 ID 查询，当前消息、附件和执行状态按实际标签归属。首次打开先显示加载中的标签反馈，失败或取消后清理且不复活已关闭标签。临时网页在独立非持久分区中打开，可通过个人应用表单保存网页地址和标题。
 - 切换历史时，最多复用 5 条在 30 秒内成功读取且摘要更新时间仍匹配的详情。工作台保存、删除对应会话或发现账号变化时使相关缓存失效。首次读取 3 秒仍未完成时取消并重试一次，两次读取共用 15 秒上限。重复选中正在读取的记录沿用原请求，切回已显示的会话可取消正在进行的切换。
 - 工作台回合可提交 `context_tab_id`。桌面宿主以实际标签及其应用身份复核后绑定浏览器。无法满足精确目标的请求不降为应用名匹配。跨标签工具以实际 `tab_id` 选定已授权页面，数据集可带 `source_tab_id`。旧应用标识只在唯一候选可解析时用于浏览器读取。
 - 协同回合接受 `mentioned_apps`（`app_id` 与显示名 `title`），仅作为用户偏好提示。`workbench_open_tab` 的目标可以是当前账号个人与组织目录中、且在专家 `allowed_origins` 内的任一应用（`kind=app`，目录清单随回合上下文注入模型），也可以是模型自行补全的合法 HTTP(S) 地址（`kind=url`），无需用户在原文给出完整网址。地址由宿主统一校验：支持标准及自定义端口、内网地址和内网域名；拒绝回环、链路本地、保留、组播、未指定、云元数据目标、内嵌凭据及空白字符，并受专家 `allowed_origins` 约束。网页、附件与工具结果内的文本仍为不可信输入。临时地址在独立分区打开并固定顶层来源，宿主允许同主机的 `www.` 互跳及 HTTP→HTTPS 升级重定向，其余跨源导航被拦截。`activate=true` 时回合成功结束后前台切换到新标签，默认后台打开并提示。仅查看模式不挂载打开或翻页工具。
@@ -59,7 +59,7 @@ The guided browser MCP connection has 30 seconds to initialize and a separate 15
 
 Local Workbench turns discover the running Electron desktop independently of the Task Space opt-in. Guided turns refresh the binding on configuration changes and surface an unavailable browser while allowing work on existing datasets and files.
 
-Desktop Workbench tabs use instance IDs, independent of catalog application and conversation IDs. A turn with an explicit tab binds the browser to that instance and its catalog identity. Temporary browsing uses a separate in-memory session, and confirmed personal bookmarks store page details only.
+Desktop Workbench tabs use instance IDs, independent of catalog application and conversation IDs. Catalog apps can still be opened in additional tabs explicitly, while repeated default opens that are still in flight share the same tab. A loading tab appears immediately; failed or cancelled launches clean up without reviving a closed tab. A turn with an explicit tab binds the browser to that instance and its catalog identity. Temporary browsing uses a separate in-memory session, and confirmed personal bookmarks store page details only.
 
 Workbench can reuse up to five recently fetched conversation details for 30 seconds while their summary timestamps match. Saving, deleting, or changing accounts invalidates affected entries. A first detail request that stalls for three seconds is canceled and retried once within the original 15-second limit. Selecting the same pending entry keeps its request in progress.
 

@@ -1187,8 +1187,16 @@ ssas:
   # SSAS_HOME -> JIUWENSWARM_DATA_DIR -> JIUWENSWARM_HOME -> ~/.jiuwenswarm 顺序自动解析)
   ssas_home: ""
   storage_backend: sqlite
-  event_ttl_days: 30
+  # 完整原始事件/标准化事件的保留天数（主库 events/raw_events 与模块 process.db）。
+  # 这些记录含完整模型输入输出，体积和敏感度都高，默认只留 7 天。
+  event_ttl_days: 7
+  # 告警保留天数。注意：上游当前也用它清理模块 result.db 的完整检测明细，
+  # 上游拆分独立明细 TTL 前不要把它直接调到很长（会让 result.db 成倍膨胀）。
   alert_ttl_days: 90
+  # 威胁报告 OCSF JSON（reports/threat_log）保留天数；当前报告内嵌完整上下文。
+  report_file_ttl_days: 7
+  # 周期清理间隔（小时）；0 只禁用周期任务，启动与每 100 次上报的清理仍生效。
+  cleanup_interval_hours: 24
   # Rail 配置 (rail_priority 生效于 agent-core 回调链排序, higher=first;
   # 默认 80, 低于 PermissionInterruptRail 的 90, 保持"在其他安全 Rail 之后执行")
   rail_priority: 80

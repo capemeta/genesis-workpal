@@ -526,3 +526,58 @@ async def test_diagnostic_failure_does_not_stop_stall_recovery(source, monkeypat
         assert "business loop stalled" in caplog.text
         assert "do-not-log-diagnostic-payload" not in caplog.text
         assert "diagnostics_error" in caplog.text or "runtime diagnostics unavailable" in caplog.text
+
+
+def test_suspended_worker_beat_age_uses_resume_baseline(monkeypatch, caplog):
+    monkeypatch.setattr(module, "_WORKER_STALL_WARN", 0.05)
+    monkeypatch.setattr(module, "_WORKER_STALL_RESTART", 0.10)
+    supervisor = RuntimeSupervisor(Readiness())
+    supervisor._conn = _Connection()
+    resumed = time.monotonic()
+    supervisor._worker_reports_beat = True
+    supervisor._worker_beat_floor = resumed
+    supervisor._worker_last_beat = resumed
+    supervisor._worker_beat_received_at = resumed
+
+    # First pong after a 2127s host suspend still reports the pre-suspend beat.
+    supervisor._note_worker_beat(_pong(beat_age=2127.0), received_at=resumed + 0.001)
+    assert supervisor._worker_last_beat == resumed
+    assert not asyncio.run(supervisor._classify_worker_stall(resumed + 0.002))
+    assert not supervisor._conn.closed
+
+    # A genuinely fresh beat clears the resume baseline.
+    supervisor._note_worker_beat(_pong(beat_age=0.001), received_at=resumed + 0.02)
+    assert supervisor._worker_beat_floor == 0.0
+    assert supervisor._worker_last_beat > resumed
+
+    # With no post-resume beats at all, the real 180s stall verdict still fires.
+    supervisor._worker_last_beat = resumed
+    assert asyncio.run(supervisor._classify_worker_stall(resumed + 0.11))
+    assert supervisor._conn.closed
+    assert "business loop stalled" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_watchdog_rebases_stale_beat_after_host_suspend(monkeypatch, caplog):
+    monkeypatch.setattr(module, "_WATCHDOG_INTERVAL", 0.01)
+    monkeypatch.setattr(module, "_HEARTBEAT_TIMEOUT", 0.05)
+    monkeypatch.setattr(module, "_WORKER_STALL_WARN", 0.05)
+    monkeypatch.setattr(module, "_WORKER_STALL_RESTART", 0.10)
+    supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
+    async with _running(supervisor) as (conn, _pump):
+        await conn.messages.put(_pong(beat_age=0.0))
+        await _until(lambda: supervisor._worker_last_beat > 0)
+        before_suspend = supervisor._worker_last_beat
+        watchdog = asyncio.create_task(supervisor._watchdog(1))
+        try:
+            await asyncio.sleep(0)  # watchdog enters its first interval sleep
+            time.sleep(0.12)  # the host suspends; no process runs
+            await conn.messages.put(_pong(beat_age=0.12))
+            await asyncio.sleep(0.25)  # let several watchdog cycles run
+        finally:
+            watchdog.cancel()
+            await asyncio.gather(watchdog, return_exceptions=True)
+        assert not conn.closed
+        assert "business loop stalled" not in caplog.text
+        assert "heartbeat timed out" not in caplog.text
+        assert supervisor._worker_last_beat > before_suspend

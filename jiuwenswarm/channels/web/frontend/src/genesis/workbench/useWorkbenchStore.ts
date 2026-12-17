@@ -113,6 +113,30 @@ const SESSION_DETAIL_TIMEOUT_MS = 15_000;
 const SESSION_DETAIL_RETRY_AFTER_MS = 3_000;
 const SESSION_DETAIL_CACHE_TTL_MS = 30_000;
 
+interface PendingWorkbenchTabOpen {
+  promise: Promise<string | undefined>;
+  pinned: boolean;
+  cancelRequested: boolean;
+}
+
+const pendingWorkbenchTabOpens = new Map<string, PendingWorkbenchTabOpen>();
+
+function waitForPendingTabOpen(
+  promise: Promise<string | undefined>,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then((value) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    });
+  });
+}
+
 function revokeObjectUrlSafe(url?: string | null) {
   if (!url || !url.startsWith('blob:')) return;
   try {
@@ -1532,164 +1556,259 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const existingTab = options.newTab
       ? undefined
       : get().openTabs.find((tab) => tab.appId === app.app_id && (tab.authStatus === 'sandbox') === Boolean(options.sandbox));
+    const embedded = effectiveMode !== 'popout';
+    const pendingExisting = existingTab ? pendingWorkbenchTabOpens.get(existingTab.tabId) : undefined;
+    if (pendingExisting) {
+      if (!options.signal) pendingExisting.pinned = true;
+      if (embedded && !options.background) {
+        set({ activeTabId: existingTab!.tabId });
+      }
+      return waitForPendingTabOpen(pendingExisting.promise, options.signal);
+    }
+
     const tabId = existingTab?.tabId ?? generateWorkbenchTabId();
     const tabTitle = existingTab?.title ?? (options.newTab ? i18n.t('workbenchTabs.appTabTitle', {
       name: app.name,
       number: get().openTabs.filter((tab) => tab.appId === app.app_id).length + 1,
     }) : app.name);
     const alreadyOpenTab = Boolean(existingTab);
+    const placeholderInserted = !alreadyOpenTab;
+    const previousActiveTabId = get().activeTabId;
     let embeddedLaunchUrl = targetUrl;
     let tabAuthStatus: WorkbenchTabAuthStatus =
       existingTab?.authStatus ?? (options.sandbox ? 'sandbox' : 'persistent');
     let tabAuthOrigins: string[] = existingTab?.authOrigins ?? [];
 
-    if (!alreadyOpenTab) {
-      if (options.sandbox) {
-        tabAuthStatus = 'sandbox';
-        tabAuthOrigins = [];
-      } else if (shouldTryOidcSso) {
-        try {
-          const sso = await requestWorkbenchSsoBootstrap(app.app_id, {
-            fallbackUrl: targetUrl,
-            surface: 'workpal_embedded',
-          });
-          if (options.signal?.aborted) return;
-          if (sso.supported && sso.mode === 'handoff_redirect' && sso.launch_url) {
-            embeddedLaunchUrl = sso.launch_url;
-            tabAuthStatus = 'oidc_sso';
-            tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
-            if (get().ssoUnsupportedAppIds[app.app_id]) {
-              set((state) => {
-                const next = { ...state.ssoUnsupportedAppIds };
-                delete next[app.app_id];
-                return { ssoUnsupportedAppIds: next };
-              });
-            }
-          } else if (sso.supported && sso.bootstrap_url) {
-            if (legacyBootstrapDoneForOrgKey !== orgSessionKey) {
-              await wb.open('__genesis_sso_bootstrap__', sso.bootstrap_url, 'SSO', {
-                embedded: true,
-                source: 'org',
-              });
-              await wb.close('__genesis_sso_bootstrap__');
-              legacyBootstrapDoneForOrgKey = orgSessionKey;
-            }
-            tabAuthStatus = 'oidc_sso';
-            tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
-            if (get().ssoUnsupportedAppIds[app.app_id]) {
-              set((state) => {
-                const next = { ...state.ssoUnsupportedAppIds };
-                delete next[app.app_id];
-                return { ssoUnsupportedAppIds: next };
-              });
-            }
-          } else if (sso.reauth_required) {
-            if (sso.reason === 'session_expired') {
-              notifyAuthStatusStale();
-            }
-            toast.open({
-              content: sso.message || '为保障账号安全，网页端需重新验证身份',
-              variant: 'info',
-            });
-          } else {
-            if (sso.reason === 'endpoint_not_enabled') {
-              ssoEndpointDisabledForOrgKey = orgSessionKey;
-            }
-            if (isSsoUnsupportedReason(sso.reason)) {
-              set((state) => ({
-                ssoUnsupportedAppIds: { ...state.ssoUnsupportedAppIds, [app.app_id]: true },
-              }));
-            }
-          }
-        } catch {
-          // Fallback to L3 persistent partition login seamlessly and allow retry next time.
-        }
-      } else if (
-        authenticated &&
-        app.source === 'org' &&
-        app.auth_mode === 'gateway_ticket' &&
-        Boolean(app.sso_launch_url)
-      ) {
-        tabAuthStatus = 'gateway_ticket';
-        tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
-      }
+    if (placeholderInserted) {
+      const optimisticTab: WorkbenchOpenTab = {
+        tabId,
+        appId: app.app_id,
+        title: tabTitle,
+        url: targetUrl,
+        source: app.source,
+        loading: true,
+        embedded,
+        hibernated: false,
+        canGoBack: false,
+        canGoForward: false,
+        authStatus: tabAuthStatus,
+        authOrigins: tabAuthOrigins,
+      };
+      set((state) => ({
+        openTabs: [...state.openTabs, optimisticTab],
+        activeTabId: embedded && !options.background ? tabId : state.activeTabId,
+      }));
+    } else if (embedded && !options.background) {
+      set({ activeTabId: tabId });
     }
 
-    if (options.signal?.aborted) return;
-    const embedded = effectiveMode !== 'popout';
-    try {
-      const tabState = await wb.open(tabId, embeddedLaunchUrl, tabTitle, {
-        appId: app.app_id,
-        embedded,
-        sandbox: Boolean(options.sandbox),
-        source: app.source,
-      });
-      if (options.signal?.aborted) {
-        if (!alreadyOpenTab) {
-          try {
-            await wb.close(tabId);
-          } catch {
-            // Best-effort cleanup for a tab whose open request outlived its turn.
-          }
-        }
-        return;
-      }
+    const pendingEntry: PendingWorkbenchTabOpen = {
+      promise: Promise.resolve(undefined),
+      pinned: !options.signal,
+      cancelRequested: false,
+    };
+    const isCancelRequested = () =>
+      pendingEntry.cancelRequested || (Boolean(options.signal?.aborted) && !pendingEntry.pinned);
+    const removePlaceholder = () => {
+      if (!placeholderInserted) return;
       set((state) => {
-        const exists = state.openTabs.some((t) => t.tabId === tabId);
-        const nextTab: WorkbenchOpenTab = {
-          tabId,
-          appId: app.app_id,
-          title: tabTitle,
-          url: sanitizeDisplayTabUrl(tabState.url, targetUrl),
-          source: app.source,
-          loading: tabState.loading,
-          embedded: tabState.embedded,
-          hibernated: tabState.hibernated,
-          canGoBack: tabState.canGoBack,
-          canGoForward: tabState.canGoForward,
-          authStatus: tabAuthStatus,
-          authOrigins: tabAuthOrigins,
-        };
-        const nextTabs = exists
-          ? state.openTabs.map((t) => (t.tabId === tabId ? nextTab : t))
-          : [...state.openTabs, nextTab];
+        if (!state.openTabs.some((tab) => tab.tabId === tabId)) return state;
+        const nextTabs = state.openTabs.filter((tab) => tab.tabId !== tabId);
+        const previousStillOpen =
+          previousActiveTabId !== null && nextTabs.some((tab) => tab.tabId === previousActiveTabId);
+        const nextActive =
+          state.activeTabId === tabId
+            ? (previousStillOpen ? previousActiveTabId : (nextTabs.length > 0 ? nextTabs[nextTabs.length - 1].tabId : null))
+            : state.activeTabId;
+        const nextThumbs = { ...state.thumbnailByTabId };
+        delete nextThumbs[tabId];
         return {
           openTabs: nextTabs,
-          activeTabId: embedded && !options.background ? tabId : state.activeTabId,
+          activeTabId: nextActive,
+          thumbnailByTabId: nextThumbs,
+          ...purgeTabAiState(state, tabId),
         };
       });
-      // Consume queued Library file dispatch if user picked a file before opening a target workbench app.
-      const pending = options.background ? null : get().pendingLibraryFile;
-      if (embedded && (pending || options.newTab)) {
-        explicitNewSessionTabs.add(tabId);
-        bumpSessionNonce(tabId);
-        if (get().sessionDetailLoadingByTab[tabId]) {
+    };
+    const closeNativeQuietly = async () => {
+      try {
+        await wb.close(tabId);
+      } catch {
+        // Best-effort cleanup for a tab whose launch failed or was cancelled.
+      }
+    };
+
+    const runOpen = async (): Promise<string | undefined> => {
+      try {
+        if (isCancelRequested()) {
+          if (placeholderInserted) {
+            removePlaceholder();
+            await closeNativeQuietly();
+          }
+          return;
+        }
+        if (!alreadyOpenTab) {
+          if (options.sandbox) {
+            tabAuthStatus = 'sandbox';
+            tabAuthOrigins = [];
+          } else if (shouldTryOidcSso) {
+            try {
+              const sso = await requestWorkbenchSsoBootstrap(app.app_id, {
+                fallbackUrl: targetUrl,
+                surface: 'workpal_embedded',
+              });
+              if (sso.supported && sso.mode === 'handoff_redirect' && sso.launch_url) {
+                embeddedLaunchUrl = sso.launch_url;
+                tabAuthStatus = 'oidc_sso';
+                tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
+                if (get().ssoUnsupportedAppIds[app.app_id]) {
+                  set((state) => {
+                    const next = { ...state.ssoUnsupportedAppIds };
+                    delete next[app.app_id];
+                    return { ssoUnsupportedAppIds: next };
+                  });
+                }
+              } else if (sso.supported && sso.bootstrap_url) {
+                if (legacyBootstrapDoneForOrgKey !== orgSessionKey) {
+                  await wb.open('__genesis_sso_bootstrap__', sso.bootstrap_url, 'SSO', {
+                    embedded: true,
+                    source: 'org',
+                  });
+                  await wb.close('__genesis_sso_bootstrap__');
+                  legacyBootstrapDoneForOrgKey = orgSessionKey;
+                }
+                tabAuthStatus = 'oidc_sso';
+                tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
+                if (get().ssoUnsupportedAppIds[app.app_id]) {
+                  set((state) => {
+                    const next = { ...state.ssoUnsupportedAppIds };
+                    delete next[app.app_id];
+                    return { ssoUnsupportedAppIds: next };
+                  });
+                }
+              } else if (sso.reauth_required) {
+                if (sso.reason === 'session_expired') {
+                  notifyAuthStatusStale();
+                }
+                toast.open({
+                  content: sso.message || '为保障账号安全，网页端需重新验证身份',
+                  variant: 'info',
+                });
+              } else {
+                if (sso.reason === 'endpoint_not_enabled') {
+                  ssoEndpointDisabledForOrgKey = orgSessionKey;
+                }
+                if (isSsoUnsupportedReason(sso.reason)) {
+                  set((state) => ({
+                    ssoUnsupportedAppIds: { ...state.ssoUnsupportedAppIds, [app.app_id]: true },
+                  }));
+                }
+              }
+            } catch {
+              // Fallback to L3 persistent partition login seamlessly and allow retry next time.
+            }
+          } else if (
+            authenticated &&
+            app.source === 'org' &&
+            app.auth_mode === 'gateway_ticket' &&
+            Boolean(app.sso_launch_url)
+          ) {
+            tabAuthStatus = 'gateway_ticket';
+            tabAuthOrigins = collectAuthOrigins(app.url, app.sso_launch_url);
+          }
+        }
+
+        if (isCancelRequested()) {
+          if (placeholderInserted) {
+            removePlaceholder();
+            await closeNativeQuietly();
+          }
+          return;
+        }
+        const tabState = await wb.open(tabId, embeddedLaunchUrl, tabTitle, {
+          appId: app.app_id,
+          embedded,
+          sandbox: Boolean(options.sandbox),
+          source: app.source,
+        });
+        if (isCancelRequested()) {
+          if (placeholderInserted) {
+            removePlaceholder();
+            await closeNativeQuietly();
+          }
+          return;
+        }
+        if (!get().openTabs.some((tab) => tab.tabId === tabId)) {
+          await closeNativeQuietly();
+          return;
+        }
+        set((state) => {
+          if (!state.openTabs.some((tab) => tab.tabId === tabId)) return state;
+          const nextTab: WorkbenchOpenTab = {
+            tabId,
+            appId: app.app_id,
+            title: tabTitle,
+            url: sanitizeDisplayTabUrl(tabState.url, targetUrl),
+            source: app.source,
+            loading: tabState.loading,
+            embedded: tabState.embedded,
+            hibernated: tabState.hibernated,
+            canGoBack: tabState.canGoBack,
+            canGoForward: tabState.canGoForward,
+            authStatus: tabAuthStatus,
+            authOrigins: tabAuthOrigins,
+          };
+          return {
+            openTabs: state.openTabs.map((tab) => (tab.tabId === tabId ? nextTab : tab)),
+          };
+        });
+        // Consume queued Library file dispatch if user picked a file before opening a target workbench app.
+        const pending = options.background ? null : get().pendingLibraryFile;
+        if (embedded && (pending || options.newTab)) {
+          explicitNewSessionTabs.add(tabId);
+          bumpSessionNonce(tabId);
+          if (get().sessionDetailLoadingByTab[tabId]) {
+            set((state) => ({
+              sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+            }));
+          }
+        }
+        if (embedded) {
+          void get().loadAppSessionHistory(tabId, { autoLoadLatest: !alreadyOpenTab && !pending && !options.newTab });
+        }
+        if (pending && embedded) {
           set((state) => ({
-            sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+            pendingLibraryFile: null,
+            aiDrawerOpen: true,
+            execModeByTab: { ...state.execModeByTab, [tabId]: 'guided_auto' },
           }));
+          void get().loadAgents();
+          void get().attachLocalFile(tabId, pending.path, 'library');
+        }
+        return tabId;
+      } catch (error) {
+        if (placeholderInserted) {
+          removePlaceholder();
+          await closeNativeQuietly();
+        }
+        if (!isCancelRequested()) {
+          toast.open({
+            content: error instanceof Error ? error.message : `打开「${app.name}」失败`,
+            variant: 'error',
+          });
         }
       }
-      if (embedded) {
-        void get().loadAppSessionHistory(tabId, { autoLoadLatest: !alreadyOpenTab && !pending && !options.newTab });
+    };
+
+    const launchPromise = Promise.resolve().then(runOpen);
+    pendingEntry.promise = launchPromise;
+    pendingWorkbenchTabOpens.set(tabId, pendingEntry);
+    void launchPromise.finally(() => {
+      if (pendingWorkbenchTabOpens.get(tabId) === pendingEntry) {
+        pendingWorkbenchTabOpens.delete(tabId);
       }
-      if (pending && embedded) {
-        set((state) => ({
-          pendingLibraryFile: null,
-          aiDrawerOpen: true,
-          execModeByTab: { ...state.execModeByTab, [tabId]: 'guided_auto' },
-        }));
-        void get().loadAgents();
-        void get().attachLocalFile(tabId, pending.path, 'library');
-      }
-      return tabId;
-    } catch (error) {
-      if (!options.signal?.aborted) {
-        toast.open({
-          content: error instanceof Error ? error.message : `打开「${app.name}」失败`,
-          variant: 'error',
-        });
-      }
-    }
+    });
+    return waitForPendingTabOpen(launchPromise, options.signal);
   },
 
   openBlankTab: (background = false) => {
@@ -1791,6 +1910,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   closeTab: async (tabId) => {
+    const pendingOpen = pendingWorkbenchTabOpens.get(tabId);
+    if (pendingOpen) pendingOpen.cancelRequested = true;
     try {
       await window.jiuwenDesktop?.workbench?.close(tabId);
     } catch {
@@ -3818,6 +3939,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   applyElectronTabState: (tabState) => {
+    if (tabState.closed) {
+      const pendingOpen = pendingWorkbenchTabOpens.get(tabState.tabId);
+      if (pendingOpen) pendingOpen.cancelRequested = true;
+    }
     set((state) => {
       const exists = state.openTabs.some((t) => t.tabId === tabState.tabId);
       if (!exists) return state;

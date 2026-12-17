@@ -311,6 +311,32 @@
   background: var(--color-conversation-active-surface);
 }
 
+.conversation-list-item.is-pending:not(.is-active) {
+  background: var(--color-sidebar-action-hover);
+}
+
+.conversation-list-item__pending {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--color-text-secondary);
+  border-top-color: var(--color-action-primary);
+  border-radius: 50%;
+  animation: conversation-list-item-pending-spin 0.8s linear infinite;
+}
+
+@keyframes conversation-list-item-pending-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-list-item__pending {
+    animation: none;
+  }
+}
+
 .conversation-sidebar__section-heading {
   position: relative;
   display: flex;

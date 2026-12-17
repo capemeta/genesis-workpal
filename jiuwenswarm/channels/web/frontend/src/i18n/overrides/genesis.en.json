@@ -11,6 +11,7 @@
     "invalidAddress": "Enter a valid HTTP or HTTPS address.",
     "openFailed": "Could not open the page. Check the address or your network.",
     "blankHint": "Enter an address above to open a webpage.",
+    "loadingApp": "Loading “{{name}}”…",
     "openedInBackground": "Opened “{{title}}” in a new tab",
     "switchedToOpenedTab": "Opened and switched to “{{title}}”"
   },
