@@ -103,13 +103,17 @@ const pendingUploadFileByTempId = new Map<string, File>();
 const runtimeSessionByTab = new Map<string, { agentId: string; sessionId: string }>();
 const sessionLoadNonceByTab = new Map<string, number>();
 const historyListNonceByTab = new Map<string, number>();
+const historyListRequests = new Map<string, {
+  controller: AbortController;
+  promise: ReturnType<typeof fetchWorkbenchSessionsApi>;
+}>();
 const explicitNewSessionTabs = new Set<string>();
 const historySaveQueue = new Map<string, ReturnType<typeof saveWorkbenchSessionSnapshotApi>>();
 let historyOwnerGeneration = 0;
 const RUNTIME_SESSION_STORAGE_PREFIX = 'workpal.workbench.last-session.';
 export const WORKBENCH_HISTORY_LIMIT = 5;
 const MAX_ATTACHMENTS_PER_TAB = 5;
-const SESSION_DETAIL_TIMEOUT_MS = 15_000;
+const SESSION_HISTORY_TIMEOUT_MS = 15_000;
 const SESSION_DETAIL_RETRY_AFTER_MS = 3_000;
 const SESSION_DETAIL_CACHE_TTL_MS = 30_000;
 
@@ -226,6 +230,20 @@ function bumpHistoryListNonce(tabId: string): number {
   const next = (historyListNonceByTab.get(tabId) || 0) + 1;
   historyListNonceByTab.set(tabId, next);
   return next;
+}
+
+function fetchAppHistoryList(appId: string): ReturnType<typeof fetchWorkbenchSessionsApi> {
+  const existing = historyListRequests.get(appId);
+  if (existing) return existing.promise;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SESSION_HISTORY_TIMEOUT_MS);
+  const promise = fetchWorkbenchSessionsApi(appId, WORKBENCH_HISTORY_LIMIT, controller.signal).finally(() => {
+    clearTimeout(timeout);
+    if (historyListRequests.get(appId)?.controller === controller) historyListRequests.delete(appId);
+  });
+  historyListRequests.set(appId, { controller, promise });
+  return promise;
 }
 
 function generateWorkbenchTabId(): string {
@@ -2479,7 +2497,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: true },
     }));
     try {
-      const res = await fetchWorkbenchSessionsApi(appId, WORKBENCH_HISTORY_LIMIT);
+      const res = await fetchAppHistoryList(appId);
       if (ownerGeneration !== historyOwnerGeneration || historyListNonceByTab.get(tabId) !== listNonce) return;
       const sessions = Array.isArray(res.sessions) ? res.sessions : [];
       for (const [id, { detail }] of recentSessionDetails) {
@@ -2558,7 +2576,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       !get().previewHistorySessionByTab[tabId] &&
       (get().messagesByTab[tabId] || []).length > 0
     ) {
-      if (get().sessionDetailLoadingByTab[tabId]) get().clearHistoryPreview(tabId);
+      if (get().sessionDetailLoadingByTab[tabId] || get().sessionDetailErrorByTab[tabId]) {
+        get().clearHistoryPreview(tabId);
+      }
       return;
     }
 
@@ -2598,7 +2618,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       timeoutId = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, SESSION_DETAIL_TIMEOUT_MS);
+      }, SESSION_HISTORY_TIMEOUT_MS);
     }
     if (!isRunningNow) {
       explicitNewSessionTabs.delete(tabId);
@@ -2910,7 +2930,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const explicitSkill = options?.explicitSkill ?? null;
     const trimmed = userPrompt.trim();
     if (!trimmed && !explicitSkill) return;
-    if (get().analyzingByTab[tabId]) return;
+    const state = get();
+    if (
+      state.analyzingByTab[tabId] ||
+      state.sessionDetailLoadingByTab[tabId] ||
+      state.sessionDetailErrorByTab[tabId] ||
+      state.previewHistorySessionByTab[tabId]
+    ) {
+      return;
+    }
 
     const effectivePrompt =
       trimmed || `请按照显式选定的技能「${explicitSkill?.name || ''}」在当前页面完成相应任务。`;
@@ -3994,6 +4022,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     for (const tabKey of activeSessionDetailLoads.keys()) abortSessionDetailLoad(tabKey);
     sessionLoadNonceByTab.clear();
     historyListNonceByTab.clear();
+    for (const request of historyListRequests.values()) request.controller.abort();
+    historyListRequests.clear();
     historyOwnerGeneration += 1;
     historySaveQueue.clear();
     recentSessionDetails.clear();

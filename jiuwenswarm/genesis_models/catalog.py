@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 import httpx
 
-from jiuwenswarm.genesis_auth.config import get_genesis_auth_dir, prefer_ipv4_loopback
+from jiuwenswarm.genesis_auth.config import GenesisAuthConfig, get_genesis_auth_dir, prefer_ipv4_loopback
 from jiuwenswarm.genesis_auth.errors import (
     GenesisAuthError,
     make_auth_timeout_error,
@@ -42,6 +42,21 @@ def _default_http_client(timeout: float) -> httpx.Client:
 
 def _cache_file_path() -> Path:
     return get_genesis_auth_dir() / "genesis_models_cache.json"
+
+
+def _matches_catalog_identity(
+    cached: dict[str, Any],
+    session: dict[str, Any],
+    config: GenesisAuthConfig,
+) -> bool:
+    user = session.get("user") or {}
+    return bool(
+        user.get("sub")
+        and cached.get("user_sub") == user["sub"]
+        and cached.get("tenant_id") == str(user.get("tenant_id") or "")
+        and cached.get("issuer") == session.get("issuer") == config.auth_issuer
+        and cached.get("platform_base_url") == config.platform_base_url
+    )
 
 
 @dataclass
@@ -218,7 +233,6 @@ class GenesisModelCatalogService:
         session_summary = status.get("session") or {}
         user_info = session_summary.get("user") or {}
         tenant_name = str(user_info.get("tenant_name") or "")
-        user_sub = str(user_info.get("sub") or "")
         cfg = self._auth.get_config()
 
         if not force_refresh:
@@ -227,8 +241,7 @@ class GenesisModelCatalogService:
             ttl = _ERROR_CACHE_TTL_SECONDS if (cached and cached.get("error")) else _CACHE_TTL_SECONDS
             if (
                 cached is not None
-                and cached.get("user_sub") == user_sub
-                and cached.get("platform_base_url") == cfg.platform_base_url
+                and _matches_catalog_identity(cached, session_summary, cfg)
                 and (time.time() - float(cached.get("synced_at") or 0.0)) < ttl
             ):
                 return {
@@ -241,9 +254,9 @@ class GenesisModelCatalogService:
                     "error": cached.get("error"),
                 }
 
-        return self._fetch_and_cache(tenant_name=tenant_name, user_sub=user_sub)
+        return self._fetch_and_cache(tenant_name=tenant_name)
 
-    def _fetch_and_cache(self, *, tenant_name: str, user_sub: str) -> dict[str, Any]:
+    def _fetch_and_cache(self, *, tenant_name: str) -> dict[str, Any]:
         cfg = self._auth.get_config()
         if not cfg.platform_base_url:
             return {
@@ -275,7 +288,6 @@ class GenesisModelCatalogService:
             }
 
         access_token = session.access_token
-        user_sub = session.user.sub
         tenant_name = session.user.tenant_name
         base = prefer_ipv4_loopback(cfg.platform_base_url.rstrip("/"))
         headers = {
@@ -383,7 +395,9 @@ class GenesisModelCatalogService:
         }
         cache_record = {
             **result,
-            "user_sub": user_sub,
+            "user_sub": session.user.sub,
+            "tenant_id": session.user.tenant_id,
+            "issuer": session.issuer,
             "platform_base_url": cfg.platform_base_url,
         }
         with _CACHE_LOCK:
@@ -395,12 +409,11 @@ class GenesisModelCatalogService:
 
     def list_runtime_entries(self, *, allow_network: bool = True) -> list[dict[str, Any]]:
         """Build read-only WorkPal model entries for get_available_models()."""
-        status = self._auth.get_status()
+        status = self._auth.get_status(migrate_legacy=allow_network)
         if not status.get("authenticated"):
             return []
         session_summary = status.get("session") or {}
         user_info = session_summary.get("user") or {}
-        user_sub = str(user_info.get("sub") or "")
         tenant_name = str(user_info.get("tenant_name") or "")
 
         catalog: dict[str, Any] | None = None
@@ -409,7 +422,7 @@ class GenesisModelCatalogService:
         else:
             with _CACHE_LOCK:
                 cached = _read_disk_cache()
-            if cached is not None and cached.get("user_sub") == user_sub:
+            if cached is not None and _matches_catalog_identity(cached, session_summary, self._auth.get_config()):
                 catalog = cached
 
         if not catalog or not catalog.get("models"):

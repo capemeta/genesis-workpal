@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +36,7 @@ from jiuwenswarm.genesis_models.proxy_state import (
     register_local_proxy,
     verify_local_proxy_key,
 )
+from jiuwenswarm.genesis_workbench import history_store
 
 
 @pytest.fixture
@@ -173,6 +176,46 @@ def test_catalog_sync_caches_models_and_quota(isolated_data_dir: Path) -> None:
     third = catalog_service.get_catalog(force_refresh=True)
     assert third["gateway_ready"] is True
     assert len(calls) == 4
+
+
+def test_cache_only_models_and_history_do_not_wait_for_login_mutation(isolated_data_dir, monkeypatch):
+    auth = _seed_authenticated_service(isolated_data_dir)
+    monkeypatch.setattr(history_store, "get_genesis_auth_service", lambda: auth)
+    service = GenesisModelCatalogService(
+        auth_service=auth,
+        http_client_factory=lambda _: pytest.fail("cache-only model list tried to use the network"),
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with auth._session_mutation():
+            owner = pool.submit(history_store.resolve_active_owner_key)
+            models = pool.submit(service.list_runtime_entries, allow_network=False)
+            assert owner.result(timeout=2) != "local-personal"
+            assert models.result(timeout=2) == []
+
+
+@pytest.mark.parametrize("field", ["issuer", "tenant_id", "platform_base_url", "auth_issuer"])
+def test_cache_only_models_are_scoped_to_platform_and_account(isolated_data_dir, field):
+    auth = _seed_authenticated_service(isolated_data_dir)
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"data": [{"id": "test-model", "display_name": "Test model"}]},
+    ))
+    service = GenesisModelCatalogService(
+        auth_service=auth,
+        http_client_factory=lambda timeout: httpx.Client(transport=transport, timeout=timeout),
+    )
+    assert service.get_catalog(force_refresh=True)["models"]
+    assert len(service.list_runtime_entries(allow_network=False)) == 1
+
+    if field in {"platform_base_url", "auth_issuer"}:
+        # Bypass update_config's eager cache invalidation to exercise read-side validation.
+        genesis_config.save_genesis_auth_config({field: "http://127.0.0.1:8001"})
+    else:
+        session = auth._store.load()
+        if field == "issuer":
+            auth._store.save(replace(session, issuer="http://127.0.0.1:9001"))
+        else:
+            auth._store.save(replace(session, user=replace(session.user, tenant_id="tenant-2")))
+    assert service.list_runtime_entries(allow_network=False) == []
 
 
 def test_catalog_handles_401_gracefully(isolated_data_dir: Path) -> None:

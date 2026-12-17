@@ -55,6 +55,10 @@ curl -L --fail -o JiuwenSwarm-<version>.dmg \
 
 On first launch the app creates `~/.jiuwenswarm/`. Then follow [Post-start verification](#3-post-start-verification) to finish model configuration.
 
+New desktop configurations have AgentSSAS security auditing disabled by default. Upgrades preserve the existing `ssas.enabled` value. To turn off auditing on an existing desktop, set it to `false` in `config/config.yaml` under the data directory and restart the app. If set, the `SSAS_ENABLED` environment variable takes precedence.
+
+For centralized enterprise auditing, set `ssas.enabled: true` and `ssas.mode: http`. Configure `http_endpoint` and `http_token` for the trusted standalone AgentSSAS service. Tool permission prompts are controlled separately.
+
 > ⚠️ **Desktop-installer users should not run `jiuwenswarm-init` / `jiuwenswarm-start`:** those CLI entry points belong to [Option 2: pip install](#option-2-pip-install). After installing the `.exe` / `.dmg`, start the app from the desktop shortcut or Start menu (the Windows installer already initializes the workspace). Running those commands in a terminal will fail with “not recognized as an internal or external command”.
 
 > Match the version to the actual download link on the Release page. For desktop auto-update behavior (Windows and macOS), see [Desktop auto-update design](WindowsAutoUpdateDesign.md).

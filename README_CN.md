@@ -1,6 +1,8 @@
 > **项目说明**：**genesis WorkPal** 是基于 [openJiuwen-ai/jiuwenswarm](https://github.com/openJiuwen-ai/jiuwenswarm)（Apache-2.0）Fork 并长期独立演进的衍生项目。
 > 协作与分支规范见：[Git 协作与官方同步指南](docs/workpal/Git协作与官方同步指南_2026-11-30.md)。
 > 本地执行、企业工具与远程 Run 的边界见 [genesis WorkPal 与 Platform 能力接入设计](docs/workpal/顶层设计/工作台与平台能力接入设计_2026-12-04.md)。
+> [应用助理统一执行与可信数据设计](docs/workpal/应用助理/应用助理统一执行与可信数据设计_2026-12-17.md) 涵盖统计核验、常用任务、录制示教与执行恢复。
+> 在[WorkPal 原型](docs/workpal/应用助理/应用助理与自动化工作台交互原型_2026-12-17.html)体验应用助理，查看 [Studio 管理预览](docs/workpal/应用助理/应用助理与自动化工作台交互原型_2026-12-17.html#studio) 和[组织配置与自动化交互设计](docs/workpal/应用助理/应用助理组织配置与自动化交互设计_2026-12-17.md)了解企业自建、受托交付与 RPA 接入。
 > [WorkPal 在线办公编辑与人机协同架构设计](docs/workpal/顶层设计/WorkPal在线办公编辑与人机协同架构设计_2026-12-13.md) 包含交互原型、消息契约和分阶段验收方案。
 > 产品化与界面视觉升级方案见：[启元AI WorkPal 产品化与 UI 视觉升级设计方案](docs/workpal/产品化与UI视觉升级设计方案_2026-12-01.md)。
 > Platform 技能接入落地设计见：[Genesis Platform 技能接入 WorkPal 落地设计方案](docs/workpal/Platform技能接入落地设计方案_2026-12-03.md)。

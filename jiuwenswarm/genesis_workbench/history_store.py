@@ -53,7 +53,7 @@ _HISTORY_LOCK = threading.RLock()
 
 def resolve_active_owner_key() -> str:
     """Resolve the current workbench owner key aligned with runtime_bridge."""
-    status = get_genesis_auth_service().get_status()
+    status = get_genesis_auth_service().get_status(migrate_legacy=False)
     if not status.get("authenticated"):
         return "local-personal"
     session = status.get("session") or {}

@@ -209,6 +209,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const { isConnected, request, saveQueue, navigationTarget } = useSettingsServices();
   const { refreshStatus, checkRefreshStatus } = useModelRefreshStatus(isConnected, request);
   const setAvailableModels = useSessionStore((state) => state.setAvailableModels);
+  const availableModels = useSessionStore((state) => state.availableModels);
   const setAvailableModelGroups = useSessionStore((state) => state.setAvailableModelGroups);
   const [models, setModels] = useState<ModelEntry[]>([]);
   const [modelGroups, setModelGroups] = useState<ModelGroup[]>([]);
@@ -216,6 +217,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const [settingDefaultId, setSettingDefaultId] = useState('');
   const [catalog, setCatalog] = useState<VendorPresetMap>(EMPTY_VENDOR_CATALOG);
   const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [modelsError, setModelsError] = useState('');
   const [modelsRetryable, setModelsRetryable] = useState(false);
@@ -237,7 +239,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
 
   const editableModels = useMemo(() => getEditableModels(models), [models]);
   const hasModelsError = Boolean(modelsError);
-  const actionsDisabled = !isConnected || modelsLoading || hasModelsError || saving;
+  const displayedModels = modelsLoaded ? models : availableModels;
+  const actionsDisabled = !isConnected || !modelsLoaded || modelsLoading || hasModelsError || saving;
   const addModelDisabled = !isConnected || saving;
   const modelDialogOpen = dialog !== null;
 
@@ -249,6 +252,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
       defaultSelection?: { type: 'model' | 'model_group'; id: string } | null;
     }) => {
       setModels(parsed.models);
+      setModelsLoaded(true);
       setModelGroups(parsed.modelGroups);
       setDefaultSelection(parsed.defaultSelection ?? null);
       setAvailableModels(parsed.models, parsed.activeModel);
@@ -878,6 +882,11 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
               </Button>
             }
           >
+            {modelsLoading ? (
+              <p className="text-sm text-text-muted" role="status" data-testid="settings-models-refreshing">
+                {t(displayedModels.length ? 'common.refreshing' : 'common.loading')}
+              </p>
+            ) : null}
             {modelsError ? (
               <div className="settings-page__error" role="alert" data-testid="settings-models-error">
                 {modelsError}
@@ -900,7 +909,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
                 </Button>
               </div>
             ) : null}
-            {!hasModelsError && !modelsLoading && editableModels.length === 0 ? (
+            {modelsLoaded && !hasModelsError && !modelsLoading && editableModels.length === 0 ? (
               <div className="settings-models__empty" data-testid="settings-models-empty">
                 <img src={settingsEmptyBoxIllustration} alt="" aria-hidden />
                 <strong>{t('settingsPanel.models.empty')}</strong>
@@ -915,8 +924,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
                 </Button>
               </div>
             ) : null}
-            <div className="settings-models__list" aria-busy={saving || undefined} data-testid="settings-models-list">
-              {!hasModelsError && !modelsLoading ? models.map((model, index) => renderModelCard(model, index)) : null}
+            <div className="settings-models__list" aria-busy={modelsLoading || saving || undefined} data-testid="settings-models-list">
+              {displayedModels.map((model, index) => renderModelCard(model, index))}
             </div>
           </SettingsSection>
         </div>

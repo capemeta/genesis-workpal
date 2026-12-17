@@ -1064,7 +1064,7 @@ test('model Settings sources use the required RPCs without hardcoded vendor opti
   );
   assert.match(page, /customName: getModelDisplayName\(model\)/);
   assert.match(page, /metadata: formatModelMetadata\(model, t\)/);
-  assert.match(page, /models\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
+  assert.match(page, /displayedModels\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
   assert.doesNotMatch(page, /getModelDisplayGroups|setGroupDefaultModel|settings-model-group"/);
   assert.match(
     page,
@@ -1153,7 +1153,7 @@ test('models are listed flat without same-name auto grouping', () => {
   assert.match(settingsAssets, /ConnectivityIcon from '\.\/actions\/connectivity\.svg\?react'/);
   assert.match(settingsAssets, /test: ConnectivityIcon/);
   assert.doesNotMatch(groupsPage, /ChevronRight|expandedModelGroups|getModelDisplayGroups|setGroupDefaultModel/);
-  assert.match(page, /models\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
+  assert.match(page, /displayedModels\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
   assert.doesNotMatch(page, /setPrimary|isPrimary|canSetPrimary|settings-models-card-primary-tag/);
   assert.doesNotMatch(page, /settings-model-group__header|groupOrdinal|isDuplicate/);
   assert.doesNotMatch(settingsCss, /\.settings-model-group\s*\{/);

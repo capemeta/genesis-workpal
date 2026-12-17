@@ -281,6 +281,8 @@ class GenesisAuthService:
         self._flows_by_id: dict[str, _LoginFlow] = {}
         self._flow_id_by_state: dict[str, str] = {}
         self._session_lock = threading.Lock()
+        # Status readers must not wait for network I/O in credential mutations.
+        self._runtime_auth_issues_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._discovery_cache: tuple[str, float, dict[str, Any]] | None = None
         self._jwks_cache: tuple[str, float, dict[str, Any]] | None = None
@@ -324,7 +326,7 @@ class GenesisAuthService:
             return None
         return record
 
-    def get_status(self, request_origin: str = "") -> dict[str, Any]:
+    def get_status(self, request_origin: str = "", *, migrate_legacy: bool = True) -> dict[str, Any]:
         """Return frontend-safe authentication status and configuration summary."""
         cfg = self.get_config()
         effective_redirect = self.resolve_redirect_uri(request_origin)
@@ -339,14 +341,15 @@ class GenesisAuthService:
             }
         # Transparently migrate legacy v1 plaintext session files under the cross-process lock.
         if (
-            record.credentials_protection == "legacy_plaintext_v1"
+            migrate_legacy
+            and record.credentials_protection == "legacy_plaintext_v1"
             and self._store.protector.active_scheme != "plaintext_fallback_v1"
         ):
             record = self._migrate_legacy_plaintext_session(record)
         token_valid = record.is_access_token_valid()
         status = "authenticated" if token_valid else ("needs_refresh" if record.refresh_token else "expired")
         summary = record.to_public_summary()
-        with self._session_lock:
+        with self._runtime_auth_issues_lock:
             active_issues = [
                 msg
                 for identity, msg in self._runtime_auth_issues.values()
@@ -568,7 +571,7 @@ class GenesisAuthService:
                 record.login_generation = self._advance_session_generation(lock_file)
                 self._store.save(record)
                 self._last_error = None
-                self._runtime_auth_issues.clear()
+                self.clear_platform_auth_issue()
                 flow.status = "completed"
                 flow.error = None
         except GenesisAuthError as exc:
@@ -749,7 +752,7 @@ class GenesisAuthService:
             )
             self._store.save(rotated)
             self._last_error = None
-            self._runtime_auth_issues.clear()
+            self.clear_platform_auth_issue()
             return self._refresh_in_place(cfg, rotated) if should_probe else rotated
 
     def _refresh_in_place(
@@ -776,7 +779,7 @@ class GenesisAuthService:
         )
         self._store.save(updated)
         self._last_error = None
-        self._runtime_auth_issues.clear()
+        self.clear_platform_auth_issue()
         return updated
 
     def get_valid_session(self) -> GenesisSessionRecord:
@@ -824,7 +827,7 @@ class GenesisAuthService:
         """Record a runtime 401/auth mismatch scoped by capability domain so UI avoids a false green badge."""
         cleaned = (message or "").strip() or "平台受权接口鉴权未通过（HTTP 401），请重新登录"
         key = (source or "default").strip() or "default"
-        with self._session_lock:
+        with self._runtime_auth_issues_lock:
             self._runtime_auth_issues[key] = (expected_identity, cleaned)
 
     def clear_platform_auth_issue(
@@ -834,7 +837,7 @@ class GenesisAuthService:
         source: str | None = None,
     ) -> None:
         """Clear runtime platform auth warning for a specific capability domain (or all domains)."""
-        with self._session_lock:
+        with self._runtime_auth_issues_lock:
             if not self._runtime_auth_issues:
                 return
             if source is None:
@@ -1176,7 +1179,7 @@ class GenesisAuthService:
                     flow.consumed = True
                     flow.error = make_user_cancelled_error().to_dict()
             self._last_error = None
-            self._runtime_auth_issues.clear()
+            self.clear_platform_auth_issue()
         self._clear_models_cache_safe()
 
         revoked_remote = False

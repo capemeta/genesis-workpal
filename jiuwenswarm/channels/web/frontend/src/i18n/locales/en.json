@@ -3578,6 +3578,7 @@
     "title": "Session Management",
     "subtitle": "Browse and manage sessions and files",
     "history": "Session History",
+    "switching": "Switching conversations…",
     "count": "Up to 20 items, currently {{count}}",
     "empty": "No sessions",
     "restore": "Restore session",

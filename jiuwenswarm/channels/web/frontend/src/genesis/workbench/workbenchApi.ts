@@ -218,11 +218,12 @@ export async function parseWorkbenchUploadedFile(
 export async function fetchWorkbenchSessionsApi(
   appId: string,
   limit = 5,
+  signal?: AbortSignal,
 ): Promise<{ app_id: string; max_sessions: number; sessions: WorkbenchSessionSummary[] }> {
   const qs = new URLSearchParams({ app_id: appId, limit: String(limit) });
   return requestJson<{ app_id: string; max_sessions: number; sessions: WorkbenchSessionSummary[] }>(
     `/sessions?${qs.toString()}`,
-    { method: 'GET' },
+    { method: 'GET', signal },
   );
 }
 

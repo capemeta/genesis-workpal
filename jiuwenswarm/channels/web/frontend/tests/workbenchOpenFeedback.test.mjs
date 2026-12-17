@@ -128,6 +128,67 @@ function settle() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+test('two tabs for one app share a history list request', async () => {
+  const originalFetch = globalThis.fetch;
+  const response = deferred();
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests += 1;
+    return response.promise;
+  };
+  try {
+    resetStore({ openTabs: [makeTab('first'), makeTab('second')] });
+    const store = useWorkbenchStore.getState();
+    const first = store.loadAppSessionHistory('first', { autoLoadLatest: false });
+    const second = store.loadAppSessionHistory('second', { autoLoadLatest: false });
+    assert.equal(requests, 1);
+    response.resolve(Response.json({ sessions: [{ wb_session_id: 'history-record' }] }));
+    await Promise.all([first, second]);
+    assert.equal(useWorkbenchStore.getState().sessionHistoryByApp.first[0].wb_session_id, 'history-record');
+    assert.equal(useWorkbenchStore.getState().sessionHistoryByApp.second[0].wb_session_id, 'history-record');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a cold history switch cannot send to the previously visible session', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const detail = deferred();
+  const { fakeWindow } = installWindow();
+  const tabId = 'history-tab';
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests += 1;
+    return detail.promise;
+  };
+  try {
+    resetStore({
+      openTabs: [makeTab(tabId)],
+      activeSessionIdByTab: { [tabId]: 'old-record' },
+      analyzingByTab: {},
+      sessionDetailLoadingByTab: {},
+      previewHistorySessionByTab: {},
+    });
+    const store = useWorkbenchStore.getState();
+    const switching = store.selectAppSession(tabId, 'new-record');
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], true);
+    await store.runAiAnalysis(tabId, null, 'must stay a draft');
+    assert.equal(requests, 1);
+    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], 'old-record');
+    detail.resolve(Response.json({
+      session: { wb_session_id: 'new-record', app_id: 'existing', updated_at: Date.now() },
+      messages: [],
+    }));
+    await switching;
+    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], 'new-record');
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (globalThis.window === fakeWindow) globalThis.window = originalWindow;
+  }
+});
+
 test('the first click shows a loading tab immediately and repeated clicks share one native open', async () => {
   const originalWindow = globalThis.window;
   const originalFetch = globalThis.fetch;

@@ -1,6 +1,8 @@
 > **Notice**: **genesis WorkPal** is an independent downstream fork of [openJiuwen-ai/jiuwenswarm](https://github.com/openJiuwen-ai/jiuwenswarm) (Apache-2.0).
 > See [Git Workflow Guide](docs/workpal/Git协作与官方同步指南_2026-11-30.md) for branching and upstream sync conventions.
 > See [genesis WorkPal–Platform integration design](docs/workpal/顶层设计/工作台与平台能力接入设计_2026-12-04.md) for local execution, enterprise tools, and remote Runs.
+> The [App Assistant design (Chinese)](docs/workpal/应用助理/应用助理统一执行与可信数据设计_2026-12-17.md) covers data verification, reusable tasks, recording, and execution recovery.
+> Explore the [WorkPal prototype](docs/workpal/应用助理/应用助理与自动化工作台交互原型_2026-12-17.html), [Studio administration preview](docs/workpal/应用助理/应用助理与自动化工作台交互原型_2026-12-17.html#studio), and [deployment and automation design](docs/workpal/应用助理/应用助理组织配置与自动化交互设计_2026-12-17.md) for in-house and delegated development.
 > See the [WorkPal Office editing design (Chinese)](docs/workpal/顶层设计/WorkPal在线办公编辑与人机协同架构设计_2026-12-13.md) for the interaction prototype, message schema, and acceptance criteria.
 > See [genesis WorkPal UI & Productization Design](docs/workpal/产品化与UI视觉升级设计方案_2026-12-01.md) for UI, UX, and brand upgrade guidelines.
 > See [Platform Skill Integration Design](docs/workpal/Platform技能接入落地设计方案_2026-12-03.md) for Genesis Platform skill discovery, verified download, and pre-task online admission.

@@ -963,13 +963,17 @@ function AppContent({
     setHistoryRecoveryRevision((revision) => revision + 1);
   }), []);
   const sessionRestoreQueueRef = useRef<LatestSessionRestoreQueue | null>(null);
+  const sessionRestoreContextRef = useRef(0);
+  const pendingSessionIdRef = useRef<string | null>(null);
   // The server foreground can move ahead of the visible session when an older
   // session.switch succeeds after the user has already picked a newer target.
   // The next request must hide that foreground session, not the stale UI one.
   const serverForegroundRef = useRef<{ sessionId: string; mode?: string } | null>(null);
   const invalidatePendingSessionRestore = useCallback(() => {
     sessionRestoreQueueRef.current?.invalidate();
+    sessionRestoreContextRef.current += 1;
     serverForegroundRef.current = null;
+    pendingSessionIdRef.current = null;
     setPendingSessionId(null);
   }, []);
   const sessionMetadataRequestsRef = useRef(new Map<string, Promise<Session | null>>());
@@ -1795,13 +1799,18 @@ function AppContent({
       const lastSid = cronJobId
         ? (useCronStore.getState().lastRunSessionId[cronJobId] ?? '')
         : '';
-      if (current === cronSessionId || (lastSid !== '' && current === lastSid)) {
+      if (current === cronSessionId) {
         recoveryHistoryRefreshRef.current.add(cronSessionId);
         disposeInFlightHistoryHandles(cronSessionId);
         useChatStore.getState().setHistoryPagerMeta(cronSessionId, null);
         forcedHistoryRefreshRef.current.add(cronSessionId);
         setHistoryBootstrapKey((key) => key + 1);
         void loadSessionMetadata(cronSessionId);
+      } else if (lastSid && current === lastSid && !pendingSessionIdRef.current) {
+        void handleRestoreSession(cronSessionId, undefined, undefined, undefined, {
+          forceRefresh: true,
+          canActivate: () => sessionIdRef.current === lastSid,
+        }).catch((error) => console.warn('Failed to open cron result session:', error));
       }
     },
   });
@@ -4576,15 +4585,17 @@ function AppContent({
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    expectedSessionId?: string,
   ) => {
     const currentSessionId = sessionIdRef.current;
-    if (!currentSessionId) return;
+    if (!currentSessionId || (expectedSessionId && expectedSessionId !== currentSessionId)) return;
     const current = useSessionStore.getState().currentSession;
     if (current?.session_id === currentSessionId && current.npc_session) return;
     if (options && 'queuedTaskId' in options) {
       await sendMessage(content, currentSessionId, mediaItems, options);
       return;
     }
+    if (pendingSessionIdRef.current) return;
     const provenance = options && !('queuedTaskId' in options) ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
@@ -5075,6 +5086,7 @@ function AppContent({
     ): Promise<RestoreOutcome> => {
       const isCurrent = () => options?.isStillCurrent?.() ?? true;
       if (!isCurrent()) return 'superseded';
+      const restoreContext = sessionRestoreContextRef.current;
       if (options?.canActivate && !options.canActivate()) return 'rejected';
       for (const sid of pendingSessionEventReleasesRef.current.keys()) {
         if (sid !== targetSessionId) releasePendingSessionEvents(sid);
@@ -5121,7 +5133,9 @@ function AppContent({
             mode: resolvedMode,
             view_id: sessionViewIdRef.current,
           }, () => !isCurrent());
-          serverForegroundRef.current = { sessionId: targetSessionId, mode: resolvedMode };
+          if (restoreContext === sessionRestoreContextRef.current) {
+            serverForegroundRef.current = { sessionId: targetSessionId, mode: resolvedMode };
+          }
         } catch (error) {
           if (!isCurrent()) {
             releasePendingSessionEvents(targetSessionId);
@@ -5292,7 +5306,8 @@ function AppContent({
         queue = new LatestSessionRestoreQueue();
         sessionRestoreQueueRef.current = queue;
       }
-      setPendingSessionId(targetSessionId === sessionIdRef.current ? null : targetSessionId);
+      pendingSessionIdRef.current = targetSessionId;
+      setPendingSessionId(targetSessionId);
       return queue.enqueue(async (isCurrent) => {
         try {
           return await performSessionRestore(
@@ -5303,7 +5318,10 @@ function AppContent({
             { ...options, isStillCurrent: isCurrent },
           );
         } finally {
-          if (isCurrent()) setPendingSessionId(null);
+          if (isCurrent()) {
+            pendingSessionIdRef.current = null;
+            setPendingSessionId(null);
+          }
         }
       }).then(() => undefined);
     },
@@ -5495,7 +5513,12 @@ function AppContent({
       if (isToolPanelAutoHideViewport) {
         setToolPanelHidden(true);
       }
-      void handleRestoreSession(target.session_id, target.mode, target);
+      void handleRestoreSession(target.session_id, target.mode, target).catch((error) => {
+        toast.open({
+          content: error instanceof Error ? error.message : t('sessions.errors.switchSession'),
+          variant: 'error',
+        });
+      });
     },
     [
       confirmLeaveSettings,
@@ -5507,6 +5530,7 @@ function AppContent({
       isToolPanelAutoHideViewport,
       mode,
       setToolPanelHidden,
+      t,
     ],
   );
 
@@ -6439,6 +6463,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         )}
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
+                        isSessionSwitching={Boolean(pendingSessionId)}
                         onEnsureSession={ensureApplicationPluginSession}
                         conversationCreated={sessionId !== NEW_CONVERSATION_ID}
                         startingFirstConversation={sessionId === NEW_CONVERSATION_ID && startingFirstConversation}

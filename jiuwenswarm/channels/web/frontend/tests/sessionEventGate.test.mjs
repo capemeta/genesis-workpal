@@ -151,6 +151,7 @@ assert.ok(
 const restoreCode = appSource.slice(restoreArrowStart, restoreBodyEnd) + '\n    }';
 const compiledRestore = (await transform(`export default ${restoreCode}`, { loader: 'tsx', format: 'cjs' })).code;
 function restoreHandler(dependencies) {
+  dependencies = { sessionRestoreContextRef: { current: 0 }, ...dependencies };
   return new Function(
     ...Object.keys(dependencies),
     `const module = { exports: {} }; ${compiledRestore}; return module.exports.default;`,
@@ -242,7 +243,7 @@ for (const scenario of [
   });
 }
 
-test('a superseded switch records server foreground and the next switch hides it', async () => {
+async function checkSupersededSwitch(resetContext) {
   const received = [];
   const gate = createSessionEventGate(incoming => received.push(incoming.payload.content));
   const pendingReleases = new Map();
@@ -255,12 +256,14 @@ test('a superseded switch records server foreground and the next switch hides it
   const switches = [];
   const foreground = { current: null };
   const sessionIdRef = { current: 'ui-current' };
+  const sessionRestoreContextRef = { current: 0 };
   const performSessionRestore = restoreHandler({
     pendingSessionEventReleasesRef: { current: pendingReleases },
     releasePendingSessionEvents,
     webClient: { suspendSessionEvents: sessionId => gate.suspend(sessionId) },
     setChatWelcomeVariant: () => {},
     sessionIdRef,
+    sessionRestoreContextRef,
     serverForegroundRef: foreground,
     useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'agent' }) }) },
     useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => undefined }) },
@@ -272,6 +275,10 @@ test('a superseded switch records server foreground and the next switch hides it
     requestWithClientContextRetry: async (_request, _method, params) => {
       switches.push(params);
       stillCurrent = false; // the user picked a newer target during session.switch
+      if (resetContext) {
+        sessionIdRef.current = 'new-session';
+        sessionRestoreContextRef.current += 1;
+      }
       return {};
     },
     request: async () => ({}),
@@ -283,10 +290,10 @@ test('a superseded switch records server foreground and the next switch hides it
     { isStillCurrent: () => stillCurrent },
   );
   assert.equal(outcome, 'superseded');
-  assert.equal(sessionIdRef.current, 'ui-current');
+  assert.equal(sessionIdRef.current, resetContext ? 'new-session' : 'ui-current');
   assert.equal(pendingReleases.size, 0, 'stale restore must release its event gate');
   assert.equal(switches[0].previous_session_id, 'ui-current');
-  assert.equal(foreground.current.sessionId, 'stale-target');
+  assert.equal(foreground.current?.sessionId, resetContext ? undefined : 'stale-target');
   assert.equal(received.length, 0);
 
   let checks = 0;
@@ -319,5 +326,32 @@ test('a superseded switch records server foreground and the next switch hides it
     canActivate: () => ++checks === 1,
   });
   assert.equal(switches[1].session_id, 'latest-target');
-  assert.equal(switches[1].previous_session_id, 'stale-target');
+  assert.equal(switches[1].previous_session_id, resetContext ? 'new-session' : 'stale-target');
+}
+test('a superseded switch records server foreground and the next switch hides it', async () => {
+  await checkSupersededSwitch(false);
+});
+test('a late switch cannot repopulate the previous navigation context', async () => {
+  await checkSupersededSwitch(true);
+});
+
+test('manual sends are held during a switch and rejected if their session changed during submission', async () => {
+  const sendStart = appSource.indexOf('const handleSendMessage = useCallback(async (');
+  const sendEnd = appSource.indexOf('    const provenance =', sendStart);
+  const sendGuard = appSource.slice(sendStart, sendEnd).replace('const handleSendMessage = useCallback(', '');
+  const { code } = await transform(`export default ${sendGuard} return currentSessionId; }`, { loader: 'tsx', format: 'cjs' });
+  const dependencies = {
+    sessionIdRef: { current: 'from-session' },
+    pendingSessionIdRef: { current: 'to-session' },
+    useSessionStore: { getState: () => ({ currentSession: null }) },
+  };
+  const submit = new Function(
+    ...Object.keys(dependencies),
+    'const module = { exports: {} }; const exports = module.exports;\n' + code + '\nreturn module.exports.default;',
+  )(...Object.values(dependencies));
+  assert.equal(await submit('text', undefined, undefined, 'from-session'), undefined);
+  dependencies.pendingSessionIdRef.current = null;
+  dependencies.sessionIdRef.current = 'to-session';
+  assert.equal(await submit('text', undefined, undefined, 'from-session'), undefined);
+  assert.equal(await submit('text', undefined, undefined, 'to-session'), 'to-session');
 });

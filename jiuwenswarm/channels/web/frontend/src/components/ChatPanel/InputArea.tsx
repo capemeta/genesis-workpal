@@ -416,6 +416,7 @@ interface InputAreaProps {
   onSwitchMode: (mode: AgentMode) => Promise<boolean>;
   isProcessing: boolean;
   startingFirstConversation?: boolean;
+  isSessionSwitching?: boolean;
   autoFocusKey?: string | null;
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
@@ -877,6 +878,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onSwitchMode,
     isProcessing,
     startingFirstConversation = false,
+    isSessionSwitching = false,
     autoFocusKey = null,
     onNavigateToSkills,
     onNavigateToAgents,
@@ -3109,7 +3111,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   const handleSubmit = useCallback(async () => {
-    if (composerDisabled || isListening || isTranscribing) return;
+    if (composerDisabled || isSessionSwitching || isListening || isTranscribing) return;
     if (
       enterprise &&
       isTeamMode &&
@@ -3322,6 +3324,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     hasAttachmentErrors,
     isPreparingFiles,
     composerDisabled,
+    isSessionSwitching,
     isDesignLanding,
     isListening,
     isTranscribing,
@@ -3358,6 +3361,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const canSubmit =
     showStop ||
     (!composerDisabled &&
+      !isSessionSwitching &&
       !isListening &&
       !isTranscribing &&
       teamLiveReady &&
@@ -3381,6 +3385,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const fullDuplexActionEligible =
     !showStop &&
     !composerDisabled &&
+    !isSessionSwitching &&
     attachments.length === 0 &&
     !isListening &&
     !isTranscribing &&
@@ -6073,6 +6078,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
 
               <div className="chat-input-actions" data-testid="chat-panel-input-actions">
+                {isSessionSwitching && (
+                  <span className="text-xs text-text-muted" role="status" data-testid="chat-panel-session-switching">
+                    {t('sessions.switching')}
+                  </span>
+                )}
                 {startingFirstConversation && (
                   <span className="text-xs text-text-muted" role="status" data-testid="chat-panel-first-message-status">
                     {t('chatUi.turnStarting')}

@@ -3578,6 +3578,7 @@
     "title": "会话管理",
     "subtitle": "浏览并管理会话与文件",
     "history": "历史会话",
+    "switching": "正在切换会话…",
     "count": "最多 20 条，当前 {{count}} 条",
     "empty": "暂无任务",
     "restore": "恢复会话",

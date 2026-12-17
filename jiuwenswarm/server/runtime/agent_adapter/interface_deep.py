@@ -11085,7 +11085,13 @@ class JiuWenSwarmDeepAdapter:
         try:
             config_base = config_base or get_config()
             ssas_cfg = config_base.get("ssas", {}) if isinstance(config_base, dict) else {}
-            if ssas_cfg.get("enabled", False) is not True:
+            enabled_override = os.environ.get("SSAS_ENABLED")
+            enabled = (
+                enabled_override.lower() == "true"
+                if enabled_override is not None
+                else ssas_cfg.get("enabled", False) is True
+            )
+            if not enabled:
                 logger.info("[JiuWenSwarmDeepAdapter] AgentSSASSecurityRail disabled by config")
                 return None
             ssas_config = AgentSSASConfig.from_dict(ssas_cfg)

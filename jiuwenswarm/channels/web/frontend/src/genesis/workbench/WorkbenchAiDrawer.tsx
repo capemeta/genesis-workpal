@@ -1060,7 +1060,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const handleSend = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? inputText).trim();
     const chosenSkill = overridePrompt ? null : selectedExplicitSkill;
-    if ((!prompt && !chosenSkill) || analyzing) return;
+    const workbench = useWorkbenchStore.getState();
+    if (
+      (!prompt && !chosenSkill) ||
+      workbench.analyzingByTab[tab.tabId] ||
+      workbench.sessionDetailLoadingByTab[tab.tabId] ||
+      workbench.sessionDetailErrorByTab[tab.tabId] ||
+      workbench.previewHistorySessionByTab[tab.tabId]
+    ) return;
     if (hasUploadingAttachments) {
       toast.open({ content: '附件仍在解析中，请稍候完成后再发送', variant: 'info' });
       return;
@@ -2650,28 +2657,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   </div>
                 ) : null}
 
-                {sessionDetailLoading ? (
-                  <div className="gwb-ai-history-status-bar" role="status">
-                    <Loader2 size={13} className="gwb-spin" />
-                    <span>正在加载历史聊天记录…</span>
-                  </div>
-                ) : null}
-
-                {sessionDetailError ? (
-                  <div className="gwb-ai-history-status-bar gwb-ai-history-status-bar--error" role="alert">
-                    <AlertTriangle size={13} />
-                    <span>{sessionDetailError}</span>
-                    <button
-                      type="button"
-                      className="gwb-icon-btn gwb-icon-btn--xs"
-                      aria-label="关闭提示"
-                      onClick={() => clearSessionDetailError(tab.tabId)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ) : null}
-
                 {(previewHistory ? previewHistory.messages : messages).length === 0 && !sessionDetailLoading ? (
                   <div className="gwb-ai-welcome-clean">
                     <div className="gwb-ai-welcome-clean__hero">
@@ -3399,6 +3384,25 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             )}
 
             {/* Unified Modern Rounded Card Composer with Inline Attachment Tray & / Explicit Skill Invocation */}
+            {sessionDetailLoading ? (
+              <div className="gwb-ai-history-status-bar" role="status" data-testid="workbench-history-loading">
+                <Loader2 size={13} className="gwb-spin" aria-hidden="true" />
+                <span>{t('chat.historyLoading')}</span>
+              </div>
+            ) : sessionDetailError ? (
+              <div className="gwb-ai-history-status-bar gwb-ai-history-status-bar--error" role="alert" data-testid="workbench-history-error">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>{sessionDetailError}</span>
+                <button
+                  type="button"
+                  className="gwb-icon-btn gwb-icon-btn--xs"
+                  aria-label={t('common.close')}
+                  onClick={() => clearSessionDetailError(tab.tabId)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ) : null}
             <div className="gwb-ai-composer" data-gwb-mention-zone="true">
               <WorkbenchSlashMenu
                 open={slashMenuOpen}
@@ -3574,7 +3578,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       type="button"
                       className="gwb-ai-send-btn"
                       data-testid="workbench-send-btn"
-                      disabled={analyzing || hasUploadingAttachments || (!inputText.trim() && !selectedExplicitSkill)}
+                      disabled={
+                        analyzing || sessionDetailLoading || Boolean(sessionDetailError) || Boolean(previewHistory) ||
+                        hasUploadingAttachments || (!inputText.trim() && !selectedExplicitSkill)
+                      }
                       title={hasUploadingAttachments ? '附件解析完成后即可发送' : '发送指令'}
                       aria-label={hasUploadingAttachments ? '附件解析中' : '发送指令'}
                       onClick={() => void handleSend()}

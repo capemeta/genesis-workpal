@@ -169,6 +169,7 @@ interface ChatPanelProps {
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    expectedSessionId?: string,
   ) => void | Promise<string | void>;
   onEnsureSession: (initialTitle?: string) => Promise<string | null>;
   onForkSession: (
@@ -222,6 +223,7 @@ interface ChatPanelProps {
   historyPager?: ChatHistoryPagerProps | null;
   /** 历史会话首屏恢复中：保持聊天布局，避免短暂退回欢迎态 */
   isHistoryRestoring?: boolean;
+  isSessionSwitching?: boolean;
   /** Show an already-created empty conversation with the regular bottom composer. */
   conversationCreated?: boolean;
   startingFirstConversation?: boolean;
@@ -1234,6 +1236,7 @@ export const ChatPanel = React.memo(function ChatPanel({
   topicStarterProjectId = null,
   historyPager = null,
   isHistoryRestoring = false,
+  isSessionSwitching = false,
   conversationCreated = false,
   startingFirstConversation = false,
   npcSession = false,
@@ -2148,7 +2151,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       if (queued || !nextInput) {
         setIsSending(true);
         try {
-          onSendMessage(content, mediaItems, options);
+          onSendMessage(content, mediaItems, options, submittingSessionId ?? undefined);
         } finally {
           endPromptSubmit(submittingSessionId);
         }
@@ -2163,7 +2166,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       setIsSending(true);
       let sending: ReturnType<typeof onSendMessage>;
       try {
-        sending = onSendMessage(content, mediaItems, nextInput.provenance);
+        sending = onSendMessage(content, mediaItems, nextInput.provenance, submittingSessionId ?? undefined);
       } finally {
         endPromptSubmit(submittingSessionId);
       }
@@ -2256,7 +2259,7 @@ export const ChatPanel = React.memo(function ChatPanel({
           return;
         }
         setIsSending(true);
-        const realSessionId = await onSendMessage(topic.prompt, undefined, provenance);
+        const realSessionId = await onSendMessage(topic.prompt, undefined, provenance, activeSessionId ?? undefined);
         if (!realSessionId) {
           if (isCurrentClick()) setTopicStarterErrorKey('network.sendMessageFailed');
           releaseClickLatch();
@@ -2273,7 +2276,7 @@ export const ChatPanel = React.memo(function ChatPanel({
         console.error('topic_starters click failed:', error);
       });
     },
-    [ensureTopicStarterExposureAcknowledged, onSendMessage, sendTopicStarterEvent],
+    [activeSessionId, ensureTopicStarterExposureAcknowledged, onSendMessage, sendTopicStarterEvent],
   );
 
   // Keep only the shown cards of this slate that pass; an empty page falls back to the static entrances.
@@ -2749,6 +2752,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onSwitchMode={onSwitchMode}
                   isProcessing={isProcessing}
                   startingFirstConversation={startingFirstConversation}
+                  isSessionSwitching={isSessionSwitching}
                   autoFocusKey={autoFocusKey}
                   onNavigateToSkills={onNavigateToSkills}
                   onNavigateToAgents={onNavigateToAgents}
@@ -2895,6 +2899,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             onSwitchMode={onSwitchMode}
             isProcessing={isProcessing}
             startingFirstConversation={startingFirstConversation}
+            isSessionSwitching={isSessionSwitching}
             autoFocusKey={autoFocusKey}
             onNavigateToSkills={onNavigateToSkills}
             onNavigateToAgents={onNavigateToAgents}

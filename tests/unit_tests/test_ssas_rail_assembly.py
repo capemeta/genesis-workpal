@@ -7,10 +7,13 @@ _await_ssas_init_tasks 收口(等待/超时取消/剔除自愈)、backend 进程
 """
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
+import yaml
 
 import jiuwenswarm.server.runtime.agent_adapter.interface_deep as m
+from agent_ssas.core.framework.access_adapter.agent_remote_backend import AgentSSASRemoteBackend
 
 # agent-ssas 是必装依赖(uv.lock 固定): 缺失属安装/锁定失败, 本模块用例
 # 会在收集/运行期直接 error 硬红, 不设 skipif——避免依赖缺失时整模块跳过
@@ -18,13 +21,16 @@ import jiuwenswarm.server.runtime.agent_adapter.interface_deep as m
 
 
 @pytest.fixture(autouse=True)
-def _reset_ssas_globals():
+def _reset_ssas_globals(monkeypatch):
     """用例间隔离宿主侧进程级全局集合。
 
     本模块对 _SSAS_INIT_TASKS/_SSAS_CLOSE_TASKS/_SSAS_PENDING_INIT 做绝对
     数量断言, 全量套件中同进程其它模块若滞留条目会令断言假红; 每用例前
     清空恢复隔离基线。
     """
+    monkeypatch.delenv("SSAS_ENABLED", raising=False)
+    monkeypatch.delenv("SSAS_MODE", raising=False)
+    monkeypatch.delenv("SSAS_HOME", raising=False)
     with m._SSAS_INIT_TASKS_LOCK:
         m._SSAS_INIT_TASKS.clear()
         m._SSAS_INIT_TASK_KEYS.clear()
@@ -50,6 +56,46 @@ async def test_disabled_or_missing_config_returns_none():
         is None
     )
     assert m.JiuWenSwarmDeepAdapter._build_ssas_rail({"other": 1}) is None
+
+
+@pytest.mark.asyncio
+async def test_shipped_template_disables_ssas_but_operator_can_enable_it(tmp_path, monkeypatch):
+    template = Path(m.__file__).parents[3] / "resources" / "config.yaml"
+    config = yaml.safe_load(template.read_text(encoding="utf-8"))
+    config["ssas"]["ssas_home"] = str(tmp_path)
+    assert m.JiuWenSwarmDeepAdapter._build_ssas_rail(config) is None
+    assert not (tmp_path / "ssas").exists()
+
+    monkeypatch.setenv("SSAS_ENABLED", "true")
+    rail = m.JiuWenSwarmDeepAdapter._build_ssas_rail(config)
+    assert rail is not None
+    try:
+        await m._await_ssas_init_tasks()
+        assert rail._backend._initialized
+    finally:
+        await rail._backend._ssas_backend.close()
+    config["ssas"]["enabled"] = True
+    monkeypatch.setenv("SSAS_ENABLED", "false")
+    assert m.JiuWenSwarmDeepAdapter._build_ssas_rail(config) is None
+
+
+@pytest.mark.asyncio
+async def test_http_audit_opt_in_uses_remote_backend_without_local_storage(tmp_path):
+    rail = m.JiuWenSwarmDeepAdapter._build_ssas_rail(_cfg(
+        tmp_path,
+        mode="http",
+        http_endpoint="http://127.0.0.1:8443",
+        http_token="test-audit-token",
+    ))
+    assert rail is not None
+    backend = rail._backend._ssas_backend
+    try:
+        await m._await_ssas_init_tasks()
+        assert isinstance(backend, AgentSSASRemoteBackend)
+        assert str(backend._client.base_url).rstrip("/") == "http://127.0.0.1:8443"
+        assert not (tmp_path / "ssas").exists()
+    finally:
+        await backend.close()
 
 
 @pytest.mark.asyncio
