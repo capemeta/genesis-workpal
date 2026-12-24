@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { dispatchLibraryToChat } from '../library/libraryChatBridge';
 import type { WorkbenchGenericArtifact } from './types';
-import { prepareWorkbenchReportHandoff, saveWorkbenchReportSkill } from './workbenchApi';
+import { prepareWorkbenchReportHandoff } from './workbenchApi';
 
 interface WorkbenchReportHandoffProps {
   artifacts: WorkbenchGenericArtifact[];
@@ -19,8 +19,6 @@ export function WorkbenchReportHandoff({ artifacts, hideWorkbench }: WorkbenchRe
   const rows = [...new Map(reports.map((report) => [`${report.session_id}:${report.dataset_id}:${report.format}`, report]))];
   const selection = rows.filter(([key]) => checked.includes(key));
   const sessionId = selection[0]?.[1].session_id;
-  const datasetId = selection[0]?.[1].dataset_id;
-  const canSaveSkill = Boolean(datasetId && selection.every(([, report]) => report.dataset_id === datasetId));
 
   const handoff = async () => {
     if (!sessionId) return;
@@ -43,19 +41,6 @@ export function WorkbenchReportHandoff({ artifacts, hideWorkbench }: WorkbenchRe
       toast.open({ content: t('workbenchReport.checkDraft'), variant: 'info' });
     } catch (error) {
       toast.open({ content: error instanceof Error ? error.message : t('workbenchReport.unavailable'), variant: 'error' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveSkill = async () => {
-    if (!sessionId || !datasetId || !canSaveSkill) return;
-    setBusy(true);
-    try {
-      const { skill } = await saveWorkbenchReportSkill(sessionId, datasetId);
-      toast.open({ content: t('workbenchReport.skillSaved', { name: skill.name, id: skill.skill_id }), variant: 'success' });
-    } catch (error) {
-      toast.open({ content: error instanceof Error ? error.message : t('workbenchReport.skillUnavailable'), variant: 'error' });
     } finally {
       setBusy(false);
     }
@@ -93,15 +78,6 @@ export function WorkbenchReportHandoff({ artifacts, hideWorkbench }: WorkbenchRe
         onClick={() => void handoff()}
       >
         {t('workbenchReport.openDraft')}
-      </button>
-      <button
-        type="button"
-        className="gwb-btn-secondary gwb-btn-sm"
-        data-testid="workbench-report-save-skill"
-        disabled={!canSaveSkill || busy}
-        onClick={() => void saveSkill()}
-      >
-        {t('workbenchReport.saveSkill')}
       </button>
     </details>
   );

@@ -351,6 +351,9 @@ for lazy_package in (
     "jiuwenswarm.office",
     # WorkPal online Office collaboration router and agent tools are imported lazily.
     "jiuwenswarm.genesis_office",
+    "jiuwenswarm.genesis_updates",
+    "tuf",
+    "securesystemslib",
 ):
     lazy_runtime_submodules += collect_submodules(lazy_package)
 

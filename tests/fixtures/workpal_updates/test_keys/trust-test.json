@@ -1,0 +1,15 @@
+{
+  "keys": [
+    {
+      "algorithm": "ed25519",
+      "key_id": "test-workpal-update-release-v1",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA2yleO0Z7BaHT4pV/qatlRmk8JnEK1rwBr/bSDmsFYb4=\n-----END PUBLIC KEY-----\n",
+      "signer": "WorkPal Test Fixture (NOT FOR PRODUCTION)"
+    }
+  ],
+  "product": "workpal",
+  "revoked_key_ids": [],
+  "schema_version": 1,
+  "test_only": true,
+  "trust_domain": "workpal-test"
+}

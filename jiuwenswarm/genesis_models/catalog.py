@@ -10,7 +10,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
+from urllib.parse import urlparse
 
 import httpx
 
@@ -29,6 +30,9 @@ GENESIS_PLATFORM_MODEL_SOURCE = "genesis-platform"
 # Do NOT use ":" in model_id — JiuwenSwarm encodes selections as "model:<id>" / "model_group:<id>[:<route_id>]"
 # and parses them with split(":", 2).
 GENESIS_MODEL_ID_PREFIX = "genesis_"
+ModelEgressZone = Literal["local", "intranet", "external", "unknown"]
+VALID_MODEL_EGRESS_ZONES: frozenset[str] = frozenset({"local", "intranet", "external", "unknown"})
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _CACHE_TTL_SECONDS = 120.0
 _ERROR_CACHE_TTL_SECONDS = 10.0
 _CACHE_LOCK = threading.RLock()
@@ -74,6 +78,7 @@ class GenesisEnterpriseModel:
     context_window: int | None = None
     created: int = 0
     owned_by: str = "enterprise"
+    egress_zone: str = "intranet"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -91,6 +96,8 @@ class GenesisEnterpriseModel:
             resource_scope = raw_scope
         else:
             resource_scope = "user" if owned_by == "user" else "tenant"
+        raw_zone = str(data.get("egress_zone") or "").strip().lower()
+        egress_zone = raw_zone if raw_zone in {"local", "intranet", "external"} else "intranet"
         return cls(
             id=model_id,
             display_name=str(data.get("display_name") or model_id).strip(),
@@ -103,7 +110,33 @@ class GenesisEnterpriseModel:
             context_window=context_window,
             created=int(data.get("created") or 0),
             owned_by=owned_by,
+            egress_zone=egress_zone,
         )
+
+
+def classify_model_egress_zone(entry: Any) -> ModelEgressZone:
+    """Derive a zero-trust data egress zone for a runtime model config entry."""
+    if not isinstance(entry, dict):
+        return "unknown"
+    meta = entry.get("genesis_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    explicit = str(entry.get("egress_zone") or meta.get("egress_zone") or "").strip().lower()
+    if explicit in {"local", "intranet", "external"}:
+        return explicit  # type: ignore[return-value]
+    if is_genesis_model_entry(entry):
+        return "intranet"
+    client_cfg = entry.get("model_client_config")
+    client_cfg = client_cfg if isinstance(client_cfg, dict) else {}
+    api_base = str(client_cfg.get("api_base") or entry.get("api_base") or "").strip()
+    if not api_base:
+        return "unknown"
+    parsed = urlparse(api_base)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return "unknown"
+    if host in _LOOPBACK_HOSTS:
+        return "local"
+    return "external"
 
 
 def is_genesis_model_entry(entry: Any) -> bool:
@@ -138,6 +171,7 @@ def build_genesis_model_entry(
         "alias": model.display_name,
         "is_default": False,
         "source": GENESIS_PLATFORM_MODEL_SOURCE,
+        "egress_zone": model.egress_zone,
         "read_only": True,
         "is_free": False,
         "genesis_meta": {
@@ -145,6 +179,7 @@ def build_genesis_model_entry(
             "provider_code": model.provider_code,
             "provider_name": model.provider_name,
             "resource_scope": model.resource_scope,
+            "egress_zone": model.egress_zone,
             "is_org_default": model.is_default and model.resource_scope == "tenant",
             "is_personal_default": model.is_default and model.resource_scope == "user",
             "supports_stream": model.supports_stream,

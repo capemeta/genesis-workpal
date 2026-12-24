@@ -89,6 +89,7 @@ dependencies = [
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
     "openjiuwen-runtime-foundation @ git+https://gitcode.com/openJiuwen/agent-runtime.git@70548ece15a0080da705237ae5900883678f1940#subdirectory=foundation",
+    "tuf>=6.0,<7",
 ]
 
 [project.optional-dependencies]

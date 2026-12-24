@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import uuid
 import portalocker
 
 from jiuwenswarm.common.paths import get_workspace_root_dir
+from jiuwenswarm.common.config import _atomic_replace
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
 _LOCK = threading.RLock()
@@ -26,6 +28,7 @@ VALID_RUN_STATUSES = frozenset(
         "running",
         "paused",
         "waiting_human",
+        "waiting_heal",
         "waiting_auth",
         "completed",
         "failed",
@@ -80,6 +83,7 @@ class RunStateStore:
         trigger: str = "manual",
         run_id: str | None = None,
         request_fingerprint: str = "",
+        execution_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         cid = run_id or f"run_{uuid.uuid4().hex[:12]}"
         run_dir = self._resolve_run_dir(cid)
@@ -107,8 +111,25 @@ class RunStateStore:
         }
         if request_fingerprint:
             state["workbench_request_fingerprint"] = request_fingerprint
+        if execution_context is not None:
+            state.update(execution_context)
+        self.record_progress(state)
         self.save_state(cid, state)
         return state
+
+    @staticmethod
+    def _progress_digest(state: dict[str, Any]) -> str:
+        # Bind the page and trace to the admission. Status-only writes must never recertify progress.
+        fields = ("run_id", "session_instance_id", "requirements_digest", "skill_slug", "params",
+                  "current_step_index", "trace", "verified_page_url", "observed_rows")
+        encoded = json.dumps([state.get(key) for key in fields], ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def record_progress(cls, state: dict[str, Any]) -> None:
+        """Advance the read checkpoint only at admission and after a successful step."""
+        if (state.get("requirements") or {}).get("kind") == "workflow":
+            state["progress_digest"] = cls._progress_digest(state)
 
     def save_state(self, run_id: str, state: dict[str, Any]) -> dict[str, Any]:
         run_dir = self._resolve_run_dir(run_id)
@@ -117,6 +138,8 @@ class RunStateStore:
         if status not in VALID_RUN_STATUSES:
             raise WorkbenchError(400, "INVALID_RUN_STATUS", f"非法的运行状态: {status}")
         state["updated_at"] = _utc_now()
+        if "state_version" in state:
+            state["state_version"] += 1
         state_path = run_dir / "state.json"
         encoded = json.dumps(state, ensure_ascii=False, indent=2)
         with _LOCK:
@@ -124,7 +147,7 @@ class RunStateStore:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(encoded)
-                os.replace(tmp_name, state_path)
+                _atomic_replace(Path(tmp_name), state_path)
             except Exception:
                 try:
                     os.unlink(tmp_name)
@@ -139,11 +162,16 @@ class RunStateStore:
         if not state_path.is_file():
             raise WorkbenchError(404, "RUN_NOT_FOUND", "未找到对应的自动化运行记录")
         try:
-            data = json.loads(state_path.read_text(encoding="utf-8"))
+            with _LOCK:
+                data = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise WorkbenchError(500, "RUN_STATE_CORRUPTED", "运行状态文件已损坏") from exc
         if not isinstance(data, dict):
             raise WorkbenchError(500, "RUN_STATE_CORRUPTED", "运行状态格式无效")
+        manifest = data.get("requirements")
+        if (isinstance(manifest, dict) and manifest.get("kind") == "workflow"
+                and data.get("progress_digest") != self._progress_digest(data)):
+            raise WorkbenchError(409, "WORKBENCH_EVIDENCE_CHANGED", "Workflow checkpoint changed")
         return data
 
     def list_runs(self, limit: int = 30) -> list[dict[str, Any]]:

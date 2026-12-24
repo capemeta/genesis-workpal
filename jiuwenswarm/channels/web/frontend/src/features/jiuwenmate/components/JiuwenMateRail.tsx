@@ -5,7 +5,7 @@ import MemoryIcon from '../../../assets/memory.svg?react';
 import { GENESIS_APP_TITLE, GENESIS_LOGO_URL } from '../../../genesis/brandConfig';
 import { GenesisAccountDock } from '../../../genesis/auth/GenesisAccountDock';
 import { GenesisModeSwitcher } from '../../../genesis/GenesisModeSwitcher';
-import { isTeamCapabilityNavKey, type CapabilityNavKey } from '../../../genesis/CapabilityHubBar';
+import { isTeamCapabilityNavKey, type TeamCapabilityNavKey } from '../../../genesis/CapabilityHubBar';
 import { tLib } from '../../../genesis/library/i18n';
 import { visibleJiuwenMatePublicPages } from '../publicNav';
 import type { JiuwenMateExistingPage } from '../types';
@@ -36,7 +36,7 @@ const existingIcons: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   'jiuwenmate.nav.settings': Settings,
 };
 
-const TEAM_CAPABILITY_LABELS: Record<CapabilityNavKey, string> = {
+const TEAM_CAPABILITY_LABELS: Record<TeamCapabilityNavKey, string> = {
   agents: 'jiuwenmate.nav.plaza',
   skills: 'jiuwenmate.nav.skills',
   connectorMarket: 'jiuwenmate.nav.extensions',
@@ -66,7 +66,7 @@ export function JiuwenMateRail({
   );
   const showUpdatePage = !hiddenPages.includes('updatepanel');
 
-  const [lastCapabilityNav, setLastCapabilityNav] = useState<CapabilityNavKey>('agents');
+  const [lastCapabilityNav, setLastCapabilityNav] = useState<TeamCapabilityNavKey>('agents');
 
   useEffect(() => {
     if (activePublicLabel === 'jiuwenmate.nav.plaza') setLastCapabilityNav('agents');

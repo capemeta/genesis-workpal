@@ -1,0 +1,8 @@
+{
+  "algorithm": "ed25519",
+  "key_id": "test-workpal-update-release-v1",
+  "payload_sha256": "5eb1c1c736c57053dcc1fe485cb4c07fe26c82d1a51b8a7cd47665a4d19f207c",
+  "schema_version": 1,
+  "signature": "02hRbmMcNCF8f9eof3IrJP7RWov12ZwYlHdpraYy9Wqw4GxnsVr9WX+FWIrTw28w/EowWxx0mLUyR1OQt03LDQ==",
+  "signer": "WorkPal Test Fixture (NOT FOR PRODUCTION)"
+}

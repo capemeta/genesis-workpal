@@ -7,6 +7,7 @@ import {
   isImageFilename,
   isPdfFilename,
   resolveActiveMicroStep,
+  resolveLiveStageRail,
   resolvePendingAttachmentStatusText,
   resolveReadyAttachmentMetaText,
   resolveThinkingStatusLabel,
@@ -20,7 +21,7 @@ test('turn outcome uses the terminal result and supports historical messages', (
   assert.equal(resolveWorkbenchTurnOutcome({ turnOutcome: 'incomplete', error: false }), 'incomplete');
   assert.equal(resolveWorkbenchTurnOutcome({ error: true, errorCode: 'TURN_CANCELLED' }), 'cancelled');
   assert.equal(resolveWorkbenchTurnOutcome({ error: true }), 'failed');
-  assert.equal(resolveWorkbenchTurnOutcome({ error: false }), 'completed');
+  assert.equal(resolveWorkbenchTurnOutcome({ error: false }), 'reply');
 });
 
 test('file type & filename helpers handle images, PDFs, and Windows/POSIX paths', () => {
@@ -204,6 +205,39 @@ test('resolveThinkingStatusLabel progresses calmly without mentioning page inspe
   assert.equal(resolveThinkingStatusLabel(10), '仍在深度处理中…');
 });
 
+test('resolveLiveStageRail tracks macro stage progression accurately from preparing through delivering', () => {
+  assert.equal(resolveLiveStageRail([]).activeIndex, 0);
+  assert.equal(
+    resolveLiveStageRail([{ kind: 'stage', stageId: 'preparing', status: 'running' }]).activeIndex,
+    0,
+  );
+  assert.equal(
+    resolveLiveStageRail([
+      { kind: 'stage', stageId: 'preparing', status: 'done' },
+      { kind: 'stage', stageId: 'planning', status: 'running' },
+    ]).activeIndex,
+    1,
+  );
+  assert.equal(
+    resolveLiveStageRail([
+      { kind: 'stage', stageId: 'planning', status: 'done' },
+      { kind: 'stage', stageId: 'navigating', status: 'running' },
+    ]).activeIndex,
+    2,
+  );
+  assert.equal(
+    resolveLiveStageRail([
+      { kind: 'stage', stageId: 'collecting', status: 'done' },
+      { kind: 'stage', stageId: 'delivering', status: 'running' },
+    ]).activeIndex,
+    3,
+  );
+  assert.equal(
+    resolveLiveStageRail([{ kind: 'tool', status: 'running' }]).activeIndex,
+    2,
+  );
+});
+
 test('resolveWorkbenchReviewNotice stays silent for normal chat, navigation, and failed/cancelled turns', () => {
   assert.equal(
     resolveWorkbenchReviewNotice({ role: 'user', content: '合计 1000 元' }),
@@ -251,6 +285,30 @@ test('resolveWorkbenchReviewNotice elevates caution tier for objective uncertain
     level: 'caution',
     primaryReason: 'incomplete_turn',
     reasons: ['incomplete_turn', 'visual_extract'],
+  });
+
+  // Historical ended turn downgraded to turnOutcome='incomplete' by history_store must NOT emit incomplete_turn caution.
+  const endedHistory = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '统计已完成并生成 Word 报告',
+    turnOutcome: 'incomplete',
+    historyVerification: 'unknown',
+    historyExecution: 'ended',
+  });
+  assert.equal(endedHistory, null);
+
+  // Truly incomplete historical turn MUST still keep incomplete_turn caution.
+  const trulyIncompleteHistory = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '执行中途断开',
+    turnOutcome: 'incomplete',
+    historyVerification: 'unknown',
+    historyExecution: 'disconnected',
+  });
+  assert.deepEqual(trulyIncompleteHistory, {
+    level: 'caution',
+    primaryReason: 'incomplete_turn',
+    reasons: ['incomplete_turn'],
   });
 
   const partial = resolveWorkbenchReviewNotice({
@@ -375,4 +433,30 @@ test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliv
   });
   assert.equal(markdownTableSummary?.level, 'subtle');
   assert.equal(markdownTableSummary?.primaryReason, 'numeric_summary');
+});
+
+test('blocked preflight outcomes suppress redundant review notice and stage spans show timeline', () => {
+  assert.equal(
+    resolveWorkbenchReviewNotice({
+      role: 'assistant',
+      content: '当前处于仅查看模式，无法自动打开目标菜单。',
+      turnOutcome: 'blocked',
+      timeline: [{ id: 'stage_planning_1', kind: 'stage', stageId: 'planning', status: 'skipped', label: '解析任务目标' }],
+    }),
+    null,
+  );
+
+  assert.equal(
+    shouldShowAutomationTimeline({
+      status: 'running',
+      currentLabel: '解析任务目标与当前页面',
+      activeTargetTabId: 'tab-1',
+      trace: [],
+      timeline: [{ id: 'stage_planning_1', kind: 'stage', stageId: 'planning', status: 'running', label: '解析任务目标' }],
+      pendingApproval: null,
+      phase: 'planning',
+      hasPageActivity: false,
+    }),
+    true,
+  );
 });

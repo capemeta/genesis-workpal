@@ -24,7 +24,7 @@ export interface WorkbenchPageTrend {
   dateColumn?: string;
   unit?: 'day' | 'week' | 'month' | 'quarter';
   groupColumn?: string;
-  metric?: 'count' | 'sum' | 'avg' | 'min' | 'max';
+  metric?: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'ratio';
   valueColumn?: string;
   rowCount: number;
   excludedCount: number;
@@ -34,7 +34,7 @@ export interface WorkbenchPageTrend {
   points?: Array<{ period: string; count: number }>;
   grouping?: {
     column: string;
-    series: Array<{ label: string | null; counts: number[] }>;
+    series: Array<{ label: string | null; counts: Array<number | null> }>;
   };
   categories?: WorkbenchChartCategory[];
 }

@@ -3,11 +3,157 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  captureApiDataset,
+  collectPaginatedTable,
+  followVisibleLink,
+  readVisibleTable,
   blockedToolResponse,
   filterServerMessage,
   isHighRiskActionArgs,
   resolveWorkbenchActionPolicy,
 } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+test('API coverage distinguishes count agreement, truncation, conflict and invalid schema', async () => {
+  const origin = 'https://inventory.example';
+  const rec = { url: origin + '/items', method: 'GET', itemsPath: 'items', totalCount: 2 };
+  const ring = { getApiRecord: () => rec };
+  const capture = () => captureApiDataset({}, ring, 'inventory-tab', { req_id: 'page-1' }, new Set([origin]), 'read_only');
+  rec.data = { items: [{ id: 'A' }, { id: 'B' }] };
+  assert.equal((await capture()).coverage.status, 'unknown');
+  rec.totalCount = 1;
+  assert.equal((await capture()).coverage.reason, 'ROW_COUNT_CONFLICT');
+  rec.totalCount = 2001;
+  rec.data.items = Array.from({ length: 2001 }, (_, i) => ({ id: String(i) }));
+  const limited = await capture();
+  assert.equal(limited.records.length, 2000);
+  assert.equal(limited.coverage.status, 'partial');
+  assert.equal(limited.coverage.reason, 'API_CAPTURE_LIMIT');
+  rec.data = { error: 'Please sign in' };
+  assert.equal((await capture()).error, 'API_RECORD_SCHEMA_MISMATCH');
+  rec.totalCount = 0;
+  rec.data = { items: [] };
+  assert.deepEqual((await capture()).records, []);
+  assert.equal((await capture()).coverage.status, 'unknown');
+});
+
+test('transport cancels a local pagination loop by request id, including on close', async () => {
+  const { JsonLineStdioTransport } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  let active;
+  const transport = new JsonLineStdioTransport({
+    async handleCustomTool(message, signal) {
+      active = signal;
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      return { id: message.id, result: {} };
+    },
+  });
+  const replies = [];
+  transport.send = async message => replies.push(message);
+  const call = id => transport._handleMessage({ method: 'tools/call', id, params: { name: 'workbench_collect_paginated_table' } });
+  const cancel = id => transport._handleMessage({ method: 'notifications/cancelled', params: { requestId: id } });
+  const first = call(1);
+  await cancel(2);
+  assert.equal(active.aborted, false);
+  await call(2);
+  assert.match(replies[0].result.content[0].text, /DATASET_BUSY/);
+  await cancel(1);
+  assert.equal(active.aborted, true);
+  await first;
+  const second = call(3);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(active.aborted, false);
+  await transport.close();
+  assert.equal(active.aborted, true);
+  await second;
+});
+
+test('pagination limit remains visible when the last batch crosses the cap', async () => {
+  const origin = 'https://queue.example';
+  const page = {
+    url: () => origin + '/queue',
+    evaluate: async () => ({ columns: ['Key'], records: [{ Key: 'A' }, { Key: 'B' }] }),
+  };
+  const result = await collectPaginatedTable(page, { max_records: 1 }, new Set([origin]));
+  assert.deepEqual(result.records, [{ Key: 'A' }]);
+  assert.equal(result.coverage.status, 'partial');
+  assert.equal(result.coverage.reason, 'ROW_LIMIT_REACHED');
+});
+
+test('a cached response from before a same-address reload cannot verify the new document', async () => {
+  const { createNetworkRingCollector } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const origin = 'https://orders.example';
+  const documentUrl = origin + '/orders';
+  const hooks = new Map();
+  const frame = {};
+  const page = { url: () => documentUrl, mainFrame: () => frame, on: (event, handler) => hooks.set(event, handler),
+    evaluate: async () => null };
+  const ring = createNetworkRingCollector(new Set([origin]));
+  ring.attachPage(page, 'tab');
+  const request = { method: () => 'GET' };
+  hooks.get('request')(request);
+  const response = {
+    request: () => request, url: () => origin + '/api/orders', status: () => 200,
+    headers: () => ({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify({ items: [{ id: '001' }], total: 1 }),
+  };
+  await hooks.get('response')(response);
+  const [record] = ring.listApis('tab', '/api/orders');
+  const args = { req_id: record.reqId, expected_url: documentUrl };
+  assert.equal((await captureApiDataset(page, ring, 'tab', args, new Set([origin]), 'read_only')).records.length, 1);
+  hooks.get('framenavigated')(frame);
+  await hooks.get('response')(response);
+  assert.equal((await captureApiDataset(page, ring, 'tab', args, new Set([origin]), 'read_only')).error, 'API_RECORD_NOT_FOUND');
+  assert.deepEqual(ring.listApis('tab', '/api/orders'), []);
+});
+
+test('single page observation refuses a different URL and detects navigation during the read', async () => {
+  const origin = 'https://orders.example';
+  const allowed = new Set([origin]);
+  let url = origin + '/orders?team=A';
+  let calls = 0;
+  let changeDuringRead = false;
+  const page = {
+    url: () => url,
+    evaluate: async (_fn, args) => {
+      calls++;
+      assert.deepEqual(args.expectedHeaders, ['Key']);
+      if (changeDuringRead) url = origin + '/orders?team=B';
+      return { columns: ['Key'], records: [{ Key: '001' }] };
+    },
+  };
+  assert.equal((await readVisibleTable(page, 1, allowed, ['Key'], '', origin + '/orders?team=B')).error,
+    'WORKBENCH_PAGE_MISMATCH');
+  assert.equal(calls, 0);
+  const observed = await readVisibleTable(page, 1, allowed, ['Key'], '', url);
+  assert.deepEqual(observed.records, [{ Key: '001' }]);
+  assert.equal((await readVisibleTable(page, 1, allowed, ['Key'], '', url, { column: 'Key', value: '1' })).error,
+    'WORKBENCH_ROW_UNVERIFIED');
+  assert.deepEqual((await readVisibleTable(page, 1, allowed, ['Key'], '', url, { column: 'Key', value: '001' })).records,
+    [{ Key: '001' }]);
+  changeDuringRead = true;
+  assert.equal((await readVisibleTable(page, 1, allowed, ['Key'], '', url)).error, 'WORKBENCH_PAGE_CHANGED');
+});
+
+test('same-origin redirect does not prove arrival at an observed destination', async () => {
+  const origin = 'https://orders.example';
+  let url = origin + '/home';
+  let nextUrl = origin + '/sign-in';
+  let detached = 0;
+  const session = {
+    send: async () => ({ frameTree: { frame: { id: 'root' } } }),
+    on() {},
+    detach: async () => { detached++; },
+  };
+  const page = {
+    url: () => url,
+    evaluate: async () => 'ok',
+    context: () => ({ newCDPSession: async () => session }),
+    goto: async () => { url = nextUrl; return { ok: () => true }; },
+  };
+  assert.equal((await followVisibleLink(page, '/orders', new Set([origin]))).error, 'WORKBENCH_PAGE_MISMATCH');
+  nextUrl = origin + '/orders';
+  assert.deepEqual(await followVisibleLink(page, '/orders', new Set([origin])), { ok: true });
+  assert.equal(detached, 2);
+});
 
 test('resolveWorkbenchActionPolicy defaults to unrestricted and recognizes read_only / guided_auto', () => {
   assert.equal(resolveWorkbenchActionPolicy({}), 'unrestricted');
@@ -51,6 +197,7 @@ test('filterServerMessage hides write tools in read_only and eval tools in guide
     'workbench_list_visible_links',
     'workbench_read_visible_table',
     'workbench_list_apis',
+    'workbench_inspect_api_schema',
   ]);
   assert.ok(!workbenchReadOnlyNames.includes('workbench_frame_click'));
   assert.ok(!workbenchReadOnlyNames.includes('workbench_collect_paginated_table'));
@@ -70,6 +217,7 @@ test('filterServerMessage hides write tools in read_only and eval tools in guide
   assert.ok(!unrestrictedNames.includes('workbench_page_profile'));
   assert.ok(!unrestrictedNames.includes('workbench_frame_click'));
   assert.ok(!unrestrictedNames.includes('workbench_capture_api'));
+  assert.ok(!unrestrictedNames.includes('workbench_inspect_api_schema'));
   assert.ok(!unrestrictedNames.includes('workbench_collect_paginated_table'));
   assert.ok(guidedNames.includes('browser_snapshot'));
   assert.ok(guidedNames.includes('browser_click'));
@@ -188,7 +336,8 @@ test('guardedContext enforces scoped multi-target allowlist and hides non-allowl
   assert.equal(isHighRiskElementMetadata({ type: 'submit', innerText: '确定' }), true);
   assert.equal(isHighRiskElementMetadata({ tag: 'button', type: '', inForm: true, innerText: '确定保存' }), true);
   assert.equal(isHighRiskElementMetadata({ tag: 'button', type: 'submit', inForm: false, inNav: true, title: '标签管理' }), false);
-  assert.equal(isHighRiskElementMetadata({ tag: 'button', type: 'submit', inForm: true, innerText: '搜索' }), false);
+  assert.equal(isHighRiskElementMetadata({ tag: 'button', type: 'submit', inForm: true, innerText: '搜索' }), true);
+  assert.equal(isHighRiskElementMetadata({ tag: 'input', type: 'image', inForm: true, inNav:true, title:'Next' }), true);
   assert.equal(isHighRiskElementMetadata({ innerText: '确认报送' }), true);
   assert.equal(isHighRiskElementMetadata({ ariaLabel: 'Approve Request' }), true);
   assert.equal(isHighRiskElementMetadata({ innerText: '智能体' }), false);
@@ -360,11 +509,11 @@ test('Workbench accessibility snapshots keep root controls and omit embedded fra
   assert.doesNotMatch(scoped, /Embedded frame/);
 });
 
-test('workbench_capture_api policy, safe POST list detection, pagination params, and post-action delta signals', async () => {
+test('workbench_capture_api policy, observation-only POST, pagination params, and post-action delta signals', async () => {
   const {
     blockedToolResponse,
     detectApiPaginationParams,
-    isSafeReadOnlyListPost,
+    paginationCapabilities,
     JsonLineStdioTransport,
   } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
 
@@ -381,11 +530,11 @@ test('workbench_capture_api policy, safe POST list detection, pagination params,
   assert.match(blockedToolResponse(pagedApi, 'read_only').result.content[0].text, /READ_ONLY_POLICY_BLOCKED/);
   assert.equal(blockedToolResponse(pagedApi, 'guided_auto'), null);
 
-  // Safe read-only list POST detection blocks write endpoints and allows read-only list queries.
-  assert.equal(isSafeReadOnlyListPost({ method: 'POST', itemsPath: 'rows', urlPath: '/api/cert/apply/list' }), true);
-  assert.equal(isSafeReadOnlyListPost({ method: 'POST', itemsPath: 'rows', urlPath: '/api/cert/apply/delete' }), false);
-  assert.equal(isSafeReadOnlyListPost({ method: 'POST', itemsPath: 'rows', urlPath: '/api/order/submit' }), false);
-  assert.equal(isSafeReadOnlyListPost({ method: 'POST', itemsPath: '', urlPath: '/api/cert/apply/list' }), false);
+  assert.deepEqual(paginationCapabilities('GET'), { paginatable: true, observationOnly: false });
+  for (const method of ['POST', 'PUT', 'DELETE', 'unknown']) {
+    assert.deepEqual(paginationCapabilities(method), { paginatable: false, observationOnly: true });
+  }
+  assert.deepEqual(paginationCapabilities('GET', true), { paginatable: false, observationOnly: true });
 
   // Pagination param detection from query, JSON body, and RuoYi/JSP form-urlencoded body.
   assert.deepEqual(
@@ -430,7 +579,8 @@ test('workbench_capture_api policy, safe POST list detection, pagination params,
   const formApis = formRing.listApis('t-form');
   assert.equal(formApis.length, 1);
   assert.equal(formApis[0].detectedPageParam, 'pageNum');
-  assert.equal(formApis[0].paginatable, true);
+  assert.equal(formApis[0].paginatable, false);
+  assert.equal(formApis[0].observationOnly, true);
   assert.equal('replayHeaders' in formApis[0], false);
   assert.doesNotMatch(JSON.stringify(formApis), /secret-jwt/);
 
@@ -542,4 +692,939 @@ test('extractVisibleTable expands rectangular JSP rowspan cells, skips ElementUI
   ]);
   assert.equal(out.pagination.page, 2);
   assert.equal(out.pagination.totalRowsOnly, 156);
+});
+
+test('a second in-flight, failed or evicted request cannot leave a unique replay receipt', async () => {
+  const { createNetworkRingCollector } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const origin = 'https://order.example';
+  const main = {};
+  const documentUrl = origin + '/orders';
+  const hooks = {};
+  const ring = createNetworkRingCollector(new Set([origin]));
+  ring.attachPage({mainFrame:()=>main, url:()=>documentUrl, on:(event, fn)=>{hooks[event]=fn;}}, 'one');
+  const request = (frame = main) => ({method:()=>'GET', url:()=>origin + '/api', frame:()=>frame});
+  const answer = async req => {
+    hooks.request(req);
+    await hooks.response({request:()=>req, url:req.url, status:()=>200, headers:()=>({'content-type':'application/json'}),
+      text:async()=>JSON.stringify({items:[{key:'ok'}]})});
+  };
+  const exact = () => ring.exactResponses('one', documentUrl, '/api');
+  await answer(request());
+  assert.equal(exact().length, 1);
+  hooks.request(request());
+  assert.notEqual(exact().length, 1);
+  for (let i=0; i<40; i++) ring.pushEntry('one', {url:origin+'/other'});
+  await answer(request());
+  assert.notEqual(exact().length, 1);
+  hooks.framenavigated(main);
+  await answer(request({}));
+  assert.notEqual(exact().length, 1);
+  hooks.framenavigated(main);
+  await answer(request());
+  assert.equal(exact().length, 1);
+});
+
+
+test('a changed login invalidates the whole browser lease without disclosing credentials', async () => {
+  const { createIdentityGuard } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  let token = 'alpha';
+  const page = {
+    url: () => 'https://orders.example.test/list',
+    context: () => ({ newCDPSession: async () => ({
+      send: async name => name === 'Network.getCookies'
+        ? { cookies: [{ name: 'sid', domain: 'orders.example.test', path: '/', value: token }] } : { entries: [] },
+      detach: async () => {},
+    }) }),
+  };
+  const guard = createIdentityGuard([page]);
+  assert.equal(await guard(), true);
+  token = 'beta';
+  assert.equal(await guard(), false);
+  assert.equal(guard.getLastFailure().reason, 'cookie_changed');
+  assert.deepEqual(guard.getLastFailure().changed_keys, ['sid']);
+  token = 'alpha';
+  assert.equal(await guard(), false);
+  assert.equal(await createIdentityGuard([{ ...page, context: () => { throw Error(); } }])(), false);
+});
+
+test('navigateMenu enforces user menu allowlist, unsafe keyword block, and post-click write method audit', async () => {
+  const { navigateMenu, createNetworkRingCollector } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const origin = 'https://cert.example.test';
+  const allowedOrigins = new Set([origin]);
+  const hooks = {};
+  const main = {};
+  let currentUrl = origin + '/index';
+  const ring = createNetworkRingCollector(allowedOrigins);
+  const basePage = {
+    mainFrame: () => main,
+    url: () => currentUrl,
+    on: (evt, fn) => { hooks[evt] = fn; },
+    mouse: { click: async () => {} },
+    evaluate: async () => ({ ok: true, chosen: { cx: 40, cy: 120, text: '证明申请' }, beforeHeading: '首页' }),
+  };
+  ring.attachPage(basePage, 't1');
+
+  // 1. Reject labels not in user-requested allowed_labels.
+  const unrequested = await navigateMenu(basePage, ring, 't1', allowedOrigins, {
+    label: '系统设置',
+    allowed_labels: ['云证明工作台', '证明申请'],
+  });
+  assert.equal(unrequested.ok, false);
+  assert.equal(unrequested.error, 'UNREQUESTED_MENU_TARGET');
+
+  // 2. Reject high-risk action keywords even if passed in allowed_labels.
+  const unsafeLabel = await navigateMenu(basePage, ring, 't1', allowedOrigins, {
+    label: '删除全部',
+    allowed_labels: ['删除全部'],
+  });
+  assert.equal(unsafeLabel.ok, false);
+  assert.equal(unsafeLabel.error, 'UNSAFE_ACTION_TARGET');
+
+  // 3. Detect DELETE write request triggered by click and mark unsafe_effect: true.
+  const writePage = {
+    ...basePage,
+    mouse: {
+      click: async () => {
+        hooks.request({ method: () => 'DELETE', url: () => origin + '/api/cert/1', frame: () => main });
+      },
+    },
+  };
+  const writeDetected = await navigateMenu(writePage, ring, 't1', allowedOrigins, {
+    label: '证明申请',
+    allowed_labels: ['证明申请'],
+  });
+  assert.equal(writeDetected.ok, false);
+  assert.equal(writeDetected.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
+  assert.equal(writeDetected.unsafe_effect, true);
+  assert.deepEqual(writeDetected.methods, ['DELETE']);
+
+  // 4. Incremental sinceSeq filtering on listApis isolates newly triggered endpoints.
+  const req1 = { method: () => 'GET', url: () => origin + '/api/home/stats', frame: () => main };
+  hooks.request(req1);
+  await hooks.response({
+    request: () => req1,
+    url: req1.url,
+    status: () => 200,
+    headers: () => ({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify({ rows: [{ id: 1 }] }),
+  });
+  const afterHomeSeq = ring.getSeq();
+  const req2 = { method: () => 'GET', url: () => origin + '/api/cert/apply/list', frame: () => main };
+  hooks.request(req2);
+  await hooks.response({
+    request: () => req2,
+    url: req2.url,
+    status: () => 200,
+    headers: () => ({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify({ rows: [{ id: 2, dept: '市场服务审批股' }] }),
+  });
+  const freshApis = ring.listApis('t1', '', afterHomeSeq);
+  assert.equal(freshApis.length, 1);
+  assert.equal(freshApis[0].urlPath, '/api/cert/apply/list');
+});
+
+test('createIdentityGuard ignores SPA UI/navigation storage drift while catching real auth/identity changes and transient CDP retries', async () => {
+  const { createIdentityGuard } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  let cookies = [
+    { name: 'Admin-Token', domain: 'cert.example.test', path: '/', value: 'jwt-user-a' },
+    { name: 'sidebarStatus', domain: 'cert.example.test', path: '/', value: '1' },
+  ];
+  let localEntries = [
+    ['current', 'account-a'],
+    ['activeMenu', '/index'],
+    ['pro__sidebarStatus', 'expanded'],
+    ['firstLogin', '1'],
+    ['tags-view', '["/index"]'],
+    ['active-menu', '/index'],
+  ];
+  let sessionEntries = [
+    ['Admin-Token', 'jwt-user-a'],
+    ['visitedViews', '["/index"]'],
+    ['sessionObj', '{"url":"/index","time":1000}'],
+    ['customTabCache', 'tab-1'],
+  ];
+  let failCdpOnce = false;
+
+  const page = {
+    url: () => 'https://cert.example.test/cert/apply',
+    context: () => ({
+      newCDPSession: async () => ({
+        send: async (method, params) => {
+          if (failCdpOnce) {
+            failCdpOnce = false;
+            throw new Error('Execution context was destroyed');
+          }
+          if (method === 'Network.getCookies') return { cookies };
+          if (method === 'DOMStorage.getDOMStorageItems') {
+            return { entries: params.storageId.isLocalStorage ? localEntries : sessionEntries };
+          }
+          return {};
+        },
+        detach: async () => {},
+      }),
+    }),
+  };
+
+  const guard = createIdentityGuard([page]);
+  assert.equal(await guard(), true);
+
+  // 1. Typical SPA menu navigation mutates UI cookie, volatile localStorage keys, and non-auth sessionStorage.
+  cookies = [
+    { name: 'Admin-Token', domain: 'cert.example.test', path: '/', value: 'jwt-user-a' },
+    { name: 'sidebarStatus', domain: 'cert.example.test', path: '/', value: '0' },
+  ];
+  localEntries = [
+    ['current', 'account-a'],
+    ['activeMenu', '/cert/apply'],
+    ['pro__sidebarStatus', 'collapsed'],
+    ['firstLogin', '0'],
+    ['tags-view', '["/index","/cert/apply"]'],
+    ['active-menu', '/cert/apply'],
+  ];
+  sessionEntries = [
+    ['Admin-Token', 'jwt-user-a'],
+    ['visitedViews', '["/index","/cert/apply"]'],
+    ['sessionObj', '{"url":"/api/cert/list","time":2000}'],
+    ['customTabCache', 'tab-2'],
+  ];
+  assert.equal(await guard(), true);
+
+  // 2. Single transient CDP error during navigation recovers on 1 retry.
+  failCdpOnce = true;
+  assert.equal(await guard(), true);
+
+  // 3. Real identity change in sessionStorage token MUST invalidate and report safe key-only diagnostics.
+  sessionEntries = [
+    ['Admin-Token', 'jwt-user-b-SECRET-VALUE'],
+    ['visitedViews', '["/index","/cert/apply"]'],
+  ];
+  assert.equal(await guard(), false);
+  const failure = guard.getLastFailure();
+  assert.equal(failure.reason, 'sessionStorage_changed');
+  assert.deepEqual(failure.changed_keys, ['Admin-Token']);
+  assert.ok(!JSON.stringify(failure).includes('SECRET-VALUE'));
+
+  // 4. Real custom localStorage key ('current') change still invalidates as required by P5.0 contract.
+  const localGuard = createIdentityGuard([page]);
+  assert.equal(await localGuard(), true);
+  localEntries = [
+    ['current', 'account-b-SECRET'],
+    ['activeMenu', '/cert/apply'],
+  ];
+  assert.equal(await localGuard(), false);
+  assert.equal(localGuard.getLastFailure().reason, 'localStorage_changed');
+  assert.deepEqual(localGuard.getLastFailure().changed_keys, ['current']);
+  assert.ok(!JSON.stringify(localGuard.getLastFailure()).includes('SECRET'));
+});
+
+test('extractSampleKeys and inferApiMeta flatten nested objects to scalar dot-paths and omit bare containers', () => {
+  const {
+    extractSampleKeys,
+    inferApiMeta,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  // Row 0 has null for issuingDept, Row 1 has nested object -> must NOT emit bare "issuingDept"
+  // and must emit scalar dot-paths "issuingDept.id" / "issuingDept.name".
+  const rows = [
+    {
+      id: 1,
+      issuingDept: null,
+      status: { code: 'APPROVED', label: '已通过' },
+      tags: ['urgent'],
+      password: 'secret',
+      auth: { token: 'tok', role: 'admin' },
+      'a.b': 'flat',
+      a: { b: 'nested-collision', c: 'safe' },
+    },
+    {
+      id: 2,
+      issuingDept: { id: 12, name: '市场服务审批股', meta: { level: 2 } },
+      status: { code: 'PENDING', label: '待审核' },
+      tags: ['normal'],
+      emptyObj: {},
+    },
+  ];
+  const meta = inferApiMeta({ data: { rows, total: 399 } });
+  assert.equal(meta.itemsPath, 'data.rows');
+  assert.equal(meta.totalCount, 399);
+  assert.equal(meta.itemCount, 2);
+
+  // Bare object/array/secret keys must NOT appear as groupable scalar keys.
+  assert.ok(!meta.sampleKeys.includes('issuingDept'));
+  assert.ok(!meta.sampleKeys.includes('status'));
+  assert.ok(!meta.sampleKeys.includes('tags'));
+  assert.ok(!meta.sampleKeys.includes('emptyObj'));
+  assert.ok(!meta.sampleKeys.includes('password'));
+  assert.ok(!meta.sampleKeys.includes('auth.token'));
+  assert.ok(!meta.sampleKeys.includes('a'));
+
+  // Scalar top-level and nested dot-paths must appear (and flat "a.b" wins over nested a.b).
+  assert.ok(meta.sampleKeys.includes('id'));
+  assert.ok(meta.sampleKeys.includes('a.b'));
+  assert.ok(meta.sampleKeys.includes('a.c'));
+  assert.ok(meta.sampleKeys.includes('issuingDept.id'));
+  assert.ok(meta.sampleKeys.includes('issuingDept.name'));
+  assert.ok(meta.sampleKeys.includes('issuingDept.meta.level'));
+  assert.ok(meta.sampleKeys.includes('status.code'));
+  assert.ok(meta.sampleKeys.includes('status.label'));
+  assert.ok(meta.sampleKeys.includes('auth.role'));
+
+  // BFS priority: >16 top-level scalar columns (up to 40) must not be crowded out by a fat nested object at key #2.
+  const wideRow = { id: 1, creator: {} };
+  for (let i = 0; i < 20; i += 1) wideRow.creator[`sub${i}`] = `v${i}`;
+  for (let i = 1; i <= 25; i += 1) wideRow[`col${i}`] = i;
+  const wideKeys = extractSampleKeys([wideRow], 40, 2);
+  assert.equal(wideKeys.length, 40);
+  assert.ok(wideKeys.includes('col25'));
+  assert.ok(!wideKeys.includes('creator'));
+  assert.ok(wideKeys.indexOf('col25') < wideKeys.indexOf('creator.sub0'));
+
+  // 112-column wide API: populated columns at the tail must rank ahead of 60 all-null columns,
+  // and observedKeyCount / schemaTruncated / nonScalarKeys must be accurately reported.
+  const wide112 = { id: 1, tags: ['a', 'b'] };
+  for (let i = 1; i <= 60; i += 1) wide112[`emptyCol${i}`] = null;
+  for (let i = 1; i <= 50; i += 1) wide112[`bizCol${i}`] = `val-${i}`;
+  wide112.issuingDept = { id: 9, name: '行政审批局' };
+  const meta112 = inferApiMeta({ data: { rows: [wide112], total: 399 } });
+  assert.equal(meta112.schemaTruncated, false);
+  assert.equal(meta112.observedKeyCount, 113);
+  assert.ok(meta112.sampleKeys.includes('issuingDept.name'));
+  assert.ok(meta112.sampleKeys.includes('bizCol50'));
+  assert.ok(meta112.sampleKeys.indexOf('bizCol50') < meta112.sampleKeys.indexOf('emptyCol1'));
+  assert.ok(meta112.sampleKeys.indexOf('issuingDept.name') < meta112.sampleKeys.indexOf('emptyCol1'));
+  assert.ok(meta112.nonScalarKeys.includes('tags'));
+  assert.ok(meta112.nonScalarKeys.includes('issuingDept'));
+  assert.equal(meta112.populatedKeyCount, 53);
+});
+
+test('alignDomTablesWithApi aligns UI headers to API fields across exact, nested, ellipsis, date, and enum partitions without leaking raw values', () => {
+  const {
+    alignDomTablesWithApi,
+    extractSampleKeysMeta,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  const apiItems = [
+    {
+      id: 101,
+      deleted: 0,
+      issueDeptName: '上犹县',
+      orgMirror: '上犹县',
+      projectName: '翡翠云府电力专线工程',
+      owner: { name: '陈河生' },
+      applyTime: '2026-12-01 17:30:02',
+      statusCode: 4,
+      statusLabel: '已超时',
+      secretToken: '上犹县',
+    },
+    {
+      id: 102,
+      deleted: 0,
+      issueDeptName: '自然资源局',
+      orgMirror: '自然资源局',
+      projectName: '翡翠云府给水主管道安装工程',
+      owner: { name: '周飞龙' },
+      applyTime: '2026-12-02 09:15:00',
+      statusCode: 2,
+      statusLabel: '待审核',
+      secretToken: '自然资源局',
+    },
+    {
+      id: 103,
+      deleted: 0,
+      issueDeptName: '行政审批局',
+      orgMirror: '行政审批局',
+      projectName: '测试项目甲',
+      owner: { name: '罗娟' },
+      applyTime: '2026-12-03 10:00:00',
+      statusCode: 1,
+      statusLabel: '已办结',
+      secretToken: '行政审批局',
+    },
+    {
+      id: 104,
+      deleted: 0,
+      issueDeptName: '行政审批局',
+      orgMirror: '行政审批局',
+      projectName: '测试项目乙',
+      owner: { name: '胡静' },
+      applyTime: '2026-12-04 11:20:00',
+      statusCode: 4,
+      statusLabel: '已超时',
+      secretToken: '行政审批局',
+    },
+  ];
+  const { sampleKeys } = extractSampleKeysMeta(apiItems, 120, 2);
+
+  // 1. Exact value alignment (including nested dot-path, ellipsis-truncated cell, date prefix)
+  //    plus ambiguity detection and zero raw business data leakage.
+  const domTables = [
+    {
+      table_index: 1,
+      headers: ['颁证部门', '项目名称', '证明所属人', '申请日期', '状态', '操作'],
+      sampleColumns: {
+        颁证部门: ['上犹县', '自然资源局', '行政审批局', '行政审批局'],
+        项目名称: ['翡翠云府电力专线工程', '翡翠云府给水主管道安...', '测试项目甲', '测试项目乙'],
+        证明所属人: ['陈河生', '周飞龙', '罗娟', '胡静'],
+        申请日期: ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'],
+        状态: ['已超时', '待审核', '已办结', '已超时'],
+        操作: ['查看', '查看', '查看', '查看'],
+      },
+    },
+  ];
+
+  const aligned = alignDomTablesWithApi(domTables, apiItems, sampleKeys);
+  assert.ok(aligned);
+  assert.equal(aligned.tableIndex, 1);
+  assert.equal(aligned.matchedColumns, 5);
+  assert.deepEqual(aligned.unmatchedHeaders, ['操作']);
+
+  const byHeader = Object.fromEntries(aligned.columns.map(c => [c.header, c]));
+  assert.equal(byHeader['颁证部门'].field, 'issueDeptName');
+  assert.equal(byHeader['颁证部门'].match, 'exact_value');
+  assert.deepEqual(byHeader['颁证部门'].ambiguousWith, ['orgMirror']);
+  assert.equal(byHeader['项目名称'].field, 'projectName');
+  assert.equal(byHeader['证明所属人'].field, 'owner.name');
+  assert.equal(byHeader['申请日期'].field, 'applyTime');
+  // Readable label field ('statusLabel') must beat encoded partition field ('statusCode').
+  assert.equal(byHeader['状态'].field, 'statusLabel');
+  assert.equal(byHeader['状态'].match, 'exact_value');
+
+  // Sensitive keys and raw cell values must NEVER appear in alignment output.
+  const serialized = JSON.stringify(aligned);
+  assert.ok(!serialized.includes('secretToken'));
+  assert.ok(!serialized.includes('陈河生'));
+  assert.ok(!serialized.includes('上犹县'));
+  assert.ok(!serialized.includes('翡翠云府'));
+
+  // 2. When API only exposes numeric enum code (no statusLabel), partition_match aligns '状态' -> 'statusCode'
+  //    while refusing to align constant columns (all '已超时' vs deleted=0) or row-unique IDs.
+  const codeOnlyRows = apiItems.map(({ statusLabel, orgMirror, ...rest }) => rest);
+  const codeOnlyKeys = extractSampleKeysMeta(codeOnlyRows, 120, 2).sampleKeys;
+  const codeAligned = alignDomTablesWithApi(domTables, codeOnlyRows, codeOnlyKeys);
+  const codeByHeader = Object.fromEntries(codeAligned.columns.map(c => [c.header, c]));
+  assert.equal(codeByHeader['状态'].field, 'statusCode');
+  assert.equal(codeByHeader['状态'].match, 'partition_match');
+
+  // Constant DOM column must NOT falsely partition-match constant API field (deleted=0).
+  const constTables = [
+    {
+      table_index: 1,
+      headers: ['状态'],
+      sampleColumns: { 状态: ['已超时', '已超时', '已超时', '已超时'] },
+    },
+  ];
+  const constAligned = alignDomTablesWithApi(constTables, codeOnlyRows, codeOnlyKeys);
+  assert.equal(constAligned, null);
+
+  // 3. Verify workbench_views.cjs injected listCapturedApis alignment script parses & runs cleanly
+  //    with a leading empty row-number column (no header-to-cell off-by-one shift).
+  const fs = require('node:fs');
+  const viewsSrc = fs.readFileSync(
+    require.resolve('../../jiuwenswarm/channels/desktop/electron/workbench_views.cjs'),
+    'utf8',
+  );
+  const startMarker = 'const script = `((kw) => {';
+  const startIdx = viewsSrc.indexOf(startMarker);
+  const endIdx = viewsSrc.indexOf('})(${safeJsonArg(kw)})`;', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const rawBody = viewsSrc.slice(startIdx + 'const script = `'.length, endIdx + 2) + '("")';
+  const evalBody = rawBody.replace(/\\\\/g, '\\');
+  const mkCell = (text) => ({ innerText: text, getClientRects: () => [1] });
+  const hdr = { cells: [mkCell(''), mkCell('颁证部门'), mkCell('状态')], getClientRects: () => [1] };
+  const row1 = { cells: [mkCell('1'), mkCell('上犹县'), mkCell('已超时')], getClientRects: () => [1] };
+  const row2 = { cells: [mkCell('2'), mkCell('自然资源局'), mkCell('待审核')], getClientRects: () => [1] };
+  const fakeTable = {
+    tHead: { rows: [hdr] },
+    tBodies: [{ rows: [row1, row2] }],
+    rows: [hdr, row1, row2],
+    getClientRects: () => [1],
+    closest: () => null,
+  };
+  const fakeWin = {
+    __genesisApiRing: [
+      {
+        reqId: 'api-1',
+        method: 'GET',
+        urlPath: '/api/cert/list',
+        status: 200,
+        itemsPath: 'rows',
+        itemCount: 2,
+        totalCount: 2,
+        sampleKeys: ['issueDept', 'statusLabel'],
+        populatedKeyCount: 2,
+        data: {
+          rows: [
+            { issueDept: '上犹县', statusLabel: '已超时' },
+            { issueDept: '自然资源局', statusLabel: '待审核' },
+          ],
+        },
+      },
+    ],
+  };
+  const fakeDoc = { querySelectorAll: () => [fakeTable] };
+  const injectedResult = new Function('window', 'document', 'getComputedStyle', 'return ' + evalBody)(
+    fakeWin,
+    fakeDoc,
+    () => ({ visibility: 'visible' }),
+  );
+  assert.equal(injectedResult.length, 1);
+  assert.equal(injectedResult[0].tableAlignment.matchedColumns, 2);
+  assert.deepEqual(
+    injectedResult[0].tableAlignment.columns.map(c => [c.header, c.field]),
+    [['颁证部门', 'issueDept'], ['状态', 'statusLabel']],
+  );
+});
+
+test('extractEnumDictionaries extracts compact generic code-label dicts while skipping tables and redacted values', () => {
+  const { extractEnumDictionaries } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const dicts = extractEnumDictionaries([
+    {
+      urlPath: '/api/system/dict/data/type/proof_apply_status',
+      totalCount: 4,
+      data: {
+        code: 200,
+        data: [
+          { dictValue: '0', dictLabel: '待提交' },
+          { dictValue: '2', dictLabel: '办理中' },
+          { dictValue: '4', dictLabel: '已超时' },
+          { dictValue: '5', dictLabel: '已办结' },
+        ],
+      },
+    },
+    {
+      urlPath: '/api/meta/enums',
+      data: {
+        data: {
+          orderState: [
+            { code: 'A', name: '新建' },
+            { code: 'B', name: '已完成' },
+          ],
+          secret_token: [
+            { code: '1', name: '[REDACTED]' },
+            { code: '2', name: '敏感' },
+          ],
+        },
+      },
+    },
+    {
+      // Paginated large business table (>60 rows) must be skipped
+      urlPath: '/api/cert/apply/list?pageNum=1&pageSize=10',
+      totalCount: 399,
+      data: {
+        rows: [
+          { code: '1', name: '不应被当作字典1' },
+          { code: '2', name: '不应被当作字典2' },
+        ],
+      },
+    },
+  ]);
+
+  const byName = Object.fromEntries(dicts.map(d => [d.name, d]));
+  assert.ok(byName.proof_apply_status, 'RuoYi dictValue/dictLabel dict should be extracted');
+  assert.deepEqual(byName.proof_apply_status.map, {
+    '0': '待提交',
+    '2': '办理中',
+    '4': '已超时',
+    '5': '已办结',
+  });
+  assert.ok(byName.orderState, 'Nested code/name dict should be extracted');
+  assert.deepEqual(byName.orderState.map, { A: '新建', B: '已完成' });
+  assert.equal(byName.secret_token, undefined, 'Sensitive/redacted dicts must be skipped');
+  assert.equal(dicts.some(d => Object.values(d.map).includes('不应被当作字典1')), false);
+});
+
+test('inspectApiSchema expands >120 wide-table keys up to 400 with depth-3 nesting, keyword ranking, and secret redaction', () => {
+  const {
+    createNetworkRingCollector,
+    inferApiMeta,
+    inspectApiSchema,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const ring = createNetworkRingCollector();
+  const wideRow = {};
+  for (let i = 1; i <= 155; i += 1) {
+    wideRow[`col_${String(i).padStart(3, '0')}`] = `val_${i}`;
+  }
+  wideRow.awardingDeptName = '自然资源局';
+  wideRow.org = { branch: { dept: { title: '行政审批局' } } };
+  wideRow.auth_token = 'secret_should_never_expose';
+
+  const payload = { code: 200, rows: [wideRow], total: 1 };
+  const initialMeta = inferApiMeta(payload);
+  assert.equal(initialMeta.sampleKeys.length, 120);
+  assert.equal(initialMeta.schemaTruncated, true);
+  assert.ok(initialMeta.observedKeyCount >= 156);
+  assert.equal(initialMeta.sampleKeys.includes('awardingDeptName'), false);
+
+  ring.pushEntry('tab-wide', {
+    seq: 1,
+    reqId: 'cdp-api-wide',
+    method: 'GET',
+    url: 'https://erp.example/api/wide/list',
+    urlPath: '/api/wide/list',
+    status: 200,
+    ...initialMeta,
+    data: payload,
+    sizeBytes: 8192,
+    capturedAt: Date.now(),
+  });
+
+  const expanded = inspectApiSchema(ring, 'tab-wide', 'cdp-api-wide', 'dept');
+  assert.equal(expanded.error, undefined);
+  assert.equal(expanded.schemaTruncated, false);
+  assert.ok(expanded.sampleKeys.length >= 157);
+  assert.ok(expanded.sampleKeys.includes('awardingDeptName'));
+  assert.ok(expanded.sampleKeys.includes('org.branch.dept.title'), 'depth-3 scalar path must be discovered');
+  assert.ok(
+    expanded.sampleKeys.slice(0, 5).includes('awardingDeptName'),
+    'keyword-matching keys must be prioritized first',
+  );
+  assert.equal(expanded.sampleKeys.includes('auth_token'), false, 'secret fields must be redacted');
+  assert.equal(
+    inspectApiSchema(ring, 'tab-wide', 'cdp-api-wide', '', 400, new Set(['https://other.example'])).error,
+    'WORKBENCH_ORIGIN_NOT_ALLOWED',
+  );
+  assert.equal(inspectApiSchema(ring, 'tab-wide', 'missing-req').error, 'API_RECORD_NOT_FOUND');
+});
+
+test('reloadCurrentPage waits for live list API, blocks out-of-scope URLs, and aborts on write requests', async () => {
+  const {
+    createNetworkRingCollector,
+    reloadCurrentPage,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  const allowed = new Set(['https://cloudcertify.remoteinquest.com:8443']);
+
+  // 1. Happy path: reloads current allowed page and waits until a new GET list API arrives
+  const ring = createNetworkRingCollector();
+  let pageUrl = 'https://cloudcertify.remoteinquest.com:8443/staging/proofApply';
+  const okPage = {
+    url: () => pageUrl,
+    reload: async () => {
+      ring.pushEntry('tab-1', {
+        seq: 10,
+        reqId: 'cdp-reloaded-1',
+        method: 'GET',
+        url: 'https://cloudcertify.remoteinquest.com:8443/cloudcertify/cert/application/list',
+        urlPath: '/cloudcertify/cert/application/list',
+        status: 200,
+        itemsPath: 'rows',
+        itemCount: 3,
+        totalCount: 3,
+        sampleKeys: ['id', 'status'],
+        paginatable: true,
+        data: { rows: [{ id: 1, status: 2 }], total: 3 },
+        sizeBytes: 128,
+        capturedAt: Date.now(),
+      });
+    },
+  };
+  const seqBefore = ring.getSeq();
+  const okRes = await reloadCurrentPage(okPage, ring, 'tab-1', allowed, { wait_ms: 800 });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.reloaded, true);
+  assert.equal(okRes.new_list_apis, 1);
+  assert.equal(okRes.nav_start_seq, seqBefore);
+
+  // 2. Out-of-scope URL must be rejected before reload
+  const blockedPage = {
+    url: () => 'https://untrusted.example/app',
+    reload: async () => {
+      throw new Error('should not reload unauthorized page');
+    },
+  };
+  const blockedRes = await reloadCurrentPage(blockedPage, ring, 'tab-1', allowed, { wait_ms: 800 });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.error, 'WORKBENCH_PAGE_OUTSIDE_SCOPE');
+
+  // 3. Write request during reload must fail-closed with unsafe_effect: true
+  const recordedWrites = [];
+  const ringWrite = {
+    getSeq: () => 5,
+    listWriteRequestsSince: (_targetKey, sinceSeq) => recordedWrites.filter(w => w.seq >= sinceSeq),
+    listNewListApisSince: () => [],
+  };
+  const writePage = {
+    url: () => 'https://cloudcertify.remoteinquest.com:8443/staging/proofApply',
+    reload: async () => {
+      recordedWrites.push({
+        seq: 6,
+        method: 'POST',
+        urlPath: '/api/commit',
+      });
+    },
+  };
+  const writeRes = await reloadCurrentPage(writePage, ringWrite, 'tab-w', allowed, { wait_ms: 800 });
+  assert.equal(writeRes.ok, false);
+  assert.equal(writeRes.unsafe_effect, true);
+  assert.equal(writeRes.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
+});
+
+test('navigateMenu with expect_list_api waits for paginated list API after URL change', async () => {
+  const {
+    createNetworkRingCollector,
+    navigateMenu,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  const allowed = new Set(['https://cloudcertify.remoteinquest.com:8443']);
+  const ring = createNetworkRingCollector();
+  let currentUrl = 'https://cloudcertify.remoteinquest.com:8443/index';
+  const timers = [];
+
+  const page = {
+    url: () => currentUrl,
+    evaluate: async (fn, arg) => {
+      if (arg && arg.unsafeSource) {
+        return { chosen: { cx: 80, cy: 160, text: '证明申请' }, beforeHeading: '首页' };
+      }
+      return { heading: '证明申请', expanded: false };
+    },
+    mouse: {
+      click: async () => {
+        // SPA switches route immediately and fires a fast dict API first; real paginated list API settles 750ms later.
+        currentUrl = 'https://cloudcertify.remoteinquest.com:8443/staging/proofApply';
+        ring.pushEntry('tab-nav', {
+          seq: 2,
+          reqId: 'cdp-dict-fast',
+          method: 'GET',
+          url: 'https://cloudcertify.remoteinquest.com:8443/system/dict/status',
+          urlPath: '/system/dict/status',
+          status: 200,
+          itemsPath: 'data',
+          itemCount: 5,
+          totalCount: null,
+          sampleKeys: ['dictValue', 'dictLabel'],
+          data: { data: [{ dictValue: '2', dictLabel: '已回执' }] },
+          sizeBytes: 64,
+          capturedAt: Date.now(),
+        });
+        timers.push(setTimeout(() => {
+          ring.pushEntry('tab-nav', {
+            seq: 3,
+            reqId: 'cdp-main-list-slow',
+            method: 'GET',
+            url: 'https://cloudcertify.remoteinquest.com:8443/cloudcertify/cert/application/list?pageNum=1&pageSize=10',
+            urlPath: '/cloudcertify/cert/application/list?pageNum=1&pageSize=10',
+            status: 200,
+            itemsPath: 'rows',
+            itemCount: 10,
+            totalCount: 399,
+            detectedPageParam: 'pageNum',
+            sampleKeys: ['id', 'status'],
+            data: { rows: [{ id: 1, status: 2 }], total: 399 },
+            sizeBytes: 128,
+            capturedAt: Date.now(),
+          });
+        }, 750));
+      },
+    },
+  };
+
+  try {
+    const res = await navigateMenu(page, ring, 'tab-nav', allowed, {
+      label: '证明申请',
+      allowed_labels: ['云证明工作台', '证明申请'],
+      expect_list_api: true,
+    });
+    assert.equal(res.ok, true);
+    assert.ok(
+      res.new_apis.some(a => a.reqId === 'cdp-main-list-slow'),
+      `expected slow paginated list API to be captured before returning, got ${JSON.stringify(res.new_apis)}`,
+    );
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+  }
+});
+
+test('P0-A scanOrdinary retries transient TimeoutError and HTTP 502/503/504, never retries 401/500, and aborts on page change', async () => {
+  const { scanOrdinary } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const makeJsonResponse = (status, payload) => ({
+    status: () => status,
+    ok: () => status >= 200 && status < 300,
+    headers: () => ({ 'content-type': 'application/json; charset=utf-8' }),
+    body: async () => Buffer.from(JSON.stringify(payload), 'utf8'),
+    dispose: async () => {},
+  });
+
+  // 1. Transient TimeoutError on page 2 (x2) + HTTP 503 on page 3 (x1) recover cleanly to exhausted full capture.
+  const attemptCounts = new Map();
+  const flakyPage = {
+    request: {
+      async get(href) {
+        const p = new URL(href).searchParams.get('pageNum') || '1';
+        const n = (attemptCounts.get(p) || 0) + 1;
+        attemptCounts.set(p, n);
+        if (p === '2' && n <= 2) {
+          const err = new Error('request timed out');
+          err.name = 'TimeoutError';
+          throw err;
+        }
+        if (p === '3' && n === 1) {
+          return makeJsonResponse(503, { error: 'busy' });
+        }
+        const pageNum = Number(p);
+        return makeJsonResponse(200, {
+          total: 6,
+          rows: [
+            { id: (pageNum - 1) * 2 + 1, name: `r${pageNum}a` },
+            { id: (pageNum - 1) * 2 + 2, name: `r${pageNum}b` },
+          ],
+        });
+      },
+    },
+  };
+  const drain = async (gen) => {
+    while (true) {
+      const step = await gen.next();
+      if (step.done) return step.value;
+    }
+  };
+  const recovered = await drain(scanOrdinary(flakyPage, {
+    start: new URL('https://app.example.test/api/list?pageNum=1&pageSize=2'),
+    pageParam: 'pageNum',
+    cursor: false,
+    offset: false,
+    base: 1,
+    itemsPath: 'rows',
+    maxPages: 10,
+    maxRecords: 100,
+    deadline: Date.now() + 10000,
+    headers: {},
+    changed: () => false,
+    pageTimeoutMs: 2000,
+    retryBackoffMs: [5, 10],
+  }));
+  assert.equal(recovered.reason, '');
+  assert.equal(recovered.traversal, 'exhausted');
+  assert.equal(recovered.pages, 3);
+  assert.equal(recovered.records.length, 6);
+  assert.equal(recovered.retries, 3);
+
+  // 2. Non-retryable HTTP 401 & HTTP 500 fail immediately with 0 retries.
+  for (const [status, expectedReason] of [[401, 'COLLECTION_AUTH_EXPIRED'], [500, 'COLLECTION_SOURCE_REJECTED']]) {
+    let calls = 0;
+    const errPage = {
+      request: {
+        async get() {
+          calls++;
+          return makeJsonResponse(status, { error: 'denied' });
+        },
+      },
+    };
+    const res = await drain(scanOrdinary(errPage, {
+      start: new URL('https://app.example.test/api/list?pageNum=1'),
+      pageParam: 'pageNum',
+      cursor: false,
+      offset: false,
+      base: 1,
+      itemsPath: 'rows',
+      maxPages: 10,
+      maxRecords: 100,
+      deadline: Date.now() + 10000,
+      headers: {},
+      changed: () => false,
+      retryBackoffMs: [5, 10],
+    }));
+    assert.equal(res.reason, expectedReason);
+    assert.equal(calls, 1);
+    assert.equal(res.retries, 0);
+  }
+
+  // 3. Page navigation detected during retry backoff immediately aborts with WORKBENCH_PAGE_CHANGED.
+  let navCalls = 0;
+  let pageChanged = false;
+  const navPage = {
+    request: {
+      async get() {
+        navCalls++;
+        setTimeout(() => { pageChanged = true; }, 5);
+        return makeJsonResponse(504, { error: 'gateway timeout' });
+      },
+    },
+  };
+  const aborted = await drain(scanOrdinary(navPage, {
+    start: new URL('https://app.example.test/api/list?pageNum=1'),
+    pageParam: 'pageNum',
+    cursor: false,
+    offset: false,
+    base: 1,
+    itemsPath: 'rows',
+    maxPages: 10,
+    maxRecords: 100,
+    deadline: Date.now() + 10000,
+    headers: {},
+    changed: () => pageChanged,
+    retryBackoffMs: [40, 80],
+  }));
+  assert.equal(aborted.reason, 'WORKBENCH_PAGE_CHANGED');
+  assert.equal(navCalls, 1);
+});
+
+test('P1 navigateMenu returns sanitized visible safe available_menus on NOT_A_NAVIGATION_MENU', async () => {
+  const { navigateMenu } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const fakeNodes = [
+    { text: '首页', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' },
+    { text: '云证明工作台', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'div' },
+    { text: '证明申请', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' },
+    { text: '证明申请', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // duplicate
+    { text: '删除记录', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // unsafe
+    { text: '退出登录', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'a' }, // unsafe
+    { text: '修改密码', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'a' }, // secret
+    { text: '13800138000', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // PII phone
+    { text: 'admin@gov.cn', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // PII email
+    { text: '弹窗按钮', inForbidden: true, visible: true, hasChildCandidate: false, tag: 'button' }, // dialog
+    { text: '隐藏菜单', inForbidden: false, visible: false, hasChildCandidate: false, tag: 'li' }, // hidden
+    { text: '父级容器\n子项', inForbidden: false, visible: true, hasChildCandidate: true, tag: 'li' }, // wrapper
+  ];
+  const mockPage = {
+    url: () => 'https://app.example.test/index',
+    mouse: { async click() { throw new Error('must not click when not found'); } },
+    async evaluate(fn, arg) {
+      const elements = fakeNodes.map(n => ({
+        tagName: n.tag.toUpperCase(),
+        innerText: n.text,
+        textContent: n.text,
+        getAttribute: () => null,
+        closest: (sel) => (sel.includes('dialog') && n.inForbidden ? {} : null),
+        getBoundingClientRect: () => (n.visible ? { left: 10, top: 10, width: 120, height: 32 } : { left: 0, top: 0, width: 0, height: 0 }),
+        querySelector: () => (n.hasChildCandidate ? {} : null),
+        querySelectorAll: () => [],
+        contains: () => true,
+      }));
+      const container = {
+        tagName: 'ASIDE',
+        innerText: '',
+        textContent: '',
+        getAttribute: () => null,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 240, height: 800 }),
+        querySelector: () => elements[0],
+        querySelectorAll: () => elements,
+        contains: () => true,
+      };
+      const prevDoc = global.document;
+      const prevWin = global.window;
+      const prevStyle = global.getComputedStyle;
+      global.document = {
+        querySelectorAll: () => [container],
+        querySelector: () => null,
+        elementFromPoint: () => null,
+      };
+      global.window = { innerWidth: 1280, innerHeight: 800 };
+      global.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
+      try {
+        return fn(arg);
+      } finally {
+        global.document = prevDoc;
+        global.window = prevWin;
+        global.getComputedStyle = prevStyle;
+      }
+    },
+  };
+  const res = await navigateMenu(mockPage, null, 'tab-1', new Set(['https://app.example.test']), {
+    label: '证明申请统计',
+    allowed_labels: ['证明申请统计'],
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'NOT_A_NAVIGATION_MENU');
+  assert.deepEqual(res.available_menus, ['首页', '云证明工作台', '证明申请']);
 });

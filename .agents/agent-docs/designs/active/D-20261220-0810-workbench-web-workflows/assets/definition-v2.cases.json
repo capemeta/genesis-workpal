@@ -1,0 +1,655 @@
+{
+  "description": "Design fixtures only. Synthetic lock digests are not authority. Apply each single mutation independently using the indicated JSON Pointer. schema=accept still requires semantic and runtime verification.",
+  "definitions": {
+    "web": {
+      "schema_version": 2,
+      "app_ref": "catalog",
+      "purpose": "observed",
+      "scope": {
+        "filters": "preserve_and_confirm",
+        "time_zone": "Asia/Shanghai"
+      },
+      "inputs": {
+        "keyword": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "targets": {
+        "products.next": {
+          "page_ref": "catalog.products",
+          "within_ref": "catalog.pager",
+          "locator": {
+            "by": "id",
+            "value": "nextPage"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "type_query",
+          "op": "browser.fill",
+          "target_ref": "products.keyword",
+          "bindings": {
+            "value": {
+              "source": "input",
+              "ref": "keyword"
+            }
+          },
+          "expect": {
+            "kind": "field_matches"
+          }
+        },
+        {
+          "id": "search",
+          "op": "browser.click",
+          "target_ref": "products.search",
+          "expect": {
+            "kind": "query_applied",
+            "filters": [
+              "type_query"
+            ],
+            "result_ref": "products.list"
+          }
+        },
+        {
+          "id": "collect",
+          "op": "data.collect",
+          "source_ref": "products.list",
+          "query_step": "search",
+          "pagination": {
+            "mode": "next_element",
+            "target_ref": "products.next"
+          },
+          "keys": [
+            "product_id"
+          ],
+          "fields": [
+            "product_id",
+            "department",
+            "amount"
+          ],
+          "scope": "observed"
+        }
+      ],
+      "require": {
+        "outputs": [
+          "collect"
+        ],
+        "checks": [
+          "query",
+          "scope",
+          "keys"
+        ]
+      }
+    },
+    "report": {
+      "schema_version": 2,
+      "app_ref": "public_service",
+      "purpose": "verified",
+      "inputs": {
+        "period": {
+          "type": "date_range",
+          "required": false
+        },
+        "department": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "scope": {
+        "filters": "preserve_and_confirm",
+        "time_zone": "Asia/Shanghai"
+      },
+      "steps": [
+        {
+          "id": "applications",
+          "op": "data.collect",
+          "bindings": {
+            "submitted_range": {
+              "source": "input",
+              "ref": "period",
+              "on_missing": "preserve"
+            },
+            "issuer_filter": {
+              "source": "input",
+              "ref": "department",
+              "on_missing": "preserve"
+            }
+          },
+          "source_ref": "proof_applications_v1",
+          "pagination": {
+            "mode": "adapter"
+          },
+          "scope": "all_matching",
+          "fields": [
+            "application_id",
+            "issuer",
+            "status_code"
+          ],
+          "keys": [
+            "application_id"
+          ]
+        },
+        {
+          "id": "labels",
+          "op": "data.collect",
+          "source_ref": "proof_status_v1",
+          "pagination": {
+            "mode": "adapter"
+          },
+          "scope": "all_matching",
+          "fields": [
+            "code",
+            "label"
+          ],
+          "keys": [
+            "code"
+          ]
+        },
+        {
+          "id": "counts",
+          "op": "data.aggregate",
+          "bindings": {
+            "facts": {
+              "source": "step_output",
+              "ref": "applications"
+            },
+            "dictionary": {
+              "source": "step_output",
+              "ref": "labels"
+            }
+          },
+          "metric_ref": "proof_application_count_v1",
+          "dimensions": [
+            "issuer",
+            "status_code"
+          ]
+        },
+        {
+          "id": "report",
+          "op": "artifact.render",
+          "bindings": {
+            "departments": {
+              "source": "step_output",
+              "ref": "counts.by_issuer"
+            },
+            "statuses": {
+              "source": "step_output",
+              "ref": "counts.by_status"
+            }
+          },
+          "template_ref": "two_dimensions_v1",
+          "format": "docx"
+        }
+      ],
+      "require": {
+        "checks": [
+          "scope",
+          "coverage",
+          "consistency",
+          "keys",
+          "dictionary",
+          "totals",
+          "artifact"
+        ],
+        "outputs": [
+          "report"
+        ]
+      }
+    },
+    "reconcile": {
+      "schema_version": 2,
+      "app_ref": "inventory",
+      "purpose": "verified",
+      "scope": {
+        "filters": "explicit_only",
+        "time_zone": "Asia/Shanghai"
+      },
+      "inputs": {
+        "period": {
+          "type": "date_range",
+          "required": true
+        }
+      },
+      "steps": [
+        {
+          "id": "orders",
+          "op": "data.collect",
+          "source_ref": "orders.api",
+          "bindings": {
+            "period": {
+              "source": "input",
+              "ref": "period"
+            }
+          },
+          "scope": "all_matching",
+          "pagination": {
+            "mode": "adapter"
+          },
+          "fields": [
+            "order_id",
+            "line_no",
+            "amount"
+          ],
+          "keys": [
+            "order_id",
+            "line_no"
+          ]
+        },
+        {
+          "id": "ledger",
+          "op": "data.collect",
+          "source_ref": "ledger.mcp",
+          "bindings": {
+            "period": {
+              "source": "input",
+              "ref": "period"
+            }
+          },
+          "scope": "all_matching",
+          "pagination": {
+            "mode": "adapter"
+          },
+          "fields": [
+            "order_id",
+            "line_no",
+            "amount"
+          ],
+          "keys": [
+            "order_id",
+            "line_no"
+          ]
+        },
+        {
+          "id": "diff",
+          "op": "data.compare",
+          "comparison_ref": "line_amount_v1",
+          "bindings": {
+            "left": {
+              "source": "step_output",
+              "ref": "orders"
+            },
+            "right": {
+              "source": "step_output",
+              "ref": "ledger"
+            }
+          }
+        }
+      ],
+      "require": {
+        "outputs": [
+          "diff"
+        ],
+        "checks": [
+          "scope",
+          "keys",
+          "coverage",
+          "consistency",
+          "reconciliation"
+        ]
+      }
+    }
+  },
+  "frozen": {
+    "base": "reconcile",
+    "lock": [
+      {
+        "kind": "app",
+        "key": "inventory",
+        "digest": "fee153060cd0bb8178744176c2c661ab00fd171d9576e33b9a5dfda6d44d0d6d"
+      },
+      {
+        "kind": "comparison",
+        "key": "line_amount_v1",
+        "digest": "9cdca404f2b395c8d0780c44dba1afa0b5327e80e3ebd3d09ceebaad1572beba"
+      },
+      {
+        "kind": "op",
+        "key": "data.collect",
+        "digest": "87739914dd780fcb3f5f76f019d7233b4b463d6b0eb21f9ed7715dfdf818f958"
+      },
+      {
+        "kind": "op",
+        "key": "data.compare",
+        "digest": "e683da681d8ab8a3b37ac443a11bdbc95a2f71d22e4b06e8a21e6286c9f8b0e4"
+      },
+      {
+        "kind": "source",
+        "key": "ledger.mcp",
+        "digest": "0cae716db74d8435155db36b5e16c11a546e9565fcdc2363c97942fbaf4da283"
+      },
+      {
+        "kind": "source",
+        "key": "orders.api",
+        "digest": "02774ad79b081e8ce6a20cd50525b742e885e40c6d1ac729c3204289a87b9454"
+      },
+      {
+        "kind": "verifier",
+        "key": "readonly_v2",
+        "digest": "4b1859cc68bd1635bab85c8007c5080e8b9f2df67af1a44364676bed8720cc06"
+      }
+    ],
+    "flow_ref": {
+      "namespace": "demo.team",
+      "task_id": "check_order_lines",
+      "revision": 3,
+      "definition_digest": "0f976bed9253340e38dd130ea46e741d949f3b11faef99214f58e0bb34db88a0"
+    }
+  },
+  "mutations": [
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/schema_version",
+        "value": 1
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "unknown_version"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "add",
+        "path": "/activation_id",
+        "value": "abc"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "host_owned"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/0/op",
+        "value": "browser.eval"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "unknown_op"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/0/bindings/value/source",
+        "value": "expression"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "unknown_binding"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "remove",
+        "path": "/steps/1/expect"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "missing_postcondition"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "remove",
+        "path": "/steps/2/pagination/target_ref"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "missing_next_target"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "add",
+        "path": "/steps/0/on_error",
+        "value": "ignore"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "unknown_policy"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/purpose",
+        "value": "verified"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "insufficient_scope"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/2/scope",
+        "value": "current_page"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "pagination_conflict"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "add",
+        "path": "/steps/2/outputs",
+        "value": [
+          "unbound"
+        ]
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "duplicate_output_name"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/0/keys",
+        "value": []
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "missing_key"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/0/bindings/submitted_range/ref",
+        "value": "period.end"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "invalid_name"
+    },
+    {
+      "base": "reconcile",
+      "patch": {
+        "op": "replace",
+        "path": "/inputs/period/required",
+        "value": "true"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "coerced_boolean"
+    },
+    {
+      "base": "reconcile",
+      "patch": {
+        "op": "add",
+        "path": "/steps/0/timeout_ms",
+        "value": 0
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "zero_timeout"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/1/id",
+        "value": "type_query"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "duplicate_id"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/2/query_step",
+        "value": "type_query"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "wrong_query_origin"
+    },
+    {
+      "base": "web",
+      "patch": {
+        "op": "replace",
+        "path": "/targets/products.next/within_ref",
+        "value": "products.next"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "target_cycle"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "remove",
+        "path": "/steps/0/bindings/submitted_range/on_missing"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "optional_input_ambiguity"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/2/bindings/facts/ref",
+        "value": "report"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "forward_reference"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/3/bindings/statuses/ref",
+        "value": "counts.by_issuer"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "incorrect_metric_port"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/require/outputs",
+        "value": [
+          "counts"
+        ]
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "undeclared_artifact"
+    },
+    {
+      "base": "report",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/0/keys",
+        "value": [
+          "department"
+        ]
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "unknown_key"
+    },
+    {
+      "base": "reconcile",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/1/source_ref",
+        "value": "orders.api"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "same_source"
+    },
+    {
+      "base": "reconcile",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/1/keys",
+        "value": [
+          "order_id"
+        ]
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "key_grain_mismatch"
+    },
+    {
+      "base": "reconcile",
+      "patch": {
+        "op": "replace",
+        "path": "/steps/2/bindings/right/ref",
+        "value": "orders"
+      },
+      "schema": "accept",
+      "reject_at": "compile",
+      "reason": "duplicate_input"
+    },
+    {
+      "base": "frozen",
+      "patch": {
+        "op": "replace",
+        "path": "/lock/0/digest",
+        "value": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "schema": "accept",
+      "reject_at": "admission",
+      "reason": "definition_digest_mismatch"
+    },
+    {
+      "base": "frozen",
+      "patch": {
+        "op": "replace",
+        "path": "/flow_ref/revision",
+        "value": 4
+      },
+      "schema": "accept",
+      "reject_at": "admission",
+      "reason": "not_active_revision"
+    },
+    {
+      "base": "frozen",
+      "patch": {
+        "op": "replace",
+        "path": "/flow_ref/definition_digest",
+        "value": "latest"
+      },
+      "schema": "reject",
+      "reject_at": "schema",
+      "reason": "floating_reference"
+    }
+  ]
+}

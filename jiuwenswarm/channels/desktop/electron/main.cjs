@@ -29,7 +29,8 @@ const {
 } = require('./browser_panels.cjs');
 const { createBrowserDownloadService } = require('./browser_downloads.cjs');
 const { createDownloadBubbleController } = require('./browser_download_bubble.cjs');
-const { createShutdownReceipt, completeShutdownReceipt, recordShutdownOutcome } = require('./update_shutdown.cjs');
+const { recordShutdownOutcome } = require('./update_shutdown.cjs');
+const { createWorkpalUpdates, loadInstallIdentity, registerWorkpalUpdatesIpc } = require('./workpal_updates');
 const { createAppMarketWindows } = require('./app_market_windows.cjs');
 const appMarketWindows = createAppMarketWindows(BaseWindow, WebContentsView, () => mainWindow, resolveIconPath, () => app.getAppMetrics(), () => app.getLocale());
 const { WORKBENCH_PARTITION, createWorkbenchViews } = require('./workbench_views.cjs');
@@ -39,6 +40,7 @@ const workbenchViews = createWorkbenchViews({
   WebContentsView,
   session,
   shell,
+  screen,
   Menu,
   safeStorage,
   getUserDataDir: () => app.getPath('userData'),
@@ -71,7 +73,6 @@ const workbenchViews = createWorkbenchViews({
     }
   },
 });
-let macUpdateInProgress = false;
 let updateShutdownReceipt = null;
 
 const BACKEND_HOST = '127.0.0.1';
@@ -318,6 +319,22 @@ function assertServiceStartAllowed() {
   if (shuttingDown) throw new Error('Application is shutting down; service startup cancelled');
 }
 
+function resolveDefaultTasksDir() {
+  const configured = String(process.env.JIUWENSWARM_TASKS_DIR || '').trim();
+  if (configured) return configured;
+  try {
+    if (process.platform === 'linux') {
+      const homeDir = app.getPath('home');
+      return homeDir ? path.join(homeDir, 'WorkPal') : '';
+    }
+    const documentsDir = app.getPath('documents');
+    if (documentsDir) return path.join(documentsDir, 'WorkPal');
+  } catch {
+    // Fall back to Python's default Documents / writable-fallback resolution.
+  }
+  return '';
+}
+
 function spawnService(name, ports, extraArgs = []) {
   // Keep the guard, spawn and registration synchronous with the shutdown snapshot.
   assertServiceStartAllowed();
@@ -326,7 +343,12 @@ function spawnService(name, ports, extraArgs = []) {
     ...process.env,
     JIUWENSWARM_DESKTOP: '1',
     JIUWENSWARM_ELECTRON: '1',
+    ...(name === 'gateway' ? { WORKPAL_UPDATES_ISOLATION: '1' } : {}),
   };
+  const defaultTasksDir = resolveDefaultTasksDir();
+  if (defaultTasksDir) {
+    env.JIUWENSWARM_TASKS_DIR = defaultTasksDir;
+  }
   // AgentServer only opens the loopback HTTP listener consumed by the workbench
   // runtime proxy when this flag is set (or http_server.enabled is true). The
   // dev start-backend.bat sets it, but packaged launches go straight through
@@ -1147,14 +1169,15 @@ function requestShutdown(exitCode = 0) {
 
 function resolveLogoSvg() {
   const genesisPngCandidates = [
-    path.join(__dirname, '..', '..', 'web', 'frontend', 'dist', 'genesis', 'logo@128x128.png'),
+    path.join(__dirname, 'dist', 'genesis', 'logo@128x128.png'),
     path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'genesis', 'logo@128x128.png'),
+    path.join(__dirname, '..', '..', 'web', 'frontend', 'dist', 'genesis', 'logo@128x128.png'),
   ];
   for (const candidate of genesisPngCandidates) {
     try {
       if (fsSync.existsSync(candidate)) {
         const b64 = fsSync.readFileSync(candidate).toString('base64');
-        return `<img src="data:image/png;base64,${b64}" alt="启元AI" />`;
+        return `<img class="genesis-logo" src="data:image/png;base64,${b64}" alt="启元AI Logo" />`;
       }
     } catch { /* try next */ }
   }
@@ -1169,7 +1192,8 @@ function resolveLogoSvg() {
   for (const candidate of logoCandidates) {
     try {
       if (fsSync.existsSync(candidate)) {
-        return fsSync.readFileSync(candidate, 'utf-8');
+        const b64 = fsSync.readFileSync(candidate).toString('base64');
+        return `<img class="genesis-logo" src="data:image/svg+xml;base64,${b64}" alt="启元AI Logo" />`;
       }
     } catch { /* try next */ }
   }
@@ -1349,35 +1373,24 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
 .reveal-seq>*:nth-child(4){animation-delay:.34s}
 @keyframes riseIn{to{opacity:1;transform:translateY(0)}}
 .emblem-stage{position:relative;width:220px;height:220px;display:flex;align-items:center;justify-content:center;margin-bottom:14px}
-.ripple-ring{position:absolute;width:106px;height:106px;border-radius:50%;border:1.25px solid rgba(59,130,246,.32);
-  background:radial-gradient(circle,rgba(147,197,253,.08) 0%,transparent 68%);opacity:0;
-  animation:genesisRipple 3.9s cubic-bezier(.22,.61,.36,1) infinite;pointer-events:none}
-.ripple-ring:nth-child(2){animation-delay:1.3s}
-.ripple-ring:nth-child(3){animation-delay:2.6s}
-@keyframes genesisRipple{0%{transform:scale(.86);opacity:0}18%{opacity:.65}100%{transform:scale(2.08);opacity:0}}
+.ripple-ring{position:absolute;width:106px;height:106px;border-radius:50%;border:1px solid rgba(59,130,246,.28);
+  background:radial-gradient(circle,rgba(147,197,253,.07) 0%,transparent 68%);opacity:0;
+  animation:genesisRipple 3.6s cubic-bezier(.22,.61,.36,1) infinite;pointer-events:none}
+.ripple-ring:nth-child(2){animation-delay:1.8s}
+@keyframes genesisRipple{0%{transform:scale(.86);opacity:0}18%{opacity:.62}100%{transform:scale(2.04);opacity:0}}
 .orbit-svg{position:absolute;inset:0;width:220px;height:220px;overflow:visible;pointer-events:none}
-.orbit-group--outer{transform-origin:110px 110px;animation:spinCW 13.5s linear infinite}
-.orbit-group--inner{transform-origin:110px 110px;animation:spinCCW 18.5s linear infinite}
-.orbit-group--accent{transform-origin:110px 110px;animation:spinCW 9.5s linear infinite}
-@keyframes spinCW{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@keyframes spinCCW{from{transform:rotate(360deg)}to{transform:rotate(0deg)}}
 .medallion{position:relative;width:96px;height:96px;border-radius:50%;padding:6px;
   background:linear-gradient(155deg,rgba(255,255,255,.98) 0%,rgba(238,246,255,.92) 100%);
   border:1px solid rgba(255,255,255,.95);
-  box-shadow:0 18px 40px -6px rgba(37,99,235,.18),0 6px 16px -4px rgba(15,23,42,.08),inset 0 1px 1px #fff;
+  box-shadow:0 18px 40px -6px rgba(37,99,235,.16),0 6px 16px -4px rgba(15,23,42,.07),inset 0 1px 1px #fff;
   display:flex;align-items:center;justify-content:center;overflow:hidden;
   animation:emblemFloat 5.2s ease-in-out infinite}
-@keyframes emblemFloat{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.018)}}
+@keyframes emblemFloat{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.016)}}
 .medallion::after{content:'';position:absolute;inset:-25%;
-  background:linear-gradient(115deg,transparent 34%,rgba(255,255,255,.62) 48%,rgba(255,255,255,.08) 56%,transparent 66%);
-  transform:translateX(-115%) rotate(8deg);animation:glassSheen 4.8s cubic-bezier(.4,0,.2,1) infinite;pointer-events:none}
+  background:linear-gradient(115deg,transparent 34%,rgba(255,255,255,.64) 48%,rgba(255,255,255,.08) 56%,transparent 66%);
+  transform:translateX(-115%) rotate(8deg);animation:glassSheen 4.4s cubic-bezier(.4,0,.2,1) infinite;pointer-events:none}
 @keyframes glassSheen{0%,58%{transform:translateX(-120%) rotate(8deg)}100%{transform:translateX(130%) rotate(8deg)}}
-.genesis-logo{width:82px;height:82px;display:block}
-.genesis-logo .ring-1{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out infinite}
-.genesis-logo .ring-2{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .22s infinite}
-.genesis-logo .ring-3{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .44s infinite}
-.genesis-logo .ring-4{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .66s infinite}
-@keyframes ringBreath{0%,100%{transform:scale(1)}50%{transform:scale(1.032)}}
+.genesis-logo{width:82px;height:82px;display:block;object-fit:contain}
 .brand-block{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:28px}
 .brand-row{display:flex;align-items:center;gap:10px}
 .app-name{font-size:28px;font-weight:700;letter-spacing:-.02em;color:var(--ink-strong);line-height:1.2}
@@ -1419,8 +1432,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
 @keyframes dotFill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 .dot-btn:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){
-  .aura,.ripple-ring,.orbit-group--outer,.orbit-group--inner,.orbit-group--accent,.medallion,.medallion::after,
-  .genesis-logo .ring-1,.genesis-logo .ring-2,.genesis-logo .ring-3,.genesis-logo .ring-4,.status-dot::after{animation:none!important}
+  .aura,.ripple-ring,.medallion,.medallion::after,
+  .status-dot::after{animation:none!important}
   .reveal-seq>*{animation:none!important;opacity:1!important;transform:none!important}
   .progress-beam{animation-duration:3.6s}
 }
@@ -1439,49 +1452,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
     <div class="emblem-stage" aria-hidden="true">
       <span class="ripple-ring"></span>
       <span class="ripple-ring"></span>
-      <span class="ripple-ring"></span>
       <svg class="orbit-svg" viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="cometBlue" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#2563EB" stop-opacity="0"/>
-            <stop offset="68%" stop-color="#60A5FA" stop-opacity=".55"/>
-            <stop offset="100%" stop-color="#2563EB" stop-opacity=".95"/>
-          </linearGradient>
-          <linearGradient id="cometCyan" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0"/>
-            <stop offset="100%" stop-color="#0EA5E9" stop-opacity=".85"/>
-          </linearGradient>
-          <filter id="nodeGlow" x="-60%" y="-60%" width="220%" height="220%">
-            <feGaussianBlur stdDeviation="2.5" result="blur"/>
-            <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
-          </filter>
-        </defs>
-        <circle cx="110" cy="110" r="88" stroke="rgba(37,99,235,.13)" stroke-width="1"/>
-        <circle cx="110" cy="110" r="68" stroke="rgba(14,165,233,.18)" stroke-width="1" stroke-dasharray="3 6"/>
-        <g class="orbit-group--outer">
-          <path d="M 110 22 A 88 88 0 0 1 186.2 66" stroke="url(#cometBlue)" stroke-width="1.8" stroke-linecap="round"/>
-          <circle cx="186.2" cy="66" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="2" filter="url(#nodeGlow)"/>
-          <circle cx="33.8" cy="154" r="3.6" fill="#6366F1" stroke="#FFFFFF" stroke-width="1.8" filter="url(#nodeGlow)"/>
-        </g>
-        <g class="orbit-group--inner">
-          <path d="M 110 178 A 68 68 0 0 1 51.1 144" stroke="url(#cometCyan)" stroke-width="1.6" stroke-linecap="round"/>
-          <circle cx="51.1" cy="144" r="3.6" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="1.8" filter="url(#nodeGlow)"/>
-        </g>
-        <g class="orbit-group--accent">
-          <path d="M 110 56 A 54 54 0 0 1 156.8 83" stroke="rgba(37,99,235,.32)" stroke-width="1.4" stroke-linecap="round"/>
-        </g>
+        <circle cx="110" cy="110" r="88" stroke="rgba(37,99,235,.11)" stroke-width="1"/>
+        <circle cx="110" cy="110" r="68" stroke="rgba(14,165,233,.15)" stroke-width="1" stroke-dasharray="3 6"/>
       </svg>
       <div class="medallion">
-        <svg class="genesis-logo" viewBox="-64 -64 128 128" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="启元AI Logo">
-          <circle class="ring-1" cx="0" cy="0" r="56" fill="#D8EEFF"/>
-          <circle class="ring-2" cx="0" cy="0" r="45.5" fill="#A8D0F8"/>
-          <circle class="ring-3" cx="0" cy="0" r="35" fill="#6AAEE8"/>
-          <circle class="ring-4" cx="0" cy="0" r="24.5" fill="#2E7DD8"/>
-          <circle cx="0" cy="0" r="14" fill="#0A50B8"/>
-          <circle cx="0" cy="0" r="5" fill="#082E80"/>
-          <path d="M -39,-39 A 55,55 0 0,1 39,-39" fill="none" stroke="#F0F8FF" stroke-width="1.1" stroke-linecap="round" opacity=".95"/>
-          <text x="0" y="10" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="48" font-weight="400" fill="#FFFFFF">G</text>
-        </svg>
+        ${resolveLogoSvg()}
       </div>
     </div>
     <div class="brand-block">
@@ -2191,6 +2167,23 @@ function startBrowserTargetResolver() {
         return browserViews.get(id);
       },
       changed: emitBrowserPanels,
+      handleAutomation: async (pathname, body) => {
+        const tabId = String(body?.tabId || '').trim();
+        if (!tabId) return { statusCode: 400, body: { ok: false, status: 'tab_id_required' } };
+        if (pathname === '/automation/scan-table') {
+          return { statusCode: 200, body: await workbenchViews.scanTablePage(tabId, body) };
+        }
+        if (pathname === '/automation/exec-step') {
+          return { statusCode: 200, body: await workbenchViews.execAutomationStep(tabId, body) };
+        }
+        if (pathname === '/automation/mask') {
+          return { statusCode: 200, body: await workbenchViews.setExecutionMask(tabId, body) };
+        }
+        if (pathname === '/automation/observe-candidates') {
+          return { statusCode: 200, body: await workbenchViews.observeAutomationCandidates(tabId, body) };
+        }
+        return { statusCode: 404, body: { ok: false, status: 'unknown_automation_route' } };
+      },
     }));
     server.once('error', reject);
     server.listen({ host: BACKEND_HOST, port: 0 }, () => {
@@ -2337,7 +2330,7 @@ html,body{width:100%;height:100%;overflow:hidden;
   border:1px solid rgba(255,255,255,.95);
   box-shadow:0 16px 36px -6px rgba(37,99,235,.15),0 4px 12px -4px rgba(15,23,42,.07);
   display:flex;align-items:center;justify-content:center}
-.genesis-logo{width:70px;height:70px;display:block}
+.genesis-logo{width:70px;height:70px;display:block;object-fit:contain}
 .diag-badge{display:inline-flex;align-items:center;padding:4px 12px;border-radius:9999px;
   background:#fef3c7;color:#b45309;font-size:12px;font-weight:600;margin-bottom:12px}
 .diag-title{font-size:21px;font-weight:700;color:#0f172a;margin-bottom:8px}
@@ -2366,15 +2359,7 @@ html,body{width:100%;height:100%;overflow:hidden;
       <circle cx="138" cy="74" r="3.8" fill="#D97706" stroke="#FFFFFF" stroke-width="1.8"/>
     </svg>
     <div class="medallion">
-      <svg class="genesis-logo" viewBox="-64 -64 128 128" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="0" cy="0" r="56" fill="#D8EEFF"/>
-        <circle cx="0" cy="0" r="45.5" fill="#A8D0F8"/>
-        <circle cx="0" cy="0" r="35" fill="#6AAEE8"/>
-        <circle cx="0" cy="0" r="24.5" fill="#2E7DD8"/>
-        <circle cx="0" cy="0" r="14" fill="#0A50B8"/>
-        <circle cx="0" cy="0" r="5" fill="#082E80"/>
-        <text x="0" y="10" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="48" fill="#FFFFFF">G</text>
-      </svg>
+      ${resolveLogoSvg()}
     </div>
   </div>
   <span class="diag-badge">运行环境自检中</span>
@@ -2543,27 +2528,6 @@ async function saveDownloadedFile(url, filename) {
   }
   shell.showItemInFolder(targetPath);
   return { ok: true, cancelled: false };
-}
-
-async function cleanupStaleUpdateDownloads() {
-  const dataRoot = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-  const updatesDir = path.join(dataRoot, '.updates');
-  // A different instance may still be downloading. Retain recently written files.
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  try {
-    for (const name of await fs.readdir(updatesDir)) {
-      if (!/\.(?:exe|dmg|tar\.gz)\.part$/i.test(name)) continue;
-      const candidate = path.join(updatesDir, name);
-      try {
-        const stat = await fs.lstat(candidate);
-        if (stat.isFile() && stat.mtimeMs < cutoff) await fs.unlink(candidate);
-      } catch (error) {
-        if (error.code !== 'ENOENT') console.warn('Failed to remove stale update download:', error);
-      }
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') console.warn('Failed to inspect update downloads:', error);
-  }
 }
 
 // ─── Blob 分块保存事务 ──────────────────────────────────────────────────────
@@ -3087,17 +3051,6 @@ function buildStartupFailureStatus(error, doctorResult, childFailure) {
   };
 }
 
-function canUseBackendUpdateHelper() {
-  if (process.platform !== 'win32' || !app.isPackaged || isFrontendOnly || !sessionPorts) {
-    return false;
-  }
-  try {
-    return fsSync.existsSync(backendExecutable());
-  } catch {
-    return false;
-  }
-}
-
 // 从厂商文档页 HTML 实时提取隐式授权直链。只接受落在 successOrigin 下、路径含
 // /oauth/ 且以 authorize 结尾的链接（即授权端点与成功页同源），HTML 实体会反转义
 // （文档页把查询参数里的 & 写成 &#x26; / &amp;）。抓取失败或页面中没有授权链接时
@@ -3136,7 +3089,183 @@ async function fetchImplicitAuthorizeUrl(docPage, successOrigin) {
 // startup splash plays once (Gateway S_09).
 const LAUNCH_ID = randomUUID();
 
+function runWorkpalUpdateHelper(args, { detached = false } = {}) {
+  const command = app.isPackaged ? backendExecutable() : 'uv';
+  const fullArgs = app.isPackaged
+    ? ['--workpal-update-helper', ...args]
+    : ['run', 'python', '-m', 'jiuwenswarm.genesis_updates.helper_cli', ...args];
+  if (detached) {
+    try {
+      const child = spawn(command, fullArgs, {
+        cwd: serviceWorkingDirectory(),
+        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+      });
+      child.once('error', () => {});
+      child.unref();
+      return Promise.resolve({ ok: true, code: '' });
+    } catch {
+      return Promise.resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED' });
+    }
+  }
+  return new Promise(resolve => {
+    try {
+      const child = spawn(command, fullArgs, {
+        cwd: serviceWorkingDirectory(),
+        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+      });
+      child.once('error', () => resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED' }));
+      child.once('exit', code => resolve({ ok: code === 0, code: code === 0 ? '' : `UPDATE_HELPER_EXIT_${code}` }));
+    } catch {
+      resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED' });
+    }
+  });
+}
+
+function runWorkpalAptProbe(args) {
+  const command = app.isPackaged ? backendExecutable() : 'uv';
+  const fullArgs = app.isPackaged
+    ? ['--workpal-apt-probe', ...args]
+    : ['run', 'python', '-m', 'jiuwenswarm.genesis_linux.apt_probe', ...args];
+  return new Promise(resolve => {
+    try {
+      const child = spawn(command, fullArgs, {
+        cwd: serviceWorkingDirectory(),
+        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+        shell: false,
+      });
+      let output = '';
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        resolve({ ok: false, reason: 'PACKAGE_MANAGER_VERIFY_TIMEOUT' });
+      }, 15000);
+      child.stdout.on('data', chunk => {
+        if (output.length < 1024 * 1024) output += chunk.toString('utf8');
+      });
+      child.once('error', () => {
+        clearTimeout(timer);
+        resolve({ ok: false, reason: 'PACKAGE_MANAGER_VERIFY_FAILED' });
+      });
+      child.once('exit', code => {
+        clearTimeout(timer);
+        if (code !== 0) {
+          resolve({ ok: false, reason: 'PACKAGE_MANAGER_VERIFY_FAILED' });
+          return;
+        }
+        try {
+          const line = output.trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+          const result = JSON.parse(line);
+          if (result.action === 'none' || result.reason === 'UP_TO_DATE') {
+            resolve({ ok: true, action: 'none', reason: 'UP_TO_DATE' });
+          } else if (result.action === 'use_package_manager' && result.allowed === true) {
+            resolve({ ok: true, action: 'use_package_manager', reason: result.reason || 'UPDATE_AVAILABLE' });
+          } else {
+            resolve({ ok: false, reason: typeof result.reason === 'string' ? result.reason : 'PACKAGE_MANAGER_UNAVAILABLE' });
+          }
+        } catch {
+          resolve({ ok: false, reason: 'PACKAGE_MANAGER_VERIFY_FAILED' });
+        }
+      });
+    } catch {
+      resolve({ ok: false, reason: 'PACKAGE_MANAGER_VERIFY_FAILED' });
+    }
+  });
+}
+
+function createPackageManagerVerifier(signedSourceConfig = {}) {
+  if (process.platform !== 'linux') return undefined;
+  return async ({ destinationRef, identity }) => {
+    const sourceUri = (process.env.WORKPAL_APT_SOURCE_URI || signedSourceConfig.apt_source_uri || '').trim();
+    if (!sourceUri) return { ok: false, reason: 'SOURCE_NOT_CONFIGURED' };
+    if (typeof destinationRef !== 'string' || !destinationRef) {
+      return { ok: false, reason: 'PACKAGE_MANAGER_DESTINATION_INVALID' };
+    }
+    const packageName = process.env.WORKPAL_APT_PACKAGE || 'workpal';
+    const currentVersion = typeof identity?.native_version === 'string' ? identity.native_version : '';
+    if (!currentVersion) return { ok: false, reason: 'PACKAGE_MANAGER_VERSION_UNKNOWN' };
+    return runWorkpalAptProbe([
+      '--destination-uri', sourceUri,
+      '--current-version', currentVersion,
+      '--package', packageName,
+      '--arch', 'loongarch64',
+    ]);
+  };
+}
+
 function registerIpcHandlers() {
+  const workpalInstallDir = path.join(__dirname, 'workpal-update');
+  const loadedIdentity = loadInstallIdentity({
+    installDir: workpalInstallDir,
+    fsSync,
+    crypto: require('node:crypto'),
+  });
+  const signedSourceConfig = loadedIdentity.identity?.status === 'verified' && loadedIdentity.sourceConfig
+    ? loadedIdentity.sourceConfig
+    : {};
+  const packagedTufRoot = path.join(workpalInstallDir, 'tuf-root.json');
+  const defaultTufRoot = fsSync.existsSync(packagedTufRoot) ? packagedTufRoot : '';
+  const envAutoUpdate = process.env.WORKPAL_AUTO_UPDATE_ENABLED;
+  const resolvedAutoUpdate = envAutoUpdate !== undefined
+    ? envAutoUpdate === '1'
+    : signedSourceConfig.auto_update_enabled === true;
+
+  const resolvedPublisher = (process.env.WORKPAL_UPDATE_EXPECTED_PUBLISHER || signedSourceConfig.expected_publisher || '').trim();
+  const rawSigningMode = (process.env.WORKPAL_CODE_SIGNING_MODE || signedSourceConfig.code_signing_mode || '').trim().toLowerCase();
+  const requireWindowsSignature = rawSigningMode === 'strict'
+    ? true
+    : rawSigningMode === 'advisory'
+      ? false
+      : Boolean(resolvedPublisher);
+
+  const workpalUpdates = createWorkpalUpdates({
+    installDir: workpalInstallDir,
+    userDataDir: app.getPath('userData'),
+    isOnline: () => (typeof net.isOnline === 'function' ? net.isOnline() : null),
+    apiBaseUrl: process.env.WORKPAL_UPDATE_API_BASE_URL || signedSourceConfig.api_base_url || '',
+    portalUrl: process.env.WORKPAL_UPDATE_PORTAL_URL || signedSourceConfig.portal_url || '',
+    autoUpdateEnabled: resolvedAutoUpdate,
+    verificationConfig: {
+      tuf: {
+        metadata_dir: path.join(app.getPath('userData'), 'workpal-updates', 'tuf-metadata'),
+        metadata_base_url: process.env.WORKPAL_UPDATE_TUF_METADATA_BASE_URL || signedSourceConfig.tuf_metadata_base_url || '',
+        bootstrap_root_path: process.env.WORKPAL_UPDATE_TUF_BOOTSTRAP_ROOT || defaultTufRoot,
+      },
+      windows: {
+        publisher: resolvedPublisher,
+        require_signature: requireWindowsSignature,
+      },
+    },
+    packageManagerVerifier: createPackageManagerVerifier(signedSourceConfig),
+    directBridge: {
+      download: ({ stateDir, attemptId, apiBaseUrl }) => runWorkpalUpdateHelper(
+        ['download', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl],
+      ),
+      install: async ({ stateDir, attemptId, apiBaseUrl, installedBuildNo }) => {
+        const result = await runWorkpalUpdateHelper(
+          [
+            'handoff', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl,
+            '--installed-build-no', String(installedBuildNo), '--parent-pid', String(process.pid),
+          ],
+          { detached: true },
+        );
+        if (result && result.ok === true) {
+          // 交给 detached 助手等待本次正常退出、Worker 停机和端口释放后再复核文件/许可并启动安装器。
+          setTimeout(() => requestShutdown(0), 300);
+        }
+        return result;
+      },
+    },
+    openExternal: url => shell.openExternal(url),
+  });
+  registerWorkpalUpdatesIpc({ ipcMain, updates: workpalUpdates, getMainWindow: () => mainWindow });
   registerHandler('desktop:open-market-app', appMarketWindows.open);
   registerHandler('desktop:close-market-app', appMarketWindows.close);
   registerHandler('desktop:set-market-app-viewport', appMarketWindows.setViewport);
@@ -3152,6 +3281,7 @@ function registerIpcHandlers() {
   registerHandler('workbench:reload', workbenchViews.reload);
   registerHandler('workbench:popout', workbenchViews.popout);
   registerHandler('workbench:dock', workbenchViews.dock);
+  registerHandler('workbench:set-always-on-top', workbenchViews.setAlwaysOnTop);
   registerHandler('workbench:open-external', workbenchViews.openExternal);
   registerHandler('workbench:close', workbenchViews.close);
   registerHandler('workbench:clear-session-data', workbenchViews.clearSessionData);
@@ -3171,6 +3301,7 @@ function registerIpcHandlers() {
   registerHandler('workbench:undo-last-fill', workbenchViews.undoLastFill);
   registerHandler('workbench:clear-highlights', workbenchViews.clearHighlights);
   registerHandler('workbench:start-recording', workbenchViews.startRecording);
+  registerHandler('workbench:pause-recording', workbenchViews.pauseRecording);
   registerHandler('workbench:stop-recording', workbenchViews.stopRecording);
   registerHandler('workbench:get-recording-status', workbenchViews.getRecordingStatus);
   registerHandler('workbench:pick-target', workbenchViews.pickTargetElement);
@@ -3429,6 +3560,18 @@ function registerIpcHandlers() {
   registerHandler('desktop:paste-clipboard', () => {
     mainWindow.webContents.paste();
   });
+  registerHandler('desktop:write-clipboard-text', (text) => {
+    if (typeof text !== 'string' || !text || text.length > 1024 * 1024) {
+      return false;
+    }
+    try {
+      clipboard.writeText(text);
+      return true;
+    } catch (error) {
+      console.warn('[electron] clipboard writeText failed', error?.message || error);
+      return false;
+    }
+  });
   registerHandler('desktop:save-data-url', async (dataUrl, filename) => {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
       return { ok: false, cancelled: false };
@@ -3566,73 +3709,6 @@ function registerIpcHandlers() {
     },
   }));
   registerHandler('desktop:download-file', saveDownloadedFile);
-  registerHandler('desktop:install-update', async installerPath => {
-    const target = path.resolve(String(installerPath));
-    if (process.platform === 'darwin') {
-      if (!app.isPackaged || isFrontendOnly || isTestBuild || !sessionPorts || macUpdateInProgress) return false;
-      macUpdateInProgress = true;
-      try {
-        const { launchMacUpdate } = require('./macos_update.cjs');
-        const dataRoot = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-        const update = await launchMacUpdate({
-          installerPath: target, executable: process.execPath, parentPid: process.pid,
-          backendExecutable: serviceCommand('lifecycle').command,
-          childPids: [...serviceProcesses.values()].map(child => child.pid).filter(Number.isInteger),
-          ports: Object.values(sessionPorts), updatesDir: path.join(dataRoot, '.updates'),
-          logDir: path.join(dataRoot, 'logs'), arch: process.arch,
-        });
-        updateShutdownReceipt = update.shutdownReceipt;
-        void requestShutdown(0);
-        return true;
-      } catch (error) {
-        macUpdateInProgress = false;
-        console.error('[electron] macOS update failed', error);
-        return false;
-      }
-    }
-    if (canUseBackendUpdateHelper()) {
-      const dataRoot = process.env.JIUWENSWARM_DATA_DIR || path.join(app.getPath('home'), '.jiuwenswarm');
-      const receipt = await createShutdownReceipt(path.join(dataRoot, '.updates'));
-      updateShutdownReceipt = receipt;
-      // Windows packaged builds delegate to the bundled backend's update
-      // helper (workswarm.exe --desktop-install-update): it waits for this
-      // process to exit and for the backend/frontend ports to release before
-      // launching the installer — the same contract as the Python desktop
-      // update flow in desktop_app._launch_windows_install_helper.
-      const helper = spawn(backendExecutable(), [
-        '--desktop-install-update',
-        '--installer-path', target,
-        '--app-executable', process.execPath,
-        '--parent-pid', String(process.pid),
-        '--backend-port', String(sessionPorts.gatewayApi),
-        '--frontend-port', String(sessionPorts.frontend),
-        '--shutdown-receipt', receipt,
-      ], {
-        cwd: serviceWorkingDirectory(),
-        env: { ...process.env },
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        shell: false,
-      });
-      helper.once('error', error => {
-        if (updateShutdownReceipt === receipt) updateShutdownReceipt = null;
-        console.error('[electron] failed to launch backend update helper', error);
-        void dialog.showMessageBox({ type: 'error', message: 'Failed to launch update installer. Please try again.' })
-          .catch(error => console.error('[electron] failed to display update error', error));
-        void completeShutdownReceipt(receipt, false).catch(error => console.error('[electron] update receipt failed', error));
-      });
-      helper.once('spawn', () => {
-        setTimeout(() => requestShutdown(0), 250);
-      });
-      helper.unref();
-      return true;
-    }
-    const errorMessage = await shell.openPath(target);
-    if (errorMessage) return false;
-    setTimeout(() => requestShutdown(0), 250);
-    return true;
-  });
 
   registerHandler('browser:navigate', async (url, sessionId) => {
     const entry = await ensureBrowserView(sessionId);
@@ -3717,7 +3793,8 @@ function registerIpcHandlers() {
   browserDownloadService.attach(workbenchSession, pushDownloads);
   if (!workbenchSession.__genesisWorkbenchDownloadNotifierAttached) {
     workbenchSession.__genesisWorkbenchDownloadNotifierAttached = true;
-    workbenchSession.on('will-download', (_event, item) => {
+    workbenchSession.on('will-download', (_event, item, contents) => {
+      workbenchViews.recordDownload(contents);
       item.once('done', (_doneEvent, state) => {
         if (state !== 'completed') return;
         const savePath = typeof item.getSavePath === 'function' ? item.getSavePath() : '';
@@ -3982,7 +4059,6 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    await cleanupStaleUpdateDownloads();
     // 共享浏览器 partition 的 permission handler 在 ensureBrowserView 内按需注册。
     // 先读回上次运行保存的会话页面 URL（重启还原），再进入启动流程。
     Menu.setApplicationMenu(null);

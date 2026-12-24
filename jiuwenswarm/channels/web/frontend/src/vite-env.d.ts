@@ -56,7 +56,6 @@ interface Window {
       append_blob_save?: (transferId: string, encodedChunk: string) => Promise<boolean> | boolean;
       finish_blob_save?: (transferId: string) => Promise<DesktopSaveResult> | DesktopSaveResult;
       abort_blob_save?: (transferId: string) => Promise<boolean> | boolean;
-      install_update?: (path: string) => Promise<boolean> | boolean;
       save_data_url?: (dataUrl: string, filename: string) => Promise<DesktopSaveResult> | DesktopSaveResult;
       select_project_directory?: () => Promise<string | null> | string | null;
       select_local_files?: (

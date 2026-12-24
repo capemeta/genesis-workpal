@@ -18,7 +18,10 @@
   "workbenchTrace": {
     "viewResult": "查看结果",
     "completion": {
+      "reply": "已回答 · 未核验",
+      "observed": "实时统计完成",
       "completed": "应用助理执行完成",
+      "blocked": "需要前置操作或确认",
       "incomplete": "应用助理未全部完成",
       "failed": "应用助理执行失败",
       "cancelled": "应用助理执行已中止"
@@ -31,10 +34,27 @@
     "canceled": "用户中止，该步骤未完成。",
     "executionProcess": "执行过程",
     "toolCalls": "{{count}} 次调用",
+    "stageCount": "{{count}} 个阶段",
     "stepCount": "{{count}} 步",
     "attemptFailed": "本次尝试未成功",
+    "stageFallback": "阶段处理",
+    "runningDefault": "正在执行任务",
+    "highRiskAction": "高危操作",
+    "waitingApproval": "等待确认「{{target}}」",
+    "stepsExecuted": "已执行 {{count}} 步",
+    "abortHint": "按 Esc 可中止当前执行",
+    "abort": "中止",
+    "stageRail": {
+      "prepare": "准备环境",
+      "plan": "理解需求",
+      "execute": "采集执行",
+      "deliver": "统计交付"
+    },
     "outcome": {
+      "reply": "已回答 · 未核验",
+      "observed": "实时统计完成",
       "completed": "已完成",
+      "blocked": "待前置就绪",
       "incomplete": "未全部完成",
       "failed": "执行失败",
       "cancelled": "已中止"
@@ -100,6 +120,7 @@
       "table": "明细表"
     },
     "metric": {
+      "ratio": "比率 (%)",
       "count": "记录数",
       "sum": "合计",
       "avg": "均值",
@@ -120,7 +141,78 @@
     "coveragePartial": "部分覆盖：已采 {{rows}} 条（{{pages}} 页 · {{channel}}）",
     "coverageUnknown": "统计范围：{{rows}} 条（{{channel}}，未核验全量）"
   },
+  "workbenchCollection": {
+    "complete": "已核对来源查询快照",
+    "partial": "仅覆盖部分记录",
+    "unknown": "完整范围未核验",
+    "rows": "已保存 {{rows}} 条记录",
+    "rowsOf": "已保存 {{rows}} 条，来源报告 {{expected}} 条",
+    "reason": {
+      "FULL_SCOPE_UNVERIFIED": "当前证据无法证明全量，请核对筛选条件或使用来源的正式导出。",
+      "COLLECTION_SCOPE_REQUIRED": "请确认业务筛选条件，然后重新采集。",
+      "WORKBENCH_IDENTITY_CHANGED": "网页登录态或页面存储发生变化，已停止。请核对业务账号，在新对话中重新查询。",
+      "DATASET_WORKSPACE_LIMIT": "助理存储空间不足。请在应用中心打开助理存储，检查占用后再试。",
+      "COLLECTION_SCOPE_MISMATCH": "采集来源与已确认的范围不一致，请检查页面筛选条件。",
+      "COLLECTION_SNAPSHOT_CHANGED": "读取期间数据版本或范围发生变化。请重新采集，避免拼接不同批次。",
+      "COLLECTION_PAGE_GAP": "页序或行位置不连续，请从第一页重新采集。",
+      "COLLECTION_DUPLICATE_KEY": "发现重复业务键，不能用来计算全量。",
+      "COLLECTION_KEY_SET_CONFLICT": "读取的业务键与来源快照清单不一致，存在漏读或替换。请重新采集。",
+      "COLLECTION_NEXT_AMBIGUOUS": "发现多个下一页控件，已停止。请确认要采集的列表。",
+      "COLLECTION_KEY_MISSING": "部分记录缺少有效业务键，请检查源数据。",
+      "COLLECTION_TOTAL_CONFLICT": "来源的总量、页数或终止信号不一致，请改用可核验的来源。",
+      "COLLECTION_AUTH_EXPIRED": "来源登录或权限已变化，请重新登录后检查范围。",
+      "CURSOR_LOOP": "分页游标重复，已停止，避免重复计入。",
+      "VIRTUAL_VIEWPORT_ONLY": "这是虚拟列表。当前仅保存已观察到的记录，请使用正式导出或可核验接口。",
+      "PAGE_LIMIT_REACHED": "达到本次页数上限，尚未核实全量。",
+      "ROW_LIMIT_REACHED": "达到本次记录上限，尚未核实全量。",
+      "API_CAPTURE_LIMIT": "达到本次采集容量上限。",
+      "FILE_SCOPE_ONLY": "仅核对了所选文件的记录范围，源系统的全量范围仍待核验。",
+      "VISIBLE_VIEW_ONLY": "仅采集了当前页面可见记录。",
+      "PAGE_COUNTS_ONLY": "页码和行数相符，读取时点的一致性仍待核验。",
+      "HISTORICAL_COLLECTION": "这是历史采集结果，当前业务范围尚未重新核验。"
+    }
+  },
+  "workbenchRuntime": {
+    "back": "返回应用助理",
+    "run": "运行流程",
+    "retrySameRequest": "重试发送原请求",
+    "newRun": "新一次运行",
+    "viewRun": "查看运行与恢复",
+    "refreshRun": "重新查询原运行",
+    "stop": "停止后续步骤",
+    "resume": "从检查点继续",
+    "bindingUnavailable": "当前页面、助理或权限已变化。请回到当前应用重新建立会话。",
+    "stepUnverified": "该流程包含当前无法核验的步骤。请在业务页面完成并检查结果。",
+    "definitionUnavailable": "无法读取流程定义。",
+    "requestUnavailable": "暂时无法确认运行状态。请查看原请求，避免重复发起。",
+    "requestConflict": "同一请求的参数已变化，请核对原运行。",
+    "stateChanged": "运行状态或流程版本已变化，请刷新后查看。",
+    "reconnecting": "正在查找原运行。恢复连接后会显示已保存的状态。",
+    "historyUnverified": "历史记录供回看。业务数据和结论未经重新核验。",
+    "historyFile": "历史文件",
+    "observedRows": "已采集 {{count}} 条",
+    "outcomeUnverified": "操作结果尚未核验。请检查当前业务页面和目标记录，再决定是否继续。",
+    "alreadyAccepted": "此请求已经受理。请查看原执行记录。",
+    "stepsObserved": "已记录 {{count}} 个步骤。",
+    "status": {
+      "pending": "等待执行",
+      "running": "正在执行",
+      "paused": "已暂停，可从检查点继续",
+      "completed": "可核验步骤已结束。业务数据的全量范围尚未核验。",
+      "failed": "执行未完成，请检查页面、权限和数据来源。",
+      "aborted": "已停止",
+      "waiting_human": "需人工核对结果，请勿重复提交。",
+      "waiting_auth": "登录已失效，请核对当前账号。"
+    }
+  },
   "workbenchWriteSafety": {
+    "skillRequiresCollaboration": "当前为仅查看。请主动切换到协同模式后再运行此流程。",
+    "skillStepUnverified": "此步骤未取得可核验的结果，流程已停止。",
+    "skillTargetUnverified": "无法确认唯一目标，请检查当前页面和流程定位。",
+    "skillCoverageUnverified": "此流程的分页范围尚无法核验。请使用应用助理查看覆盖范围，或使用业务系统的正式导出。",
+    "skillOutputMissing": "此步骤缺少可验证的输出，流程未完成。",
+    "skillWaitElapsed": "等待时间已结束",
+    "recordingLimit": "录制达到步数上限，无法确认后续步骤是否保留。请分段录制后再保存。",
     "verifyOutcome": "页面操作结果待核对，请先检查业务页面。",
     "staleApproval": "审批对应的页面已变化，请重新检查目标。",
     "staleForm": "表单已变化，请重新检查页面并生成建议。",
@@ -129,7 +221,7 @@
     "reviewOriginalVersion": "技能已改版，请先核对原操作结果"
   },
   "workbenchReview": {
-    "composerDisclaimer": "AI 生成内容仅供参考，重要数据请人工复核",
+    "composerDisclaimer": "AI 生成内容仅供参考",
     "reason": {
       "incompleteTurn": "本轮未全部完成，请对照业务系统核对数据完整性",
       "partialCoverage": "仅覆盖部分数据（已采 {{captured}} 条），汇总结果请核对全量列表",
@@ -138,7 +230,9 @@
       "stepError": "执行中存在步骤异常，建议对照业务页面核对结果",
       "uiTableExtract": "数据来自页面提取，使用前请核对条数与关键字段",
       "formWritten": "涉及表单写入，提交前请核对关键字段",
-      "dataDeliverable": "涉及业务数据与产物，流转或上报前请人工复核",
+      "dataDeliverable": "涉及业务数据与产物，外发流转前请按需确认",
+      "observedLiveDeliverable": "数据来自当前页面实时采集，对外流转或正式上报前请人工核对",
+      "historySnapshot": "当前为历史记录快照，业务数据可能已更新，使用前请核实最新数据",
       "numericSummary": "涉及关键数值汇总，使用前请以业务系统为准"
     },
     "fillAppliedNote": "已预填至左侧页面，请逐项核对关键字段后再提交",

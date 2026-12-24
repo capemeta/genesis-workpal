@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 from typing import Any, Callable, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 import uuid
 
 from jiuwenswarm.genesis_automation.compiler import load_compiled_skill
@@ -108,6 +108,8 @@ class AutomationSkillRunner:
         require_same_workflow_on_resume: bool = False,
         protect_workbench_effects: bool = False,
         stop_requested: Callable[[], bool] | None = None,
+        loaded_definition: dict[str, Any] | None = None,
+        check_authorization: Callable[[], None] | None = None,
     ) -> None:
         self.run_store = run_store or RunStateStore()
         self.skills_dir = skills_dir
@@ -116,6 +118,8 @@ class AutomationSkillRunner:
         self.require_same_workflow_on_resume = require_same_workflow_on_resume
         self.protect_workbench_effects = protect_workbench_effects
         self.stop_requested = stop_requested
+        self.loaded_definition = loaded_definition
+        self.check_authorization = check_authorization
 
     def run_skill(
         self,
@@ -129,6 +133,7 @@ class AutomationSkillRunner:
         desktop_online: bool = True,
         checkpoint_id: str = "",
         request_id: str = "",
+        expected_state_version: int | None = None,
     ) -> dict[str, Any]:
         if self.protect_workbench_effects:
             if request_id:
@@ -137,6 +142,10 @@ class AutomationSkillRunner:
                 return self._start_workbench_request(skill_slug, params, trigger, desktop_online, request_id)
             execution_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
             with self.run_store.claim_workbench_execution(execution_id):
+                if expected_state_version is not None:
+                    current = self.run_store.get_state(execution_id)
+                    if current.get("state_version") != expected_state_version:
+                        raise WorkbenchError(409, "WORKBENCH_STATE_CHANGED", "运行状态已变化")
                 return self._execute_skill(
                     skill_slug, params, run_id, trigger, approved_checkpoint, skip_current_checkpoint, desktop_online,
                     checkpoint_id, execution_id,
@@ -180,7 +189,7 @@ class AutomationSkillRunner:
         execution_id: str | None,
         request_fingerprint: str = "",
     ) -> dict[str, Any]:
-        loaded = load_compiled_skill(skill_slug, skills_dir=self.skills_dir)
+        loaded = self.loaded_definition or load_compiled_skill(skill_slug, skills_dir=self.skills_dir)
         manifest = loaded["manifest"]
         steps: list[dict[str, Any]] = loaded["steps"]
         locators: dict[str, Any] = dict(loaded["locators"])
@@ -213,6 +222,9 @@ class AutomationSkillRunner:
             state["workflow_version"] = version
 
         cid = state["run_id"]
+        if not steps:
+            state.update(status="failed", error="WORKBENCH_STEPS_REQUIRED")
+            return self.run_store.save_state(cid, state)
         if not desktop_online:
             state["status"] = "skipped_offline"
             state["error"] = "DESKTOP_OFFLINE: 桌面客户端离线，将在下次启动时提示补跑"
@@ -238,10 +250,14 @@ class AutomationSkillRunner:
             if str(o).strip()
         ]
         while idx < len(steps):
+            if self.check_authorization is not None:
+                self.check_authorization()
             if self.stop_requested is not None and self.stop_requested():
                 return self._stop_before_dispatch(state)
             raw_step = steps[idx]
             step = self._bind_step_params(raw_step, run_params, allowed_origins=allowed_origins)
+            if "state_version" in state and step.get("op") in {"capture_api", "wait_for"}:
+                step["expected_page_url"] = state.get("verified_page_url") or manifest.get("target_url")
             step_id = str(step.get("step_id") or f"step_{idx + 1:02d}")
             op = str(step.get("op") or "")
             step_locator = self._bind_locator_params(
@@ -285,19 +301,29 @@ class AutomationSkillRunner:
             if op == "run_transform":
                 t_path_str = loaded.get("transform_path")
                 if not t_path_str:
-                    state["trace"].append({"step_id": step_id, "op": op, "status": "skipped", "detail": "无变换脚本"})
-                    idx += 1
-                    state["current_step_index"] = idx
-                    self.run_store.save_state(cid, state)
-                    continue
+                    state.update(status="failed", error="TRANSFORM_NOT_FOUND")
+                    return self.run_store.save_state(cid, state)
                 expected_sha = str((manifest.get("integrity") or {}).get("transform_sha256") or "")
-                result = execute_unprivileged_transform(
-                    Path(t_path_str),
-                    raw_records_path,
-                    self.run_store.base_dir,
-                    cid,
-                    expected_sha256=expected_sha,
-                )
+                try:
+                    result = execute_unprivileged_transform(
+                        Path(t_path_str), raw_records_path, self.run_store.base_dir, cid, expected_sha256=expected_sha,
+                    )
+                except (WorkbenchError, OSError, subprocess.TimeoutExpired) as exc:
+                    code = exc.code if isinstance(exc, WorkbenchError) else "TRANSFORM_FAILED"
+                    state.update(status="failed", error=code)
+                    self.run_store.save_state(cid, state)
+                    if isinstance(exc, WorkbenchError):
+                        raise
+                    return state
+                if self.protect_workbench_effects:
+                    file_path = result.get("file_path")
+                    artifact = Path(file_path).resolve() if isinstance(file_path, str) and file_path else None
+                    if (
+                        artifact is None or not artifact.is_relative_to(run_dir.resolve())
+                        or not artifact.is_file() or artifact.stat().st_size == 0
+                    ):
+                        state.update(status="failed", error="TRANSFORM_OUTPUT_UNVERIFIED")
+                        return self.run_store.save_state(cid, state)
                 if result.get("file_path"):
                     state["artifacts"].append(result)
                 state["trace"].append({"step_id": step_id, "op": op, "status": "done", "detail": result.get("filename") or "ok"})
@@ -417,18 +443,25 @@ class AutomationSkillRunner:
                 state["pending_patch"] = pending_patch
                 exec_res = retry_res
 
-            if not exec_res.get("ok"):
+            if exec_res.get("ok") is not True:
                 state["status"] = "failed"
                 state["current_step_index"] = idx
                 state["error"] = str(exec_res.get("error") or f"步骤 {step_id} 执行失败")
                 return self.run_store.save_state(cid, state)
 
+            if op in {"capture_api", "fetch_paginated"} and not isinstance(exec_res.get("records"), list):
+                state.update(status="failed", error="CAPTURE_RECORDS_REQUIRED")
+                return self.run_store.save_state(cid, state)
             if isinstance(exec_res.get("records"), list):
                 raw_records_path.write_text(
                     json.dumps(exec_res["records"], ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
+                if "state_version" in state:
+                    state["observed_rows"] = len(exec_res["records"])
 
+            if "state_version" in state and op == "navigate":
+                state["verified_page_url"] = step.get("url")
             state["trace"].append(
                 {
                     "step_id": step_id,
@@ -439,13 +472,20 @@ class AutomationSkillRunner:
             )
             idx += 1
             state["current_step_index"] = idx
+            RunStateStore.record_progress(state)
             self.run_store.save_state(cid, state)
 
+        if self.stop_requested is not None and self.stop_requested():
+            return self._stop_before_dispatch(state)
+        if self.check_authorization is not None:
+            self.check_authorization()
         state["status"] = "completed"
+        state["error"] = None
         return self.run_store.save_state(cid, state)
 
     def _stop_before_dispatch(self, state: dict[str, Any]) -> dict[str, Any]:
-        state.update(status="aborted", pending_checkpoint=None, error="USER_ABORTED")
+        status = "paused" if "state_version" in state else "aborted"
+        state.update(status=status, pending_checkpoint=None, error="USER_ABORTED")
         return self.run_store.save_state(state["run_id"], state)
 
     @staticmethod
@@ -577,6 +617,20 @@ class AutomationSkillRunner:
                     f"参数替换后的目标地址超出技能允许域名范围: {origin}",
                 )
 
+    @staticmethod
+    def _render_template(template: str, params: dict[str, Any], *, url: bool = False) -> str:
+        """Substitute each original slot once. User data is never another template."""
+        def replace(match: re.Match) -> str:
+            name = match.group(1)
+            if name not in params or params[name] is None:
+                raise WorkbenchError(400, "MISSING_REQUIRED_PARAMS", "Missing workflow input")
+            value = str(params[name])
+            if url and "?" in template[:match.start()]:
+                return quote(value, safe="")
+            return value
+
+        return re.sub(r"\{\{([^{}]*)\}\}", replace, template)
+
     @classmethod
     def _bind_step_params(
         cls,
@@ -585,17 +639,18 @@ class AutomationSkillRunner:
         *,
         allowed_origins: list[str] | None = None,
     ) -> dict[str, Any]:
-        if not params:
-            return dict(step)
         bound = dict(step)
         param_name = str(bound.get("param_name") or "").strip()
-        if param_name and param_name in params:
+        if param_name:
+            if param_name not in params or params[param_name] is None:
+                raise WorkbenchError(400, "MISSING_REQUIRED_PARAMS", "Missing workflow input")
             bound["value"] = str(params[param_name])
         for field in ("value", "url", "intent", "api_url_pattern"):
+            if field == "value" and param_name:
+                continue
             raw_val = bound.get(field)
             if isinstance(raw_val, str) and "{{" in raw_val:
-                for k, v in params.items():
-                    raw_val = raw_val.replace(f"{{{{{k}}}}}", str(v))
+                raw_val = cls._render_template(raw_val, params, url=field == "url")
                 if field == "url":
                     cls._validate_same_origin_url(raw_val, allowed_origins or [])
                 bound[field] = raw_val
@@ -609,14 +664,13 @@ class AutomationSkillRunner:
         *,
         allowed_origins: list[str] | None = None,
     ) -> dict[str, Any]:
-        if not locator or not params:
+        if not locator:
             return dict(locator)
         bound = dict(locator)
         for field in ("name", "text", "aria_label", "container_text", "href", "url_pattern"):
             raw_val = bound.get(field)
             if isinstance(raw_val, str) and "{{" in raw_val:
-                for k, v in params.items():
-                    raw_val = raw_val.replace(f"{{{{{k}}}}}", str(v))
+                raw_val = cls._render_template(raw_val, params, url=field == "href")
                 if field == "href":
                     cls._validate_same_origin_url(raw_val, allowed_origins or [])
                 bound[field] = raw_val

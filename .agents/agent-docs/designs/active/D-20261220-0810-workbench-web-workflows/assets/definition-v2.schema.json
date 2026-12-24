@@ -1,0 +1,1006 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workpal:workflow:definition:2",
+  "title": "WorkPal Definition v2 · read-only workflow proposal",
+  "$comment": "Root validates an authoring body. Use #/$defs/revision for a frozen revision and #/$defs/flowRef for a pinned reference. Structural validation alone never authorizes execution.",
+  "$ref": "#/$defs/definition",
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])",
+      "maxLength": 63
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?:[.][a-z][a-z0-9_]{0,62}){0,5}(?![\\s\\S])",
+      "maxLength": 191
+    },
+    "outputRef": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?:[.][a-z][a-z0-9_]{0,62})?(?![\\s\\S])",
+      "maxLength": 127
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+      "maxLength": 64
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\\s\\S])",
+      "maxLength": 10
+    },
+    "dateRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/date"
+        },
+        "end_exclusive": {
+          "$ref": "#/$defs/date"
+        }
+      },
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
+      "additionalProperties": false
+    },
+    "scalar": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "inputSpec": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean",
+            "date",
+            "date_range",
+            "decimal"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/scalar"
+          },
+          "uniqueItems": true
+        },
+        "unit": {
+          "$ref": "#/$defs/key"
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18
+        }
+      },
+      "required": [
+        "type",
+        "required"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "decimal"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "scale"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "scale"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "inputBinding": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "const": "input"
+        },
+        "ref": {
+          "$ref": "#/$defs/name"
+        },
+        "on_missing": {
+          "enum": [
+            "preserve",
+            "omit"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "resultBinding": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "const": "step_output"
+        },
+        "ref": {
+          "$ref": "#/$defs/outputRef"
+        }
+      },
+      "required": [
+        "source",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "binding": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/inputBinding"
+        },
+        {
+          "$ref": "#/$defs/resultBinding"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "const": "constant"
+            },
+            "value": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/scalar"
+                },
+                {
+                  "$ref": "#/$defs/dateRange"
+                }
+              ]
+            }
+          },
+          "required": [
+            "source",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "const": "relative_date"
+            },
+            "period": {
+              "enum": [
+                "previous_month",
+                "previous_day"
+              ]
+            }
+          },
+          "required": [
+            "source",
+            "period"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "page_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "frame_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "within_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "locator": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "by": {
+                  "const": "role"
+                },
+                "role": {
+                  "$ref": "#/$defs/name"
+                },
+                "name": {
+                  "$ref": "#/$defs/text"
+                }
+              },
+              "required": [
+                "by",
+                "role",
+                "name"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "by": {
+                  "enum": [
+                    "id",
+                    "label",
+                    "test_id",
+                    "alt"
+                  ]
+                },
+                "value": {
+                  "$ref": "#/$defs/text"
+                }
+              },
+              "required": [
+                "by",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "page_ref",
+        "locator"
+      ],
+      "additionalProperties": false
+    },
+    "pagination": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "adapter",
+                "current_page"
+              ]
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "const": "next_element"
+            },
+            "target_ref": {
+              "$ref": "#/$defs/key"
+            }
+          },
+          "required": [
+            "mode",
+            "target_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "fill": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "browser.fill"
+        },
+        "target_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "bindings": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/binding"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "field_matches"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "target_ref",
+        "bindings",
+        "expect"
+      ],
+      "additionalProperties": false
+    },
+    "select": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "browser.select"
+        },
+        "target_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "bindings": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/binding"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "field_matches"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "target_ref",
+        "bindings",
+        "expect"
+      ],
+      "additionalProperties": false
+    },
+    "click": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "browser.click"
+        },
+        "target_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "expect": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "query_applied"
+            },
+            "filters": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 80,
+              "items": {
+                "$ref": "#/$defs/name"
+              },
+              "uniqueItems": true
+            },
+            "result_ref": {
+              "$ref": "#/$defs/key"
+            }
+          },
+          "required": [
+            "kind",
+            "filters",
+            "result_ref"
+          ],
+          "additionalProperties": false
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "target_ref",
+        "expect"
+      ],
+      "additionalProperties": false
+    },
+    "collect": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "data.collect"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "query_step": {
+          "$ref": "#/$defs/name"
+        },
+        "bindings": {
+          "type": "object",
+          "maxProperties": 80,
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/binding"
+          }
+        },
+        "pagination": {
+          "$ref": "#/$defs/pagination"
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "uniqueItems": true
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "uniqueItems": true
+        },
+        "scope": {
+          "enum": [
+            "observed",
+            "all_matching",
+            "current_page"
+          ]
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "source_ref",
+        "pagination",
+        "keys",
+        "fields",
+        "scope"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "current_page"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pagination": {
+                "properties": {
+                  "mode": {
+                    "const": "current_page"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "pagination": {
+                "properties": {
+                  "mode": {
+                    "not": {
+                      "const": "current_page"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "aggregate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "data.aggregate"
+        },
+        "bindings": {
+          "type": "object",
+          "properties": {
+            "facts": {
+              "$ref": "#/$defs/resultBinding"
+            },
+            "dictionary": {
+              "$ref": "#/$defs/resultBinding"
+            }
+          },
+          "required": [
+            "facts"
+          ],
+          "additionalProperties": false
+        },
+        "metric_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "dimensions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "uniqueItems": true
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "bindings",
+        "metric_ref",
+        "dimensions"
+      ],
+      "additionalProperties": false
+    },
+    "compare": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "data.compare"
+        },
+        "bindings": {
+          "type": "object",
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/resultBinding"
+            },
+            "right": {
+              "$ref": "#/$defs/resultBinding"
+            }
+          },
+          "required": [
+            "left",
+            "right"
+          ],
+          "additionalProperties": false
+        },
+        "comparison_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "bindings",
+        "comparison_ref"
+      ],
+      "additionalProperties": false
+    },
+    "render": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "op": {
+          "const": "artifact.render"
+        },
+        "bindings": {
+          "type": "object",
+          "maxProperties": 80,
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/resultBinding"
+          },
+          "minProperties": 1
+        },
+        "template_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "format": {
+          "enum": [
+            "docx",
+            "xlsx",
+            "pptx"
+          ]
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "bindings",
+        "template_ref",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "step": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/fill"
+        },
+        {
+          "$ref": "#/$defs/select"
+        },
+        {
+          "$ref": "#/$defs/click"
+        },
+        {
+          "$ref": "#/$defs/collect"
+        },
+        {
+          "$ref": "#/$defs/aggregate"
+        },
+        {
+          "$ref": "#/$defs/compare"
+        },
+        {
+          "$ref": "#/$defs/render"
+        }
+      ]
+    },
+    "definition": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 2
+        },
+        "app_ref": {
+          "$ref": "#/$defs/key"
+        },
+        "purpose": {
+          "enum": [
+            "verified",
+            "observed"
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "filters": {
+              "enum": [
+                "preserve_and_confirm",
+                "explicit_only"
+              ]
+            },
+            "time_zone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "required": [
+            "filters",
+            "time_zone"
+          ],
+          "additionalProperties": false
+        },
+        "inputs": {
+          "type": "object",
+          "maxProperties": 80,
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/inputSpec"
+          }
+        },
+        "targets": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 256,
+          "propertyNames": {
+            "$ref": "#/$defs/key"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/target"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "uniqueItems": true,
+          "contains": {
+            "$ref": "#/$defs/collect"
+          }
+        },
+        "require": {
+          "type": "object",
+          "properties": {
+            "outputs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "items": {
+                "$ref": "#/$defs/outputRef"
+              },
+              "uniqueItems": true
+            },
+            "checks": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 9,
+              "items": {
+                "enum": [
+                  "scope",
+                  "coverage",
+                  "consistency",
+                  "keys",
+                  "dictionary",
+                  "totals",
+                  "artifact",
+                  "reconciliation",
+                  "query"
+                ]
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "outputs",
+            "checks"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "app_ref",
+        "purpose",
+        "scope",
+        "inputs",
+        "steps",
+        "require"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "purpose": {
+                "const": "verified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "data.collect"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "scope": {
+                        "const": "all_matching"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "not": {
+                    "properties": {
+                      "op": {
+                        "enum": [
+                          "artifact.render",
+                          "data.compare"
+                        ]
+                      }
+                    }
+                  },
+                  "properties": {
+                    "scope": {
+                      "enum": [
+                        "current_page",
+                        "observed"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "flowRef": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+        },
+        "task_id": {
+          "$ref": "#/$defs/name"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "definition_digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "namespace",
+        "task_id",
+        "revision",
+        "definition_digest"
+      ],
+      "additionalProperties": false
+    },
+    "lockEntry": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "app",
+            "source",
+            "page",
+            "frame",
+            "op",
+            "metric",
+            "comparison",
+            "template",
+            "verifier",
+            "dictionary"
+          ]
+        },
+        "key": {
+          "$ref": "#/$defs/key"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "revision": {
+      "type": "object",
+      "properties": {
+        "flow_ref": {
+          "$ref": "#/$defs/flowRef"
+        },
+        "definition": {
+          "$ref": "#/$defs/definition"
+        },
+        "lock": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/lockEntry"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "flow_ref",
+        "definition",
+        "lock"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

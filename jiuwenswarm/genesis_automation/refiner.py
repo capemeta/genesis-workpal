@@ -681,7 +681,9 @@ def refine_automation_skill_draft(
             pass
 
     source_type = str(payload.get("source_type") or "chat_trace").strip().lower()
-    if source_type not in {"chat_trace", "recording"}:
+    if source_type == "recording":
+        raise WorkbenchError(409, "WORKBENCH_TEACHING_REQUIRED", "Recording requires the local teaching draft")
+    if source_type != "chat_trace":
         source_type = "chat_trace"
     user_intent = str(payload.get("user_intent") or "").strip()[:1200]
     app_name = str(payload.get("app_name") or "").strip()[:64]

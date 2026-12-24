@@ -88,7 +88,7 @@ async def test_workbench_only_listener_leaves_general_agent_http_routes_disabled
             transport=httpx.ASGITransport(app=started[0].app), base_url="http://localhost",
         ) as client:
             response = await client.post("/api/v1/genesis/workbench/turn", json={})
-            assert response.status_code == 200 and "EMPTY_PROMPT" in response.text
+            assert response.status_code == 200 and "INVALID_SESSION_ID" in response.text
             assert (await client.post("/api/v1/chat/completions", json={})).status_code == 404
     finally:
         await agent_http_server.stop_http_server()
@@ -97,3 +97,86 @@ async def test_workbench_only_listener_leaves_general_agent_http_routes_disabled
 
 def _unexpected_general_app(_services):
     raise AssertionError("Workbench-only startup cannot build the full Agent HTTP application")
+
+
+def test_p54_dev_proxy_roundtrips_catalog_teaching_and_activation(monkeypatch):
+    seen = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def reply(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            seen.append((self.command, self.path, body))
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+
+        do_GET = do_POST = reply
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream, ThreadingHTTPServer(
+        ("127.0.0.1", 0), dev_server._GenesisAuthDevHandler,
+    ) as proxy:
+        monkeypatch.setattr(dev_server, "resolve_workbench_runtime_base", lambda: f"http://127.0.0.1:{upstream.server_port}")
+        for server in (upstream, proxy):
+            Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{proxy.server_port}", trust_env=False) as client:
+                root = "/api/genesis/workbench/runtime/"
+                for method, endpoint in [
+                    ("GET", "task-drafts?app_id=a%2Fb&agent_id=expert&mode=read_only"),
+                    ("POST", "task-drafts/teaching"),
+                    ("POST", "task-drafts/activation"),
+                    ("POST", "task-drafts/revisions"),
+                    ("POST", "task-drafts/favorites"),
+                    ("POST", "task-drafts/repair"),
+                    ("GET", "runs/run_req_123?wb_session_id=wb_test"),
+                    ("POST", "runs/run_req_123/cancel"),
+                ]:
+                    body = b"{}" if method == "POST" else b""
+                    result = client.request(method, root + endpoint, content=body)
+                    assert result.status_code == 200 and result.json()["ok"]
+                    assert result.headers["Cache-Control"] == "no-store"
+                    assert seen[-1] == (method, "/api/v1/genesis/workbench/" + endpoint, body)
+                for _ in range(5):
+                    blocked = client.post(root + "task-drafts/activation", content=b"{}",
+                                          headers={"Origin": "https://external.example.test"})
+                    assert blocked.status_code == 403
+                assert client.get(root + "task-drafts/activation").status_code in (404, 405)
+                assert client.get(root + "task-drafts/revisions").status_code in (404, 405)
+                assert len(seen) == 8
+        finally:
+            proxy.shutdown()
+            upstream.shutdown()
+
+
+def test_dev_server_logs_requests_with_duration_and_strips_query_secrets(tmp_path):
+    import logging
+
+    log_path = tmp_path / "genesis_dev_server.log"
+    assert dev_server.logger.name == "jiuwenswarm.genesis_auth.dev_server"
+    configured = dev_server._configure_dev_server_logging(log_path)
+    assert configured == log_path
+    root_pkg_logger = logging.getLogger("jiuwenswarm")
+    try:
+        with dev_server._DevThreadingHTTPServer(("127.0.0.1", 0), dev_server._GenesisAuthDevHandler) as srv:
+            thread = Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{srv.server_port}", trust_env=False) as client:
+                    resp = client.get("/api/genesis/unknown?code=top_secret_code&token=top_secret_tok")
+                    assert resp.status_code == 404
+            finally:
+                srv.shutdown()
+                thread.join(timeout=5)
+        for handler in list(root_pkg_logger.handlers):
+            if getattr(handler, "_genesis_dev_file_handler", False):
+                handler.flush()
+        content = log_path.read_text(encoding="utf-8")
+        assert "[genesis_auth.dev] GET /api/genesis/unknown status=404 ms=" in content
+        assert "top_secret_code" not in content
+        assert "top_secret_tok" not in content
+    finally:
+        for handler in list(root_pkg_logger.handlers):
+            if getattr(handler, "_genesis_dev_file_handler", False):
+                root_pkg_logger.removeHandler(handler)
+                handler.close()

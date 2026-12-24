@@ -110,6 +110,36 @@ test('Electron enables the workbench runtime listener on the agent child only', 
   assert.equal(web.spawnEnvironment.WORKBENCH_LOCAL_RUNTIME, undefined);
 });
 
+test('Electron defaults JIUWENSWARM_TASKS_DIR to WorkPal and preserves explicit overrides', () => {
+  for (const platform of ['win32', 'darwin']) {
+    const f = fixture(platform);
+    f.context.app.getPath = key => (key === 'documents' ? '/mock/Documents' : '/mock/home');
+    const agent = f.context.spawnService('agent', ports);
+    const web = f.context.spawnService('web', ports);
+    const expected = path.join('/mock/Documents', 'WorkPal');
+    assert.equal(agent.spawnEnvironment.JIUWENSWARM_TASKS_DIR, expected);
+    assert.equal(web.spawnEnvironment.JIUWENSWARM_TASKS_DIR, expected);
+  }
+
+  const linuxFixture = fixture('linux');
+  linuxFixture.context.app.getPath = key => (key === 'home' ? '/mock/home' : '/mock/Documents');
+  const linuxAgent = linuxFixture.context.spawnService('agent', ports);
+  assert.equal(linuxAgent.spawnEnvironment.JIUWENSWARM_TASKS_DIR, path.join('/mock/home', 'WorkPal'));
+
+  const overrideFixture = fixture('win32');
+  overrideFixture.context.process.env.JIUWENSWARM_TASKS_DIR = '/custom/tasks';
+  const overridden = overrideFixture.context.spawnService('agent', ports);
+  assert.equal(overridden.spawnEnvironment.JIUWENSWARM_TASKS_DIR, '/custom/tasks');
+
+  const failingFixture = fixture('win32');
+  failingFixture.context.app.getPath = key => {
+    if (key === 'documents') throw new Error('Documents unavailable');
+    return '/mock/home';
+  };
+  const fallbackChild = failingFixture.context.spawnService('agent', ports);
+  assert.equal(fallbackChild.spawnEnvironment.JIUWENSWARM_TASKS_DIR, undefined);
+});
+
 test('Electron selects the Swarm Gateway entry for development and packaged starts', () => {
   const { context } = fixture('win32');
   assert.deepEqual(Array.from(context.serviceCommand('gateway').args), ['--desktop-run-gateway']);

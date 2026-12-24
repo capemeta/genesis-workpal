@@ -91,11 +91,14 @@ fi
 # Resolve authoritative version & executable name from pyproject.toml via scripts/build_config.py
 BUILD_VERSION="$("${PYTHON_BIN}" -c "import runpy, pathlib; cfg = runpy.run_path('${PROJECT_ROOT}/scripts/build_config.py')['load_build_config'](pathlib.Path('${PROJECT_ROOT}')); print(cfg.version)")"
 BUILD_EXECUTABLE_NAME="$("${PYTHON_BIN}" -c "import runpy, pathlib; cfg = runpy.run_path('${PROJECT_ROOT}/scripts/build_config.py')['load_build_config'](pathlib.Path('${PROJECT_ROOT}')); print(cfg.executable_name)")"
+BUILD_VERSION="${WORKPAL_DISPLAY_VERSION:-${BUILD_VERSION}}"
+WORKPAL_NATIVE_VERSION="${WORKPAL_NATIVE_VERSION:-${BUILD_VERSION}}"
+WORKPAL_INSTALL_DESCRIPTION_DIR="${WORKPAL_INSTALL_DESCRIPTION_DIR:-}"
 
 export TARGET_ID TARGET_DISPLAY_NAME UNAME_ARCH ABI_WORLD
 export DEB_ARCH RPM_ARCH PACKAGE_ARCH_TAG DEB_DEPENDS RPM_REQUIRES
 export WORKPAL_ELECTRON_EXTRA_FLAGS WORKPAL_DEFAULT_TASKS_DIR_EXPR
-export BUILD_VERSION BUILD_EXECUTABLE_NAME
+export BUILD_VERSION BUILD_EXECUTABLE_NAME WORKPAL_NATIVE_VERSION WORKPAL_INSTALL_DESCRIPTION_DIR
 export ELECTRON_DIR NODE_DIR PYTHON_BIN FRONTEND_DIST PAYLOAD_DIR
 export SKIP_PYINSTALLER SKIP_MCP_INSTALL SKIP_BACKEND_VERIFY
 

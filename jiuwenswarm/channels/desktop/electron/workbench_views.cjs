@@ -12,6 +12,17 @@
  */
 
 const fs = require('node:fs');
+const { inspectPager, inspectTargets, validTarget, validLayout } = require('./workbench_targets.cjs');
+const {
+  induceSimilarLocator,
+  collectSimilarCandidatesDom,
+  scanTablePageDom,
+  execAutomationStepDom,
+  observeCandidatesDom,
+  setExecutionMaskDom,
+  readMaskControlDom,
+} = require('./workbench_automation_dom.cjs');
+const { createRecorder } = require('./workbench_recording.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -200,6 +211,7 @@ function createWorkbenchViews({
   WebContentsView,
   session,
   shell,
+  screen = null,
   Menu = null,
   safeStorage = null,
   getUserDataDir = null,
@@ -223,6 +235,10 @@ function createWorkbenchViews({
   let embeddedClipHostOwner = null;
 
   // Persistent session cookie & encrypted origin sessionStorage state for WORKBENCH_PARTITION.
+  let partitionGeneration = 0;
+  let partitionBlocked = false;
+  let clearingPartition = null;
+  const cookieWrites = new Set();
   let cookiePersistenceInstalled = false;
   let cookieFlushTimer = null;
   const promotingCookies = new Set();
@@ -415,7 +431,7 @@ function createWorkbenchViews({
     const dedupKey = `${cookie.domain}|${cookie.path || '/'}|${cookie.name}|${cookie.value ?? ''}`;
     if (promotingCookies.has(dedupKey)) return;
     promotingCookies.add(dedupKey);
-    void Promise.resolve(targetSession.cookies.set(details))
+    const pending = Promise.resolve(targetSession.cookies.set(details))
       .then(() => {
         scheduleCookieFlush(targetSession);
       })
@@ -424,7 +440,9 @@ function createWorkbenchViews({
       })
       .finally(() => {
         promotingCookies.delete(dedupKey);
+        cookieWrites.delete(pending);
       });
+    cookieWrites.add(pending);
   };
 
   const ensureSessionPersistence = () => {
@@ -435,13 +453,14 @@ function createWorkbenchViews({
     cookiePersistenceInstalled = true;
     targetSession.cookies.on('changed', (_event, cookie, _cause, removed) => {
       scheduleCookieFlush(targetSession);
-      if (removed || !cookie || !cookie.session) return;
+      if (partitionBlocked || removed || !cookie || !cookie.session) return;
       promoteSessionCookie(targetSession, cookie);
     });
     if (typeof targetSession.cookies.get === 'function') {
+      const generation = partitionGeneration;
       void Promise.resolve(targetSession.cookies.get({}))
         .then(allCookies => {
-          if (!Array.isArray(allCookies)) return;
+          if (partitionBlocked || generation !== partitionGeneration || !Array.isArray(allCookies)) return;
           for (const cookie of allCookies) {
             if (cookie && cookie.session) {
               promoteSessionCookie(targetSession, cookie);
@@ -551,6 +570,7 @@ function createWorkbenchViews({
       loading: Boolean(entry.loading),
       embedded: Boolean(entry.embedded),
       visible: Boolean(entry.visible),
+      alwaysOnTop: Boolean(entry.alwaysOnTop && !entry.embedded),
       hibernated: !contents,
       sandbox: Boolean(entry.sandbox),
       pinnedOrigin: entry.pinnedOrigin || null,
@@ -690,6 +710,7 @@ function createWorkbenchViews({
       contents.on('will-redirect', enforcePinnedNavigation);
     }
     contents.setWindowOpenHandler(({ url }) => {
+      if (entry.recording) entry.recording.gap('popup');
       try {
         const parsed = parseSafeWebUrl(url);
         if (!allowPinnedNavigation(parsed.href)) return { action: 'deny' };
@@ -716,17 +737,13 @@ function createWorkbenchViews({
       emitState(tabId, entry);
     });
     contents.on('will-navigate', () => {
-      if (entry.recording) {
-        void harvestRecordedStepsFromEntry(entry, false)
-          .then(steps => {
-            if (Array.isArray(steps) && steps.length > 0) {
-              entry.recordedSteps = mergeUniqueSteps(entry.recordedSteps, steps);
-            }
-          })
-          .catch(() => {});
-      }
+      if (entry.recording) void entry.recording.tick();
+    });
+    contents.on('render-process-gone', () => {
+      if (entry.recording) entry.recording.gap('closed');
     });
     function invalidateFillGuards() {
+      entry.picker?.cancel();
       entry.fillNavigationRevision = (entry.fillNavigationRevision || 0) + 1;
       entry.fillGuards?.clear();
       entry.clickApproval?.clear();
@@ -735,7 +752,7 @@ function createWorkbenchViews({
     contents.on('dom-ready', () => {
       void injectNetworkTapIntoEntry(entry).catch(() => {});
       if (entry.recording) {
-        void injectRecorderIntoEntry(entry).catch(() => {});
+        void entry.recording.tick();
       }
     });
     contents.on('did-navigate', (_event, url) => {
@@ -747,7 +764,7 @@ function createWorkbenchViews({
     contents.on('did-finish-load', () => {
       void injectNetworkTapIntoEntry(entry).catch(() => {});
       if (entry.recording) {
-        void injectRecorderIntoEntry(entry).catch(() => {});
+        void entry.recording.tick();
       }
       if (entry.aiActive) {
         void injectAiActiveFrameStyle(entry, true).catch(() => {});
@@ -873,6 +890,7 @@ function createWorkbenchViews({
     const view = new WebContentsView({ webPreferences });
     entry.view = view;
     attachViewListeners(tabId, entry, view);
+    syncBackgroundThrottling(entry);
     if (typeof view.webContents.getOrCreateDevToolsTargetId !== 'function') {
       void resolveDevToolsTargetId(view.webContents);
     }
@@ -915,9 +933,42 @@ function createWorkbenchViews({
     }
     entry.embedded = true;
     entry.visible = false;
+    entry.alwaysOnTop = false;
     entry.lastActiveAt = Date.now();
     emitState(tabId, entry);
     return true;
+  };
+
+  const resolveStandalonePlacement = owner => {
+    let initialBounds = { width: 1240, height: 820 };
+    let shouldMaximize = false;
+    let defaultPinned = false;
+    try {
+      if (
+        screen
+        && typeof screen.getAllDisplays === 'function'
+        && typeof screen.getDisplayMatching === 'function'
+        && typeof owner.getBounds === 'function'
+      ) {
+        const ownerDisplay = screen.getDisplayMatching(owner.getBounds());
+        const displays = screen.getAllDisplays() || [];
+        const secondary = displays.find(d => d && ownerDisplay && d.id !== ownerDisplay.id);
+        if (secondary?.workArea) {
+          const wa = secondary.workArea;
+          initialBounds = { x: wa.x, y: wa.y, width: Math.max(800, wa.width), height: Math.max(600, wa.height) };
+          shouldMaximize = true;
+          defaultPinned = false;
+        } else if (ownerDisplay?.workArea) {
+          const wa = ownerDisplay.workArea;
+          const w = Math.max(640, Math.min(1100, Math.round(wa.width * 0.52)));
+          initialBounds = { x: wa.x, y: wa.y, width: w, height: Math.max(600, wa.height) };
+          defaultPinned = true;
+        }
+      }
+    } catch {
+      // Fallback to default window dimensions.
+    }
+    return { initialBounds, shouldMaximize, defaultPinned };
   };
 
   const presentMode = (tabId, entry, embedded) => {
@@ -929,24 +980,41 @@ function createWorkbenchViews({
       if (embedded) {
         view.setVisible(false);
         entry.visible = false;
+        entry.embedded = true;
+        entry.alwaysOnTop = false;
         const host = ensureEmbeddedHost(owner);
         if (host) {
           host.addChildView(view);
         }
         if (entry.window && !entry.window.isDestroyed()) {
+          try {
+            if (typeof entry.window.setAlwaysOnTop === 'function') {
+              entry.window.setAlwaysOnTop(false);
+            }
+          } catch {
+            // Ignore platform restriction.
+          }
           entry.window.hide();
         }
       } else {
-        if (!entry.window || entry.window.isDestroyed()) {
+        const placement = resolveStandalonePlacement(owner);
+        const isNewWindow = !entry.window || entry.window.isDestroyed();
+        if (isNewWindow) {
           const win = new BaseWindow({
             title: entry.title ? `${entry.title} · 启元AI WorkPal` : '启元AI WorkPal',
             icon: getIcon ? getIcon() : undefined,
-            width: 1240,
-            height: 820,
+            ...placement.initialBounds,
             show: false,
           });
           win.setMenuBarVisibility(false);
-          win.on('resize', () => resizeStandaloneWindow(entry));
+          const onBoundsEvent = () => resizeStandaloneWindow(entry);
+          win.on('resize', onBoundsEvent);
+          win.on('resized', onBoundsEvent);
+          win.on('maximize', onBoundsEvent);
+          win.on('unmaximize', onBoundsEvent);
+          win.on('enter-full-screen', onBoundsEvent);
+          win.on('leave-full-screen', onBoundsEvent);
+          win.on('show', onBoundsEvent);
           win.on('close', () => {
             // Closing a standalone window returns the live page to its main-window tab
             // instead of closing the tab; detach the view before the native window tears down.
@@ -964,22 +1032,71 @@ function createWorkbenchViews({
           });
           entry.window = win;
         }
+        entry.embedded = false;
+        entry.visible = true;
+        entry.alwaysOnTop = placement.defaultPinned;
         entry.window.contentView.addChildView(view);
         view.setVisible(true);
         resizeStandaloneWindow(entry);
         entry.window.show();
+        if (isNewWindow && placement.shouldMaximize && typeof entry.window.maximize === 'function') {
+          try {
+            entry.window.maximize();
+          } catch {
+            // Ignore maximize restriction.
+          }
+        }
+        resizeStandaloneWindow(entry);
+        setImmediate(() => resizeStandaloneWindow(entry));
+        try {
+          if (typeof entry.window.setAlwaysOnTop === 'function') {
+            entry.window.setAlwaysOnTop(Boolean(entry.alwaysOnTop), 'floating');
+          }
+        } catch {
+          // Ignore platform restriction.
+        }
         entry.window.focus();
       }
-      entry.embedded = embedded;
     } else if (!embedded && entry.window && !entry.window.isDestroyed()) {
       if (entry.window.isMinimized()) entry.window.restore();
       entry.window.show();
+      resizeStandaloneWindow(entry);
       entry.window.focus();
     }
     emitState(tabId, entry);
   };
 
+  const loadUrlSafely = async (tabId, entry, view, href) => {
+    try {
+      await view.webContents.loadURL(href);
+    } catch (err) {
+      const code = String(err?.code || '');
+      const errno = Number(err?.errno);
+      // Closing a loading tab or triggering a reload aborts the in-flight navigation;
+      // treat that as a benign cancellation instead of surfacing an uncaught IPC error.
+      if (
+        code === 'ERR_ABORTED'
+        || errno === -3
+        || ((code === 'ERR_FAILED' || errno === -2) && (!entries.has(tabId) || view.webContents.isDestroyed()))
+      ) {
+        return { aborted: true };
+      }
+      if (
+        ['ERR_NAME_NOT_RESOLVED', 'ERR_CONNECTION_REFUSED', 'ERR_TIMED_OUT', 'ERR_INTERNET_DISCONNECTED', 'ERR_CONNECTION_RESET'].includes(code)
+      ) {
+        return {
+          aborted: false,
+          loadError: '无法连接目标站点，请检查网络或 VPN 连接后点击刷新重试。',
+          loadErrorCode: code,
+        };
+      }
+      throw err;
+    }
+    return { aborted: false };
+  };
+
   const open = async (tabId, rawUrl, title = '', options = {}) => {
+    if (partitionBlocked) throw new Error('WORKBENCH_IDENTITY_UNAVAILABLE');
     const id = String(tabId || '').trim();
     if (!id) throw new Error('Invalid tabId');
     const parsed = parseSafeWebUrl(rawUrl);
@@ -1020,7 +1137,6 @@ function createWorkbenchViews({
         undoStack: [],
         leases: new Map(),
         leaseMeta: new Map(),
-        recordedSteps: [],
         recording: false,
         aiActive: false,
       };
@@ -1043,18 +1159,26 @@ function createWorkbenchViews({
     const view = ensureViewAttached(id, entry);
     presentMode(id, entry, embedded);
 
+    let loadOutcome = { aborted: false };
     const currentUrl = view.webContents.getURL();
     if (!currentUrl || options.forceReload || (options.navigateIfDifferent && currentUrl !== parsed.href)) {
-      await view.webContents.loadURL(parsed.href);
+      loadOutcome = await loadUrlSafely(id, entry, view, parsed.href);
+      if (loadOutcome.aborted && (!entries.has(id) || view.webContents.isDestroyed())) {
+        return serializeEntry(id, entry);
+      }
     }
     emitState(id, entry);
-    return serializeEntry(id, entry);
+    return {
+      ...serializeEntry(id, entry),
+      ...(loadOutcome.loadError ? { loadError: loadOutcome.loadError, loadErrorCode: loadOutcome.loadErrorCode } : {}),
+    };
   };
 
   const setViewport = (tabId, bounds, focus = false, options = {}) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (!entry || !entry.embedded) return false;
+    const wasVisible = Boolean(entry.visible);
     const rect = normalizeBounds(bounds);
     if (!rect) {
       if (entry.view && !entry.view.webContents.isDestroyed()) {
@@ -1064,7 +1188,9 @@ function createWorkbenchViews({
         embeddedClipHost.setVisible(false);
       }
       entry.visible = false;
-      emitState(id, entry);
+      if (wasVisible) {
+        emitState(id, entry);
+      }
       return true;
     }
     entry.lastActiveAt = Date.now();
@@ -1072,6 +1198,7 @@ function createWorkbenchViews({
     for (const [otherId, other] of entries.entries()) {
       if (otherId !== id && other.embedded && other.view && !other.view.webContents.isDestroyed()) {
         other.view.setVisible(false);
+        other.picker?.cancel();
         other.visible = false;
       }
     }
@@ -1106,7 +1233,11 @@ function createWorkbenchViews({
       }
     }
     enforceLiveViewBudget(id);
-    emitState(id, entry);
+    // Avoid emitting redundant tab-state IPC when bounds change on an already visible live view;
+    // redundant state broadcasts can trigger a renderer syncBounds <-> setViewport feedback loop.
+    if (wasHibernated || !wasVisible) {
+      emitState(id, entry);
+    }
     return true;
   };
 
@@ -1117,7 +1248,9 @@ function createWorkbenchViews({
     for (const [id, entry] of entries.entries()) {
       if (entry.embedded && entry.view && !entry.view.webContents.isDestroyed()) {
         entry.view.setVisible(false);
+        syncBackgroundThrottling(entry);
         if (entry.visible) {
+          entry.picker?.cancel();
           entry.visible = false;
           emitState(id, entry);
         }
@@ -1128,7 +1261,7 @@ function createWorkbenchViews({
 
   const captureThumbnail = async tabId => {
     const entry = entries.get(String(tabId || '').trim());
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return null;
+    if (!entry || entry.recording || entry.picker || !entry.view || entry.view.webContents.isDestroyed()) return null;
     try {
       let captureBounds;
       if (entry.embedded && entry.visible && embeddedClipHost) {
@@ -1160,7 +1293,12 @@ function createWorkbenchViews({
     }
     const view = ensureViewAttached(id, entry);
     entry.lastUrl = parsed.href;
-    await view.webContents.loadURL(parsed.href);
+    const navOutcome = await loadUrlSafely(id, entry, view, parsed.href);
+    if (navOutcome.loadError) {
+      const friendly = new Error(navOutcome.loadError);
+      friendly.code = navOutcome.loadErrorCode;
+      throw friendly;
+    }
     return serializeEntry(id, entry);
   };
 
@@ -1199,6 +1337,22 @@ function createWorkbenchViews({
     return true;
   };
 
+  const setAlwaysOnTop = (tabId, pinned) => {
+    const id = String(tabId || '').trim();
+    const entry = entries.get(id);
+    if (!entry || entry.embedded || !entry.window || entry.window.isDestroyed()) return false;
+    entry.alwaysOnTop = Boolean(pinned);
+    try {
+      if (typeof entry.window.setAlwaysOnTop === 'function') {
+        entry.window.setAlwaysOnTop(entry.alwaysOnTop, 'floating');
+      }
+    } catch {
+      return false;
+    }
+    emitState(id, entry);
+    return entry.alwaysOnTop;
+  };
+
   const openExternal = async rawUrl => {
     const parsed = parseSafeWebUrl(rawUrl);
     await shell.openExternal(parsed.href);
@@ -1209,9 +1363,10 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (!entry) return false;
-    if (entry.recordPollTimer) {
-      clearInterval(entry.recordPollTimer);
-      entry.recordPollTimer = null;
+    if (entry.recording) {
+      entry.recording.gap('closed');
+      void entry.recording.stop();
+      entry.recording = false;
     }
     entry.leases?.clear?.();
     entry.leaseMeta?.clear?.();
@@ -1252,25 +1407,11 @@ function createWorkbenchViews({
     return true;
   };
 
-  const clearSessionData = async () => {
-    // Revoke all active automation leases, timers, and visual states across every tab on logout/org switch.
-    for (const [id, entry] of [...entries.entries()]) {
-      if (entry.recordPollTimer) {
-        clearInterval(entry.recordPollTimer);
-        entry.recordPollTimer = null;
-      }
-      entry.recording = false;
-      entry.recordedSteps = [];
-      entry.leases?.clear?.();
-      entry.leaseMeta?.clear?.();
-      if (entry.aiActive) {
-        entry.aiActive = false;
-        void injectAiActiveFrameStyle(entry, false).catch(() => {});
-      }
-      if (entry.source === 'org') {
-        close(id);
-      }
-    }
+  const resetPartition = async () => {
+    partitionBlocked = true;
+    partitionGeneration += 1;
+    for (const id of [...entries.keys()]) close(id);
+    await Promise.allSettled([...cookieWrites]);
     if (cookieFlushTimer) {
       clearTimeout(cookieFlushTimer);
       cookieFlushTimer = null;
@@ -1282,26 +1423,28 @@ function createWorkbenchViews({
     originSessionStorage.clear();
     sessionStorageDirty = false;
     const snapshotPath = resolveSessionStorageFilePath();
-    if (snapshotPath) {
-      try {
-        if (fs.existsSync(snapshotPath)) fs.unlinkSync(snapshotPath);
-      } catch {
-        // Ignore cleanup failure on missing/locked file.
-      }
-    }
+    if (snapshotPath && fs.existsSync(snapshotPath)) fs.unlinkSync(snapshotPath);
     const targetSession = session.fromPartition(WORKBENCH_PARTITION);
     await targetSession.clearStorageData();
     await targetSession.clearCache();
     if (targetSession?.cookies && typeof targetSession.cookies.flushStore === 'function') {
       await targetSession.cookies.flushStore();
     }
+    partitionBlocked = false;
     return true;
+  };
+
+  const clearSessionData = () => {
+    if (!clearingPartition) {
+      clearingPartition = resetPartition().finally(() => { clearingPartition = null; });
+    }
+    return clearingPartition;
   };
 
   const getCdpTargetId = tabId => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return null;
+    if (!entry || entry.recording || entry.picker || !entry.view || entry.view.webContents.isDestroyed()) return null;
     const contents = entry.view.webContents;
     const targetId = getCachedDevToolsTargetId(contents);
     if (!targetId) return null;
@@ -1313,9 +1456,13 @@ function createWorkbenchViews({
     };
   };
 
-  const canGrantLease = (entry, mode = 'exclusive', ownerType = 'agent') => {
+  const canGrantLease = (entry, mode = 'exclusive') => {
     pruneDeadLeases(entry);
-    if (entry.recording && ownerType !== 'recorder') {
+    if ([...entries.values()].some(other => other !== entry && (other.picker || other.recording))) {
+      return { ok: false, reason: 'TAB_BUSY_WITH_AI' };
+    }
+    if (entry.picker) return { ok: false, reason: 'TAB_BUSY_WITH_AI' };
+    if (entry.recording) {
       return { ok: false, reason: 'TAB_RECORDING_IN_PROGRESS' };
     }
     if (!entry.leases || entry.leases.size === 0) return { ok: true };
@@ -1333,6 +1480,19 @@ function createWorkbenchViews({
     return { ok: true };
   };
 
+  const syncBackgroundThrottling = entry => {
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed() || typeof contents.setBackgroundThrottling !== 'function') {
+      return;
+    }
+    const keepAwake = Boolean(entry.aiActive || pruneDeadLeases(entry));
+    try {
+      contents.setBackgroundThrottling(!keepAwake);
+    } catch {
+      // Ignore Electron throttling restriction when view is detaching.
+    }
+  };
+
   const acquireLease = (
     tabId,
     { leaseId, ownerPid = process.pid, mode = 'exclusive', ownerType = 'agent' } = {},
@@ -1346,9 +1506,10 @@ function createWorkbenchViews({
     if (!entry.leases) entry.leases = new Map();
     if (!entry.leaseMeta) entry.leaseMeta = new Map();
     if (entry.leases.has(cleanLease) && entry.leases.get(cleanLease) === pidNum) {
+      syncBackgroundThrottling(entry);
       return { ok: true, tabId: id, leaseId: cleanLease, mode };
     }
-    const check = canGrantLease(entry, mode, ownerType);
+    const check = canGrantLease(entry, mode);
     if (!check.ok) {
       return { ok: false, reason: check.reason, tabId: id };
     }
@@ -1358,6 +1519,7 @@ function createWorkbenchViews({
       ownerType: String(ownerType || 'agent'),
       acquiredAt: Date.now(),
     });
+    syncBackgroundThrottling(entry);
     return { ok: true, tabId: id, leaseId: cleanLease, mode };
   };
 
@@ -1368,6 +1530,7 @@ function createWorkbenchViews({
     const cleanLease = String(leaseId || '').trim();
     const removed = Boolean(entry.leases?.delete(cleanLease));
     entry.leaseMeta?.delete(cleanLease);
+    syncBackgroundThrottling(entry);
     return removed;
   };
 
@@ -1396,6 +1559,21 @@ function createWorkbenchViews({
     }
     return { ok: true, acquired };
   };
+
+  const createLeaseMapProxy = entry => new Proxy(entry.leases, {
+    get(target, prop) {
+      if (prop === 'delete') {
+        return key => {
+          const removed = target.delete(key);
+          entry.leaseMeta?.delete(key);
+          syncBackgroundThrottling(entry);
+          return removed;
+        };
+      }
+      const val = Reflect.get(target, prop, target);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
 
   const acquireMcpTarget = (tabId, { leaseId, ownerPid, autoOpen = false, url = '', title = '', expectedAppId } = {}) => {
     let id = String(tabId || '').trim();
@@ -1437,7 +1615,6 @@ function createWorkbenchViews({
         undoStack: [],
         leases: new Map(),
         leaseMeta: new Map(),
-        recordedSteps: [],
         recording: false,
         aiActive: false,
       };
@@ -1458,7 +1635,7 @@ function createWorkbenchViews({
           }
           return {
             targetId: String(resolvedId),
-            leases: entry.leases,
+            leases: createLeaseMapProxy(entry),
           };
         });
       }
@@ -1467,7 +1644,7 @@ function createWorkbenchViews({
     }
     return {
       targetId: String(targetId),
-      leases: entry.leases,
+      leases: createLeaseMapProxy(entry),
     };
   };
 
@@ -1478,12 +1655,14 @@ function createWorkbenchViews({
     ));
     if (!entry) return null;
     if (!entry.leases) entry.leases = new Map();
-    return { leases: entry.leases };
+    return { leases: createLeaseMapProxy(entry) };
   };
 
   const inspectPage = async (tabId, options = {}) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活或已休眠，请先打开对应页面');
     }
@@ -1946,20 +2125,24 @@ function createWorkbenchViews({
     }
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行自动填表');
     }
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return { appliedCount: 0, skipped: [], undoAvailable: Boolean(entry.undoStack?.length), submitGuardHighlighted: 0 };
     }
-    const items = rawItems
-      .slice(0, MAX_FILL_ITEMS)
-      .filter(item => item && typeof item === 'object' && typeof item.fieldId === 'string' && item.fieldId.trim())
-      .map(item => ({
-        fieldId: String(item.fieldId).trim().slice(0, 64),
-        value: String(item.value ?? '').slice(0, 4000),
-        sourceReason: String(item.sourceReason || item.source_reason || 'AI 智能提取').slice(0, 160),
-      }));
+    if (rawItems.length > MAX_FILL_ITEMS || rawItems.some(item => !item || typeof item.fieldId !== 'string' ||
+        !item.fieldId.trim() || item.fieldId.length > 64 || String(item.value ?? '').length > 4000) ||
+        new Set(rawItems.map(item => item.fieldId.trim())).size !== rawItems.length) {
+      throw Error('FILL_PLAN_STALE');
+    }
+    const items = rawItems.map(item => ({
+      fieldId: item.fieldId.trim(),
+      value: String(item.value ?? ''),
+      sourceReason: String(item.sourceReason || item.source_reason || 'AI 智能提取').slice(0, 160),
+    }));
 
     const guard = guardId === undefined ? null : entry.fillGuards?.get(guardId);
     const isGuardCurrent = () => !guard || (
@@ -2051,6 +2234,10 @@ function createWorkbenchViews({
           continue;
         }
 
+        const unverified = () => skipped.push({fieldId:item.fieldId, reason:navigator.language.startsWith('zh')
+          ? '未能核实字段或填写结果，请在页面中检查' : 'Field or value could not be verified. Check it on the page.'});
+        if (document.querySelectorAll(selector).length !== 1) { unverified(); continue; }
+        let expectedValue = item.value;
         const prevTitle = el.getAttribute('title');
         if (isEditableRich) {
           snapshot.push({ fieldId: item.fieldId, isContentEditable: true, prevValue: String(el.innerText ?? ''), prevTitle });
@@ -2060,24 +2247,28 @@ function createWorkbenchViews({
           el.dispatchEvent(new Event('change', { bubbles: true }));
           el.dispatchEvent(new Event('blur', { bubbles: true }));
         } else if (inputType === 'checkbox' || inputType === 'radio') {
+          if (!['true','1','yes','on','是','勾选','false','0','no','off','否','取消勾选'].includes(item.value.trim().toLowerCase())) {
+            unverified();
+            continue;
+          }
           snapshot.push({ fieldId: item.fieldId, isChecked: true, prevChecked: Boolean(el.checked), prevTitle });
           const nextChecked = ['true', '1', 'yes', 'on', '是', '勾选'].includes(item.value.trim().toLowerCase());
+          expectedValue = nextChecked;
           el.checked = nextChecked;
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         } else if (tag === 'select') {
           snapshot.push({ fieldId: item.fieldId, isChecked: false, prevValue: String(el.value ?? ''), prevTitle });
-          const targetLower = item.value.trim().toLowerCase();
-          const matched = Array.from(el.options).find(
-            opt => opt.value.trim().toLowerCase() === targetLower
-              || opt.textContent.trim().toLowerCase() === targetLower
-              || opt.textContent.trim().toLowerCase().includes(targetLower),
-          );
-          if (!matched) {
+          const choices = Array.from(el.options).filter(opt =>
+            opt.value === item.value || opt.textContent.trim() === item.value.trim());
+          const [matched] = choices;
+          if (choices.length !== 1 || el.multiple || matched.matches(':disabled') ||
+              Array.from(el.options).filter(opt => opt.value === matched.value).length !== 1) {
             snapshot.pop();
-            skipped.push({ fieldId: item.fieldId, reason: '下拉框中无匹配选项' });
+            unverified();
             continue;
           }
+          expectedValue = matched.value;
           setNativeValue(el, matched.value);
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2089,6 +2280,12 @@ function createWorkbenchViews({
           el.dispatchEvent(new Event('blur', { bubbles: true }));
         }
 
+        const actual = isEditableRich ? el.innerText :
+          ['checkbox','radio'].includes(inputType) ? el.checked : el.value;
+        if (!el.isConnected || document.querySelector(selector) !== el || actual !== expectedValue) {
+          unverified();
+          continue;
+        }
         el.classList.add('genesis-ai-filled');
         el.setAttribute('title', '✨ AI 自动填报 · 来源: ' + item.sourceReason);
         appliedCount += 1;
@@ -2156,6 +2353,8 @@ function createWorkbenchViews({
   const undoLastFill = async tabId => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       return { restoredCount: 0, undoAvailable: false };
     }
@@ -2245,7 +2444,7 @@ function createWorkbenchViews({
       window.__genesisApiRing = [];
       window.__genesisApiReplayTemplates = new Map();
       window.__genesisApiSeq = 1;
-      const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|pin|口令|密码)/i;
+      const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|passcode|credentials?|access[_-]?key|口令|密码)/i;
       const SAFE_REPLAY_HEADERS = new Set([
         'accept',
         'accept-language',
@@ -2300,20 +2499,107 @@ function createWorkbenchViews({
         } catch {}
         return out;
       };
-      const redact = (val, depth = 0) => {
-        if (depth > 6 || val === null || val === undefined) return val;
-        if (Array.isArray(val)) return val.slice(0, 2000).map(item => redact(item, depth + 1));
+      const redact = (val, depth = 0, limits = {}) => {
+        if (val === null || typeof val !== 'object') return val;
+        if (depth > 6) {
+          limits.truncated = true;
+          return null;
+        }
+        if (Array.isArray(val)) {
+          if (val.length > 2000) limits.truncated = true;
+          return val.slice(0, 2000).map(item => redact(item, depth + 1, limits));
+        }
         if (typeof val === 'object') {
           const out = {};
           for (const [k, v] of Object.entries(val)) {
-            out[k] = SECRET_KEY_RE.test(k) ? '[REDACTED]' : redact(v, depth + 1);
+            if (k === '__proto__') continue;
+            out[k] = SECRET_KEY_RE.test(k.replace(/([a-z0-9])([A-Z])/g, '$1_$2')) ? '[REDACTED]' : redact(v, depth + 1, limits);
           }
           return out;
         }
         return val;
       };
+      const extractSampleKeysMeta = (items, maxKeys = 120, maxDepth = 2) => {
+        const empty = { sampleKeys: [], populatedKeyCount: 0, observedKeyCount: 0, schemaTruncated: false, nonScalarKeys: [] };
+        if (!Array.isArray(items) || items.length === 0) return empty;
+        const rows = [];
+        for (let i = 0; i < items.length && rows.length < 8; i += 1) {
+          const item = items[i];
+          if (item && typeof item === 'object' && !Array.isArray(item)) rows.push(item);
+        }
+        if (rows.length === 0) return empty;
+        const isSecretSeg = seg => SECRET_KEY_RE.test(String(seg || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
+        const pathOrder = [];
+        const pathStats = new Map();
+        const topLevelKeys = new Set();
+        const touch = (p, depth) => {
+          let st = pathStats.get(p);
+          if (!st) {
+            st = { depth, hasObject: false, hasArray: false, hasScalar: false };
+            pathStats.set(p, st);
+            pathOrder.push(p);
+          }
+          return st;
+        };
+        const walk = (obj, prefix, depth) => {
+          for (const [k, v] of Object.entries(obj)) {
+            if (!k || k === '__proto__' || k.length > 120 || isSecretSeg(k)) continue;
+            if (depth > 0 && k.includes('.')) continue;
+            const p = prefix ? prefix + '.' + k : k;
+            if (p.length > 120) continue;
+            if (depth > 0 && topLevelKeys.has(p)) continue;
+            const st = touch(p, depth);
+            if (v === null || v === undefined) continue;
+            if (Array.isArray(v)) {
+              st.hasArray = true;
+            } else if (typeof v === 'object') {
+              st.hasObject = true;
+              if (depth < maxDepth) walk(v, p, depth + 1);
+            } else {
+              st.hasScalar = true;
+            }
+          }
+        };
+        for (const row of rows) {
+          for (const k of Object.keys(row)) {
+            if (k && k !== '__proto__' && k.length <= 120) topLevelKeys.add(k);
+          }
+        }
+        for (const row of rows) walk(row, '', 0);
+        const tier1 = [];
+        const tier2 = [];
+        const tier3 = [];
+        const nonScalarKeys = [];
+        for (const p of pathOrder) {
+          const st = pathStats.get(p);
+          if (!st) continue;
+          if (st.hasObject || st.hasArray) {
+            if (st.depth === 0 && nonScalarKeys.length < 20) nonScalarKeys.push(p);
+            continue;
+          }
+          if (st.hasScalar) {
+            if (st.depth === 0) tier1.push(p);
+            else tier2.push({ p, depth: st.depth });
+          } else {
+            tier3.push({ p, depth: st.depth });
+          }
+        }
+        tier2.sort((a, b) => a.depth - b.depth);
+        tier3.sort((a, b) => a.depth - b.depth);
+        const ordered = tier1.concat(tier2.map(item => item.p), tier3.map(item => item.p));
+        const sampleKeys = ordered.slice(0, maxKeys);
+        return {
+          sampleKeys,
+          populatedKeyCount: Math.min(tier1.length + tier2.length, sampleKeys.length),
+          observedKeyCount: ordered.length,
+          schemaTruncated: ordered.length > sampleKeys.length,
+          nonScalarKeys,
+        };
+      };
       const inferPaginationMeta = data => {
-        if (!data || typeof data !== 'object') return { itemsPath: '', itemCount: 0, totalCount: null, sampleKeys: [] };
+        if (!data || typeof data !== 'object') {
+          return { itemsPath: '', itemCount: 0, totalCount: null, sampleKeys: [], observedKeyCount: 0, schemaTruncated: false, nonScalarKeys: [] };
+        }
         const candidates = [
           { path: '$', arr: Array.isArray(data) ? data : null, host: data },
           { path: 'items', arr: Array.isArray(data.items) ? data.items : null, host: data },
@@ -2326,6 +2612,9 @@ function createWorkbenchViews({
           { path: 'data.records', arr: Array.isArray(data.data?.records) ? data.data.records : null, host: data.data },
           { path: 'data.rows', arr: Array.isArray(data.data?.rows) ? data.data.rows : null, host: data.data },
           { path: 'result.items', arr: Array.isArray(data.result?.items) ? data.result.items : null, host: data.result },
+          { path: 'result.list', arr: Array.isArray(data.result?.list) ? data.result.list : null, host: data.result },
+          { path: 'result.records', arr: Array.isArray(data.result?.records) ? data.result.records : null, host: data.result },
+          { path: 'result.rows', arr: Array.isArray(data.result?.rows) ? data.result.rows : null, host: data.result },
         ];
         const hit = candidates.find(c => Array.isArray(c.arr));
         if (!hit) {
@@ -2335,20 +2624,20 @@ function createWorkbenchViews({
               : data.result && typeof data.result === 'object' && !Array.isArray(data.result)
                 ? data.result
                 : data;
+          const objMeta = extractSampleKeysMeta([innerObj], 24, 1);
           return {
             kind: 'object',
             itemsPath: '',
             itemCount: 0,
             totalCount: null,
-            sampleKeys: Object.keys(innerObj).slice(0, 16),
+            ...objMeta,
           };
         }
         const host = hit.host && typeof hit.host === 'object' ? hit.host : {};
-        const rawTotal = host.total ?? host.totalCount ?? host.total_count ?? host.count ?? data.total ?? data.totalCount ?? null;
+        const rawTotal = host.total ?? host.totalCount ?? host.total_count ?? data.total ?? data.totalCount ?? null;
         const totalCount = typeof rawTotal === 'number' && Number.isFinite(rawTotal) ? rawTotal : null;
-        const firstObj = hit.arr.find(item => item && typeof item === 'object' && !Array.isArray(item));
-        const sampleKeys = firstObj ? Object.keys(firstObj).slice(0, 16) : [];
-        return { kind: 'list', itemsPath: hit.path, itemCount: hit.arr.length, totalCount, sampleKeys };
+        const keyMeta = extractSampleKeysMeta(hit.arr, 120, 2);
+        return { kind: 'list', itemsPath: hit.path, itemCount: hit.arr.length, totalCount, ...keyMeta };
       };
       const recordResponse = (method, rawUrl, status, rawText, reqBodyText, contentType, safeReqHeaders) => {
         try {
@@ -2360,8 +2649,12 @@ function createWorkbenchViews({
           const parsedUrl = new URL(rawUrl, window.location.href);
           const pageUrlObj = new URL(window.location.href);
           if (!isSameSiteOrLocal(parsedUrl, pageUrlObj)) return;
-          const parsedJson = JSON.parse(trimmed);
-          const safeJson = redact(parsedJson);
+          const parsedJson = JSON.parse(trimmed.replace(
+            /"(?:[^"\\\\]|\\\\[\\s\\S])*"|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g,
+            token => token.startsWith('"') || /^-?(?:0|[1-9][0-9]{0,14})$/.test(token) ? token : JSON.stringify(token),
+          ));
+          const limits = {};
+          const safeJson = redact(parsedJson, 0, limits);
           const meta = inferPaginationMeta(safeJson);
           const reqId = 'api-' + (window.__genesisApiSeq++);
           let safeBody = null;
@@ -2384,6 +2677,8 @@ function createWorkbenchViews({
             pathname: parsedUrl.pathname,
             status,
             ...meta,
+            documentUrl: window.location.href,
+            truncated: Boolean(limits.truncated),
             reqBodyJson: safeBody,
             data: safeJson,
             sizeBytes: rawText.length,
@@ -2481,6 +2776,7 @@ function createWorkbenchViews({
   const listCapturedApis = async (tabId, keyword = '') => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) return { apis: [] };
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       return { apis: [] };
     }
@@ -2488,22 +2784,208 @@ function createWorkbenchViews({
     const kw = String(keyword || '').trim().toLowerCase().slice(0, 80);
     const script = `((kw) => {
       const ring = Array.isArray(window.__genesisApiRing) ? window.__genesisApiRing : [];
+      const vis = el => Boolean(el && el.getClientRects && el.getClientRects().length) && getComputedStyle(el).visibility === 'visible';
+      const fixedSel = '.el-table__fixed, .el-table__fixed-right, .el-table__fixed-left, .ant-table-fixed-left, .ant-table-fixed-right';
+      const domTables = [];
+      try {
+        const htmlTables = [...document.querySelectorAll('table')].filter(el => vis(el) && !el.closest(fixedSel));
+        for (let i = 0; i < htmlTables.length && domTables.length < 4; i += 1) {
+          const t = htmlTables[i];
+          const hdrRow = t.tHead?.rows?.[0] || [...t.rows].find(r => vis(r) && [...r.cells].every(c => c.tagName === 'TH'));
+          if (!hdrRow) continue;
+          const visHdrCells = [...hdrRow.cells].filter(vis);
+          const indexedHeaders = [];
+          for (let ci = 0; ci < visHdrCells.length && indexedHeaders.length < 20; ci += 1) {
+            const label = (visHdrCells[ci].innerText || '').trim();
+            if (label) indexedHeaders.push({ idx: ci, label });
+          }
+          if (!indexedHeaders.length) continue;
+          let dataRows = [];
+          for (const b of t.tBodies) {
+            const vRows = [...b.rows].filter(vis);
+            if (dataRows.length < 8) dataRows.push(...vRows.slice(0, 8 - dataRows.length));
+          }
+          if (!dataRows.length) {
+            const wrapper = t.closest('.ant-table-container, .ant-table, .el-table, .layui-table-box');
+            const bodyT = htmlTables.find(c => c !== t && !c.tHead?.rows?.length && wrapper?.contains(c));
+            if (bodyT) {
+              for (const b of bodyT.tBodies) {
+                const vRows = [...b.rows].filter(vis);
+                if (dataRows.length < 8) dataRows.push(...vRows.slice(0, 8 - dataRows.length));
+              }
+            }
+          }
+          if (!dataRows.length) continue;
+          const sampleColumns = {};
+          for (const h of indexedHeaders) sampleColumns[h.label] = [];
+          for (const r of dataRows) {
+            const visCells = [...r.cells].filter(vis);
+            const useCompact = visCells.length === indexedHeaders.length && visHdrCells.length !== visCells.length;
+            for (let hi = 0; hi < indexedHeaders.length; hi += 1) {
+              const h = indexedHeaders[hi];
+              const cell = visCells[useCompact ? hi : h.idx];
+              sampleColumns[h.label].push((cell?.innerText || '').trim().slice(0, 120));
+            }
+          }
+          domTables.push({ table_index: domTables.length + 1, headers: indexedHeaders.map(h => h.label), sampleColumns });
+        }
+      } catch {}
+      const SECRET_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|passcode|credentials?|access[_-]?key|口令|密码)/i;
+      const normCell = v => {
+        if (v === null || v === undefined) return '';
+        const s = String(v).replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/\\s+/g, ' ').trim();
+        return s === '[REDACTED]' ? '' : s;
+      };
+      const readPath = (row, pathStr) => {
+        if (!row || typeof row !== 'object' || !pathStr) return null;
+        if (Object.prototype.hasOwnProperty.call(row, pathStr)) {
+          const d = row[pathStr];
+          return d !== null && typeof d === 'object' ? null : d;
+        }
+        let cur = row;
+        for (const seg of String(pathStr).split('.')) {
+          if (!cur || typeof cur !== 'object' || Array.isArray(cur) || !Object.prototype.hasOwnProperty.call(cur, seg)) return null;
+          cur = cur[seg];
+        }
+        return cur !== null && typeof cur === 'object' ? null : cur;
+      };
+      const readItems = (data, itemsPath) => {
+        if (!data || !itemsPath) return [];
+        if (itemsPath === '$') return Array.isArray(data) ? data : [];
+        let cur = data;
+        for (const seg of String(itemsPath).split('.')) {
+          if (!cur || typeof cur !== 'object') return [];
+          cur = cur[seg];
+        }
+        return Array.isArray(cur) ? cur : [];
+      };
+      const valsMatch = (dv, av) => {
+        if (!dv || !av) return false;
+        if (dv === av) return true;
+        if ((dv.endsWith('...') || dv.endsWith('…')) && dv.length >= 4) {
+          const pref = dv.replace(/(?:\\.\\.\\.|…)+$/, '').trim();
+          if (pref.length >= 3 && av.startsWith(pref)) return true;
+        }
+        if (/^\\d{4}-\\d{2}-\\d{2}$/.test(dv) && (av.startsWith(dv + ' ') || av.startsWith(dv + 'T'))) return true;
+        if (dv.length <= 18 && av.length <= 18 && /^[-+]?[\\d,]+(?:\\.\\d+)?$/.test(dv) && /^[-+]?[\\d,]+(?:\\.\\d+)?$/.test(av)) {
+          const dn = Number(dv.replace(/,/g, ''));
+          const an = Number(av.replace(/,/g, ''));
+          if (Number.isFinite(dn) && Number.isFinite(an) && Math.abs(dn) < 1e15 && dn === an) return true;
+        }
+        return false;
+      };
+      const computeAlign = (rec) => {
+        if (!domTables.length || !rec.itemsPath || !rec.data) return null;
+        const rows = readItems(rec.data, rec.itemsPath).filter(x => x && typeof x === 'object' && !Array.isArray(x)).slice(0, 20);
+        if (!rows.length) return null;
+        const keys = (Array.isArray(rec.sampleKeys) ? rec.sampleKeys : [])
+          .filter(k => typeof k === 'string' && k && !SECRET_RE.test(k.replace(/([a-z0-9])([A-Z])/g, '$1_$2')))
+          .slice(0, 120);
+        const apiColVals = new Map();
+        for (const key of keys) {
+          const vals = rows.map(row => normCell(readPath(row, key)));
+          if (vals.some(Boolean)) apiColVals.set(key, vals);
+        }
+        if (!apiColVals.size) return null;
+        let best = null;
+        for (const tbl of domTables) {
+          const matchedCols = [];
+          const unmatchedHeaders = [];
+          for (const header of tbl.headers) {
+            const domVals = (tbl.sampleColumns[header] || []).slice(0, 8).map(normCell);
+            const nonEmpty = domVals.filter(Boolean);
+            if (!nonEmpty.length) { unmatchedHeaders.push(header); continue; }
+            const cands = [];
+            for (const [key, apiVals] of apiColVals.entries()) {
+              const pairLen = Math.min(domVals.length, apiVals.length);
+              let posHits = 0;
+              for (let i = 0; i < pairLen; i += 1) {
+                if (domVals[i] && valsMatch(domVals[i], apiVals[i])) posHits += 1;
+              }
+              const pool = apiVals.filter(Boolean);
+              const used = new Array(pool.length).fill(false);
+              let setHits = 0;
+              for (const dv of nonEmpty) {
+                for (let j = 0; j < pool.length; j += 1) {
+                  if (!used[j] && valsMatch(dv, pool[j])) { used[j] = true; setHits += 1; break; }
+                }
+              }
+              const exactScore = Math.max(posHits / nonEmpty.length, (setHits / nonEmpty.length) * 0.92);
+              const minOk = Math.max(posHits, setHits) >= 2 || (nonEmpty.length === 1 && nonEmpty[0].length >= 2 && posHits === 1);
+              if (exactScore >= 0.6 && minOk) {
+                cands.push({ key, match: 'exact_value', score: Math.round(exactScore * 100) / 100 });
+                continue;
+              }
+              if (pairLen >= 4) {
+                const pairs = [];
+                for (let i = 0; i < pairLen; i += 1) {
+                  if (domVals[i] && apiVals[i]) pairs.push([domVals[i], apiVals[i]]);
+                }
+                if (pairs.length >= 4) {
+                  const d2a = new Map();
+                  const a2d = new Map();
+                  let ok = true;
+                  for (const [dv, av] of pairs) {
+                    if (d2a.has(dv) && d2a.get(dv) !== av) { ok = false; break; }
+                    if (a2d.has(av) && a2d.get(av) !== dv) { ok = false; break; }
+                    d2a.set(dv, av);
+                    a2d.set(av, dv);
+                  }
+                  if (ok && d2a.size >= 2 && d2a.size < pairs.length && a2d.size === d2a.size) {
+                    cands.push({ key, match: 'partition_match', score: 0.78 });
+                  }
+                }
+              }
+            }
+            if (!cands.length) { unmatchedHeaders.push(header); continue; }
+            cands.sort((a, b) => (a.match !== b.match ? (a.match === 'exact_value' ? -1 : 1) : b.score - a.score));
+            const top = cands[0];
+            const tied = cands.slice(1).filter(c => c.match === top.match && top.score - c.score <= 0.05).map(c => c.key).slice(0, 3);
+            matchedCols.push({ header: String(header).slice(0, 80), field: top.key, match: top.match, score: top.score, ...(tied.length ? { ambiguousWith: tied } : {}) });
+          }
+          if (matchedCols.length > 0) {
+            const exactCount = matchedCols.filter(c => c.match === 'exact_value').length;
+            const res = {
+              matchedColumns: matchedCols.length,
+              exactColumns: exactCount,
+              totalTableColumns: tbl.headers.length,
+              tableIndex: tbl.table_index,
+              columns: matchedCols.slice(0, 20),
+              ...(unmatchedHeaders.length ? { unmatchedHeaders: unmatchedHeaders.slice(0, 12) } : {}),
+            };
+            if (!best || res.exactColumns > best.exactColumns || (res.exactColumns === best.exactColumns && res.matchedColumns > best.matchedColumns)) {
+              best = res;
+            }
+          }
+        }
+        if (!best) return null;
+        delete best.exactColumns;
+        return best;
+      };
       return ring
         .filter(r => !kw || String(r.urlPath || '').toLowerCase().includes(kw) || (r.sampleKeys || []).some(k => k.toLowerCase().includes(kw)))
         .slice(-20)
         .reverse()
-        .map(r => ({
-          reqId: r.reqId,
-          method: r.method,
-          urlPath: r.urlPath,
-          status: r.status,
-          kind: r.kind || (r.itemCount > 0 ? 'list' : 'object'),
-          itemsPath: r.itemsPath,
-          itemCount: r.itemCount,
-          totalCount: r.totalCount,
-          sampleKeys: r.sampleKeys,
-          capturedAt: r.capturedAt,
-        }));
+        .map(r => {
+          const tableAlignment = computeAlign(r);
+          return {
+            reqId: r.reqId,
+            method: r.method,
+            urlPath: r.urlPath,
+            status: r.status,
+            kind: r.kind || (r.itemCount > 0 ? 'list' : 'object'),
+            itemsPath: r.itemsPath,
+            itemCount: r.itemCount,
+            totalCount: r.totalCount,
+            sampleKeys: r.sampleKeys,
+            ...(typeof r.populatedKeyCount === 'number' ? { populatedKeyCount: r.populatedKeyCount } : {}),
+            ...(typeof r.observedKeyCount === 'number' ? { observedKeyCount: r.observedKeyCount } : {}),
+            ...(r.schemaTruncated ? { schemaTruncated: true } : {}),
+            ...(Array.isArray(r.nonScalarKeys) && r.nonScalarKeys.length ? { nonScalarKeys: r.nonScalarKeys } : {}),
+            ...(tableAlignment ? { tableAlignment } : {}),
+            capturedAt: r.capturedAt,
+          };
+        });
     })(${safeJsonArg(kw)})`;
     try {
       const apis = await entry.view.webContents.executeJavaScript(script, true);
@@ -2517,6 +2999,8 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const cleanReqId = String(reqId || '').trim().slice(0, 40);
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed() || !cleanReqId) {
       return null;
     }
@@ -2531,6 +3015,7 @@ function createWorkbenchViews({
         itemsPath: hit.itemsPath,
         itemCount: hit.itemCount,
         totalCount: hit.totalCount,
+        truncated: hit.truncated === true,
         data: hit.data,
       };
     })(${safeJsonArg(cleanReqId)})`;
@@ -2544,6 +3029,8 @@ function createWorkbenchViews({
   const fetchPaginatedApi = async (tabId, options = {}) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行接口分页抓取');
     }
@@ -2583,14 +3070,14 @@ function createWorkbenchViews({
       const replayMeta = window.__genesisApiReplayTemplates instanceof Map
         ? window.__genesisApiReplayTemplates.get(templateReqId)
         : null;
-      const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|pin|口令|密码)/i;
+      const SECRET_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|passcode|credentials?|access[_-]?key|口令|密码)/i;
       const redact = (val, depth = 0) => {
         if (depth > 6 || val === null || val === undefined) return val;
         if (Array.isArray(val)) return val.map(item => redact(item, depth + 1));
         if (typeof val === 'object') {
           const out = {};
           for (const [k, v] of Object.entries(val)) {
-            out[k] = SECRET_KEY_RE.test(k) ? '[REDACTED]' : redact(v, depth + 1);
+            out[k] = SECRET_KEY_RE.test(k.replace(/([a-z0-9])([A-Z])/g, '$1_$2')) ? '[REDACTED]' : redact(v, depth + 1);
           }
           return out;
         }
@@ -2760,6 +3247,10 @@ function createWorkbenchViews({
         // Non-fatal: fall back to inline items if disk offload fails.
       }
     }
+    if (result?.ok) {
+      // The compatibility collector has no source snapshot or complete key proof.
+      result.status = 'coverage_unverified';
+    }
     return result;
   };
 
@@ -2801,6 +3292,7 @@ function createWorkbenchViews({
     const entry = entries.get(id);
     if (!entry) return false;
     entry.aiActive = Boolean(active);
+    syncBackgroundThrottling(entry);
     return injectAiActiveFrameStyle(entry, entry.aiActive);
   };
 
@@ -2810,6 +3302,8 @@ function createWorkbenchViews({
     const actionType = String(action.type || '').trim().toLowerCase();
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行浏览器操作');
     }
@@ -2821,9 +3315,20 @@ function createWorkbenchViews({
     const contents = entry.view.webContents;
 
     if (actionType === 'wait') {
-      const ms = Math.max(100, Math.min(MAX_WAIT_ACTION_MS, Number(action.ms) || 600));
-      await new Promise(resolve => setTimeout(resolve, ms));
-      return { ok: true, status: 'executed', actionType, url: contents.getURL() || entry.lastUrl || '' };
+      const failed = {ok:false, status:'outcome_unknown', actionType};
+      if (!validTarget(action.target) || !contents.executeJavaScriptInIsolatedWorld) return failed;
+      const url = contents.getURL();
+      const revision = entry.fillNavigationRevision;
+      const deadline = Date.now() + Math.max(100, Math.min(MAX_WAIT_ACTION_MS, Number(action.ms) || 600));
+      const current = () => entry.view?.webContents === contents && !contents.isDestroyed() && contents.getURL() === url &&
+        entry.fillNavigationRevision === revision && !entry.picker && !entry.recording && Date.now() < deadline;
+      const code = '(' + inspectTargets.toString() + ')(' + JSON.stringify({action:'visible',spec:action.target}) + ')';
+      while (current()) {
+        const visible = await contents.executeJavaScriptInIsolatedWorld(1007, [{code}], false).catch(() => false);
+        if (visible === true && current()) return {ok:true, status:'executed', actionType, outcomeVerified:true};
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      return failed;
     }
 
     if (actionType === 'go_back') {
@@ -2842,12 +3347,14 @@ function createWorkbenchViews({
       }
       entry.lastUrl = parsed.href;
       await contents.loadURL(parsed.href);
-      await new Promise(resolve => setTimeout(resolve, 450));
+      if (contents.isDestroyed() || entry.view?.webContents !== contents || contents.getURL() !== parsed.href) {
+        return { ok:false, status:'outcome_unknown', actionType };
+      }
       return {
         ok: true,
         status: 'executed',
         actionType,
-        url: contents.getURL() || parsed.href,
+        url: parsed.href,
         title: contents.getTitle() || entry.title || '',
       };
     }
@@ -2857,9 +3364,10 @@ function createWorkbenchViews({
         ? (action.fillItems || action.fill_items)
         : [];
       const fillResult = await applyFillPlan(id, fillItems, cleanPolicy, action.fillGuard);
+      const verified = fillItems.length > 0 && fillItems.length === fillResult.appliedCount && !fillResult.skipped.length;
       return {
-        ok: fillResult.appliedCount > 0,
-        status: 'executed',
+        ok: verified,
+        status: verified ? 'executed' : 'outcome_unknown',
         actionType,
         appliedCount: fillResult.appliedCount,
         skipped: fillResult.skipped,
@@ -2948,7 +3456,6 @@ function createWorkbenchViews({
         const HIGH_RISK_RE = /(提交|审批通过|批准|确认支付|立即支付|确认付款|付款|打款|转账|删除|彻底删除|驳回|作废|注销|归档并关闭|确认报送|submit|approve|pay\\s*now|checkout|delete|remove\\s*permanently|confirm\\s*payment|reject)/i;
         const SECRET_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
         const clean = s => String(s || '').replace(/\\s+/g, ' ').trim();
-        const norm = s => clean(s).toLowerCase();
         const isVisible = el => {
           if (!el || !(el instanceof HTMLElement)) return false;
           const style = window.getComputedStyle(el);
@@ -2992,18 +3499,6 @@ function createWorkbenchViews({
           }
           return '';
         };
-        const ancestorContainsText = (el, needle) => {
-          const n = norm(needle);
-          if (!n) return false;
-          let cur = el.parentElement;
-          for (let d = 0; cur && d < 6; d += 1, cur = cur.parentElement) {
-            const cTag = cur.tagName.toLowerCase();
-            if (cTag === 'body' || cTag === 'main' || cTag === 'html') break;
-            const t = norm(cur.innerText || '');
-            if (t.length > 0 && t.length <= 900 && t.includes(n)) return true;
-          }
-          return false;
-        };
         const buildStableCss = el => {
           if (!el || !(el instanceof HTMLElement)) return '';
           if (el.id) return '#' + CSS.escape(el.id);
@@ -3036,110 +3531,33 @@ function createWorkbenchViews({
         };
 
         const CANDIDATE_SEL = 'a, button, [role="button"], [role="tab"], [role="menuitem"], [role="link"], input[type="submit"], input[type="button"], .ant-menu-item, .el-menu-item';
-        const candidates = Array.from(document.querySelectorAll(CANDIDATE_SEL)).filter(isVisible);
-
-        let target = null;
-
-        // 1) Ephemeral runtime action ID (from inspectPage)
-        if (elementId) {
-          const byId = document.querySelector('[data-genesis-action-id="' + CSS.escape(elementId) + '"]');
-          if (byId && isVisible(byId)) target = byId;
-        }
-
-        // 2) Stable testId / DOM id
-        if (!target && testIdHint) {
-          const byTestId = document.querySelector('[data-testid="' + CSS.escape(testIdHint) + '"]')
-            || document.getElementById(testIdHint);
-          if (byTestId && isVisible(byTestId)) target = byTestId;
-        }
-
-        // 3) Card/Row container anchor + action label/text joint match (exact pass first, then fuzzy pass)
-        if (!target && containerTextHint) {
-          const inContainer = candidates.filter(node => ancestorContainsText(node, containerTextHint));
-          const exactDesired = [norm(textHint), norm(ariaLabelHint), norm(labelHint)].filter(Boolean);
-          if (exactDesired.length > 0) {
-            target = inContainer.find(node => {
-              const nText = norm(getOwnText(node));
-              const nAria = norm(getAria(node));
-              return exactDesired.some(d => (nText && nText === d) || (nAria && nAria === d));
-            }) || null;
-            if (!target) {
-              target = inContainer.find(node => {
-                const nText = norm(getOwnText(node));
-                const nAria = norm(getAria(node));
-                return exactDesired.some(d => (nAria && nAria.includes(d)) || (nText && nText.includes(d)));
-              }) || null;
-            }
-          } else if (inContainer.length === 1) {
-            target = inContainer[0];
+        // Every supplied identifier is a constraint. Never select the first or a partial label.
+        const resolveTarget = () => {
+          let candidates = Array.from(document.querySelectorAll(CANDIDATE_SEL));
+          for (const [attr, hint] of [['data-genesis-action-id', elementId], ['data-testid', testIdHint]]) {
+            if (!hint) continue;
+            const hits = document.querySelectorAll('[' + attr + '="' + CSS.escape(hint) + '"]');
+            if (hits.length !== 1) return null;
+            candidates = candidates.filter(node => node === hits[0]);
           }
-        }
-
-        // 4) Exact aria-label / title match (critical when aria-label is richer than innerText)
-        const ariaTargets = [norm(ariaLabelHint), norm(labelHint)].filter(Boolean);
-        if (!target && ariaTargets.length > 0) {
-          for (const node of candidates) {
-            const nAria = norm(getAria(node));
-            if (nAria && ariaTargets.includes(nAria)) {
-              target = node;
-              break;
-            }
+          if (cssHint) {
+            let matches;
+            try { matches = document.querySelectorAll(cssHint); } catch { return null; }
+            if (matches.length !== 1) return null;
+            candidates = candidates.filter(node => node === matches[0]);
           }
-        }
-
-        // 5) Exact href pathname match
-        if (!target && hrefHint) {
-          const normHref = norm(hrefHint);
-          for (const node of candidates) {
-            const nHref = norm(getCleanHref(node));
-            if (nHref && nHref === normHref) {
-              target = node;
-              break;
-            }
-          }
-        }
-
-        // 6) Exact visible text match
-        const textTargets = [norm(textHint), norm(labelHint)].filter(Boolean);
-        if (!target && textTargets.length > 0) {
-          for (const node of candidates) {
-            const nText = norm(getOwnText(node));
-            if (nText && textTargets.includes(nText)) {
-              target = node;
-              break;
-            }
-          }
-        }
-
-        // 7) Substring match across BOTH aria-label/title AND innerText (never short-circuiting aria-label)
-        const fuzzyTargets = [norm(ariaLabelHint), norm(labelHint), norm(textHint)].filter(Boolean);
-        if (!target && fuzzyTargets.length > 0) {
-          for (const node of candidates) {
-            const nText = norm(getOwnText(node));
-            const nAria = norm(getAria(node));
-            if (fuzzyTargets.some(f => (nAria && nAria.includes(f)) || (nText && nText.includes(f)))) {
-              target = node;
-              break;
-            }
-          }
-        }
-
-        // 8) Structured cssHint fallback (only if selector is specific, never bare tag name like "button")
-        if (!target && cssHint && !/^[a-z]+$/i.test(cssHint)) {
-          try {
-            const matched = Array.from(document.querySelectorAll(cssHint)).filter(isVisible);
-            if (matched.length === 1) {
-              target = matched[0];
-            } else if (matched.length > 1 && fuzzyTargets.length > 0) {
-              target = matched.find(n => {
-                const nText = norm(getOwnText(n));
-                const nAria = norm(getAria(n));
-                return fuzzyTargets.some(f => nAria === f || nText === f || (nAria && nAria.includes(f)) || (nText && nText.includes(f)));
-              }) || null;
-            }
-          } catch {}
-        }
-
+          const hits = candidates.filter(node => {
+            if (hrefHint && getCleanHref(node) !== hrefHint) return false;
+            if (containerTextHint && clean(getContainerText(node)) !== clean(containerTextHint)) return false;
+            if (ariaLabelHint && getAria(node) !== clean(ariaLabelHint)) return false;
+            if (textHint && getOwnText(node) !== clean(textHint)) return false;
+            if (labelHint && !textHint && !ariaLabelHint && !elementId && !testIdHint && !cssHint && !hrefHint &&
+                ![getAria(node),getOwnText(node)].includes(clean(labelHint))) return false;
+            return isVisible(node);
+          });
+          return hits.length === 1 ? hits[0] : null;
+        };
+        const target = resolveTarget();
         if (!target || !(target instanceof HTMLElement) || !isVisible(target)) {
           return { found: false };
         }
@@ -3150,17 +3568,10 @@ function createWorkbenchViews({
         const ownText = getOwnText(target);
         const ownAria = getAria(target);
         const realText = clean(ownAria || ownText || '');
-        const SAFE_FORM_BTN_RE = /^(搜索|查询|检索|筛选|重置|刷新|取消|返回|关闭|展开|收起|search|filter|reset|cancel|back|close)$/i;
         const targetTag = target.tagName.toLowerCase();
-        const explicitType = String(target.getAttribute('type') || '').trim().toLowerCase();
-        const inNavArea = Boolean(target.closest('nav, header, aside, [role="navigation"], [role="tablist"], [role="menubar"]'));
-        const inRealForm = Boolean(target.closest('form')) && !target.closest('form[role="search"]');
-        const isRealSubmit = !inNavArea
-          && !SAFE_FORM_BTN_RE.test(realText)
-          && (
-            (targetTag === 'input' && explicitType === 'submit')
-            || (inRealForm && (explicitType === 'submit' || (targetTag === 'button' && !explicitType)))
-          );
+        const explicitType = String(target.type || '').toLowerCase();
+        const isRealSubmit = ['submit','image','reset'].includes(explicitType) &&
+          Boolean(target.form || target.closest('form'));
         const isHighRisk = isRealSubmit
           || target.hasAttribute('data-genesis-submit-id')
           || HIGH_RISK_RE.test(ownText + ' ' + ownAria);
@@ -3213,17 +3624,19 @@ function createWorkbenchViews({
 
         target.classList.add('genesis-ai-click-aim');
         const targetRole = clean(target.getAttribute('role') || (target.tagName.toLowerCase() === 'a' ? 'link' : 'button'));
-        const targetTestId = clean(target.getAttribute('data-testid') || target.id || '').slice(0, 80);
+        const targetTestId = clean(target.getAttribute('data-testid') || '').slice(0, 80);
         const targetCss = buildStableCss(target);
         const targetHref = getCleanHref(target);
         const targetContainer = getContainerText(target);
         const carryOutClick = () => {
             target.classList.remove('genesis-ai-click-aim');
-            try {
-              target.focus();
-            } catch {}
-            if (approvalId && (!target.isConnected || approvedFingerprint !== reviewFingerprint())) {
-              return { found: true, approvalStale: true };
+            const rect = target.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            if (!hit || !target.contains(hit) || !target.isConnected || resolveTarget() !== target ||
+                target.matches(':disabled') || target.closest('[inert],[aria-disabled="true"],[aria-hidden="true"]') ||
+                !target.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+                (approvalId && approvedFingerprint !== reviewFingerprint())) {
+              return { found:true, approvalStale:true };
             }
             target.click();
             return {
@@ -3242,8 +3655,7 @@ function createWorkbenchViews({
               },
             };
         };
-        if (reviewId) return carryOutClick();
-        return new Promise(resolve => { setTimeout(() => resolve(carryOutClick()), 260); });
+        return carryOutClick();
       })(${safeJsonArg(clickParams)})`;
 
       // Smart polling wait for async SPA route/list rendering (0ms penalty when element is immediately ready).
@@ -3251,11 +3663,12 @@ function createWorkbenchViews({
       let clickRes = null;
       let matchedFrame = null;
       while (true) {
-        if (guarded && (entry.view?.webContents !== contents || contents.getURL() !== actionUrl
-            || (entry.fillNavigationRevision || 0) !== navigationRevision)) {
+        if (entry.view?.webContents !== contents || contents.getURL() !== actionUrl || entry.picker || entry.recording ||
+            (entry.fillNavigationRevision || 0) !== navigationRevision) {
           return { ok: false, status: 'approval_stale', actionType, url: contents.getURL() };
         }
-        const frames = approval ? [approval.frame] : listTargetFrames(contents);
+        // Generic actions are scoped to the main document. Child frames require explicit authorization.
+        const frames = approval ? [approval.frame] : listTargetFrames(contents).slice(0, 1);
         for (const frame of frames) {
           try {
             const res = await frame.executeJavaScript(clickScript, true);
@@ -3265,7 +3678,7 @@ function createWorkbenchViews({
               break;
             }
           } catch {
-            if (guarded) return { ok: false, status: 'outcome_unknown', actionType, url: contents.getURL() };
+            return { ok: false, status: 'outcome_unknown', actionType, url: contents.getURL() };
           }
         }
         if (clickRes || approval || Date.now() >= deadline) break;
@@ -3309,10 +3722,11 @@ function createWorkbenchViews({
           url: contents.getURL() || entry.lastUrl || '',
         };
       }
-      // Wait briefly for SPA route transition or XHR load after click.
-      await new Promise(resolve => setTimeout(resolve, 450));
+      if (clickRes.clicked !== true) return {ok:false, status:'outcome_unknown', actionType};
+      // A dispatch receipt alone is never evidence that a business operation succeeded.
       return {
         ok: true,
+        outcomeVerified: false,
         status: 'executed',
         actionType,
         elementId: clickRes.elementId || elementId,
@@ -3326,550 +3740,353 @@ function createWorkbenchViews({
     throw new Error(`UNSUPPORTED_ACTION: 不支持的页面操作类型 ${actionType}`);
   };
 
-  const buildRecorderInjectScript = () => `(() => {
-      const SECRET_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
-      const clean = s => String(s || '').replace(/\\s+/g, ' ').trim();
-      const getLabel = el => {
-        if (!el) return '';
-        if (el.id) {
-          const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-          if (lbl) return clean(lbl.innerText || lbl.textContent).slice(0, 80);
-        }
-        return clean(
-          el.getAttribute('aria-label')
-          || el.getAttribute('placeholder')
-          || el.getAttribute('name')
-          || el.innerText
-          || el.value
-          || el.tagName,
-        ).slice(0, 80);
-      };
-      if (window.__genesisRecorderCleanup) {
-        try { window.__genesisRecorderCleanup(); } catch {}
-      }
-      if (!Array.isArray(window.__genesisRecorderSteps)) {
-        window.__genesisRecorderSteps = [];
-      }
-      const pushStep = step => {
-        if (window.__genesisRecorderSteps.length >= 60) return;
-        const prev = window.__genesisRecorderSteps[window.__genesisRecorderSteps.length - 1];
-        if (
-          prev
-          && prev.kind === step.kind
-          && prev.label === step.label
-          && prev.valuePreview === step.valuePreview
-          && (Date.now() - prev.timestamp) < 1500
-        ) {
-          return;
-        }
-        window.__genesisRecorderSteps.push({ ...step, frameUrl: window.location.href, timestamp: Date.now() });
-      };
-      const buildCssHint = el => {
-        if (!el || !(el instanceof HTMLElement)) return '';
-        if (el.id) return '#' + CSS.escape(el.id);
-        const dt = el.getAttribute('data-testid');
-        if (dt) return '[data-testid="' + CSS.escape(dt) + '"]';
-        const nm = el.getAttribute('name');
-        if (nm) return el.tagName.toLowerCase() + '[name="' + CSS.escape(nm) + '"]';
-        const aria = clean(el.getAttribute('aria-label') || '');
-        if (aria && aria.length <= 80) return el.tagName.toLowerCase() + '[aria-label="' + CSS.escape(aria) + '"]';
-        const segs = [];
-        let cur = el;
-        for (let depth = 0; cur && cur.nodeType === 1 && depth < 4; depth += 1) {
-          const tag = cur.tagName.toLowerCase();
-          if (tag === 'body' || tag === 'html') break;
-          if (cur.id) {
-            segs.unshift('#' + CSS.escape(cur.id));
-            break;
-          }
-          const parent = cur.parentElement;
-          let seg = tag;
-          if (parent) {
-            const sameTag = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
-            if (sameTag.length > 1) {
-              seg += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
-            }
-          }
-          segs.unshift(seg);
-          cur = parent;
-        }
-        return segs.join(' > ').slice(0, 180);
-      };
-      const SENSITIVE_QS_RE = /(token|ticket|secret|key|code|auth|pass|sig|session|cookie)/i;
-      const getCleanHref = el => {
-        const link = el.tagName.toLowerCase() === 'a' ? el : (el.closest ? el.closest('a[href]') : null);
-        if (!link) return '';
-        const raw = link.getAttribute('href') || '';
-        if (!raw || raw.startsWith('javascript:') || raw === '#') return '';
-        try {
-          const u = new URL(raw, window.location.href);
-          const safeParams = new URLSearchParams();
-          for (const [k, v] of u.searchParams.entries()) {
-            if (!SENSITIVE_QS_RE.test(k)) safeParams.append(k, v);
-          }
-          const qs = safeParams.toString();
-          return (u.pathname + (qs ? '?' + qs : '')).slice(0, 200);
-        } catch {
-          return raw.split('?')[0].slice(0, 200);
-        }
-      };
-      const getContainerText = el => {
-        let cur = el.parentElement;
-        for (let d = 0; cur && d < 6; d += 1, cur = cur.parentElement) {
-          const cTag = cur.tagName.toLowerCase();
-          if (cTag === 'body' || cTag === 'main' || cTag === 'html') break;
-          const cls = typeof cur.className === 'string' ? cur.className.toLowerCase() : '';
-          const cRole = (cur.getAttribute('role') || '').toLowerCase();
-          const isCardOrRow = cTag === 'tr' || cTag === 'li' || cTag === 'article' || cRole === 'row' || cRole === 'listitem'
-            || /(card|item|row|tile|panel)/.test(cls);
-          if (!isCardOrRow) continue;
-          const heading = cur.querySelector('h1, h2, h3, h4, h5, [class*="title"], [class*="name"], strong, td:first-child');
-          const cand = clean(heading ? heading.innerText : '');
-          if (cand && cand.length <= 80 && !SECRET_RE.test(cand)) return cand.slice(0, 60);
-        }
-        return '';
-      };
-      const GENERIC_BTN_RE = /^(进入|编辑|详情|查看|删除|打开|下载|操作|管理|配置|复制|启用|停用|更多|运行|edit|view|open|delete|more|details?)$/i;
-      const getRecentApiMeta = () => {
-        const ring = Array.isArray(window.__genesisApiRing) ? window.__genesisApiRing : [];
-        if (!ring.length) return null;
-        const latest = ring[ring.length - 1];
-        if (!latest || (Date.now() - Number(latest.capturedAt || 0)) > 2500) return null;
-        return {
-          method: latest.method,
-          urlPath: latest.urlPath,
-          itemsPath: latest.itemsPath,
-          totalCount: latest.totalCount,
-        };
-      };
-      const onClick = ev => {
-        const target = ev.target && ev.target.closest ? ev.target.closest('button, a, [role="button"], [role="tab"], [role="menuitem"], input[type="submit"], input[type="button"], .ant-menu-item, .el-menu-item') : null;
-        if (!target) return;
-        const ariaLabel = clean(target.getAttribute('aria-label') || target.getAttribute('title') || '').slice(0, 100);
-        const ownText = clean(target.innerText || target.value || '').slice(0, 80);
-        const containerText = getContainerText(target);
-        const href = getCleanHref(target);
-        let label = ariaLabel || ownText || getLabel(target);
-        if (!ariaLabel && ownText && containerText && GENERIC_BTN_RE.test(ownText) && ownText !== containerText) {
-          label = ownText + '「' + containerText + '」';
-        }
-        if (!label) return;
-        const role = clean(target.getAttribute('role') || (target.tagName.toLowerCase() === 'a' ? 'link' : 'button'));
-        const testId = clean(target.getAttribute('data-testid') || target.id || '').slice(0, 60);
-        const cssHint = buildCssHint(target).slice(0, 180);
-        pushStep({
-          kind: 'click',
-          tag: target.tagName.toLowerCase(),
-          role,
-          testId,
-          cssHint,
-          ariaLabel,
-          text: ownText,
-          href,
-          containerText,
-          label: label.slice(0, 100),
-          valuePreview: '',
-          recentApi: getRecentApiMeta(),
-        });
-      };
-      const recordField = (el, isBlurEvent) => {
-        if (!el || !(el instanceof HTMLElement)) return;
-        const tag = el.tagName.toLowerCase();
-        const isRich = !['input', 'textarea', 'select'].includes(tag) && (el.isContentEditable || el.getAttribute('role') === 'textbox');
-        if (isBlurEvent && !isRich) return;
-        if (!['input', 'textarea', 'select'].includes(tag) && !isRich) return;
-        const inputType = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : (isRich ? 'richtext' : tag);
-        const label = getLabel(el);
-        const nameMeta = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + label;
-        if (inputType === 'password' || SECRET_RE.test(nameMeta)) return;
-        const rawVal = isRich
-          ? clean(el.innerText || '')
-          : (tag === 'select' && el.selectedOptions?.[0] ? clean(el.selectedOptions[0].textContent || el.value) : String(el.value ?? ''));
-        pushStep({
-          kind: tag === 'select' ? 'select' : 'input',
-          tag: isRich ? 'contenteditable' : tag,
-          role: clean(el.getAttribute('role') || ''),
-          testId: clean(el.getAttribute('data-testid') || el.id || '').slice(0, 60),
-          cssHint: buildCssHint(el).slice(0, 140),
-          label: label || tag,
-          valuePreview: rawVal.slice(0, 120),
-        });
-      };
-      const onChange = ev => recordField(ev.target, false);
-      const onBlur = ev => recordField(ev.target, true);
-      document.addEventListener('click', onClick, true);
-      document.addEventListener('change', onChange, true);
-      document.addEventListener('blur', onBlur, true);
-      window.__genesisRecorderCleanup = () => {
-        document.removeEventListener('click', onClick, true);
-        document.removeEventListener('change', onChange, true);
-        document.removeEventListener('blur', onBlur, true);
-      };
-      return true;
-    })()`;
-
-  const injectRecorderIntoEntry = async entry => {
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return;
-    const script = buildRecorderInjectScript();
-    for (const frame of listTargetFrames(entry.view.webContents)) {
-      try {
-        await frame.executeJavaScript(script, true);
-      } catch {
-        // Ignore inaccessible frame.
-      }
+  const currentRecorder = (id, token) => {
+    const entry = entries.get(id);
+    if (!entry?.recording || token !== entry.recording.recordingId || entry.recording.busy) {
+      throw Error('RECORDING_CHANGED');
     }
+    return entry.recording;
   };
-
-  const harvestRecordedStepsFromEntry = async (entry, clearRemote = false) => {
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return [];
-    const script = `((clearRemote) => {
-      const steps = Array.isArray(window.__genesisRecorderSteps) ? window.__genesisRecorderSteps.slice() : [];
-      if (clearRemote) {
-        if (window.__genesisRecorderCleanup) {
-          try { window.__genesisRecorderCleanup(); } catch {}
-          window.__genesisRecorderCleanup = null;
-        }
-        window.__genesisRecorderSteps = [];
-      }
-      return steps;
-    })(${Boolean(clearRemote)})`;
-    const collected = [];
-    for (const frame of listTargetFrames(entry.view.webContents)) {
-      try {
-        const steps = await frame.executeJavaScript(script, true);
-        if (Array.isArray(steps)) collected.push(...steps);
-      } catch {
-        // Ignore detached frame.
-      }
-    }
-    return collected;
-  };
-
-  const mergeUniqueSteps = (existing, incoming) => {
-    const combined = [...(existing || []), ...(incoming || [])];
-    combined.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
-    const deduped = [];
-    const seen = new Set();
-    for (const step of combined) {
-      const key = `${step.timestamp || 0}|${step.kind}|${step.label}|${step.valuePreview || ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      deduped.push(step);
-      if (deduped.length >= 60) break;
-    }
-    return deduped;
-  };
+  const otherActivity = entry => [...entries.values()].some(other => other !== entry &&
+    (other.recording || other.picker || other.aiActive || pruneDeadLeases(other)));
 
   const startRecording = async tabId => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
-      throw new Error('当前工作台页面尚未激活，无法开始录制操作');
-    }
-    if (pruneDeadLeases(entry) || entry.aiActive) {
-      throw new Error('TAB_BUSY_WITH_AI: 当前页面正在执行 AI 自动化任务，请暂停后再开始录制');
-    }
-    if (entry.recordPollTimer) {
-      clearInterval(entry.recordPollTimer);
-      entry.recordPollTimer = null;
-    }
-    entry.recordedSteps = [];
-    entry.recording = true;
-    await injectRecorderIntoEntry(entry);
-    // Periodically harvest recorded steps into main process so full-page reloads never lose prior steps.
-    entry.recordPollTimer = setInterval(() => {
-      if (!entry.recording || !entry.view || entry.view.webContents.isDestroyed()) {
-        if (entry.recordPollTimer) {
-          clearInterval(entry.recordPollTimer);
-          entry.recordPollTimer = null;
-        }
-        return;
-      }
-      void harvestRecordedStepsFromEntry(entry, false)
-        .then(steps => {
-          if (Array.isArray(steps) && steps.length > 0) {
-            entry.recordedSteps = mergeUniqueSteps(entry.recordedSteps, steps);
-          }
-        })
-        .catch(() => {});
-    }, 900);
-    if (typeof entry.recordPollTimer.unref === 'function') {
-      entry.recordPollTimer.unref();
-    }
-    return { recording: true, tabId: id };
+    const entry = entries.get(tabId);
+    if (!entry?.view || entry.view.webContents.isDestroyed() || entry.recording || entry.picker ||
+        pruneDeadLeases(entry) || entry.aiActive || otherActivity(entry)) throw Error('TAB_BUSY_WITH_AI');
+    const session = createRecorder(entry.view.webContents, listTargetFrames, MAX_FRAMES_PER_PAGE);
+    entry.recording = session;
+    await session.tick();
+    if (entry.recording !== session) throw Error('RECORDING_CHANGED');
+    return { ...session.status(), tabId };
   };
-
-  const stopRecording = async tabId => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    if (entry?.recordPollTimer) {
-      clearInterval(entry.recordPollTimer);
-      entry.recordPollTimer = null;
-    }
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
-      return { recording: false, steps: [], pageUrl: entry?.lastUrl || '', pageTitle: entry?.title || '' };
-    }
-    const freshSteps = await harvestRecordedStepsFromEntry(entry, true);
-    const allSteps = mergeUniqueSteps(entry.recordedSteps, freshSteps);
-    entry.recordedSteps = [];
-    entry.recording = false;
-    const contents = entry.view.webContents;
-    return {
-      recording: false,
-      steps: allSteps,
-      pageUrl: contents.getURL() || entry.lastUrl || '',
-      pageTitle: entry.title || contents.getTitle() || '',
-    };
+  const pauseRecording = async (tabId, token, paused) => {
+    const session = currentRecorder(tabId, token);
+    session.busy = true;
+    try { return await session.pause(paused); } finally { session.busy = false; }
   };
-
+  const stopRecording = async (tabId, token) => {
+    const session = currentRecorder(tabId, token);
+    session.busy = true;
+    try { return await session.stop(); } finally {
+      const entry = entries.get(tabId);
+      if (entry?.recording === session) entry.recording = false;
+    }
+  };
   const getRecordingStatus = async tabId => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    if (!entry || !entry.recording || !entry.view || entry.view.webContents.isDestroyed()) {
-      return { recording: false, stepCount: 0 };
-    }
-    const freshSteps = await harvestRecordedStepsFromEntry(entry, false);
-    const merged = mergeUniqueSteps(entry.recordedSteps, freshSteps);
-    entry.recordedSteps = merged;
-    return { recording: true, stepCount: merged.length };
-  };
-
-  const cleanupPickerInEntry = async entry => {
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return;
-    const cleanupScript = `(() => {
-      if (window.__genesisPickerCleanup) {
-        try { window.__genesisPickerCleanup(); } catch {}
-        window.__genesisPickerCleanup = null;
-      }
-      window.__genesisPickerResult = null;
-      window.__genesisPickerReplay = null;
-      return true;
-    })()`;
-    for (const frame of listTargetFrames(entry.view.webContents)) {
-      try {
-        await frame.executeJavaScript(cleanupScript, true);
-      } catch {}
-    }
+    const session = entries.get(tabId)?.recording;
+    if (!session) return { recording: false, stepCount: 0 };
+    await session.tick();
+    return session.status();
   };
 
   const cancelPickTarget = async tabId => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    if (!entry) return false;
-    entry.pickToken = (entry.pickToken || 0) + 1;
-    await cleanupPickerInEntry(entry);
-    return true;
+    const entry = entries.get(String(tabId || '').trim());
+    entry?.picker?.cancel();
+    return Boolean(entry);
   };
 
+  // Input belongs to a native host menu. Never install event handlers or overlays in business content.
   const pickTargetElement = async (tabId, options = {}) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
-    if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
-      throw new Error('当前工作台页面尚未激活，无法启动点选示教');
-    }
-    const stepLabel = String(options.stepLabel || '当前步骤').trim().slice(0, 60);
-    const timeoutMs = Math.max(5000, Math.min(180000, Number(options.timeoutMs) || 90000));
-    const myToken = (entry.pickToken || 0) + 1;
-    entry.pickToken = myToken;
-
-    await cleanupPickerInEntry(entry);
-
-    const injectPickerScript = `((hintLabel) => {
-      const SECRET_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
-      const GENERIC_BTN_RE = /^(进入|编辑|详情|查看|删除|打开|下载|操作|管理|配置|复制|启用|停用|更多|运行|edit|view|open|delete|more|details?)$/i;
-      const clean = s => String(s || '').replace(/\\s+/g, ' ').trim();
-      const INTERACTIVE_SEL = 'button, a, [role="button"], [role="tab"], [role="menuitem"], [role="link"], input[type="submit"], input[type="button"], .ant-menu-item, .el-menu-item';
-      const resolveTarget = raw => {
-        if (!raw || !(raw instanceof HTMLElement)) return null;
-        return raw.closest ? (raw.closest(INTERACTIVE_SEL) || raw) : raw;
-      };
-      const buildCss = el => {
-        if (!el || !(el instanceof HTMLElement)) return '';
-        if (el.id) return '#' + CSS.escape(el.id);
-        const dt = el.getAttribute('data-testid');
-        if (dt) return '[data-testid="' + CSS.escape(dt) + '"]';
-        const aria = clean(el.getAttribute('aria-label') || '');
-        if (aria && aria.length <= 80) return el.tagName.toLowerCase() + '[aria-label="' + CSS.escape(aria) + '"]';
-        const segs = [];
-        let cur = el;
-        for (let depth = 0; cur && cur.nodeType === 1 && depth < 4; depth += 1) {
-          const tag = cur.tagName.toLowerCase();
-          if (tag === 'body' || tag === 'html') break;
-          if (cur.id) { segs.unshift('#' + CSS.escape(cur.id)); break; }
-          const parent = cur.parentElement;
-          let seg = tag;
-          if (parent) {
-            const sameTag = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
-            if (sameTag.length > 1) seg += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
-          }
-          segs.unshift(seg);
-          cur = parent;
-        }
-        return segs.join(' > ').slice(0, 180);
-      };
-      const SENSITIVE_QS_RE = /(token|ticket|secret|key|code|auth|pass|sig|session|cookie)/i;
-      const getHref = el => {
-        const link = el.tagName.toLowerCase() === 'a' ? el : (el.closest ? el.closest('a[href]') : null);
-        if (!link) return '';
-        const raw = link.getAttribute('href') || '';
-        if (!raw || raw.startsWith('javascript:') || raw === '#') return '';
-        try {
-          const u = new URL(raw, window.location.href);
-          const safeParams = new URLSearchParams();
-          for (const [k, v] of u.searchParams.entries()) {
-            if (!SENSITIVE_QS_RE.test(k)) safeParams.append(k, v);
-          }
-          const qs = safeParams.toString();
-          return (u.pathname + (qs ? '?' + qs : '')).slice(0, 200);
-        } catch {
-          return raw.split('?')[0].slice(0, 200);
-        }
-      };
-      const getContainer = el => {
-        let cur = el.parentElement;
-        for (let d = 0; cur && d < 6; d += 1, cur = cur.parentElement) {
-          const cTag = cur.tagName.toLowerCase();
-          if (cTag === 'body' || cTag === 'main' || cTag === 'html') break;
-          const cls = typeof cur.className === 'string' ? cur.className.toLowerCase() : '';
-          const cRole = (cur.getAttribute('role') || '').toLowerCase();
-          const isCardOrRow = cTag === 'tr' || cTag === 'li' || cTag === 'article' || cRole === 'row' || cRole === 'listitem' || /(card|item|row|tile|panel)/.test(cls);
-          if (!isCardOrRow) continue;
-          const heading = cur.querySelector('h1, h2, h3, h4, h5, [class*="title"], [class*="name"], strong, td:first-child');
-          const cand = clean(heading ? heading.innerText : '');
-          if (cand && cand.length <= 80 && !SECRET_RE.test(cand)) return cand.slice(0, 60);
-        }
-        return '';
-      };
-
-      const box = document.createElement('div');
-      box.id = '__genesis_picker_box__';
-      box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #2563EB;border-radius:6px;background:rgba(37,99,235,0.08);box-shadow:0 0 0 4px rgba(37,99,235,0.16);transition:all 60ms ease;display:none;';
-      const badge = document.createElement('div');
-      badge.id = '__genesis_picker_badge__';
-      badge.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;padding:4px 9px;border-radius:999px;background:#1D4ED8;color:#fff;font-size:11.5px;font-weight:600;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 4px 12px rgba(29,78,216,0.28);display:none;white-space:nowrap;';
-      (document.body || document.documentElement).appendChild(box);
-      (document.body || document.documentElement).appendChild(badge);
-
-      window.__genesisPickerResult = null;
-      const cleanup = () => {
-        document.removeEventListener('mousemove', onMove, true);
-        document.removeEventListener('click', onPickClick, true);
-        document.removeEventListener('keydown', onKey, true);
-        try { box.remove(); badge.remove(); } catch {}
-      };
-      const onMove = ev => {
-        const el = resolveTarget(ev.target);
-        if (!el || el === box || el === badge) return;
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return;
-        box.style.display = 'block';
-        box.style.left = Math.max(0, r.left - 2) + 'px';
-        box.style.top = Math.max(0, r.top - 2) + 'px';
-        box.style.width = (r.width + 4) + 'px';
-        box.style.height = (r.height + 4) + 'px';
-        const own = clean(el.getAttribute('aria-label') || el.innerText || el.value || el.tagName).slice(0, 28);
-        badge.textContent = '点选更新「' + hintLabel + '」' + (own ? ' → ' + own : '') + ' · Esc 取消';
-        badge.style.display = 'block';
-        const topPos = r.top > 34 ? (r.top - 30) : (r.bottom + 6);
-        badge.style.top = Math.max(6, Math.min(window.innerHeight - 30, topPos)) + 'px';
-        badge.style.left = Math.max(8, Math.min(window.innerWidth - 260, r.left)) + 'px';
-      };
-      const onPickClick = ev => {
-        const el = resolveTarget(ev.target);
-        if (!el) return;
-        // Intercept briefly so host reads the 5D locator reliably even before full-page <a href> navigation,
-        // then host invokes __genesisPickerReplay() immediately to perform the user's real click!
-        ev.preventDefault();
-        ev.stopPropagation();
-        const ariaLabel = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '').slice(0, 100);
-        const ownText = clean(el.innerText || el.value || '').slice(0, 80);
-        const containerText = getContainer(el);
-        const href = getHref(el);
-        let label = ariaLabel || ownText || el.tagName.toLowerCase();
-        if (!ariaLabel && ownText && containerText && GENERIC_BTN_RE.test(ownText) && ownText !== containerText) {
-          label = ownText + '「' + containerText + '」';
-        }
-        window.__genesisPickerReplay = () => {
-          try { el.focus(); } catch {}
-          el.click();
-        };
-        window.__genesisPickerResult = {
-          picked: true,
-          locator: {
-            role: clean(el.getAttribute('role') || (el.tagName.toLowerCase() === 'a' ? 'link' : 'button')),
-            name: label.slice(0, 100),
-            text: ownText,
-            aria_label: ariaLabel,
-            test_id: clean(el.getAttribute('data-testid') || el.id || '').slice(0, 80),
-            css_hint: buildCss(el),
-            href,
-            container_text: containerText,
-          },
-          label: label.slice(0, 100),
-        };
-        cleanup();
-      };
-      const onKey = ev => {
-        if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          window.__genesisPickerResult = { cancelled: true };
-          cleanup();
-        }
-      };
-      document.addEventListener('mousemove', onMove, true);
-      document.addEventListener('click', onPickClick, true);
-      document.addEventListener('keydown', onKey, true);
-      window.__genesisPickerCleanup = cleanup;
-      return true;
-    })(${safeJsonArg(stepLabel)})`;
-
-    for (const frame of listTargetFrames(entry.view.webContents)) {
+    if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
+    const contents = entry?.view?.webContents;
+    const fail = reason => ({ ok: false, picked: false, reason });
+    const highlightVerify = options.kind === 'highlight_verify';
+    const allowStandalonePicker = highlightVerify || options.kind === 'control' || options.kind === 'similar_pair';
+    if (!contents || contents.isDestroyed() || (!highlightVerify && !entry.visible) || (!allowStandalonePicker && !entry.embedded) ||
+        (!highlightVerify && !Menu?.buildFromTemplate) || !contents.executeJavaScriptInIsolatedWorld) return fail('PICKER_UNAVAILABLE');
+    if (entry.picker?.isHighlightVerify) {
       try {
-        await frame.executeJavaScript(injectPickerScript, true);
-      } catch {}
-    }
-
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (entry.pickToken !== myToken || !entry.view || entry.view.webContents.isDestroyed()) {
-        return { ok: false, cancelled: true };
+        entry.picker.cancel();
+      } catch {
+        // Ignore previous highlight cancellation race.
       }
-      for (const frame of listTargetFrames(entry.view.webContents)) {
-        try {
-          const result = await frame.executeJavaScript('window.__genesisPickerResult || null', true);
-          if (result && result.picked) {
-            // Execute the deferred native click in the target frame now that we safely hold the 5D locator.
-            try {
-              await frame.executeJavaScript(
-                '(() => { const fn = window.__genesisPickerReplay; window.__genesisPickerReplay = null; if (typeof fn === "function") fn(); return true; })()',
-                true,
-              );
-            } catch {}
-            await cleanupPickerInEntry(entry);
-            // Allow native click SPA/full navigation to settle briefly.
-            await new Promise(resolve => setTimeout(resolve, 450));
-            return {
-              ok: true,
-              picked: true,
-              label: result.label || stepLabel,
-              locator: result.locator,
-              url: entry.view.webContents.getURL() || entry.lastUrl || '',
-            };
-          }
-          if (result && result.cancelled) {
-            await cleanupPickerInEntry(entry);
-            return { ok: false, cancelled: true };
-          }
-        } catch {
-          // Frame may have navigated — continue polling safely.
+      entry.picker = null;
+    }
+    if (entry.picker || pruneDeadLeases(entry) || entry.aiActive || otherActivity(entry)) return fail('TAB_BUSY_WITH_AI');
+    const token = randomUUID();
+    const url = contents.getURL();
+    const revision = entry.fillNavigationRevision;
+    if (entry.pickDocument?.revision !== revision || entry.pickDocument?.contents !== contents ||
+        entry.pickDocument?.url !== url) {
+      entry.pickDocument = { revision, contents, url, key: randomUUID() };
+    }
+    const documentKey = entry.pickDocument.key;
+    const advisory = ['candidates', 'review', 'confirm'].includes(options.kind);
+    const similarPair = options.kind === 'similar_pair';
+    if (options.kind !== undefined && !advisory && !highlightVerify && !similarPair && !['preview', 'anchor', 'control'].includes(options.kind)) {
+      return fail('PICKER_INVALID');
+    }
+    if ((options.documentKey || options.kind === 'preview' || advisory) && options.documentKey !== documentKey) {
+      return fail('PICKER_STALE');
+    }
+    const inspect = (action, index) => contents.executeJavaScriptInIsolatedWorld(1007, [{
+      code: '(' + inspectTargets.toString() + ')(' + JSON.stringify({ action, token, index, anchor: options.kind === 'anchor' }) + ')',
+    }], false);
+    let menu, timer, cancel;
+    const cancelled = new Promise(resolve => { cancel = resolve; });
+    const picker = { cancel: () => cancel({ cancelled: true }), isHighlightVerify: highlightVerify };
+    entry.picker = picker;
+    const current = () => entries.get(id) === entry && entry.picker === picker && (highlightVerify || entry.visible) &&
+      entry.view?.webContents === contents && !contents.isDestroyed() && contents.getURL() === url &&
+      entry.fillNavigationRevision === revision && !entry.recording && !entry.aiActive && !pruneDeadLeases(entry);
+    const run = async () => {
+      if (similarPair) {
+        const mode = options.mode === 'rows' ? 'rows' : 'controls';
+        const collected = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+          code: '(' + collectSimilarCandidatesDom.toString() + ')(' + JSON.stringify({ mode }) + ')',
+        }], false);
+        if (!current()) return fail('PICKER_STALE');
+        const list = Array.isArray(collected?.candidates) ? collected.candidates : [];
+        if (list.length < 2) return fail('PICKER_NO_TARGET');
+
+        const pickOne = async (headerLabel, excludeIndex = -1) => new Promise(resolve => {
+          const items = [
+            { label: headerLabel, enabled: false },
+            { type: 'separator' },
+            ...list
+              .filter(c => c.index !== excludeIndex)
+              .map(c => ({
+                label: (c.label + '  ·  ' + c.tag).replaceAll('&', '&&'),
+                click: () => resolve(c),
+              })),
+          ];
+          menu = Menu.buildFromTemplate(items);
+          menu.popup({ window: getOwner(), callback: () => setImmediate(() => resolve(null)) });
+        });
+
+        const firstSample = await pickOne('① 选择第 1 个同类元素（例如第 1 行的目标按钮/行）');
+        if (!firstSample) return { ok: false, cancelled: true };
+        if (!current()) return fail('PICKER_STALE');
+
+        const secondSample = await pickOne('② 选择第 2 个同类元素（例如第 2 行的同类按钮/行）', firstSample.index);
+        if (!secondSample) return { ok: false, cancelled: true };
+        if (!current()) return fail('PICKER_STALE');
+
+        const induced = induceSimilarLocator(firstSample, secondSample);
+        if (!induced || !induced.strategies?.length) return fail('PICKER_AMBIGUOUS');
+
+        const verified = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+          code: '(' + inspectTargets.toString() + ')(' + JSON.stringify({
+            action: 'highlight_verify',
+            strategies: induced.strategies,
+            cardinality: 'many',
+          }) + ')',
+        }], false);
+        if (!current() || !verified?.ok) return fail('PICKER_STALE');
+        return {
+          ok: true,
+          picked: true,
+          documentKey,
+          inducedStrategies: induced.strategies,
+          rowRelativeStrategies: induced.rowRelativeStrategies,
+          rowSelector: induced.rowSelector,
+          inTable: induced.inTable,
+          matchCount: verified.matchCount,
+          sampleTexts: verified.sampleTexts || [],
+        };
+      }
+      if (highlightVerify) {
+        const allowedBy = new Set(['id', 'test_id', 'role', 'label', 'alt', 'text', 'class_tokens', 'attr', 'css_safe']);
+        const strategies = Array.isArray(options.strategies) ? options.strategies.slice(0, 5) : [];
+        if (!strategies.length || strategies.some(s => !s || typeof s !== 'object' || !allowedBy.has(s.by))) {
+          return fail('PICKER_INVALID');
         }
+        const payload = {
+          action: 'highlight_verify',
+          strategies,
+          within: options.within && typeof options.within === 'object' ? options.within : undefined,
+          cardinality: options.cardinality === 'many' ? 'many' : 'one',
+        };
+        const verified = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+          code: '(' + inspectTargets.toString() + ')(' + JSON.stringify(payload) + ')',
+        }], false);
+        return current() && verified?.ok ? { ...verified, documentKey } : fail('PICKER_STALE');
       }
-      await new Promise(resolve => setTimeout(resolve, 50));
+      if (advisory) {
+        const { kind, within, layout, index } = options;
+        const ticket = kind === 'candidates' ? token : options.ticket;
+        if (!validLayout(layout, ['key']) || !layout.samples || layout.fields.length !== 1 ||
+            !validTarget({locator:within}) || typeof ticket !== 'string' || ticket.length !== 36 ||
+            (kind !== 'candidates' && (!Number.isInteger(index) || index < 0 || index >= 12))) return fail('PICKER_INVALID');
+        const { extractVisibleTable } = require('./target_mcp_wrapper.cjs');
+        const input = JSON.stringify({ kind, within, layout, index, ticket, documentKey, expectedUrl:url });
+        const code = '(' + inspectPager.toString() + ')(' + input + ',' + inspectTargets.toString() + ',' +
+          extractVisibleTable.toString() + ')';
+        const advice = await contents.executeJavaScriptInIsolatedWorld(1007, [{ code }], false);
+        return current() && advice ? {ok:true, ...advice} : fail('PICKER_STALE');
+      }
+      if (options.kind === 'preview') {
+        const { layout, next } = options;
+        const keys = ['key'];
+        if (!validLayout(layout, keys) || !layout.samples || layout.fields.length !== 1 ||
+            (next && (!next.within || !validTarget(next)))) return fail('PICKER_INVALID');
+        // Reuse the collector in an isolated world. Only a count leaves the document.
+        const { extractVisibleTable } = require('./target_mcp_wrapper.cjs');
+        const args = JSON.stringify({ layout, keys, expectedUrl: url, expectedHeaders: keys });
+        const resolve = next ? '(' + inspectTargets.toString() + ')(' +
+          JSON.stringify({ action: 'resolve', spec: next }) + ')' : 'null';
+        const code = '(() => {const nominated=' + resolve + ';' +
+          'const data=(' + extractVisibleTable.toString() + ')({...'+ args + ',nominated});' +
+          'if (data.error || (nominated && (!nominated.target || !data.pagination?.hasNext || ' +
+          'data.pagination.invalid || data.pagination.ambiguous || !data.pagination.numbered))) return 0;' +
+          'return data.record_evidence?.matched || 0;})()';
+        const count = await contents.executeJavaScriptInIsolatedWorld(1007, [{ code }], false);
+        return current() && Number.isSafeInteger(count) && count >= 2
+          ? { ok: true, observed: count } : fail('PICKER_STALE');
+      }
+      const { candidates, reason } = await inspect('open');
+      if (!current()) return fail('PICKER_STALE');
+      if (!candidates?.length) return fail(reason || 'PICKER_NO_TARGET');
+      const index = await new Promise(resolve => {
+        const items = candidates.map(({label, locator}, i) => ({
+          label: (label + '  ·  ' + locator.by + (locator.value ? ' = ' + locator.value : ' = ' + locator.role)).replaceAll('&', '&&'),
+          click: () => resolve(i),
+        }));
+        menu = Menu.buildFromTemplate(items);
+        menu.popup({ window: getOwner(), callback: () => setImmediate(() => resolve(-1)) });
+      });
+      if (index < 0) return { ok: false, cancelled: true };
+      if (!current() || await inspect('verify', index) !== true || !current()) return fail('PICKER_STALE');
+      return { ok: true, picked: true, ...candidates[index], documentKey };
+    };
+    try {
+      timer = setTimeout(() => cancel({ cancelled: true, timeout: true }),
+        Math.max(1000, Math.min(90000, Number(options.timeoutMs) || 30000)));
+      return await Promise.race([run(), cancelled.then(result => ({ok:false, ...result}))]);
+    } catch {
+      return fail('PICKER_UNAVAILABLE');
+    } finally {
+      clearTimeout(timer);
+      if (entry.picker === picker) entry.picker = null;
+      try { menu?.closePopup(); } catch {}
+      if (!highlightVerify && !contents.isDestroyed()) void inspect('close').catch(() => {});
     }
+  };
 
-    await cleanupPickerInEntry(entry);
-    return { ok: false, cancelled: true, timeout: true };
+  const setExecutionMask = async (tabId, payload = {}) => {
+    const id = String(tabId || '').trim();
+    const entry = entries.get(id);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed()) {
+      return { ok: false, status: 'tab_unavailable', maskControl: 'none' };
+    }
+    try {
+      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+        code: '(' + setExecutionMaskDom.toString() + ')(' + JSON.stringify(payload) + ')',
+      }], false);
+      return res && typeof res === 'object' ? res : { ok: false, status: 'mask_failed', maskControl: 'none' };
+    } catch (err) {
+      return { ok: false, status: 'mask_failed', detail: String(err?.message || err).slice(0, 160), maskControl: 'none' };
+    }
+  };
+
+  const scanTablePage = async (tabId, payload = {}) => {
+    const id = String(tabId || '').trim();
+    const entry = entries.get(id);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
+      return { ok: false, status: 'tab_unavailable' };
+    }
+    if (entry.aiActive || pruneDeadLeases(entry)) {
+      return { ok: false, status: 'tab_busy' };
+    }
+    const currentUrl = contents.getURL();
+    if (payload.expectedOrigin) {
+      try {
+        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
+          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
+        }
+      } catch {
+        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
+      }
+    }
+    const maskControl = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+      code: '(' + readMaskControlDom.toString() + ')()',
+    }], false).catch(() => 'none');
+    if (maskControl && maskControl !== 'none') {
+      return { ok: false, status: 'mask_interrupted', maskControl };
+    }
+    try {
+      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+        code: '(' + scanTablePageDom.toString() + ')(' + JSON.stringify(payload) + ')',
+      }], false);
+      return res && typeof res === 'object' ? { ...res, maskControl: 'none' } : { ok: false, status: 'scan_failed' };
+    } catch (err) {
+      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160) };
+    }
+  };
+
+  const execAutomationStep = async (tabId, payload = {}) => {
+    const id = String(tabId || '').trim();
+    const entry = entries.get(id);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
+      return { ok: false, status: 'tab_unavailable' };
+    }
+    if (entry.aiActive || pruneDeadLeases(entry)) {
+      return { ok: false, status: 'tab_busy' };
+    }
+    const currentUrl = contents.getURL();
+    if (payload.expectedOrigin) {
+      try {
+        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
+          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
+        }
+      } catch {
+        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
+      }
+    }
+    const maskControl = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+      code: '(' + readMaskControlDom.toString() + ')()',
+    }], false).catch(() => 'none');
+    if (maskControl && maskControl !== 'none') {
+      return { ok: false, status: 'mask_interrupted', maskControl };
+    }
+    try {
+      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+        code: '(' + execAutomationStepDom.toString() + ')(' + JSON.stringify(payload) + ')',
+      }], false);
+      return res && typeof res === 'object' ? { ...res, maskControl: 'none' } : { ok: false, status: 'exec_failed' };
+    } catch (err) {
+      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160) };
+    }
+  };
+
+  const observeAutomationCandidates = async (tabId, payload = {}) => {
+    const id = String(tabId || '').trim();
+    const entry = entries.get(id);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
+      return { ok: false, status: 'tab_unavailable', candidates: [] };
+    }
+    if (entry.aiActive || pruneDeadLeases(entry)) {
+      return { ok: false, status: 'tab_busy', candidates: [] };
+    }
+    const currentUrl = contents.getURL();
+    if (payload.expectedOrigin) {
+      try {
+        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
+          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl, candidates: [] };
+        }
+      } catch {
+        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl, candidates: [] };
+      }
+    }
+    try {
+      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+        code: '(' + observeCandidatesDom.toString() + ')(' + JSON.stringify(payload) + ')',
+      }], false);
+      const ticket = 'heal_' + randomUUID().replace(/-/g, '').slice(0, 16);
+      if (res && typeof res === 'object' && res.ok) {
+        return { ok: true, ticket, pageUrl: currentUrl, candidates: Array.isArray(res.candidates) ? res.candidates : [] };
+      }
+      return { ok: false, status: 'observe_failed', candidates: [] };
+    } catch (err) {
+      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160), candidates: [] };
+    }
   };
 
   const listTabs = () => [...entries.entries()].map(([id, entry]) => serializeEntry(id, entry));
@@ -3890,6 +4107,7 @@ function createWorkbenchViews({
     reload,
     popout,
     dock,
+    setAlwaysOnTop,
     openExternal,
     close,
     clearSessionData,
@@ -3910,11 +4128,21 @@ function createWorkbenchViews({
     fetchPaginatedApi,
     undoLastFill,
     clearHighlights,
+    recordDownload(contents) {
+      for (const entry of entries.values()) {
+        if (entry.recording && entry.view?.webContents === contents) entry.recording.gap('download');
+      }
+    },
     startRecording,
+    pauseRecording,
     stopRecording,
     getRecordingStatus,
     pickTargetElement,
     cancelPickTarget,
+    scanTablePage,
+    execAutomationStep,
+    observeAutomationCandidates,
+    setExecutionMask,
   };
 }
 

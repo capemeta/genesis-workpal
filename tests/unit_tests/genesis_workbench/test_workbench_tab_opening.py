@@ -281,18 +281,11 @@ async def test_browser_tools_address_tab_opened_in_current_turn(tmp_path, monkey
         await bridge._destroy_session(payload["wb_session_id"])
 
 
-async def test_saved_reconciliation_resolves_the_selected_physical_target(tmp_path, monkeypatch):
+async def test_workbench_read_resolves_only_the_selected_physical_target(tmp_path, monkeypatch):
     from jiuwenswarm.genesis_workbench import workbench_toolset
 
     left, right = ["tab_" + ch * 32 for ch in ("a", "b")]
     launched = []
-    monkeypatch.setattr(workbench_toolset, "load_reconciliation_skill", lambda *_args: {
-        "name": "核对", "inputs": [
-            {"app_id": "orders", "columns": ["id"], "field": "id"},
-            {"app_id": "customers", "columns": ["id"], "field": "id"},
-        ],
-        "formats": ["xlsx"], "cardinality": "one_to_one",
-    })
 
     async def primary_read(_name, _args):
         return True, json.dumps({
@@ -311,10 +304,10 @@ async def test_saved_reconciliation_resolves_the_selected_physical_target(tmp_pa
         read_target_tabs={left: "orders", right: "customers"},
     )
     tools = {tool.card.name: tool.func for tool in build_workbench_host_tools(collector)}
-    result = json.loads(await tools["workbench_run_reconciliation_skill"]("saved"))
-    assert result["failed_source"] == 2
-    assert launched == [right]
-    collector.read_target_tabs["tab_" + "c" * 32] = "customers"
-    result = json.loads(await tools["workbench_run_reconciliation_skill"]("saved"))
-    assert result["code"] == "TARGET_AMBIGUOUS"
-    assert launched == [right]
+    assert "workbench_run_reconciliation_skill" not in tools
+    assert "workbench_list_reconciliation_skills" not in tools
+    read = tools["workbench_capture_visible_table"]
+    result = json.loads(await read(dataset_name="orders", target_app_id="customers", tab_id=right))
+    assert not result["ok"] and launched == [right]
+    result = json.loads(await read(dataset_name="orders", target_app_id="customers", tab_id=left))
+    assert result["code"] == "TARGET_NOT_AUTHORIZED" and launched == [right]

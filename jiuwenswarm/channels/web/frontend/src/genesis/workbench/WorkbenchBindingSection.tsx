@@ -1,13 +1,20 @@
 /**
- * Optional Workbench context banner & binding section injected into Capability Hub's
- * AgentEditor when creating or editing a Workbench-linked expert.
+ * Converged Workbench reference card for Capability Hub's AgentEditor (P6.2b §5.3).
+ *
+ * Legacy many-to-many app binding and default-agent writes are intentionally retired here;
+ * app/scene bindings are managed exclusively in Capability Hub -> App Assistants Workbench.
  */
 
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Eye, Globe, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, ChevronDown, ChevronUp, ShieldCheck, Sparkles } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { AgentDraft } from '../../features/agentManagement';
-import { useWorkbenchStore } from './useWorkbenchStore';
-import { extractOriginSafe, type WorkbenchExpertLaunchRequest } from './workbenchExpertBridge';
+import { fetchAssistantsList } from './assistants/assistantsApi';
+import { resolveLocalized } from './assistants/assistantUxHelpers';
+import type { AssistantSummary } from './assistants/types';
+import type { WorkbenchExpertLaunchRequest } from './workbenchExpertBridge';
+
+export const OPEN_ASSISTANTS_WORKBENCH_EVENT = 'workpal:open-assistants-workbench';
 
 interface WorkbenchEditorNoticeProps {
   ctx: WorkbenchExpertLaunchRequest;
@@ -15,20 +22,26 @@ interface WorkbenchEditorNoticeProps {
 }
 
 export function WorkbenchEditorNotice({ ctx, mode }: WorkbenchEditorNoticeProps) {
-  const appName = ctx.app?.name || '当前业务系统';
+  const { t } = useTranslation();
+  const appName = ctx.app?.name || t('workbenchAssistants.bindingSection.defaultAppName');
   return (
-    <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-[#dbeafe] bg-[#f8fbff] px-3.5 py-3 text-[12.5px] leading-[1.6] text-[#1e3a8a]">
-      <Sparkles size={15} className="mt-0.5 shrink-0 text-[#2563eb]" />
+    <div
+      className="mb-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[12.5px] leading-[1.6]"
+      style={{
+        borderColor: 'var(--color-border-accent)',
+        background: 'var(--color-feedback-info-subtle)',
+        color: 'var(--color-tag-info-text)',
+      }}
+    >
+      <Sparkles size={15} className="mt-0.5 shrink-0" aria-hidden />
       <div className="min-w-0">
-        <div className="font-semibold text-[#1e40af]">
+        <div className="font-semibold">
           {mode === 'edit'
-            ? `正在编辑应用中心专家 · 保存后自动返回「${appName}」`
-            : `正在为「${appName}」打造专属专家 · 保存后自动返回应用中心并启用`}
+            ? t('workbenchAssistants.bindingSection.noticeEditTitle', { appName })
+            : t('workbenchAssistants.bindingSection.noticeCreateTitle', { appName })}
         </div>
-        <div className="mt-0.5 text-[12px] text-[#475569]">
-          {mode === 'create'
-            ? '已默认预装应用中心浏览器协同自动化及本系统已沉淀技能（可在下方技能区自由增删，并补充 MCP 连接器与快捷指令）。'
-            : '修改将同步生效于应用中心与能力中心；点击「取消」或「返回」将直接回到原应用中心标签页。'}
+        <div className="mt-0.5 text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>
+          {t('workbenchAssistants.bindingSection.noticeDesc')}
         </div>
       </div>
     </div>
@@ -45,82 +58,46 @@ interface WorkbenchBindingSectionProps {
 
 export function WorkbenchBindingSection({
   draft,
-  onChange,
   launchCtx,
-  bindAsDefault,
-  onBindAsDefaultChange,
 }: WorkbenchBindingSectionProps) {
-  const orgApps = useWorkbenchStore((s) => s.orgApps);
-  const personalApps = useWorkbenchStore((s) => s.personalApps);
-  const initialized = useWorkbenchStore((s) => s.initialized);
-  const loading = useWorkbenchStore((s) => s.loading);
-  const loadCatalog = useWorkbenchStore((s) => s.loadCatalog);
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(Boolean(launchCtx));
+  const [referencing, setReferencing] = useState<AssistantSummary[]>([]);
+  const [loadingRefs, setLoadingRefs] = useState(false);
+
+  const execMode =
+    draft.workbenchAutomation?.defaultExecMode === 'read_only' ? 'read_only' : 'guided_auto';
+  const legacyBoundApps = draft.workbenchAutomation?.boundAppIds ?? [];
 
   useEffect(() => {
-    if (!initialized && !loading) {
-      void loadCatalog(true);
-    }
-  }, [initialized, loadCatalog, loading]);
+    if (!open) return;
+    let cancelled = false;
+    setLoadingRefs(true);
+    void fetchAssistantsList()
+      .then((res) => {
+        if (cancelled) return;
+        const targetId = (draft.id || '').trim();
+        const all = res.assistants || [];
+        setReferencing(
+          targetId
+            ? all.filter((item) => (item.expert_id || '').trim() === targetId)
+            : [],
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setReferencing([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRefs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, draft.id]);
 
-  const allApps = useMemo(() => {
-    const merged = [...orgApps, ...personalApps];
-    const seen = new Set<string>();
-    return merged.filter((item) => {
-      if (seen.has(item.app_id)) return false;
-      seen.add(item.app_id);
-      return true;
-    });
-  }, [orgApps, personalApps]);
-
-  const wb = draft.workbenchAutomation ?? {
-    boundAppIds: launchCtx?.app ? [launchCtx.app.app_id] : [],
-    allowedOrigins: [],
-    defaultExecMode: 'guided_auto' as const,
+  const handleOpenWorkbench = () => {
+    window.dispatchEvent(new CustomEvent(OPEN_ASSISTANTS_WORKBENCH_EVENT));
   };
-
-  const updateWb = (
-    patch: Partial<{
-      boundAppIds: string[];
-      allowedOrigins: string[];
-      defaultExecMode: 'read_only' | 'guided_auto';
-    }>,
-  ) => {
-    onChange({
-      ...draft,
-      workbenchAutomation: {
-        boundAppIds: patch.boundAppIds ?? wb.boundAppIds,
-        allowedOrigins: patch.allowedOrigins ?? wb.allowedOrigins,
-        defaultExecMode: patch.defaultExecMode ?? wb.defaultExecMode ?? 'guided_auto',
-        ...(wb.templateLibraryPath ? { templateLibraryPath: wb.templateLibraryPath } : {}),
-      },
-    });
-  };
-
-  const toggleBoundApp = (appId: string) => {
-    const nextIds = wb.boundAppIds.includes(appId)
-      ? wb.boundAppIds.filter((id) => id !== appId)
-      : [...wb.boundAppIds, appId];
-
-    // Derive allowedOrigins cleanly from selected apps + current launch URL if bound.
-    const origins: string[] = [];
-    for (const id of nextIds) {
-      const matched = allApps.find((item) => item.app_id === id);
-      const ori = matched ? extractOriginSafe(matched.url) : '';
-      if (ori && !origins.includes(ori)) origins.push(ori);
-    }
-    if (launchCtx?.app && nextIds.includes(launchCtx.app.app_id)) {
-      const tabOri = extractOriginSafe(launchCtx.currentTabUrl);
-      if (tabOri && !origins.includes(tabOri)) origins.push(tabOri);
-    }
-
-    updateWb({
-      boundAppIds: nextIds,
-      allowedOrigins: origins,
-    });
-  };
-
-  const execMode = wb.defaultExecMode === 'read_only' ? 'read_only' : 'guided_auto';
 
   return (
     <div className="mb-6">
@@ -132,94 +109,92 @@ export function WorkbenchBindingSection({
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
           >
-            {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            {open ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}
           </button>
           <h2 className="text-[14px] font-semibold leading-[22px] text-text">
-            应用中心协同绑定（可选）
+            {t('workbenchAssistants.bindingSection.title')}
           </h2>
         </div>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[#f1f5f9] px-2.5 py-0.5 text-[11px] font-medium text-[#475569]">
-          <ShieldCheck size={12} />
-          {execMode === 'read_only' ? '默认只读护栏' : '默认协同护栏'}
+        <span
+          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+          style={{
+            background: 'var(--color-surface-page-accent)',
+            color: 'var(--color-text-secondary)',
+          }}
+        >
+          <ShieldCheck size={12} aria-hidden />
+          {execMode === 'read_only'
+            ? t('workbenchAssistants.bindingSection.modeReadOnly')
+            : t('workbenchAssistants.bindingSection.modeGuidedAuto')}
         </span>
       </div>
 
       {open ? (
-        <div className="rounded-xl border border-[#e2e8f0] bg-[#fbfcfe] p-4 space-y-4">
+        <div
+          className="rounded-xl border p-4 space-y-3"
+          style={{
+            borderColor: 'var(--color-border-default)',
+            background: 'var(--color-surface-page-accent)',
+          }}
+        >
+          <p className="text-[12.5px] leading-[1.6]" style={{ color: 'var(--color-text-secondary)' }}>
+            {t('workbenchAssistants.bindingSection.convergedHint')}
+          </p>
+
           <div>
-            <div className="mb-1.5 text-[13px] font-medium text-text">应用中心默认安全护栏</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium transition ${
-                  execMode === 'guided_auto'
-                    ? 'border-[#3b82f6] bg-[#eff6ff] text-[#1d4ed8]'
-                    : 'border-[#e2e8f0] bg-white text-[#475569] hover:border-[#cbd5e1]'
-                }`}
-                onClick={() => updateWb({ defaultExecMode: 'guided_auto' })}
-              >
-                <Zap size={13} />
-                协同操作（高危强拦 · 推荐）
-              </button>
-              <button
-                type="button"
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-medium transition ${
-                  execMode === 'read_only'
-                    ? 'border-[#3b82f6] bg-[#eff6ff] text-[#1d4ed8]'
-                    : 'border-[#e2e8f0] bg-white text-[#475569] hover:border-[#cbd5e1]'
-                }`}
-                onClick={() => updateWb({ defaultExecMode: 'read_only' })}
-              >
-                <Eye size={13} />
-                仅查看（物理禁写）
-              </button>
+            <div className="mb-1.5 text-[12px] font-medium text-text">
+              {t('workbenchAssistants.bindingSection.referencedByTitle')}
             </div>
+            {loadingRefs ? (
+              <p className="text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>
+                {t('common.loading')}
+              </p>
+            ) : referencing.length === 0 ? (
+              <p className="text-[12px]" style={{ color: 'var(--color-text-secondary)' }}>
+                {t('workbenchAssistants.bindingSection.noReferences')}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {referencing.slice(0, 8).map((item) => (
+                  <span
+                    key={item.package_key}
+                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium"
+                    style={{
+                      borderColor: 'var(--color-border-default)',
+                      background: 'var(--color-surface-card)',
+                      color: 'var(--color-text-primary)',
+                    }}
+                  >
+                    {resolveLocalized(item.name, i18n.language)}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
-          {allApps.length > 0 ? (
-            <div>
-              <div className="mb-1.5 text-[13px] font-medium text-text">
-                关联业务系统（自动推导允许域名白名单）
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {allApps.map((item) => {
-                  const selected = wb.boundAppIds.includes(item.app_id);
-                  return (
-                    <button
-                      key={item.app_id}
-                      type="button"
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition ${
-                        selected
-                          ? 'border-[#3b82f6] bg-[#eff6ff] text-[#1d4ed8]'
-                          : 'border-[#e2e8f0] bg-white text-[#475569] hover:border-[#cbd5e1]'
-                      }`}
-                      onClick={() => toggleBoundApp(item.app_id)}
-                    >
-                      <Globe size={11} />
-                      {item.name}
-                    </button>
-                  );
-                })}
-              </div>
-              {wb.allowedOrigins.length > 0 ? (
-                <div className="mt-2 text-[11.5px] text-text-muted">
-                  已锁定安全域：{wb.allowedOrigins.join('、')}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          {legacyBoundApps.length > 0 && (
+            <p className="text-[11.5px]" style={{ color: 'var(--color-text-secondary)' }}>
+              {t('workbenchAssistants.bindingSection.legacyAppsReadonly', {
+                apps: legacyBoundApps.join('、'),
+              })}
+            </p>
+          )}
 
-          {launchCtx?.app ? (
-            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-[#334155]">
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 rounded border-[#cbd5e1] accent-[#2563eb]"
-                checked={bindAsDefault}
-                onChange={(e) => onBindAsDefaultChange(e.target.checked)}
-              />
-              <span>保存后立即设为「{launchCtx.app.name}」的默认绑定助手</span>
-            </label>
-          ) : null}
+          <div>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition"
+              style={{
+                borderColor: 'var(--color-border-accent)',
+                background: 'var(--color-surface-card)',
+                color: 'var(--color-brand-primary)',
+              }}
+              onClick={handleOpenWorkbench}
+            >
+              <span>{t('workbenchAssistants.bindingSection.openWorkbenchBtn')}</span>
+              <ArrowUpRight size={13} aria-hidden />
+            </button>
+          </div>
         </div>
       ) : null}
     </div>

@@ -27,7 +27,10 @@ param(
     [switch]$Test,
     [switch]$FrontendOnly,
     [switch]$SkipInstaller,
-    [switch]$ReuseBackend
+    [switch]$ReuseBackend,
+    [string]$WorkpalNativeVersion = "",
+    [string]$WorkpalInstallDescriptionDir = "",
+    [string]$WorkpalAppId = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -534,6 +537,13 @@ $BuildSetupFilename = [string]$BuildConfig.setup_filename
 # backend executable keeps its configured name (workswarm.exe).
 $BuildDisplayName = [string]$BuildConfig.display_name
 $ShellExeName = "$BuildDisplayName.exe"
+$EffectiveNativeVersion = $BuildVersion
+if (-not [string]::IsNullOrWhiteSpace($WorkpalNativeVersion)) {
+    if ($WorkpalNativeVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        throw "WorkpalNativeVersion must be a numeric four-part version: $WorkpalNativeVersion"
+    }
+    $EffectiveNativeVersion = $WorkpalNativeVersion
+}
 
 # ── Resolve Electron runtime ─────────────────────────────────────────────────
 # The Electron runtime is shipped inside channels/desktop/electron/node_modules
@@ -746,8 +756,8 @@ try {
         --set-version-string ProductName $BuildDisplayName `
         --set-version-string InternalName $ShellExeName `
         --set-version-string OriginalFilename $ShellExeName `
-        --set-file-version $BuildVersion `
-        --set-product-version $BuildVersion
+        --set-file-version $EffectiveNativeVersion `
+        --set-product-version $EffectiveNativeVersion
     if ($LASTEXITCODE -ne 0) {
         throw "rcedit failed to set the application version resources (exit code $LASTEXITCODE)."
     }
@@ -770,6 +780,8 @@ Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppD
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_views.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_recording.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_targets.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_session_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_windows.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_resources.cjs") -Destination $AppDir -Force
@@ -784,6 +796,26 @@ Copy-Item -Path (Join-Path $DesktopDir "application_presentation_children.cjs") 
 Copy-Item -Path (Join-Path $DesktopDir "application_transition.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "presentation_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "target_mcp_wrapper.cjs") -Destination $AppDir -Force
+$WorkpalUpdatesSrc = Join-Path $DesktopDir "workpal_updates"
+if (-not (Test-Path -LiteralPath $WorkpalUpdatesSrc -PathType Container)) {
+    throw "WorkPal desktop update module is missing: $WorkpalUpdatesSrc"
+}
+Copy-Item -Path $WorkpalUpdatesSrc -Destination (Join-Path $AppDir "workpal_updates") -Recurse -Force
+if (-not [string]::IsNullOrWhiteSpace($WorkpalInstallDescriptionDir)) {
+    $WorkpalUpdateDir = Join-Path $AppDir "workpal-update"
+    New-Item -ItemType Directory -Path $WorkpalUpdateDir -Force | Out-Null
+    foreach ($UpdateFileName in @("install-description.json", "install-description.sig.json", "trust.json")) {
+        $UpdateSource = Join-Path $WorkpalInstallDescriptionDir $UpdateFileName
+        if (-not (Test-Path -LiteralPath $UpdateSource -PathType Leaf)) {
+            throw "WorkPal install description input is missing: $UpdateSource"
+        }
+        Copy-Item -Path $UpdateSource -Destination (Join-Path $WorkpalUpdateDir $UpdateFileName) -Force
+    }
+    $TufRootSource = Join-Path $WorkpalInstallDescriptionDir "tuf-root.json"
+    if (Test-Path -LiteralPath $TufRootSource -PathType Leaf) {
+        Copy-Item -Path $TufRootSource -Destination (Join-Path $WorkpalUpdateDir "tuf-root.json") -Force
+    }
+}
 
 # Copy logo for window icon
 Copy-Item -Path $LogoIco -Destination (Join-Path $AppDir "logo.ico") -Force
@@ -887,6 +919,8 @@ $RequiredFiles = @(
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
     (Join-Path $AppDir "workbench_views.cjs"),
+    (Join-Path $AppDir "workbench_recording.cjs"),
+    (Join-Path $AppDir "workbench_targets.cjs"),
     (Join-Path $AppDir "workbench_session_preload.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
     (Join-Path $AppDir "browser_download_bubble.cjs"),
@@ -900,8 +934,20 @@ $RequiredFiles = @(
     (Join-Path $AppDir "dist\index.html"),
     (Join-Path $AppDir "dist\bubble.html"),
     (Join-Path $AppDir "node_modules\@playwright\mcp\package.json"),
-    (Join-Path $AppDir "node_modules\@playwright\mcp\cli.js")
+    (Join-Path $AppDir "node_modules\@playwright\mcp\cli.js"),
+    (Join-Path $AppDir "workpal_updates\index.cjs"),
+    (Join-Path $AppDir "workpal_updates\identity.cjs"),
+    (Join-Path $AppDir "workpal_updates\service.cjs"),
+    (Join-Path $AppDir "workpal_updates\platform.cjs"),
+    (Join-Path $AppDir "workpal_updates\verification.cjs"),
+    (Join-Path $AppDir "workpal_updates\ipc.cjs"),
+    (Join-Path $AppDir "workpal_updates\package.json")
 )
+if (-not [string]::IsNullOrWhiteSpace($WorkpalInstallDescriptionDir)) {
+    $RequiredFiles += Join-Path $AppDir "workpal-update\install-description.json"
+    $RequiredFiles += Join-Path $AppDir "workpal-update\install-description.sig.json"
+    $RequiredFiles += Join-Path $AppDir "workpal-update\trust.json"
+}
 if (-not $FrontendOnly) {
     $RequiredFiles += Join-Path $BackendDir $BuildExecutableNameWindows
     if (Test-Truthy $BundleNode) {
@@ -1041,6 +1087,10 @@ $IsccArguments = @(
     "/DBackendExecutableName=$BuildExecutableNameWindows",
     "/DBuildSetupBaseName=$BuildSetupBaseName"
 )
+if (-not [string]::IsNullOrWhiteSpace($WorkpalAppId)) {
+    $EscapedInnoAppId = $WorkpalAppId -replace '^\{', '{{'
+    $IsccArguments += "/DMyAppId=$EscapedInnoAppId"
+}
 if ($FrontendOnly) { $IsccArguments += "/DELECTRON_FRONTEND_ONLY" }
 elseif ($Test) { $IsccArguments += "/DELECTRON_TEST_BUILD" }
 if ($DoSign) {

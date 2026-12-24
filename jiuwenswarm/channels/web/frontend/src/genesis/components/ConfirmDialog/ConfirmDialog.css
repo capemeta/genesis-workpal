@@ -1,0 +1,202 @@
+/* ==========================================================================
+   Standardized Genesis ConfirmDialog (destructive & high-impact confirmation)
+   100% semantic theme tokens — Chrome 107+ compatible.
+   ========================================================================== */
+
+.ui-dialog.genesis-confirm.genesis-modal--sm {
+  width: min(440px, calc(100vw - 32px));
+}
+
+.genesis-confirm .genesis-modal__header {
+  padding: 20px 22px 14px;
+  border-bottom: 0;
+}
+
+.genesis-confirm .genesis-modal__body {
+  padding: 2px 22px 20px;
+}
+
+.genesis-confirm .genesis-modal__footer {
+  padding: 14px 22px;
+  background: var(--color-surface-page-accent);
+}
+
+.genesis-confirm--danger .genesis-modal__icon {
+  background: var(--color-feedback-danger-subtle);
+  color: var(--color-feedback-danger);
+  border: 1px solid var(--color-border-danger);
+}
+
+.genesis-confirm--warning .genesis-modal__icon {
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
+  border: 1px solid var(--color-border-warning);
+}
+
+.genesis-confirm__content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.genesis-confirm__target {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-page-accent);
+}
+
+.genesis-confirm__target-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.genesis-confirm__target-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.genesis-confirm__target-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-default);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.genesis-confirm__target-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+.genesis-confirm__desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-text-primary);
+}
+
+.genesis-confirm__note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.genesis-confirm__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-danger);
+  background: var(--color-feedback-danger-banner);
+  color: var(--color-feedback-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.genesis-confirm__error svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* Solid high-contrast action CTA for destructive confirmation */
+.genesis-confirm__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 18px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 22px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    filter var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.genesis-confirm__cta:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
+}
+
+.genesis-confirm__cta:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.genesis-confirm__cta--danger {
+  background: var(--color-feedback-danger);
+  border-color: var(--color-feedback-danger);
+  color: var(--color-feedback-danger-text);
+}
+
+.genesis-confirm__cta--danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.genesis-confirm__cta--warning {
+  background: var(--color-feedback-warning);
+  border-color: var(--color-feedback-warning);
+  color: var(--color-feedback-warning-text);
+}
+
+.genesis-confirm__cta--warning:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.genesis-confirm__cta--primary {
+  background: var(--color-action-primary);
+  border-color: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+}
+
+.genesis-confirm__cta--primary:hover:not(:disabled) {
+  background: var(--color-action-primary-hover);
+  border-color: var(--color-action-primary-hover);
+}
+
+.genesis-confirm__spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: genesis-confirm-spin 0.7s linear infinite;
+}
+
+@keyframes genesis-confirm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .genesis-confirm__spinner {
+    animation: none;
+  }
+}

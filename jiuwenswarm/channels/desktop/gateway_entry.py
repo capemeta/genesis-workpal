@@ -12,9 +12,11 @@ def main() -> None:
     parse_dotenv_early()
 
     from jiuwenswarm.common.utils import prepare_local_gateway_config
+    from jiuwenswarm.genesis_updates.isolation import configure_isolation_env
 
     env = os.environ.copy()
     prepare_local_gateway_config(env)
+    configure_isolation_env(env)
     os.environ.update(env)
 
     from agent_gateway.app_gateway import main as gateway_main

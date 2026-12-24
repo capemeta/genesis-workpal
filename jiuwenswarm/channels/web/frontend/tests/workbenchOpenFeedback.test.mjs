@@ -181,7 +181,8 @@ test('a cold history switch cannot send to the previously visible session', asyn
       messages: [],
     }));
     await switching;
-    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], 'new-record');
+    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], 'old-record');
+    assert.equal(useWorkbenchStore.getState().previewHistorySessionByTab[tabId].session.wb_session_id, 'new-record');
     assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
   } finally {
     globalThis.fetch = originalFetch;
@@ -448,5 +449,198 @@ test('switching away while a tab is opening does not steal focus when it finishe
   } finally {
     globalThis.window = originalWindow;
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('selectAppSession records failed session id and retryAppSessionLoad recovers cleanly', async () => {
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  try {
+    installWindow();
+    let detailCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/sessions/wb_retry_1')) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 'HTTP_503', message: '服务暂不可用' } }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return Response.json({
+          session: {
+            wb_session_id: 'wb_retry_1',
+            app_id: 'orders',
+            app_name: '订单系统',
+            title: '订单核对',
+            updated_at: 1700000000000,
+          },
+          messages: [{ id: 'u-1', role: 'user', content: '查订单', createdAt: 1700000000000 }],
+        });
+      }
+      return Response.json({ sessions: [] });
+    };
+
+    const tab = makeTab('tab-retry', { appId: 'orders' });
+    resetStore({ openTabs: [tab], activeTabId: tab.tabId });
+    const store = useWorkbenchStore.getState();
+
+    await store.selectAppSession(tab.tabId, 'wb_retry_1');
+    let state = useWorkbenchStore.getState();
+    assert.equal(state.sessionDetailErrorByTab[tab.tabId], '服务暂不可用');
+    assert.equal(state.failedSessionDetailIdByTab[tab.tabId], 'wb_retry_1');
+    assert.equal(state.previewHistorySessionByTab[tab.tabId], undefined);
+
+    await store.retryAppSessionLoad(tab.tabId);
+    state = useWorkbenchStore.getState();
+    assert.equal(state.sessionDetailErrorByTab[tab.tabId], null);
+    assert.equal(state.failedSessionDetailIdByTab[tab.tabId], null);
+    assert.equal(state.previewHistorySessionByTab[tab.tabId]?.session.wb_session_id, 'wb_retry_1');
+    assert.equal(detailCalls, 2);
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('loadCatalog deduplicates concurrent in-flight /catalog requests', async () => {
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  try {
+    installWindow();
+    const gate = deferred();
+    let catalogCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/catalog')) {
+        catalogCalls += 1;
+        await gate.promise;
+        return Response.json({
+          authenticated: true,
+          org_id: 'org-1',
+          org_name: '测试组织',
+          sync_source: 'platform',
+          synced_at: '2026-12-23T00:00:00Z',
+          sync_error: null,
+          max_dock_items: 5,
+          org_apps: [],
+          personal_apps: [],
+          preferences: { favorite_ids: [], dock_ids: [], org_overrides: {}, updated_at: '' },
+        });
+      }
+      return Response.json({});
+    };
+
+    resetStore();
+    const store = useWorkbenchStore.getState();
+    const p1 = store.loadCatalog(true);
+    const p2 = store.loadCatalog(true);
+    gate.resolve();
+    await Promise.all([p1, p2]);
+    assert.equal(catalogCalls, 1);
+    assert.equal(useWorkbenchStore.getState().orgId, 'org-1');
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('deleteAppSession clears stale failedSessionDetailIdByTab and error banner for that session', async () => {
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  try {
+    installWindow();
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/sessions/wb_del_1') && init?.method === 'DELETE') {
+        return Response.json({ deleted: true, wb_session_id: 'wb_del_1', app_id: 'orders' });
+      }
+      if (String(url).includes('/sessions/wb_del_1')) {
+        return new Response(
+          JSON.stringify({ error: { code: 'HTTP_503', message: '服务暂不可用' } }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return Response.json({ sessions: [] });
+    };
+
+    const tab = makeTab('tab-del', { appId: 'orders' });
+    resetStore({
+      openTabs: [tab],
+      activeTabId: tab.tabId,
+      sessionHistoryByApp: {
+        [tab.tabId]: [{ wb_session_id: 'wb_del_1', app_id: 'orders', title: '待删会话', updated_at: 1 }],
+      },
+    });
+    const store = useWorkbenchStore.getState();
+
+    await store.selectAppSession(tab.tabId, 'wb_del_1');
+    assert.equal(useWorkbenchStore.getState().failedSessionDetailIdByTab[tab.tabId], 'wb_del_1');
+    assert.equal(useWorkbenchStore.getState().sessionDetailErrorByTab[tab.tabId], '服务暂不可用');
+
+    await store.deleteAppSession(tab.tabId, 'wb_del_1');
+    assert.equal(useWorkbenchStore.getState().failedSessionDetailIdByTab[tab.tabId], null);
+    assert.equal(useWorkbenchStore.getState().sessionDetailErrorByTab[tab.tabId], null);
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('applyElectronTabState is a no-op when tab fields are unchanged and updates when fields change', () => {
+  const tab = makeTab('tab-stable', {
+    appId: 'cloudcertify',
+    title: '政务数据协同平台',
+    url: 'https://cloudcertify.example.test/index',
+    loading: false,
+    embedded: true,
+    hibernated: false,
+    canGoBack: false,
+    canGoForward: false,
+    pinnedOrigin: 'https://cloudcertify.example.test',
+  });
+  resetStore({ openTabs: [tab], activeTabId: tab.tabId });
+  const beforeTabs = useWorkbenchStore.getState().openTabs;
+  let notifyCount = 0;
+  const unsub = useWorkbenchStore.subscribe(() => {
+    notifyCount += 1;
+  });
+  try {
+    useWorkbenchStore.getState().applyElectronTabState({
+      tabId: tab.tabId,
+      appId: 'cloudcertify',
+      title: '政务数据协同平台',
+      url: 'https://cloudcertify.example.test/index',
+      loading: false,
+      embedded: true,
+      visible: true,
+      hibernated: false,
+      canGoBack: false,
+      canGoForward: false,
+      pinnedOrigin: 'https://cloudcertify.example.test',
+      source: 'personal',
+      lastActiveAt: Date.now(),
+    });
+    assert.equal(notifyCount, 0);
+    assert.equal(useWorkbenchStore.getState().openTabs, beforeTabs);
+
+    useWorkbenchStore.getState().applyElectronTabState({
+      tabId: tab.tabId,
+      appId: 'cloudcertify',
+      title: '证明申请',
+      url: 'https://cloudcertify.example.test/application',
+      loading: false,
+      embedded: true,
+      visible: true,
+      hibernated: false,
+      canGoBack: true,
+      canGoForward: false,
+      pinnedOrigin: 'https://cloudcertify.example.test',
+      source: 'personal',
+      lastActiveAt: Date.now(),
+    });
+    assert.equal(notifyCount, 1);
+    assert.equal(useWorkbenchStore.getState().openTabs[0].title, '证明申请');
+    assert.equal(useWorkbenchStore.getState().openTabs[0].canGoBack, true);
+  } finally {
+    unsub();
   }
 });

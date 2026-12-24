@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import logging
 from dataclasses import dataclass, field
@@ -19,8 +20,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_AGENT_ID = "default-general"
 DEFAULT_BROWSER_AUTOMATION_SKILL_ID = "workbench-browser-automation"
 _MAX_PROMPT_CHARS = 3000
-_MAX_SKILL_BODY_CHARS = 1800
-_MAX_TOTAL_SKILL_CHARS = 6500
 _DEFAULT_PROFILE_PATH = Path(__file__).resolve().parent / "profiles" / "default_workbench_agent.yaml"
 DEFAULT_WORKBENCH_TOOL_ALLOWLIST: tuple[str, ...] = (
     "inspect_page",
@@ -61,11 +60,13 @@ class WorkbenchAgentOption:
     avatar_hue: int | None = None
     enabled: bool = True
     system_prompt: str = ""
-    loaded_skill_instructions: str = ""
-    loaded_skill_names: list[str] = field(default_factory=list)
     suggested_prompts: list[str] = field(default_factory=list)
     source: str = "builtin"
     editable: bool = False
+    dynamic_app_skills: bool = True
+
+    def permits_workflow(self, slug: str) -> bool:
+        return slug in self.skills or (self.kind == "default" and self.dynamic_app_skills)
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -82,7 +83,6 @@ class WorkbenchAgentOption:
             "bound_app_ids": list(self.bound_app_ids),
             "default_exec_mode": self.default_exec_mode,
             "template_library_path": self.template_library_path,
-            "loaded_skill_names": list(self.loaded_skill_names),
             "suggested_prompts": list(self.suggested_prompts),
             "source": self.source,
             "editable": self.editable,
@@ -206,11 +206,11 @@ def ensure_default_workbench_browser_skill(skills_dir: Path | None = None) -> st
                 "本技能为工作台通用助手与专属专家提供默认浏览器协同规范（可在专家配置中自由移除或补充其他技能）：\n\n"
                 "1. **多维感知与自适应路由（通吃老旧 JSP 与现代 SPA）**：\n"
                 "   - 先用 `workbench_inspect_page` 侦察同源 `iframe`、可见表格、分页形态与已捕获同源列表接口，结合 `browser_snapshot` 定位交互控件。\n"
-                "   - 菜单与筛选操作优先 `browser_click`；若目标在同源 `iframe` 内，使用 `workbench_inspect_page(frame_id=...)` 与 `workbench_frame_click`；遇视觉/Canvas/难定位页面时用 `workbench_visual_inspect` 辅助观察。\n"
+                "   - 菜单与筛选操作优先 `browser_click`；若目标在同源 `iframe` 内，使用 `workbench_inspect_page(frame_id=...)` 与 `workbench_frame_click`；无法确定时请求人工核对，不猜测坐标。\n"
                 "2. **四通道统一入库 `ds_*` 数据集**：\n"
                 "   - **接口优先**：命中同源只读列表 API（含 `reqId`、`totalCount`）时，优先调用 `workbench_capture_api_dataset(fetch_all_pages=true)` 一次性全量采集并核对总数。\n"
-                "   - **DOM 表格批采**：传统 JSP/服务端渲染或无标准 JSON 接口时，调用 `workbench_capture_visible_table(collect_all_pages=true)`（可指定 `frame_id`）自动翻页采集，或逐页保存后 `workbench_combine_datasets(verify_pagination=true)` 合并核验。\n"
-                "   - **导出文件 / 视觉兜底**：系统导出表格走 `workbench_import_downloaded_file`；无标准 DOM/接口的视觉画面走 `workbench_visual_inspect(mode='extract_records')` 并如实标注口径。\n"
+                "   - **DOM 表格批采**：传统 JSP/服务端渲染或无标准 JSON 接口时，调用 `workbench_capture_visible_table(collect_all_pages=true)`（可指定 `frame_id`）自动翻页采集，一次调用交给本地执行器，禁止模型逐页循环。页面声明总数用 mode=page_total，遍历计数用 count，分组统计用 project 并传 columns 和 record_key，仅需明细时用 detail。追问未保留字段须告知用户重新采集，不能跨批拼接。视觉仅辅助定位，操作前用 DOM 唯一定位，操作后重新读取业务状态，禁止按推测坐标点击。\n"
+                "   - **导出文件**：系统导出表格走 `workbench_import_downloaded_file`。仅有视觉信息时请用户提供授权数据源。\n"
                 "3. **分级确定性分析、智能图表与报告交付**：\n"
                 "   - **L0 探索**：查看字段结构（含嵌套点号路径 `a.b.c` 与 SQL 列名 `a__b__c`）或 ≤20 行小表，用 `workbench_inspect_dataset`。\n"
                 "   - **L1 快捷统计**：单表分组/时间统计（原生支持点号嵌套路径与 `value_labels` 编码翻译），优先 `workbench_analyze_dataset`。\n"
@@ -279,13 +279,13 @@ def _scan_installed_packages(
             _resolve_localized_text(manifest.get("category"))
             or _resolve_localized_text(entry.get("category"))
         )
-        skills = _extract_string_list(manifest.get("skills") or manifest.get("recommended_skills"))
-        mcps = _extract_string_list(manifest.get("mcps") or manifest.get("mcp_servers"))
-        kbs = _extract_string_list(manifest.get("knowledge_bases") or manifest.get("kb_ids"))
+        skills = _extract_string_list(manifest.get("skills", manifest.get("recommended_skills")))
+        mcps = _extract_string_list(manifest.get("mcps", manifest.get("mcp_servers")))
+        kbs = _extract_string_list(manifest.get("knowledge_bases", manifest.get("kb_ids")))
         suggested_prompts = _extract_suggested_prompts(
             manifest.get("quick_inputs") or manifest.get("suggested_prompts"),
         )
-        tool_allowlist = _sanitize_tool_allowlist(manifest.get("tool_allowlist"))
+        tool_allowlist = _sanitize_tool_allowlist(manifest.get("tool_allowlist", list(DEFAULT_WORKBENCH_TOOL_ALLOWLIST)))
         wb_auto = manifest.get("workbench_automation")
         wb_auto = wb_auto if isinstance(wb_auto, dict) else {}
         allowed_origins = _sanitize_allowed_origins(wb_auto.get("allowed_origins"))
@@ -390,14 +390,14 @@ def _sanitize_allowed_origins(raw: Any) -> list[str]:
 
 
 def _sanitize_tool_allowlist(raw: Any) -> list[str]:
-    if not isinstance(raw, list) or not raw:
-        return list(DEFAULT_WORKBENCH_TOOL_ALLOWLIST)
+    if not isinstance(raw, list):
+        return []
     cleaned: list[str] = []
     for item in raw:
         name = str(item or "").strip().lower()
         if name in _ALLOWED_WORKBENCH_TOOLS and name not in cleaned:
             cleaned.append(name)
-    return cleaned or list(DEFAULT_WORKBENCH_TOOL_ALLOWLIST)
+    return cleaned
 
 
 def default_workbench_agent(profile_path: Path | None = None) -> WorkbenchAgentOption:
@@ -413,7 +413,8 @@ def default_workbench_agent(profile_path: Path | None = None) -> WorkbenchAgentO
                     description=str(raw.get("description") or "").strip()[:240],
                     category=str(raw.get("category") or "general").strip()[:40],
                     skills=_extract_string_list(raw.get("skills"), limit=30),
-                    tool_allowlist=_sanitize_tool_allowlist(raw.get("tool_allowlist")),
+                    dynamic_app_skills=raw.get("dynamic_app_skills", False) is True,
+                    tool_allowlist=_sanitize_tool_allowlist(raw.get("tool_allowlist", list(DEFAULT_WORKBENCH_TOOL_ALLOWLIST))),
                     default_exec_mode=(
                         str(raw.get("default_exec_mode") or "").strip().lower()
                         if str(raw.get("default_exec_mode") or "").strip().lower() in {"read_only", "guided_auto"}
@@ -453,119 +454,35 @@ def get_default_workbench_skill_ids(profile_path: Path | None = None) -> list[st
     return result
 
 
-def hydrate_agent_skills(
-    agent: WorkbenchAgentOption,
-    *,
-    app_name: str = "",
-    page_url: str = "",
-    explicit_skill_slug: str = "",
-    skills_dir: Path | None = None,
-) -> WorkbenchAgentOption:
-    """Load matching SKILL.md bodies declared by the agent or matched to the active workbench app."""
-    root = (skills_dir if skills_dir is not None else get_agent_skills_dir()).resolve()
-    if not root.is_dir():
-        return agent
-
-    declared_lower = {s.strip().lower() for s in agent.skills if s.strip()}
-    explicit_lower = str(explicit_skill_slug or "").strip().lower()
-    app_lower = str(app_name or "").strip().lower()
-    host_lower = (urlparse(str(page_url or "")).hostname or "").strip().lower()
-
-    matched_blocks: list[str] = []
-    matched_names: list[str] = []
-    total_chars = 0
-
-    def _skill_priority(path: Path) -> tuple[int, str]:
-        name_l = path.name.lower()
-        if explicit_lower and name_l == explicit_lower:
-            return (-1, name_l)
-        if name_l == DEFAULT_BROWSER_AUTOMATION_SKILL_ID:
-            return (0, name_l)
-        if name_l.startswith("wb-"):
-            return (1, name_l)
-        if name_l == "workswarm-builtin":
-            return (2, name_l)
-        return (3, name_l)
-
-    for child in sorted(root.iterdir(), key=_skill_priority):
-        if not child.is_dir() or child.name.startswith("."):
-            continue
-        skill_md = child / "SKILL.md"
-        if not skill_md.is_file():
-            continue
-        try:
-            raw = skill_md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-
-        meta: dict[str, Any] = {}
-        body = raw
-        if raw.startswith("---"):
-            parts = raw.split("---", 2)
-            if len(parts) >= 3:
-                try:
-                    parsed_meta = yaml.safe_load(parts[1])
-                    if isinstance(parsed_meta, dict):
-                        meta = parsed_meta
-                except yaml.YAMLError:
-                    meta = {}
-                body = parts[2].strip()
-
-        slug = str(meta.get("name") or child.name).strip()
-        display_name = str(meta.get("display_name") or slug).strip()
-        meta_app = str(meta.get("app_name") or "").strip().lower()
-        meta_url = str(meta.get("target_url") or "").strip()
-        meta_host = (urlparse(meta_url).hostname or "").strip().lower() if meta_url else ""
-
-        is_explicit = bool(
-            explicit_lower
-            and (
-                child.name.lower() == explicit_lower
-                or slug.lower() == explicit_lower
-                or display_name.lower() == explicit_lower
-            )
-        )
-        is_declared = (
-            child.name.lower() in declared_lower
-            or slug.lower() in declared_lower
-            or display_name.lower() in declared_lower
-        )
-        enabled_for_chat = True
-        compiled_manifest = _read_json_dict(child / "meta" / "manifest.json")
-        if compiled_manifest and (
-            compiled_manifest.get("enabled_for_chat") is False
-            or str(compiled_manifest.get("trigger_policy") or "").strip().lower() == "manual_only"
-        ):
-            enabled_for_chat = False
-        is_app_matched = (
-            enabled_for_chat
-            and meta.get("source") in {"workbench-recorder", "workbench-automation"}
-            and (
-                (app_lower and meta_app and (app_lower in meta_app or meta_app in app_lower))
-                or (host_lower and meta_host and host_lower == meta_host)
-            )
-        )
-        if not is_explicit and not is_declared and not is_app_matched:
-            continue
-
-        excerpt = body[:_MAX_SKILL_BODY_CHARS].strip()
-        if not excerpt:
-            continue
-        if total_chars + len(excerpt) > _MAX_TOTAL_SKILL_CHARS:
-            remaining = _MAX_TOTAL_SKILL_CHARS - total_chars
-            if remaining < 200:
-                break
-            excerpt = excerpt[:remaining]
-        matched_names.append(display_name)
-        matched_blocks.append(f'<loaded_skill name="{display_name}" slug="{slug}">\n{excerpt}\n</loaded_skill>')
-        total_chars += len(excerpt)
-        if len(matched_blocks) >= 5:
-            break
-
-    if matched_blocks:
-        agent.loaded_skill_instructions = "\n\n".join(matched_blocks)
-        agent.loaded_skill_names = matched_names
-    return agent
+def instruction_method(root: Path, slug: str) -> tuple[str, str] | None:
+    """Read policy, revision and instructions from a single bounded snapshot."""
+    if not slug or slug.startswith(".") or any(char in slug for char in ("/", "\\", ":")):
+        return None
+    folder = root / slug
+    path = folder / "SKILL.md"
+    try:
+        if path.resolve() != path or not path.is_file() or (folder / "meta" / "manifest.json").exists():
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            return None
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+        if not text.startswith("---\n"):
+            return None
+        header, end, body = text[4:].partition("\n---\n")
+        if not end or not body.strip() or len(header) > 16384:
+            return None
+        meta = yaml.safe_load(header)
+        if (isinstance(meta, dict) and meta.get("name", slug) == slug
+                and meta.get("source") not in ("workbench-recorder", "workbench-automation")
+                and meta.get("trigger_policy", "auto") == "auto"
+                and meta.get("enabled_for_chat", True) is True
+                and meta.get("disable-model-invocation", False) is False):
+            return sha256(data).hexdigest(), body.strip()
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
+        return None
+    return None
 
 
 def list_workbench_agents(

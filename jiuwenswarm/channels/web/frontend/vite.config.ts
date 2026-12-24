@@ -1974,6 +1974,25 @@ function portFromEnv(name: string, fallback: number): number {
   return Number.isInteger(value) && value > 0 && value <= 65535 ? value : fallback
 }
 
+// Inline the boot curtain logo so the first paint never waits on a separate
+// image request while the local server is still warming up.
+function genesisBootLogoPlugin(): Plugin {
+  const logoPath = path.resolve(__dirname, 'public/genesis/logo@128x128.png')
+  const marker = 'src="/genesis/logo@128x128.png"'
+  return {
+    name: 'genesis-boot-logo-inline',
+    transformIndexHtml(html) {
+      if (!html.includes(marker)) return html
+      try {
+        const b64 = fs.readFileSync(logoPath).toString('base64')
+        return html.replaceAll(marker, `src="data:image/png;base64,${b64}"`)
+      } catch {
+        return html
+      }
+    },
+  }
+}
+
 const frontendPort = portFromEnv('FRONTEND_PORT', 5173)
 const webPort = portFromEnv('WEB_PORT', 19000)
 const webTarget = `http://127.0.0.1:${webPort}`
@@ -1987,6 +2006,7 @@ export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
   base: process.env.ELECTRON === 'true' ? './' : '/',
   plugins: [
+    genesisBootLogoPlugin(),
     genesisLibraryDevPlugin(resolveRepoRootFromFrontendDir(__dirname)),
     genesisAuthDevPlugin(resolveRepoRootFromFrontendDir(__dirname)),
     suppressWsProxySocketErrors(),

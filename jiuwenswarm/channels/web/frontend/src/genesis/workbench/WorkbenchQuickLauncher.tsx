@@ -6,9 +6,9 @@ import {
   Plus,
   Search,
   Sparkles,
-  Wrench,
   X,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { dispatchLibraryToChat } from '../library/libraryChatBridge';
 import { WorkbenchAppIcon } from './WorkbenchAppIcon';
 import {
@@ -19,7 +19,7 @@ import './workbench.css';
 
 interface LauncherEntry {
   id: string;
-  kind: 'tab' | 'app' | 'skill' | 'action';
+  kind: 'tab' | 'app' | 'action';
   title: string;
   subtitle: string;
   badge: string;
@@ -36,20 +36,17 @@ const SECONDARY_SHORTCUT_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
  * Suspends native WebContentsView via pushOverlay/popOverlay to guarantee zero z-index occlusion.
  */
 export function WorkbenchQuickLauncher() {
+  const { t } = useTranslation();
   const open = useWorkbenchStore((s) => s.quickLauncherOpen);
   const setOpen = useWorkbenchStore((s) => s.setQuickLauncherOpen);
   const toggleOpen = useWorkbenchStore((s) => s.toggleQuickLauncher);
   const orgApps = useWorkbenchStore((s) => s.orgApps);
   const personalApps = useWorkbenchStore((s) => s.personalApps);
   const openTabs = useWorkbenchStore((s) => s.openTabs);
-  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
-  const recordedSkills = useWorkbenchStore((s) => s.recordedSkills);
   const preferences = useWorkbenchStore((s) => s.preferences);
   const openApp = useWorkbenchStore((s) => s.openApp);
   const ensureElectronListeners = useWorkbenchStore((s) => s.ensureElectronListeners);
   const focusWorkbenchTab = useWorkbenchStore((s) => s.focusWorkbenchTab);
-  const setAiDrawerOpen = useWorkbenchStore((s) => s.setAiDrawerOpen);
-  const runAiAnalysis = useWorkbenchStore((s) => s.runAiAnalysis);
   const hideAllEmbeddedViews = useWorkbenchStore((s) => s.hideAllEmbeddedViews);
   const pushOverlay = useWorkbenchStore((s) => s.pushOverlay);
   const popOverlay = useWorkbenchStore((s) => s.popOverlay);
@@ -138,45 +135,6 @@ export function WorkbenchQuickLauncher() {
       });
     }
 
-    for (const skill of recordedSkills) {
-      if (
-        q &&
-        !skill.name.toLowerCase().includes(q) &&
-        !skill.description.toLowerCase().includes(q) &&
-        !skill.app_name.toLowerCase().includes(q)
-      ) {
-        continue;
-      }
-      list.push({
-        id: `skill:${skill.slug}`,
-        kind: 'skill',
-        title: skill.name,
-        subtitle: `${skill.app_name || '业务流程'} · ${skill.step_count} 个录制步骤`,
-        badge: '录制技能',
-        onSelect: () => {
-          setOpen(false);
-          if (activeTabId) {
-            focusWorkbenchTab(activeTabId);
-            setAiDrawerOpen(true);
-            const appId = openTabs.find((tab) => tab.tabId === activeTabId)?.appId;
-            const app = appId ? allAppsById.get(appId) ?? null : null;
-            void runAiAnalysis(
-              activeTabId,
-              app,
-              `请参考已录制的技能「${skill.name}」（${skill.description}），结合当前页面表单和附件协助执行预填与核验。`,
-            );
-          } else {
-            void hideAllEmbeddedViews();
-            dispatchLibraryToChat({
-              mode: 'new',
-              picks: [],
-              initialPrompt: `请调用录制技能「${skill.name}」（${skill.slug}）协助完成业务操作。`,
-            });
-          }
-        },
-      });
-    }
-
     if (!q || '新任务 对话 multi-agent chat'.includes(q)) {
       list.push({
         id: 'action:new-task',
@@ -198,14 +156,10 @@ export function WorkbenchQuickLauncher() {
     openTabs,
     orgApps,
     personalApps,
-    recordedSkills,
-    activeTabId,
     allAppsById,
     setOpen,
     focusWorkbenchTab,
     openApp,
-    setAiDrawerOpen,
-    runAiAnalysis,
     hideAllEmbeddedViews,
   ]);
 
@@ -249,7 +203,7 @@ export function WorkbenchQuickLauncher() {
                 entries[safeIndex].onSelect();
               }
             }}
-            placeholder="搜索企业系统、个人应用、已打开标签或录制技能…"
+            placeholder={t('workbenchSkills.search')}
           />
           <span className="gwb-spotlight__kbd">
             <Command size={11} />
@@ -267,7 +221,7 @@ export function WorkbenchQuickLauncher() {
 
         <div className="gwb-spotlight__list">
           {entries.length === 0 ? (
-            <div className="gwb-spotlight__empty">未找到匹配的应用、标签或技能</div>
+            <div className="gwb-spotlight__empty">{t('workbenchSkills.noResults')}</div>
           ) : (
             entries.map((entry, idx) => {
               const app = entry.iconAppId ? allAppsById.get(entry.iconAppId) : null;
@@ -286,8 +240,6 @@ export function WorkbenchQuickLauncher() {
                         fallbackText={app.short_name || app.name}
                         size="xs"
                       />
-                    ) : entry.kind === 'skill' ? (
-                      <Wrench size={14} />
                     ) : entry.kind === 'action' ? (
                       <Plus size={14} />
                     ) : (

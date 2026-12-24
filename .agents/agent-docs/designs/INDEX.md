@@ -33,6 +33,7 @@ generated: true
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
+| [jiuwenswarm/channels/web/frontend/src/genesis](#module-jiuwenswarm-channels-web-frontend-src-genesis) |
 | [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
@@ -41,6 +42,7 @@ generated: true
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
 | [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_models](#module-jiuwenswarm-genesis_models) |
 | [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
@@ -54,11 +56,11 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
+| [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [scripts](#module-scripts) |
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
-| [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
-| [scripts](#module-scripts) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -213,12 +215,15 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+| [D-20261224-0905-workbench-menu-navigation-engine](proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | 应用助手菜单导航引擎设计方案 | draft | caoshouling | tooling | 2026-12-24 |
+| [D-20261221-0835-workbench-space-history-ux](proposals/D-20261221-0835-workbench-space-history-ux/design.md) | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | in-review | caoshouling | core | 2026-12-21 |
 
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
+| [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 
 <a id="module-jiuwenswarm-channels-web"></a>
 
@@ -233,15 +238,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
+| [D-20261224-0905-workbench-menu-navigation-engine](proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | 应用助手菜单导航引擎设计方案 | draft | caoshouling | tooling | 2026-12-24 |
 | [SDD-0026](proposals/SDD-0026-trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
 
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 | [D-20261204-1016-my-skills-batch-uninstall](active/D-20261204-1016-my-skills-batch-uninstall/design.md) | 我的技能批量卸载设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
 | [D-20261204-1537-skills-list-page](active/D-20261204-1537-skills-list-page/design.md) | 技能列表分页查询设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
-| [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -259,6 +265,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
 
+<a id="module-jiuwenswarm-channels-web-frontend-src-genesis"></a>
+
+## jiuwenswarm/channels/web/frontend/src/genesis
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/genesis/workbench
@@ -268,12 +284,15 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+| [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
+| [D-20261221-0835-workbench-space-history-ux](proposals/D-20261221-0835-workbench-space-history-ux/design.md) | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | in-review | caoshouling | core | 2026-12-21 |
 
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
+| [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -354,6 +373,22 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
+
+<a id="module-jiuwenswarm-genesis_models"></a>
+
+## jiuwenswarm/genesis_models
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
+
 <a id="module-jiuwenswarm-genesis_workbench"></a>
 
 ## jiuwenswarm/genesis_workbench
@@ -363,12 +398,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
+| [D-20261224-0905-workbench-menu-navigation-engine](proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | 应用助手菜单导航引擎设计方案 | draft | caoshouling | tooling | 2026-12-24 |
+| [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
+| [D-20261221-0835-workbench-space-history-ux](proposals/D-20261221-0835-workbench-space-history-ux/design.md) | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | in-review | caoshouling | core | 2026-12-21 |
 
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
+| [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 
 <a id="module-jiuwenswarm-observability"></a>
 
@@ -415,11 +454,6 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](proposals/D-20261208-1005-workbench-cross-system-office/design.md) | 工作台跨系统浏览与办公交付最佳实践 | draft | caoshouling | core | 2026-12-08 |
-
-### 开发前 (proposals)
-
-| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
-|---|---|---|---|---|---|
 | [D-20261202-2112-vllm-omni-duplex-protocol](proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | in-review | chickeyton | protocol | 2026-12-03 |
 
 ### 开发中 (active)
@@ -530,17 +564,6 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
 
-<a id="module-server-runtime-agent_adapter"></a>
-
-## server/runtime/agent_adapter
-
-<a id="module-server-runtime-mcp"></a>
-
-## server/runtime/mcp
-
-<a id="module-server-runtime-session"></a>
-
-## server/runtime/session
 <a id="module-packages-ptc-v8-native"></a>
 
 ## packages/ptc-v8-native
@@ -560,3 +583,15 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
+
+<a id="module-server-runtime-agent_adapter"></a>
+
+## server/runtime/agent_adapter
+
+<a id="module-server-runtime-mcp"></a>
+
+## server/runtime/mcp
+
+<a id="module-server-runtime-session"></a>
+
+## server/runtime/session

@@ -1,5 +1,5 @@
 /**
- * Unified skill precipitation & recording preview/confirmation modal.
+ * Review a procedure extracted from a conversation.
  * Renders as a spacious, standardized full-viewport studio dialog with:
  * - Real-time SSE-driven AI refinement progress, liveness heartbeat & background mode
  * - Collapsible single-line review notes strip (never crowds out the authoring canvas)
@@ -26,11 +26,10 @@ import {
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Select, Tag, type SelectOption } from '../../components/ui';
+import { Button, Tag } from '../../components/ui';
 import { AutoGrowTextarea, Modal } from '../components';
 import { useWorkbenchStore } from './useWorkbenchStore';
 import type {
-  WorkbenchCompiledSkill,
   WorkbenchSkillDraft,
   WorkbenchSkillParamSchema,
   WorkbenchSkillRefineProgress,
@@ -55,7 +54,6 @@ export interface SkillSaveConfirmPayload {
   agent_description: string;
   skill_md_body: string;
   slug_base: string;
-  overwrite_slug?: string;
   trigger_policy: 'auto' | 'manual_only';
   scope_policy: 'workbench_auto_main_explicit' | 'global_auto';
   params_schema: WorkbenchSkillParamSchema[];
@@ -65,7 +63,6 @@ export interface SkillSaveConfirmPayload {
 export interface SkillSavePreviewCardProps {
   open?: boolean;
   appName?: string;
-  sourceType: 'chat_trace' | 'recording';
   loading: boolean;
   saving: boolean;
   handoffBusy?: boolean;
@@ -76,7 +73,6 @@ export interface SkillSavePreviewCardProps {
   hasFallbackDraft?: boolean;
   refineProgress?: WorkbenchSkillRefineProgress | null;
   refineStartedAt?: number;
-  existingAppSkills: WorkbenchCompiledSkill[];
   onConfirm: (payload: SkillSaveConfirmPayload) => Promise<void>;
   onCancel: () => void;
   onMinimizeLoading?: () => void;
@@ -135,7 +131,6 @@ function resolveStepOpMeta(op: string, t: (key: string) => string): { label: str
 export function SkillSavePreviewCard({
   open = true,
   appName,
-  sourceType,
   loading,
   saving,
   handoffBusy = false,
@@ -146,7 +141,6 @@ export function SkillSavePreviewCard({
   hasFallbackDraft = false,
   refineProgress = null,
   refineStartedAt,
-  existingAppSkills,
   onConfirm,
   onCancel,
   onMinimizeLoading,
@@ -161,8 +155,6 @@ export function SkillSavePreviewCard({
 
   const nameZhId = useId();
   const nameEnId = useId();
-  const saveModeId = useId();
-  const triggerGroupName = useId();
 
   const [nameZh, setNameZh] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -172,8 +164,6 @@ export function SkillSavePreviewCard({
   const [agentDesc, setAgentDesc] = useState('');
   const [skillMdBody, setSkillMdBody] = useState('');
   const [slugBase, setSlugBase] = useState('');
-  const [triggerPolicy, setTriggerPolicy] = useState<'auto' | 'manual_only'>('auto');
-  const [overwriteSlug, setOverwriteSlug] = useState('');
   const [params, setParams] = useState<WorkbenchSkillParamSchema[]>([]);
   const [steps, setSteps] = useState<Array<Record<string, unknown> & { _included: boolean }>>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -223,8 +213,6 @@ export function SkillSavePreviewCard({
     setAgentDesc(draft.agent_description || '');
     setSkillMdBody(draft.skill_md_body || '');
     setSlugBase(draft.slug_base || '');
-    setTriggerPolicy(draft.trigger_policy === 'manual_only' ? 'manual_only' : 'auto');
-    setOverwriteSlug('');
     setParams(Array.isArray(draft.params_schema) ? draft.params_schema.map((p) => ({ ...p })) : []);
     setSteps(
       Array.isArray(draft.steps)
@@ -254,19 +242,6 @@ export function SkillSavePreviewCard({
   const canSubmit = !loading && !isFailedState && !saving && !handoffBusy && trimmedName.length > 0 && activeSteps.length > 0;
   const warnings = useMemo(() => (Array.isArray(draft?.warnings) ? draft.warnings.filter(Boolean) : []), [draft?.warnings]);
 
-  const saveModeOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: '', label: t('workbenchSkillSave.saveModeCreate') },
-      ...existingAppSkills.map((sk) => ({
-        value: sk.slug,
-        label: t('workbenchSkillSave.saveModeOverwrite', {
-          name: sk.display_name_zh || sk.name,
-        }),
-      })),
-    ],
-    [existingAppSkills, t],
-  );
-
   const buildPayload = (): SkillSaveConfirmPayload => ({
     name: trimmedName,
     display_name_zh: trimmedName,
@@ -277,9 +252,8 @@ export function SkillSavePreviewCard({
     agent_description: agentDesc.trim(),
     skill_md_body: skillMdBody.trim(),
     slug_base: slugBase.trim(),
-    ...(overwriteSlug ? { overwrite_slug: overwriteSlug } : {}),
-    trigger_policy: triggerPolicy,
-    scope_policy: draft?.scope_policy || 'workbench_auto_main_explicit',
+    trigger_policy: 'manual_only',
+    scope_policy: 'workbench_auto_main_explicit',
     params_schema: params,
     steps: activeSteps.map(({ _included: _omit, ...rest }) => rest),
   });
@@ -315,21 +289,15 @@ export function SkillSavePreviewCard({
     ? t('workbenchSkillSave.titleLoading')
     : isFailedState
       ? t('workbenchSkillSave.titleFailed')
-      : sourceType === 'recording'
-        ? t('workbenchSkillSave.titleRecording')
-        : t('workbenchSkillSave.titleChatTrace');
+      : t('workbenchSkills.prepareTrace');
 
   const modalSubtitle = loading
     ? t('workbenchSkillSave.subtitleLoading')
     : isFailedState
       ? t('workbenchSkillSave.subtitleFailed')
       : appName
-        ? sourceType === 'recording'
-          ? t('workbenchSkillSave.subtitleRecording', { app: appName })
-          : t('workbenchSkillSave.subtitleChatTrace', { app: appName })
-        : sourceType === 'recording'
-          ? t('workbenchSkillSave.subtitleRecordingNoApp')
-          : t('workbenchSkillSave.subtitleChatTraceNoApp');
+        ? t('workbenchSkillSave.subtitleChatTrace', { app: appName })
+        : t('workbenchSkillSave.subtitleChatTraceNoApp');
 
   const headerExtra =
     !loading && !isFailedState ? (
@@ -495,7 +463,7 @@ export function SkillSavePreviewCard({
         onClick={handleSubmit}
         data-testid="skill-save-modal-confirm"
       >
-        {saving ? t('workbenchSkillSave.saving') : t('workbenchSkillSave.save')}
+        {saving ? t('workbenchSkillSave.saving') : t('workbenchSkills.saveTrace')}
       </Button>
     </>
   );
@@ -507,7 +475,7 @@ export function SkillSavePreviewCard({
     description_en: descEn.trim(),
     agent_description: agentDesc.trim(),
     skill_md_body: skillMdBody.trim(),
-    trigger_policy: triggerPolicy,
+    trigger_policy: 'manual_only',
   });
 
   const handleModalClose = () => {
@@ -706,7 +674,7 @@ export function SkillSavePreviewCard({
           ) : null}
 
           <div className="gwb-skill-save__layout">
-            {/* Left pane: Skill naming, rich long-text descriptions, trigger & save rules */}
+            {/* Procedure name and descriptions */}
             <div className="gwb-skill-save__main">
               {onRetryRefine && showRefineAgain ? (
                 <div className="gwb-skill-save__refine-bar" data-testid="skill-save-rerefine-panel">
@@ -801,76 +769,7 @@ export function SkillSavePreviewCard({
                 testId="skill-save-desc-zh"
               />
 
-              <div className="gwb-skill-save__field">
-                <span className="gwb-skill-save__label">{t('workbenchSkillSave.triggerSection')}</span>
-                <div
-                  className="gwb-skill-save__policy-grid"
-                  role="radiogroup"
-                  aria-label={t('workbenchSkillSave.triggerSection')}
-                >
-                  <label
-                    className={`gwb-skill-save__policy-card${triggerPolicy === 'auto' ? ' is-selected' : ''}`}
-                  >
-                    <input
-                      type="radio"
-                      name={triggerGroupName}
-                      className="gwb-skill-save__policy-radio"
-                      checked={triggerPolicy === 'auto'}
-                      disabled={saving || handoffBusy}
-                      onChange={() => setTriggerPolicy('auto')}
-                    />
-                    <span className="gwb-skill-save__policy-copy">
-                      <span className="gwb-skill-save__policy-title">
-                        {t('workbenchSkillSave.triggerAutoTitle')}
-                      </span>
-                      <span className="gwb-skill-save__policy-desc">
-                        {t('workbenchSkillSave.triggerAutoDesc')}
-                      </span>
-                    </span>
-                  </label>
-
-                  <label
-                    className={`gwb-skill-save__policy-card${
-                      triggerPolicy === 'manual_only' ? ' is-selected' : ''
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name={triggerGroupName}
-                      className="gwb-skill-save__policy-radio"
-                      checked={triggerPolicy === 'manual_only'}
-                      disabled={saving || handoffBusy}
-                      onChange={() => setTriggerPolicy('manual_only')}
-                    />
-                    <span className="gwb-skill-save__policy-copy">
-                      <span className="gwb-skill-save__policy-title">
-                        {t('workbenchSkillSave.triggerManualTitle')}
-                      </span>
-                      <span className="gwb-skill-save__policy-desc">
-                        {t('workbenchSkillSave.triggerManualDesc')}
-                      </span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              {existingAppSkills.length > 0 ? (
-                <div className="gwb-skill-save__field">
-                  <label className="gwb-skill-save__label" htmlFor={saveModeId}>
-                    {t('workbenchSkillSave.saveModeLabel')}
-                  </label>
-                  <Select
-                    id={saveModeId}
-                    className="gwb-skill-save__select"
-                    value={overwriteSlug}
-                    options={saveModeOptions}
-                    disabled={saving || handoffBusy}
-                    showSelectedCheck
-                    onChange={setOverwriteSlug}
-                  />
-                  <div className="gwb-skill-save__hint">{t('workbenchSkillSave.saveModeHint')}</div>
-                </div>
-              ) : null}
+              <p className="gwb-skill-save__hint">{t('workbenchSkills.traceNotice')}</p>
 
               <div className="gwb-skill-save__advanced-wrap">
                 <button

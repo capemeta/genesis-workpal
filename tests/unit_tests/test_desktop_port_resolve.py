@@ -285,6 +285,32 @@ def test_build_child_env_enables_workbench_runtime_only_for_agent(desktop_app, m
     assert gateway_env.get("WORKBENCH_LOCAL_RUNTIME") is None
 
 
+def test_build_child_env_defaults_tasks_dir_to_workpal(desktop_app, tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
+    monkeypatch.setattr(desktop_app.sys, "platform", "win32")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.projectless_workspace._get_documents_dir",
+        lambda: tmp_path / "Documents",
+    )
+    ports = calculate_instance_ports(0)
+
+    agent_env = desktop_app._build_child_env("agent", ports)
+    web_env = desktop_app._build_child_env("web", ports)
+
+    expected = str(tmp_path / "Documents" / "WorkPal")
+    assert agent_env["JIUWENSWARM_TASKS_DIR"] == expected
+    assert web_env["JIUWENSWARM_TASKS_DIR"] == expected
+
+    monkeypatch.setattr(desktop_app.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    linux_env = desktop_app._build_child_env("agent", ports)
+    assert linux_env["JIUWENSWARM_TASKS_DIR"] == str(tmp_path / "home" / "WorkPal")
+
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "custom"))
+    override_env = desktop_app._build_child_env("agent", ports)
+    assert override_env["JIUWENSWARM_TASKS_DIR"] == str(tmp_path / "custom")
+
+
 def test_cleanup_stale_update_artifacts_preserves_completed_installers(
     desktop_app,
     tmp_path: Path,

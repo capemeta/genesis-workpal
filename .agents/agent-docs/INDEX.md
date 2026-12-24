@@ -163,6 +163,7 @@ generated: true
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [packaging/linux/common](#module-packaging-linux-common) |
 | [scripts](#module-scripts) |
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
@@ -651,6 +652,9 @@ generated: true
 |---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) | D | 工作台跨系统浏览与办公交付最佳实践 | caoshouling | — |
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | D | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | caoshouling | — |
+| [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) | D | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | caoshouling | — |
+| [D-20261221-0835-workbench-space-history-ux](designs/proposals/D-20261221-0835-workbench-space-history-ux/design.md) | D | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | caoshouling | — |
+| [D-20261224-0905-workbench-menu-navigation-engine](designs/proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | D | 应用助手菜单导航引擎设计方案 | caoshouling | — |
 | [F_20261103_1106_app-market-containers-and-editing](features/app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](features/F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
@@ -662,11 +666,23 @@ generated: true
 | [F_20261208_2116_workbench_runtime_only](features/F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261209_1609_workbench_tab_instances](features/F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 | [F_20261209_1634_workbench_multitab_reads](features/F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261217_2221_workbench-verified-observation](features/F_20261217_2221_workbench-verified-observation.md) | F | WorkPal 应用助理 P0 与 P1 首批实施 | caoshouling | 无独立 D：本批依据 docs/workpal 中的用户确认实施计划，当前无独立受管 D 文档。 |
+| [F_20261217_2320_workbench-collection-evidence](features/F_20261217_2320_workbench-collection-evidence.md) | F | WorkPal P2 通用采集与覆盖证据 | caoshouling | 无独立 D：用户确认的独立实施计划位于 docs/workpal 应用助理专题。 |
+| [F_20261218_0728_workbench-calculation-delivery](features/F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
+| [F_20261218_0747_workbench-release-gates](features/F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
+| [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1726_workbench-dom-read](features/F_20261220_1726_workbench-dom-read.md) | F | WorkPal P5.7 DOM 记录读取、分页预算与观察证据 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2223_workbench-task-maintenance](features/F_20261220_2223_workbench-task-maintenance.md) | F | WorkPal P5.9 常用任务、网页试读与同一修订的两种编辑视图 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2316_workbench-design-advice](features/F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0655_workbench-integrated-acceptance](features/F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261126_1634_desktop-app-permissions](bugfix/jiuwenswarm/channels/desktop/electron/B_20261126_1634_desktop-app-permissions.md) | B | 桌面应用鼠标锁定与全屏权限 | kdgmpw | 无独立 D：局部修复以应用市场分端展示契约和网页版已有权限为依据。 |
 | [B_20261201_1615_browser-download-filename](bugfix/jiuwenswarm/channels/desktop/B_20261201_1615_browser-download-filename.md) | B | 内置浏览器下载记录显示实际保存名 | taozhenyu | 无独立 D：修正现有下载记录的名称展示，沿用 Electron 保存路径和下载记录 IPC 契约。 |
 | [B_20261208_1357_browser-member-busy](bugfix/jiuwenswarm/channels/desktop/B_20261208_1357_browser-member-busy.md) | B | 集群浏览器任务结束后成员页签持续忙碌 | ShowHsiang | 无独立 D：用户确认 issue 14233 现场分析后要求同步分支并修复，沿用现有生命周期及面板状态契约，无独立设计。 |
 | [B_20261208_1919_current_page_trend_closure](bugfix/workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261210_1700_packaged_workbench_runtime_502](bugfix/workbench/B_20261210_1700_packaged_workbench_runtime_502.md) | B | 打包安装版工作台高级运行时 HTTP 502 | caoshouling | 无独立 D：工作台高级运行时既有环回 HTTP 代理契约不变，补齐打包启动链路注入的开关。 |
+| [B_20261221_0655_workbench-scope-and-recovery](bugfix/workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [S_01_app-market-browser-containers](specs/jiuwenswarm/channels/desktop/app-market-browser-containers.md) | S | 应用市场分端展示契约 | default | — |
 | [S_01_workbench_read_only_execution](specs/jiuwenswarm/genesis_workbench/S_01_read_only_execution.md) | S | 工作台本机统一执行契约 | caoshouling | — |
 | [S_03_workbench_cross_system_reconciliation](specs/jiuwenswarm/genesis_workbench/S_03_cross_system_reconciliation.md) | S | 工作台双系统只读核对与办公交付契约 | caoshouling | — |
@@ -752,6 +768,7 @@ generated: true
 | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) | D | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | yangzequ | — |
 | [D-20261204-1016-my-skills-batch-uninstall](designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) | D | 我的技能批量卸载设计方案 | william9200000 | — |
 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) | D | 技能列表分页查询设计方案 | william9200000 | — |
+| [D-20261224-0905-workbench-menu-navigation-engine](designs/proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | D | 应用助手菜单导航引擎设计方案 | caoshouling | — |
 | [SDD-0026](designs/proposals/SDD-0026-trajectory-observability-web-ui/design.md) | D | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | @alan_cheng | — |
 | [F_20261029_1757_mcp-app-agent-stack-refresh](features/F_20261029_1757_mcp-app-agent-stack-refresh.md) | F | MCP App 到 Agent 的 stacked PR 更新 | LI Jinyang | 无独立 D：本次迁移已有 follow-up 实现，不新建方案；需求依据为主仓库 issue 4944 和原 MR !1。 |
 | [F_20261103_1106_app-market-containers-and-editing](features/app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
@@ -778,6 +795,19 @@ generated: true
 | [F_20261207_0143_external-cli-history-and-hint-fixes](features/F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
 | [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
 | [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261219_1546_workbench-local-admission](features/F_20261219_1546_workbench-local-admission.md) | F | WorkPal P5.0 本地任务统一受理与核验 | caoshouling | 无独立 D：用户已确认 docs/workpal/应用助理 下修订后的设计与分阶段实施计划，本次只实现 P5.0，无独立 D。 |
+| [F_20261219_1930_workbench-read-sources](features/F_20261219_1930_workbench-read-sources.md) | F | WorkPal P5.1 只读来源与 MCP 快照适配 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 下修订后的设计与实施计划授权本地 P5.1，真实业务正式验收另行开展。无独立 D。 |
+| [F_20261220_0140_workbench-task-drafts](features/F_20261220_0140_workbench-task-drafts.md) | F | WorkPal P5.2 从已核验运行保存个人任务草稿 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 的修订设计与实施计划授权 P5.2，仅本地 WorkPal 验收，无独立 D。 |
+| [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
+| [F_20261220_0656_workbench-skill-activation](features/F_20261220_0656_workbench-skill-activation.md) | F | WorkPal P5.4 技能启用、停用和版本核验 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划执行。开发期间明确取消旧数据与旧结构的兼容，无独立 D。 |
+| [F_20261220_1310_workbench-definition-v2](features/F_20261220_1310_workbench-definition-v2.md) | F | WorkPal P5.5 只读流程契约、统一受理和版本一致性 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1726_workbench-dom-read](features/F_20261220_1726_workbench-dom-read.md) | F | WorkPal P5.7 DOM 记录读取、分页预算与观察证据 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1826_workbench-parameter-execution](features/F_20261220_1826_workbench-parameter-execution.md) | F | WorkPal P5.8 类型化参数、业务日与执行检查点核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2223_workbench-task-maintenance](features/F_20261220_2223_workbench-task-maintenance.md) | F | WorkPal P5.9 常用任务、网页试读与同一修订的两种编辑视图 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2316_workbench-design-advice](features/F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0655_workbench-integrated-acceptance](features/F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -837,6 +867,7 @@ generated: true
 | [B_20261208_1109_skill-card-export-entry](bugfix/jiuwenswarm/channels/web/frontend/B_20261208_1109_skill-card-export-entry.md) | B | 「我的技能」卡片缺少导出入口（仅详情页可导出） | zhuxiangju | 无独立 D：常规前端缺陷修复，复用既有统一资产导出（assets.export）与详情页菜单约定，无独立 D 文档。 |
 | [B_20261209_0945_web-request-id-collision](bugfix/jiuwenswarm/channels/web/frontend/B_20261209_0945_web-request-id-collision.md) | B | Web 多页面并发请求 ID 撞号导致 session.get_metadata 被拒、模式误显示为单 Agent | zhuxiangju | 无独立 D：常规前端缺陷修复，不改变请求 ID 的使用契约（仍以 req_ 开头的不透明字符串），无独立 D 文档。 |
 | [B_20261216_2343_workpal-interaction-latency](bugfix/jiuwenswarm/server/B_20261216_2343_workpal-interaction-latency.md) | B | WorkPal 会话切换与模型列表交互卡顿的线程与链路修复 | caoshouling | 无独立 D：基于 2026-12-16 的日志、调用栈与离线复测直接修复；本轮限定在线程内隔离，不引入独立进程。 |
+| [B_20261221_0655_workbench-scope-and-recovery](bugfix/workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_iframe-message-bridge](specs/jiuwenswarm/channels/web/frontend/webui/S_01_iframe-message-bridge.md) | S | 插件 Iframe 消息桥与轨迹选区归属规约 | wangcan103 | — |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
@@ -1102,6 +1133,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
@@ -1112,6 +1144,9 @@ generated: true
 |---|---|---|---|---|
 | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) | D | 工作台跨系统浏览与办公交付最佳实践 | caoshouling | — |
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | D | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | caoshouling | — |
+| [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) | D | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | caoshouling | — |
+| [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
+| [D-20261221-0835-workbench-space-history-ux](designs/proposals/D-20261221-0835-workbench-space-history-ux/design.md) | D | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | caoshouling | — |
 | [F_20261208_1454_workbench-dual-system-reconciliation](features/F_20261208_1454_workbench-dual-system-reconciliation.md) | F | 工作台双系统只读采集与 Excel、Word 核对交付 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261208_1516_workbench-report-handoff-and-skills](features/F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261208_1542_workbench-write-effect-recovery](features/F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1119,6 +1154,10 @@ generated: true
 | [F_20261208_2116_workbench_runtime_only](features/F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261209_1609_workbench_tab_instances](features/F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 | [F_20261209_1634_workbench_multitab_reads](features/F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261217_2221_workbench-verified-observation](features/F_20261217_2221_workbench-verified-observation.md) | F | WorkPal 应用助理 P0 与 P1 首批实施 | caoshouling | 无独立 D：本批依据 docs/workpal 中的用户确认实施计划，当前无独立受管 D 文档。 |
+| [F_20261217_2320_workbench-collection-evidence](features/F_20261217_2320_workbench-collection-evidence.md) | F | WorkPal P2 通用采集与覆盖证据 | caoshouling | 无独立 D：用户确认的独立实施计划位于 docs/workpal 应用助理专题。 |
+| [F_20261218_0728_workbench-calculation-delivery](features/F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
+| [F_20261218_0747_workbench-release-gates](features/F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
 | [B_20261208_1919_current_page_trend_closure](bugfix/workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1433,6 +1472,10 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261220_0656_workbench-skill-activation](features/F_20261220_0656_workbench-skill-activation.md) | F | WorkPal P5.4 技能启用、停用和版本核验 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划执行。开发期间明确取消旧数据与旧结构的兼容，无独立 D。 |
+| [F_20261220_1310_workbench-definition-v2](features/F_20261220_1310_workbench-definition-v2.md) | F | WorkPal P5.5 只读流程契约、统一受理和版本一致性 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2223_workbench-task-maintenance](features/F_20261220_2223_workbench-task-maintenance.md) | F | WorkPal P5.9 常用任务、网页试读与同一修订的两种编辑视图 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2316_workbench-design-advice](features/F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
 <a id="module-jiuwenswarm-genesis_automation"></a>
@@ -1443,12 +1486,24 @@ generated: true
 |---|---|---|---|---|
 | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) | D | 工作台技能标准化沉淀、显式调用与 AgentRuntime 统一接入设计方案 | caoshouling | — |
 | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) | D | 工作台跨系统浏览与办公交付最佳实践 | caoshouling | — |
+| [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) | D | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | caoshouling | — |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1032_workbench-read-only-first-stage](features/F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1044_workbench-session-datasets](features/F_20261208_1044_workbench-session-datasets.md) | F | 工作台命名数据集与 Excel 来源追溯 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261208_1516_workbench-report-handoff-and-skills](features/F_20261208_1516_workbench-report-handoff-and-skills.md) | F | 工作台 PPT 追加、报告移交与隔离技能回放 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261208_1542_workbench-write-effect-recovery](features/F_20261208_1542_workbench-write-effect-recovery.md) | F | 工作台预填复核、单次审批和业务结果核对 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261209_1609_workbench_tab_instances](features/F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261217_2221_workbench-verified-observation](features/F_20261217_2221_workbench-verified-observation.md) | F | WorkPal 应用助理 P0 与 P1 首批实施 | caoshouling | 无独立 D：本批依据 docs/workpal 中的用户确认实施计划，当前无独立受管 D 文档。 |
+| [F_20261217_2320_workbench-collection-evidence](features/F_20261217_2320_workbench-collection-evidence.md) | F | WorkPal P2 通用采集与覆盖证据 | caoshouling | 无独立 D：用户确认的独立实施计划位于 docs/workpal 应用助理专题。 |
+| [F_20261218_0728_workbench-calculation-delivery](features/F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
+| [F_20261218_0747_workbench-release-gates](features/F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
+| [F_20261219_1546_workbench-local-admission](features/F_20261219_1546_workbench-local-admission.md) | F | WorkPal P5.0 本地任务统一受理与核验 | caoshouling | 无独立 D：用户已确认 docs/workpal/应用助理 下修订后的设计与分阶段实施计划，本次只实现 P5.0，无独立 D。 |
+| [F_20261220_0140_workbench-task-drafts](features/F_20261220_0140_workbench-task-drafts.md) | F | WorkPal P5.2 从已核验运行保存个人任务草稿 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 的修订设计与实施计划授权 P5.2，仅本地 WorkPal 验收，无独立 D。 |
+| [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
+| [F_20261220_0656_workbench-skill-activation](features/F_20261220_0656_workbench-skill-activation.md) | F | WorkPal P5.4 技能启用、停用和版本核验 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划执行。开发期间明确取消旧数据与旧结构的兼容，无独立 D。 |
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1826_workbench-parameter-execution](features/F_20261220_1826_workbench-parameter-execution.md) | F | WorkPal P5.8 类型化参数、业务日与执行检查点核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [S_02_workbench_session_datasets](specs/jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_04_workbench_report_handoff_and_skills](specs/jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
@@ -1460,6 +1515,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
 <a id="module-jiuwenswarm-genesis_ssas"></a>
@@ -1479,6 +1535,10 @@ generated: true
 | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) | D | 工作台技能标准化沉淀、显式调用与 AgentRuntime 统一接入设计方案 | caoshouling | — |
 | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) | D | 工作台跨系统浏览与办公交付最佳实践 | caoshouling | — |
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | D | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | caoshouling | — |
+| [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) | D | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | caoshouling | — |
+| [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
+| [D-20261221-0835-workbench-space-history-ux](designs/proposals/D-20261221-0835-workbench-space-history-ux/design.md) | D | WorkPal 应用助理空间形态、全量历史与后台执行体验设计 | caoshouling | — |
+| [D-20261224-0905-workbench-menu-navigation-engine](designs/proposals/D-20261224-0905-workbench-menu-navigation-engine/design.md) | D | 应用助手菜单导航引擎设计方案 | caoshouling | — |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1032_workbench-read-only-first-stage](features/F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1044_workbench-session-datasets](features/F_20261208_1044_workbench-session-datasets.md) | F | 工作台命名数据集与 Excel 来源追溯 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1489,10 +1549,28 @@ generated: true
 | [F_20261208_2116_workbench_runtime_only](features/F_20261208_2116_workbench_runtime_only.md) | F | 工作台统一执行入口与可组合的多页采集 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [F_20261209_1609_workbench_tab_instances](features/F_20261209_1609_workbench_tab_instances.md) | F | 工作台标签实例与任务会话 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 | [F_20261209_1634_workbench_multitab_reads](features/F_20261209_1634_workbench_multitab_reads.md) | F | 工作台聊天开标签、跨页采集与核对 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
+| [F_20261217_2221_workbench-verified-observation](features/F_20261217_2221_workbench-verified-observation.md) | F | WorkPal 应用助理 P0 与 P1 首批实施 | caoshouling | 无独立 D：本批依据 docs/workpal 中的用户确认实施计划，当前无独立受管 D 文档。 |
+| [F_20261217_2320_workbench-collection-evidence](features/F_20261217_2320_workbench-collection-evidence.md) | F | WorkPal P2 通用采集与覆盖证据 | caoshouling | 无独立 D：用户确认的独立实施计划位于 docs/workpal 应用助理专题。 |
+| [F_20261218_0728_workbench-calculation-delivery](features/F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
+| [F_20261218_0747_workbench-release-gates](features/F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
+| [F_20261219_1546_workbench-local-admission](features/F_20261219_1546_workbench-local-admission.md) | F | WorkPal P5.0 本地任务统一受理与核验 | caoshouling | 无独立 D：用户已确认 docs/workpal/应用助理 下修订后的设计与分阶段实施计划，本次只实现 P5.0，无独立 D。 |
+| [F_20261219_1930_workbench-read-sources](features/F_20261219_1930_workbench-read-sources.md) | F | WorkPal P5.1 只读来源与 MCP 快照适配 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 下修订后的设计与实施计划授权本地 P5.1，真实业务正式验收另行开展。无独立 D。 |
+| [F_20261220_0140_workbench-task-drafts](features/F_20261220_0140_workbench-task-drafts.md) | F | WorkPal P5.2 从已核验运行保存个人任务草稿 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 的修订设计与实施计划授权 P5.2，仅本地 WorkPal 验收，无独立 D。 |
+| [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
+| [F_20261220_0656_workbench-skill-activation](features/F_20261220_0656_workbench-skill-activation.md) | F | WorkPal P5.4 技能启用、停用和版本核验 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划执行。开发期间明确取消旧数据与旧结构的兼容，无独立 D。 |
+| [F_20261220_1310_workbench-definition-v2](features/F_20261220_1310_workbench-definition-v2.md) | F | WorkPal P5.5 只读流程契约、统一受理和版本一致性 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1726_workbench-dom-read](features/F_20261220_1726_workbench-dom-read.md) | F | WorkPal P5.7 DOM 记录读取、分页预算与观察证据 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_1826_workbench-parameter-execution](features/F_20261220_1826_workbench-parameter-execution.md) | F | WorkPal P5.8 类型化参数、业务日与执行检查点核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2223_workbench-task-maintenance](features/F_20261220_2223_workbench-task-maintenance.md) | F | WorkPal P5.9 常用任务、网页试读与同一修订的两种编辑视图 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261220_2316_workbench-design-advice](features/F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0655_workbench-integrated-acceptance](features/F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261210_1056_workbench_opened_tab_interaction](bugfix/workbench/B_20261210_1056_workbench_opened_tab_interaction.md) | B | 工作台聊天打开应用后浏览器操作落在起始标签 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 | [B_20261210_1200_workbench_turn_notifications_and_image_attachments](bugfix/workbench/B_20261210_1200_workbench_turn_notifications_and_image_attachments.md) | B | 工作台隐藏时的回合结果提示与图片附件按需识别 | caoshouling | 无独立 D：沿用工作台回合终态、历史附件和通用 Toast，调整图片识别调用时机与输入区生命周期。 |
+| [B_20261221_0655_workbench-scope-and-recovery](bugfix/workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [S_01_workbench_read_only_execution](specs/jiuwenswarm/genesis_workbench/S_01_read_only_execution.md) | S | 工作台本机统一执行契约 | caoshouling | — |
 | [S_02_workbench_session_datasets](specs/jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_03_workbench_cross_system_reconciliation](specs/jiuwenswarm/genesis_workbench/S_03_cross_system_reconciliation.md) | S | 工作台双系统只读核对与办公交付契约 | caoshouling | — |
@@ -1544,6 +1622,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1124_sdk-web-retrieval](features/F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](features/F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
+| [F_20261220_1310_workbench-definition-v2](features/F_20261220_1310_workbench-definition-v2.md) | F | WorkPal P5.5 只读流程契约、统一受理和版本一致性 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261124_1602_issue-4327-observability](bugfix/observability/B_20261124_1602_issue-4327-observability.md) | B | issue 4327：统一可观测性配置并分离轨迹存储与导出 | hh0205 | 无独立 D：依据 GitCode jiuwenswarm issue 4327，统一 observability 开关并分离轨迹存储、演进采集和可观测性导出的职责，无独立 D 文档。 |
 | [B_20261216_2343_workpal-interaction-latency](bugfix/jiuwenswarm/server/B_20261216_2343_workpal-interaction-latency.md) | B | WorkPal 会话切换与模型列表交互卡顿的线程与链路修复 | caoshouling | 无独立 D：基于 2026-12-16 的日志、调用栈与离线复测直接修复；本轮限定在线程内隔离，不引入独立进程。 |
 
@@ -2111,6 +2190,14 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 
+<a id="module-packaging-linux-common"></a>
+
+## packaging/linux/common
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+
 <a id="module-scripts"></a>
 
 ## scripts
@@ -2121,6 +2208,8 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](features/F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](features/F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 | [F_20261120_1707_multica_acp](features/F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+| [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
+| [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261031_1006_ttse-runtime-fixture](bugfix/tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
 | [B_20261118_1150_memory-frozen-registration](bugfix/scripts/B_20261118_1150_memory-frozen-registration.md) | B | 修复冻结后端中 JiuwenMemory 动态实现漏包 | ToNy_St4rk | 无独立 D：按已确认的发布包故障进行局部打包修复，不改变 Memory 的公共接口或运行时配置契约。 |
 | [B_20261125_2150_windows-installer-restore-bootstrap](bugfix/scripts/B_20261125_2150_windows-installer-restore-bootstrap.md) | B | Windows 安装器恢复进程隔离初始化与分派测试修正 | XinchenZzz | 无独立 D：对 Issue 7056 已有恢复事务的局部故障修复及测试适配，没有新增独立设计。 |

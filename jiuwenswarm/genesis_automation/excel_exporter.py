@@ -4,29 +4,31 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from typing import Any
 import uuid
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.cell import Cell
+from openpyxl.cell import Cell, WriteOnlyCell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from jiuwenswarm.common.paths import get_workspace_root_dir
+from jiuwenswarm.genesis_workbench.batch_store import DatasetRows, before_publish, check_export, desktop_job, job
+from jiuwenswarm.genesis_workbench.session_storage import check_storage_growth
+from jiuwenswarm.genesis_workbench.datasets import _redact_credentials, sensitive_field
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.measurement import as_decimal, numeric_result
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff._-]+")
-_SECRET_KEY_RE = re.compile(
-    r"(password|passwd|pwd|secret|token|cookie|authorization|api_?key|private_?key|cvv|pin|口令|密码)",
-    re.IGNORECASE,
-)
 _MAX_EXPORT_RECORDS = 10_000
-_MAX_COLUMNS = 40
+_MAX_COLUMNS = 512
 
 
 def _runs_root(base_dir: Path | None = None) -> Path:
@@ -46,36 +48,19 @@ def _sanitize_filename(raw_name: str, default_stem: str = "workpal_report") -> s
     return cleaned[:120]
 
 
-def _to_number(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "").replace("¥", "").replace("$", "").replace("%", "")
-    if not text:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
 def _flatten_record(rec: dict[str, Any]) -> dict[str, Any]:
     flat: dict[str, Any] = {}
     for k, v in rec.items():
         key = str(k).strip()
-        if not key or _SECRET_KEY_RE.search(key):
+        if sensitive_field(key):
             continue
-        if isinstance(v, (str, int, float, bool)) or v is None:
-            flat[key] = v
-        elif isinstance(v, dict):
-            # Keep compact string summary for nested objects.
-            safe_sub = {sk: sv for sk, sv in v.items() if not _SECRET_KEY_RE.search(str(sk))}
-            flat[key] = json.dumps(safe_sub, ensure_ascii=False)[:300]
-        elif isinstance(v, list):
-            flat[key] = ", ".join(str(x) for x in v[:10])[:300]
-        else:
-            flat[key] = str(v)[:300]
+        if not key or key in flat or key != str(k):
+            raise WorkbenchError(400, "INVALID_EXPORT_HEADER", "列名为空、重复或包含首尾空格，请整理后导出")
+        if isinstance(v, (list, dict)):
+            v = json.dumps(_redact_credentials(v), ensure_ascii=False, allow_nan=False)
+        if isinstance(v, str) and len(v.encode("utf-16-le")) > 65534:
+            raise WorkbenchError(413, "CELL_TOO_LONG", "单元格内容过长，请拆分字段后再导出")
+        flat[key] = v
     return flat
 
 
@@ -87,13 +72,15 @@ def compute_deterministic_summary(
 ) -> dict[str, Any]:
     """Compute exact, zero-hallucination counts and numeric aggregations in Python."""
     total_records = len(records)
-    sums: dict[str, float] = {}
-    avgs: dict[str, float] = {}
+    sums: dict[str, Any] = {}
+    avgs: dict[str, Any] = {}
+    excluded = {}
     for field in sum_fields or []:
-        nums = [n for n in (_to_number(r.get(field)) for r in records) if n is not None]
+        nums = [Fraction(n) for n in (as_decimal(r.get(field)) for r in records) if n is not None]
+        excluded[field] = total_records - len(nums)
         if nums:
-            sums[field] = round(sum(nums), 4)
-            avgs[field] = round(sum(nums) / len(nums), 4)
+            sums[field] = numeric_result(sum(nums))
+            avgs[field] = numeric_result(sum(nums) / len(nums), 4)
 
     groups: list[dict[str, Any]] = []
     clean_group = str(group_by or "").strip()
@@ -110,8 +97,8 @@ def compute_deterministic_summary(
                 "ratio": f"{(len(items) / total_records * 100):.1f}%" if total_records else "0.0%",
             }
             for field in sum_fields or []:
-                nums = [n for n in (_to_number(r.get(field)) for r in items) if n is not None]
-                row[f"{field}_sum"] = round(sum(nums), 4) if nums else 0
+                nums = [Fraction(n) for n in (as_decimal(r.get(field)) for r in items) if n is not None]
+                row[f"{field}_sum"] = numeric_result(sum(nums)) if nums else None
             groups.append(row)
 
     return {
@@ -120,7 +107,16 @@ def compute_deterministic_summary(
         "groups": groups,
         "sums": sums,
         "avgs": avgs,
+        "excluded": excluded,
     }
+
+
+def _literal(value: Any) -> Any:
+    if type(value) is int and abs(value) >= 10**15:
+        return str(value)
+    if type(value) is float and as_decimal(value) is not None:
+        return numeric_result(as_decimal(value))
+    return value
 
 
 def _append_row(sheet: Worksheet, values: list[Any], *, literal_text: bool) -> None:
@@ -129,15 +125,70 @@ def _append_row(sheet: Worksheet, values: list[Any], *, literal_text: bool) -> N
         return
     cells = []
     for value in values:
-        cell = Cell(sheet, value=value)
+        value = _literal(value)
+        cell = WriteOnlyCell(sheet, value=value) if sheet.parent.write_only else Cell(sheet, value=value)
         if isinstance(value, str):
             cell.data_type = "s"
         cells.append(cell)
     sheet.append(cells)
 
 
+@desktop_job
+def _write_stream(
+    records: DatasetRows, root: Path, filename: str, title: str, scope: str, dataset_id: str, url: str, pages: int,
+    session_dir: Path | None,
+):
+    # Keep the source manifest as the raw record reference. Never create a second unbounded JSON array.
+    run_id = "run_" + uuid.uuid4().hex[:10]
+    destination = root / run_id / "artifacts"
+    destination.mkdir(parents=True)
+    path = destination / _sanitize_filename(filename)
+    columns = {}
+    for record in records:
+        columns.update(dict.fromkeys(_flatten_record(record)))
+        check_export(len(records), len(columns))
+    if not columns:
+        raise WorkbenchError(400, "INVALID_EXPORT_HEADER", "未找到可导出的字段")
+    headers = list(columns)
+    overview = [["报表标题", title], ["核验范围", scope], ["记录总数", len(records)],
+                ["数据集", dataset_id], ["来源地址", url[:240]], ["采集页数", pages], ["内容摘要", records.digest]]
+
+    def detail():
+        yield headers
+        for record in records:
+            flat = _flatten_record(record)
+            yield [_literal(flat.get(col)) for col in headers]
+
+    with TemporaryDirectory(dir=destination) as temp:
+        staged = Path(temp) / "stage.xlsx"
+        workbook = Workbook(write_only=True)
+        for name, rows in (("汇总", overview), ("明细数据", detail())):
+            sheet = workbook.create_sheet(name)
+            sheet.freeze_panes = "A2"
+            for values in rows:
+                _append_row(sheet, values, literal_text=True)
+        workbook.save(staged)
+        check_export(len(records), len(columns), staged.stat().st_size)
+        checked = load_workbook(staged, read_only=True)
+        try:
+            for name, rows in (("汇总", overview), ("明细数据", detail())):
+                for actual, expected in zip(checked[name].iter_rows(max_col=len(headers) if name == "明细数据" else 2),
+                                            rows, strict=True):
+                    if (any(cell.data_type == "f" for cell in actual)
+                            or tuple(c.value for c in actual) != tuple(None if v == "" else v for v in expected)):
+                        raise WorkbenchError(409, "INVALID_REPORT", "Excel 回读与原始数据不一致")
+        finally:
+            checked.close()
+        if session_dir is not None:
+            check_storage_growth(session_dir, 0)
+        before_publish()
+        staged.replace(path)
+    return {"run_id": run_id, "file_path": str(path), "filename": path.name, "size_bytes": path.stat().st_size,
+            "columns": headers, "summary": {"total_records": len(records)}, "checksum": records.digest}
+
+
 def export_records_to_excel(
-    records: list[dict[str, Any]],
+    records: list[dict[str, Any]] | DatasetRows,
     *,
     filename: str = "工作台统计台账.xlsx",
     title: str = "WorkPal 数据统计报表",
@@ -153,8 +204,22 @@ def export_records_to_excel(
     runs_base_dir: Path | None = None,
     source_dataset_id: str = "",
     literal_text: bool = False,
+    scope_note: str = "",
+    verification_rows: list[tuple[str, Any]] | None = None,
+    session_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministically aggregate records and write a styled Excel workbook under runs/<run_id>/artifacts/."""
+    if session_dir is not None:
+        if runs_base_dir is None or runs_base_dir.resolve() != session_dir.resolve() / "artifacts":
+            raise WorkbenchError(403, "INVALID_OUTPUT_PATH", "工作台交付文件路径无效")
+        check_storage_growth(session_dir, 0)
+    if isinstance(records, DatasetRows):
+        if not literal_text or columns or group_by or sum_fields or template_path or verification_rows:
+            raise WorkbenchError(400, "UNSUPPORTED_STREAM_EXPORT", "大表请先生成统计结果，再导出")
+        return _write_stream(
+            records, _runs_root(runs_base_dir), filename, title, scope_note, source_dataset_id, source_url,
+            pages_fetched, session_dir,
+        )
     if not isinstance(records, list):
         raise WorkbenchError(400, "INVALID_RECORDS", "导出数据必须是记录数组")
     if len(records) > _MAX_EXPORT_RECORDS:
@@ -165,20 +230,13 @@ def export_records_to_excel(
 
     # Resolve column order deterministically.
     if columns:
-        ordered_cols = [str(c).strip() for c in columns if str(c).strip() and not _SECRET_KEY_RE.search(str(c))][:_MAX_COLUMNS]
+        ordered_cols = [str(c).strip() for c in columns if str(c).strip() and not sensitive_field(str(c))]
     else:
-        seen_cols: list[str] = []
-        seen_set: set[str] = set()
-        for rec in flat_records[:200]:
-            for k in rec.keys():
-                if k not in seen_set:
-                    seen_set.add(k)
-                    seen_cols.append(k)
-                    if len(seen_cols) >= _MAX_COLUMNS:
-                        break
-            if len(seen_cols) >= _MAX_COLUMNS:
-                break
-        ordered_cols = seen_cols or ["说明"]
+        ordered_cols = list(dict.fromkeys(k for row in flat_records for k in row)) or ["说明"]
+    if not ordered_cols or len(set(ordered_cols)) != len(ordered_cols) or any(len(k) > 512 for k in ordered_cols):
+        raise WorkbenchError(400, "INVALID_EXPORT_HEADER", "请检查导出列名")
+    if len(ordered_cols) > _MAX_COLUMNS or len(ordered_cols) * len(flat_records) > 250_000:
+        raise WorkbenchError(413, "EXPORT_CELL_LIMIT", "明细单元格过多，请缩小范围或导出汇总结果")
 
     clean_run_id = re.sub(r"[^A-Za-z0-9_-]+", "", str(run_id or "")) or f"run_{uuid.uuid4().hex[:10]}"
     base = _runs_root(runs_base_dir)
@@ -193,7 +251,6 @@ def export_records_to_excel(
     # Save raw sanitized JSON snapshot alongside workbook for reproducibility and skill compilation.
     raw_json_path = data_dir / "raw_records.json"
     raw_json_bytes = json.dumps(flat_records, ensure_ascii=False, indent=2).encode("utf-8")
-    raw_json_path.write_bytes(raw_json_bytes)
     checksum = hashlib.sha256(raw_json_bytes).hexdigest()[:16]
 
     safe_name = _sanitize_filename(filename)
@@ -262,6 +319,12 @@ def export_records_to_excel(
         ws_sum.append(["工作台数据集 ID", source_dataset_id])
     ws_sum.append(["生成时间 (UTC)", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")])
     ws_sum.append(["数据校验指纹", checksum])
+    if scope_note:
+        _append_row(ws_sum, ["数据范围", scope_note], literal_text=True)
+    for label, value in verification_rows or []:
+        _append_row(ws_sum, [label, value], literal_text=True)
+    for label, count in summary["excluded"].items():
+        _append_row(ws_sum, [f"{label} 未纳入记录数", count], literal_text=True)
     ws_sum.append([])
 
     if summary["groups"]:
@@ -279,7 +342,42 @@ def export_records_to_excel(
     for col_idx in range(1, 6):
         ws_sum.column_dimensions[get_column_letter(col_idx)].width = 24
 
-    wb.save(str(out_path))
+    with TemporaryDirectory(prefix=".pending-", dir=artifacts_dir) as temporary:
+        staged = Path(temporary) / safe_name
+        wb.save(staged)
+        if literal_text:
+            check_export(len(records), len(ordered_cols), staged.stat().st_size)
+            checked = load_workbook(staged, read_only=True)
+            try:
+                valid = checked.sheetnames == wb.sheetnames and all(
+                    all(
+                        tuple(value if value != "" else None for value in expected) == actual
+                        for expected, actual in zip(wb[sheet].values, checked[sheet].values, strict=True)
+                    )
+                    for sheet in wb.sheetnames
+                )
+                if template_path is None:
+                    detail = iter(checked[ws_detail.title].values)
+                    valid = valid and next(detail, ()) == tuple(ordered_cols) and all(
+                        actual == tuple(_literal(row.get(col)) if row.get(col) != "" else None for col in ordered_cols)
+                        for actual, row in zip(detail, flat_records, strict=True)
+                    )
+            finally:
+                checked.close()
+            if not valid:
+                raise WorkbenchError(500, "INVALID_REPORT", "Excel 回读内容与导出数据不一致")
+        if session_dir is not None:
+            with job():
+                check_storage_growth(session_dir, len(raw_json_bytes))
+                staged_raw = Path(temporary) / "raw_records.json"
+                staged_raw.write_bytes(raw_json_bytes)
+                before_publish()
+                staged_raw.replace(raw_json_path)
+                staged.replace(out_path)
+        else:
+            before_publish()
+            raw_json_path.write_bytes(raw_json_bytes)
+            staged.replace(out_path)
 
     return {
         "run_id": clean_run_id,
@@ -306,6 +404,7 @@ _ALLOWED_ARCHIVE_SUFFIXES = frozenset({
 def _is_owned_workbench_session_artifact(src: Path, owner_key: str) -> bool:
     """Return True if `src` resides inside an active owner's workbench_sessions/<sid>/(artifacts|work|uploads|screenshots)."""
     from jiuwenswarm.common.paths import get_workspace_root_dir
+    from jiuwenswarm.genesis_workbench.history_store import requires_delivery_receipt
 
     sessions_root = (get_workspace_root_dir() / "workbench_sessions").resolve()
     if not src.is_relative_to(sessions_root):
@@ -324,7 +423,10 @@ def _is_owned_workbench_session_artifact(src: Path, owner_key: str) -> bool:
         if not binding_path.is_file() or binding_path.resolve(strict=True) != binding_path:
             return False
         parsed = json.loads(binding_path.read_text(encoding="utf-8"))
-        return isinstance(parsed, dict) and str(parsed.get("owner") or "").strip() == owner_key
+        return (
+            isinstance(parsed, dict) and str(parsed.get("owner") or "").strip() == owner_key
+            and not (parsed.get("session_instance_id") and requires_delivery_receipt(Path(*rel_parts[1:])))
+        )
     except (OSError, ValueError, RuntimeError):
         return False
 

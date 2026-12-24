@@ -14,6 +14,12 @@ const {
   parseSafeWebUrl,
 } = require('../../jiuwenswarm/channels/desktop/electron/workbench_views.cjs');
 
+function recordedBatch(script, events, documentId = 'd'.repeat(32)) {
+  const [recording] = JSON.parse(script.slice(script.lastIndexOf('(...[') + 4, -1));
+  return { recording, documentId, seq: events.length, events: events.map((e, i) =>
+    ({ seq: i + 1, control: i + 1, time: e.timestamp, kind: e.kind })) };
+}
+
 function createElectronMocks() {
   const childViews = new Set();
   const ownerListeners = new Map();
@@ -141,10 +147,11 @@ test('a classic HTML table can expose column headers in its first body row', () 
   const url = 'https://local.example.test/reservations?page=2';
   const args = { index: 1, expectedUrl: url, expectedHeaders: [], requireUniqueTable: true };
   const output = vm.runInNewContext(`(${extractVisibleTable.toString()})(args)`, {
-    args, window: { location: { href: url } }, document: { querySelectorAll: () => [table] },
+    args, window: { location: { href: url } }, document: { querySelectorAll: selector => selector === 'table' ? [table] : [] },
     getComputedStyle: () => ({ visibility: 'visible' }),
   });
   assert.deepEqual(JSON.parse(JSON.stringify(output)), {
+    pagination: { page: 1, table: 1, hasNext: false, numbered: false },
     columns: ['业务类型', '预约时间'],
     records: [{ 业务类型: '行政许可', 预约时间: '2025-03-26 14:00' }],
   });
@@ -152,10 +159,11 @@ test('a classic HTML table can expose column headers in its first body row', () 
   const otherTable = element({ tHead: null, tBodies: [{ rows: [otherHeading] }], rows: [otherHeading], querySelector: () => null });
   const selected = vm.runInNewContext(`(${extractVisibleTable.toString()})(args)`, {
     args: { ...args, expectedHeaders: ['预约时间'] },
-    window: { location: { href: url } }, document: { querySelectorAll: () => [otherTable, table] },
+    window: { location: { href: url } }, document: { querySelectorAll: selector => selector === 'table' ? [otherTable, table] : [] },
     getComputedStyle: () => ({ visibility: 'visible' }),
   });
-  assert.deepEqual(JSON.parse(JSON.stringify(selected)), JSON.parse(JSON.stringify(output)));
+  assert.deepEqual(JSON.parse(JSON.stringify(selected)), { ...JSON.parse(JSON.stringify(output)),
+    pagination: { ...JSON.parse(JSON.stringify(output.pagination)), table: 2 } });
 });
 
 test('an unlabelled select-all checkbox does not invalidate labelled data columns', () => {
@@ -173,10 +181,11 @@ test('an unlabelled select-all checkbox does not invalidate labelled data column
   const url = 'https://local.example.test/reservations';
   const result = () => vm.runInNewContext(`(${extractVisibleTable.toString()})(args)`, {
     args: { index: 1, expectedUrl: url, expectedHeaders: [], requireUniqueTable: true },
-    window: { location: { href: url } }, document: { querySelectorAll: () => [table] },
+    window: { location: { href: url } }, document: { querySelectorAll: selector => selector === 'table' ? [table] : [] },
     getComputedStyle: () => ({ visibility: 'visible' }),
   });
   assert.deepEqual(JSON.parse(JSON.stringify(result())), {
+    pagination: { page: 1, table: 1, hasNext: false, numbered: false },
     columns: ['业务类型', '预约时间'],
     records: [{ 业务类型: '行政许可', 预约时间: '2025-03-26' }],
   });
@@ -278,13 +287,12 @@ test('workbench views support embedded viewport, popout/dock, thumbnail, and log
   assert.equal(wb.dock('oa'), true);
   assert.equal(wb.listTabs().find(t => t.tabId === 'oa').embedded, true);
 
-  // Personal app survives logout cleanup while org app is closed and partition cleared.
+  // Personal tabs also hold live DOM, session storage and cached API responses.
   await wb.open('personal-1', 'https://notes.example.com', '我的笔记', { embedded: true, source: 'personal' });
   await wb.clearSessionData();
   assert.ok(stateEvents.some(e => e.tabId === 'oa' && e.closed === true));
   const remaining = wb.listTabs();
-  assert.equal(remaining.length, 1);
-  assert.equal(remaining[0].tabId, 'personal-1');
+  assert.deepEqual(remaining, []);
   assert.deepEqual(mocks.getClearedCounts(), { clearedStorage: 1, clearedCache: 1 });
 });
 
@@ -369,11 +377,7 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
       const frame0 = {
         executeJavaScript: async script => {
           this.frame0Calls += 1;
-          if (script.includes('__genesisRecorderSteps') && script.includes('slice()')) {
-            return [{ kind: 'input', tag: 'input', label: '客户名称', valuePreview: '启元科技', timestamp: 100 }];
-          }
-          if (script.includes('__genesisRecorderSteps') && script.includes('length')) return 1;
-          if (script.includes('__genesisRecorderCleanup')) return true;
+          if (script.includes('__workpalTeachingV2')) return recordedBatch(script, [{ kind: 'input', timestamp: 100 }]);
           if (script.includes('genesis-ai-filled') && script.includes('matchedIds')) {
             return { appliedCount: 1, skipped: [], matchedIds: ['gf-f0-1'], snapshot: [{ fieldId: 'gf-f0-1', prevValue: '' }], submitGuardHighlighted: 0 };
           }
@@ -395,11 +399,7 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
       const frame1 = {
         executeJavaScript: async script => {
           this.frame1Calls += 1;
-          if (script.includes('__genesisRecorderSteps') && script.includes('slice()')) {
-            return [{ kind: 'click', tag: 'button', label: '保存草稿', valuePreview: '', timestamp: 200 }];
-          }
-          if (script.includes('__genesisRecorderSteps') && script.includes('length')) return 1;
-          if (script.includes('__genesisRecorderCleanup')) return true;
+          if (script.includes('__workpalTeachingV2')) return recordedBatch(script, [{ kind: 'click', timestamp: 200 }]);
           if (script.includes('genesis-ai-filled') && script.includes('matchedIds')) {
             return { appliedCount: 1, skipped: [], matchedIds: ['gf-f1-1'], snapshot: [{ fieldId: 'gf-f1-1', isContentEditable: true, prevValue: '' }], submitGuardHighlighted: 1 };
           }
@@ -462,10 +462,10 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
   const status = await wb.getRecordingStatus('erp');
   assert.equal(status.recording, true);
   assert.equal(status.stepCount, 2);
-  const stopped = await wb.stopRecording('erp');
+  const stopped = await wb.stopRecording('erp', status.recordingId);
   assert.equal(stopped.steps.length, 2);
-  assert.equal(stopped.steps[0].label, '客户名称');
-  assert.equal(stopped.steps[1].label, '保存草稿');
+  assert.equal(stopped.steps[0].kind, 'input');
+  assert.equal(stopped.steps[1].kind, 'click');
 });
 
 test('Electron mainWindow routes external popups to system browser via shell.openExternal (RFC 8252)', () => {
@@ -660,8 +660,8 @@ test('cross-page recording harvests before will-navigate, autoOpen wakes registe
       super(opts);
       createdViews.push(this);
       this.webContents.executeJavaScript = async script => {
-        if (script.includes('__genesisRecorderSteps') && script.includes('slice()')) {
-          return currentPageSteps.slice();
+        if (script.includes('__workpalTeachingV2')) {
+          return recordedBatch(script, currentPageSteps, currentPageSteps[0]?.kind === 'input' ? 'c'.repeat(32) : 'b'.repeat(32));
         }
         return true;
       };
@@ -684,7 +684,7 @@ test('cross-page recording harvests before will-navigate, autoOpen wakes registe
   wb.releaseLease('crm-app', 'l1');
 
   // 2) Cross-page recording preserves Page 1 steps via will-navigate before Page 2 replaces DOM.
-  await wb.startRecording('crm-app');
+  const first = await wb.startRecording('crm-app');
   const view = createdViews[0];
   const willNavHandler = view.listeners.get('will-navigate');
   assert.equal(typeof willNavHandler, 'function');
@@ -692,17 +692,28 @@ test('cross-page recording harvests before will-navigate, autoOpen wakes registe
   await new Promise(r => setTimeout(r, 20));
   // Simulate full page unload -> Page 2 only has its own new step.
   currentPageSteps = [{ kind: 'input', tag: 'input', label: '检索关键词', valuePreview: '华东', timestamp: 250 }];
-  const stopped = await wb.stopRecording('crm-app');
+  const stopped = await wb.stopRecording('crm-app', first.recordingId);
   assert.equal(stopped.steps.length, 2);
-  assert.equal(stopped.steps[0].label, '智能体菜单');
-  assert.equal(stopped.steps[1].label, '检索关键词');
+  assert.equal(stopped.steps[0].kind, 'click');
+  assert.equal(stopped.steps[1].kind, 'input');
+  assert.deepEqual(stopped.gaps, [{ after: 1, reason: 'navigation' }]);
+  assert.equal(stopped.limitReached, false);
+
+  currentPageSteps = Array.from({ length: 241 }, (_, i) => ({
+    kind: 'click', label: `Step ${i}`, timestamp: 1000 + i,
+  }));
+  const next = await wb.startRecording('crm-app');
+  const limited = await wb.stopRecording('crm-app', next.recordingId);
+  assert.equal(limited.steps.length, 240);
+  assert.equal(limited.limitReached, true);
 
   // 3) clearSessionData revokes leases even on personal tabs.
   const lease = wb.acquireLease('crm-app', { leaseId: 'l-personal', mode: 'exclusive', ownerType: 'agent' });
   assert.equal(lease.ok, true);
   await wb.clearSessionData();
   const reacquired = wb.acquireLease('crm-app', { leaseId: 'l-after-logout', mode: 'exclusive', ownerType: 'agent' });
-  assert.equal(reacquired.ok, true);
+  assert.equal(reacquired.ok, false);
+  assert.equal(reacquired.reason, 'TAB_NOT_FOUND');
 });
 
 test('smart auto-vision triggers for large canvas/PDF even with nav controls and respects disableAutoVisual', async () => {
@@ -838,13 +849,12 @@ test('5D click matcher waits for async render, passes aria/container locators, a
   assert.equal(res.locator.containerText, 'Kubernetes 知识图谱评测');
   assert.ok(capturedClickScripts[0].includes('进入Kubernetes 知识图谱评测'));
 
-  // 2) Interactive target picker captures full 5D locator on user click and replays deferred native click.
+  // Picking must never dispatch an action, even when an isolated host is unavailable.
+  wb.setViewport('studio', { x: 0, y: 0, width: 900, height: 600 }, false);
   const picked = await wb.pickTargetElement('studio', { stepLabel: '进入Kubernetes 知识图谱评测', timeoutMs: 5000 });
-  assert.equal(picked.ok, true);
-  assert.equal(picked.picked, true);
-  assert.equal(pickerReplayed, true);
-  assert.equal(picked.locator.aria_label, '进入Kubernetes 知识图谱评测');
-  assert.equal(picked.locator.container_text, 'Kubernetes 知识图谱评测');
+  assert.equal(pickerReplayed, false);
+  assert.equal(picked.ok, false);
+  assert.equal(picked.reason, 'PICKER_UNAVAILABLE');
 
   // 3) cancelPickTarget cancels cleanly.
   assert.equal(await wb.cancelPickTarget('studio'), true);
@@ -1490,4 +1500,354 @@ test('closing a popped-out standalone window docks the live page back without cl
   assert.equal(thirdStandalone.simulateUserClose(), true);
   assert.equal(wb.listTabs().some(t => t.tabId === 'tab-c'), false);
   assert.equal(stateEvents.some(e => e.tabId === 'tab-c' && e.closed === true), true);
+});
+
+test('P5.3 real DOM recording preserves repeated actions, redacts at source and isolates pauses', {
+  skip: !process.env.SWARM_TEST_MODULES,
+}, async () => {
+  const { chromium } = require(path.resolve(process.env.SWARM_TEST_MODULES, 'playwright'));
+  const browser = await chromium.launch({ executablePath: process.env.WORKPAL_TEST_CHROMIUM });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<button id="a">Find</button><button data-testid="b">Find</button>' +
+      '<input id="query"><input type="password"><input autocomplete="one-time-code">' +
+      '<input type="checkbox"><select><option>A</option><option>private-option</option></select>' +
+      '<iframe srcdoc="<button>Find</button>"></iframe>');
+    const mocks = createElectronMocks();
+    const batches = [];
+    class View extends mocks.FakeWebContentsView {
+      constructor(opts) {
+        super(opts);
+        this.webContents.mainFrame = { framesInSubtree: page.frames().map(frame => ({
+          executeJavaScript: async script => {
+            const result = await frame.evaluate(script);
+            batches.push(result);
+            return result;
+          },
+        })) };
+      }
+    }
+    const wb = createWorkbenchViews({ BaseWindow: mocks.FakeBaseWindow, WebContentsView: View,
+      session: mocks.session, shell: mocks.shell, getOwner: () => mocks.owner });
+    await wb.open('test', 'https://local.test/?ticket=private-url', 'private-title', { embedded: true });
+    const { recordingId } = await wb.startRecording('test');
+    try {
+      await page.locator('#query').fill('private-query');
+      await page.locator('#a').dblclick();
+      await page.locator('button').nth(1).click();
+      const live = await wb.getRecordingStatus('test');
+      assert.equal(live.stepCount, 4);
+      assert.deepEqual(live.latest, { kind: 'click', frame: 1, control: 3 });
+      assert.equal((await wb.getRecordingStatus('test')).stepCount, 4);
+      await wb.pauseRecording('test', recordingId, true);
+      await page.locator('#query').fill('paused-value');
+      await page.locator('#a').click();
+      await wb.pauseRecording('test', recordingId, false);
+      await page.locator('#query').fill('');
+      await page.locator('input[type=password]').fill('private-pass');
+      await page.locator('[autocomplete]').fill('private-otp');
+      await page.locator('select').press('ArrowDown');
+      await page.locator('input[type=checkbox]').check();
+      await page.frameLocator('iframe').locator('button').click();
+      await page.locator('#a').press('Enter');
+      const end = await wb.stopRecording('test', recordingId);
+      assert.equal(end.version, 2);
+      assert.deepEqual(end.steps.map(s => s.kind), ['input', 'click', 'click', 'click', 'clear', 'select', 'check', 'click', 'click']);
+      assert.equal(new Set(end.steps.map(s => s.eventId)).size, end.steps.length);
+      assert.equal(end.steps[1].control, end.steps[2].control);
+      assert.notEqual(end.steps[1].control, end.steps[3].control);
+      assert.notEqual(end.steps[1].frame, end.steps[7].frame);
+      assert.ok(end.gaps.some(g => g.reason === 'sensitive'));
+      assert.doesNotMatch(JSON.stringify([batches, end]), /private-|paused-value/);
+      await page.locator('input[type=password],[autocomplete]').evaluateAll(nodes => nodes.forEach(el => el.remove()));
+      const next = await wb.startRecording('test');
+      await assert.rejects(wb.stopRecording('test', recordingId));
+      for (let i = 0; i < 61; i++) await page.keyboard.press('Enter');
+      const many = await wb.stopRecording('test', next.recordingId);
+      assert.equal(many.steps.length, 61);
+      assert.deepEqual(many.gaps, []);
+    } finally { wb.close('test'); }
+  } finally { await browser.close(); }
+});
+
+test('P5.3 partial batches, duplicate delivery, obsolete document and timeout cannot look complete', async () => {
+  const { createRecorder } = require('../../jiuwenswarm/channels/desktop/electron/workbench_recording.cjs');
+  let scenario = 'gap';
+  const frame = { async executeJavaScript(code) {
+    if (scenario === 'timeout') return new Promise(() => {});
+    const result = recordedBatch(code, [{ kind: 'click', timestamp: 1 }, { kind: 'click', timestamp: 2 }]);
+    if (scenario === 'gap') result.events.shift();
+    if (scenario === 'reject') throw Error('detached private-error');
+    return result;
+  } };
+  const recorder = createRecorder({ isDestroyed: () => false }, () => [frame], 1);
+  await recorder.tick();
+  await recorder.tick();
+  scenario = 'reject';
+  await recorder.tick();
+  scenario = 'timeout';
+  const final = await recorder.stop();
+  assert.equal(final.steps.length, 1);
+  assert.deepEqual(final.gaps.map(g => g.reason), ['sequence', 'frame', 'timeout']);
+  assert.doesNotMatch(JSON.stringify(final), /private-error/);
+});
+
+test('P5.3 popup, download, close and overlapping tabs cannot grant a recording lease or certify a result', async () => {
+  const mocks = createElectronMocks();
+  let view;
+  class RecordingView extends mocks.FakeWebContentsView {
+    constructor(opts) {
+      super(opts);
+      view = this;
+      this.webContents.setWindowOpenHandler = handler => { this.popup = handler; };
+      this.webContents.executeJavaScript = async code =>
+        code.includes('__workpalTeachingV2') ? recordedBatch(code, []) : true;
+    }
+  }
+  const wb = createWorkbenchViews({ BaseWindow: mocks.FakeBaseWindow, WebContentsView: RecordingView,
+    session: mocks.session, shell: mocks.shell, getOwner: () => mocks.owner });
+  await wb.open('second', 'https://second.test/', 'Second', { embedded: true });
+  await wb.open('demo', 'https://demo.test/', 'Demo', { embedded: true });
+  const first = await wb.startRecording('demo');
+  try {
+    await assert.rejects(wb.startRecording('second'));
+    assert.equal(wb.acquireLease('second', { leaseId:'other', mode:'exclusive', ownerType:'agent' }).ok, false);
+    await assert.rejects(wb.startRecording('demo'));
+    assert.equal(wb.acquireLease('demo', { leaseId:'job', mode:'exclusive', ownerType:'agent' }).ok, false);
+    await assert.rejects(wb.inspectPage('demo'), /RECORDING/);
+    assert.equal(wb.getCdpTargetId('demo'), null);
+    assert.equal(await wb.captureThumbnail('demo'), null);
+    assert.equal(wb.acquireLease('demo', { leaseId:'other', ownerType:'recorder' }).ok, false);
+    assert.deepEqual(await wb.listCapturedApis('demo'), { apis: [] });
+    view.popup({url:'https://demo.test/login'});
+    wb.recordDownload(view.webContents);
+    view.listeners.get('render-process-gone')();
+    const stopped = await wb.stopRecording('demo', first.recordingId);
+    assert.deepEqual(stopped.gaps.map(g => g.reason), ['popup','download','closed']);
+    const next = await wb.startRecording('demo');
+    wb.close('demo');
+    await assert.rejects(wb.stopRecording('demo', next.recordingId));
+  } finally { wb.close('second'); wb.close('demo'); }
+});
+
+test('desktop payloads include the runtime dependencies of the Workbench view and MCP wrapper', () => {
+  const root = require('node:path').resolve(__dirname, '../..');
+  const files = ['scripts/build-electron-exe.ps1','scripts/build-electron-exe.sh','packaging/linux/common/build-payload.sh'];
+  for (const path of files) {
+    const source = require('node:fs').readFileSync(root + '/' + path, 'utf8');
+    for (const name of ['workbench_targets.cjs','workbench_recording.cjs']) {
+      assert.ok(source.split(name).length >= 3, path + ' must copy and verify ' + name);
+    }
+  }
+});
+
+test('workbench open suppresses benign ERR_ABORTED/closed ERR_FAILED and translates network errors', async () => {
+  const mocks = createElectronMocks();
+  let mode = 'aborted';
+  class FlakyLoadView extends mocks.FakeWebContentsView {
+    constructor(opts) {
+      super(opts);
+      const origLoad = this.webContents.loadURL.bind(this.webContents);
+      this.webContents.loadURL = async url => {
+        if (mode === 'aborted') {
+          const err = new Error('ERR_ABORTED (-3)');
+          err.code = 'ERR_ABORTED';
+          err.errno = -3;
+          throw err;
+        }
+        if (mode === 'closed_failed') {
+          wb.close('tab-close-race');
+          const err = new Error('ERR_FAILED (-2)');
+          err.code = 'ERR_FAILED';
+          err.errno = -2;
+          throw err;
+        }
+        if (mode === 'dns') {
+          const err = new Error('ERR_NAME_NOT_RESOLVED (-105)');
+          err.code = 'ERR_NAME_NOT_RESOLVED';
+          err.errno = -105;
+          throw err;
+        }
+        return origLoad(url);
+      };
+    }
+  }
+  const wb = createWorkbenchViews({
+    BaseWindow: mocks.FakeBaseWindow,
+    WebContentsView: FlakyLoadView,
+    session: mocks.session,
+    shell: mocks.shell,
+    getOwner: () => mocks.owner,
+  });
+
+  // Reload/navigation abort (-3) should not throw an uncaught IPC error.
+  const abortedState = await wb.open('tab-aborted', 'https://app.example.test/', 'App', { embedded: true });
+  assert.equal(abortedState.tabId, 'tab-aborted');
+
+  // Manual close mid-load (-2) should resolve cleanly without throwing.
+  mode = 'closed_failed';
+  const closedState = await wb.open('tab-close-race', 'https://app.example.test/', 'App', { embedded: true });
+  assert.equal(closedState.tabId, 'tab-close-race');
+
+  // DNS failure (-105) keeps the tab open so the user can reload after VPN/network recovers,
+  // while surfacing a friendly Chinese loadError + original code.
+  mode = 'dns';
+  const dnsState = await wb.open('tab-dns', 'https://unreachable.example.test/', 'App', { embedded: true });
+  assert.equal(dnsState.tabId, 'tab-dns');
+  assert.equal(dnsState.loadErrorCode, 'ERR_NAME_NOT_RESOLVED');
+  assert.match(dnsState.loadError, /无法连接目标站点/);
+  wb.close('tab-aborted');
+  wb.close('tab-dns');
+});
+
+test('repeated setViewport calls on an already visible live tab do not emit redundant tab-state IPC', async () => {
+  const mocks = createElectronMocks();
+  const stateEvents = [];
+  const wb = createWorkbenchViews({
+    BaseWindow: mocks.FakeBaseWindow,
+    WebContentsView: mocks.FakeWebContentsView,
+    session: mocks.session,
+    shell: mocks.shell,
+    getOwner: () => mocks.owner,
+    onStateChanged: s => stateEvents.push(s),
+  });
+
+  await wb.open('tab-loop', 'https://app.example.test/index', 'App', { embedded: true });
+  stateEvents.length = 0;
+
+  // First setViewport transitions visible false -> true and emits once.
+  assert.equal(wb.setViewport('tab-loop', { x: 0, y: 40, width: 900, height: 600 }, false), true);
+  assert.equal(stateEvents.length, 1);
+
+  // Repeated setViewport updates (same or resized bounds) on an already visible live view emit 0 events.
+  assert.equal(wb.setViewport('tab-loop', { x: 0, y: 40, width: 900, height: 600 }, false), true);
+  assert.equal(wb.setViewport('tab-loop', { x: 0, y: 40, width: 820, height: 600 }, false), true);
+  assert.equal(stateEvents.length, 1);
+
+  // Hiding transitions visible true -> false and emits once; redundant null bounds emit 0 events.
+  assert.equal(wb.setViewport('tab-loop', null, false), true);
+  assert.equal(stateEvents.length, 2);
+  assert.equal(wb.setViewport('tab-loop', null, false), true);
+  assert.equal(stateEvents.length, 2);
+  wb.close('tab-loop');
+});
+
+test('popout resizes view to full standalone content bounds, supports alwaysOnTop & multi-monitor, and allows highlight_verify', async () => {
+  const mocks = createElectronMocks();
+  const createdWindows = [];
+  const createdViews = [];
+
+  class TrackingBaseWindow extends mocks.FakeBaseWindow {
+    constructor(opts) {
+      super(opts);
+      this.maximized = false;
+      this.alwaysOnTopState = false;
+      this.contentBounds = { width: opts.width || 1240, height: opts.height || 820 };
+      createdWindows.push(this);
+    }
+    getContentBounds() { return this.contentBounds; }
+    maximize() {
+      this.maximized = true;
+      this.contentBounds = { width: 1920, height: 1040 };
+      this.listeners.get('maximize')?.();
+    }
+    setAlwaysOnTop(flag) { this.alwaysOnTopState = Boolean(flag); }
+  }
+
+  class TrackingView extends mocks.FakeWebContentsView {
+    constructor(opts) {
+      super(opts);
+      createdViews.push(this);
+      this.executeResult = script => {
+        if (script.includes('highlight_verify')) {
+          return { ok: true, status: 'unique', matchCount: 1, sampleTexts: ['证明申请'] };
+        }
+        return { ok: true };
+      };
+    }
+  }
+
+  mocks.owner.getBounds = () => ({ x: 0, y: 0, width: 1400, height: 900 });
+
+  // Single-monitor popout: full-bounds resize (no half-white bug) + default alwaysOnTop=true + toggleable
+  const singleScreen = {
+    getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+    getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+  };
+  const wbSingle = createWorkbenchViews({
+    BaseWindow: TrackingBaseWindow,
+    WebContentsView: TrackingView,
+    session: mocks.session,
+    shell: mocks.shell,
+    screen: singleScreen,
+    getOwner: () => mocks.owner,
+  });
+
+  await wbSingle.open('gov', 'https://gov.example.test/proofApply', '政务平台', { embedded: true });
+  wbSingle.setViewport('gov', { x: 80, y: 60, width: 580, height: 760 }, false);
+  assert.deepEqual(createdViews[0].getBounds(), { x: 80, y: 60, width: 580, height: 760 });
+
+  assert.equal(wbSingle.popout('gov'), true);
+  const win1 = createdWindows[0];
+  // View must immediately fill the entire standalone window content bounds (not stay stuck at 580px!)
+  assert.deepEqual(createdViews[0].getBounds(), {
+    x: 0,
+    y: 0,
+    width: win1.getContentBounds().width,
+    height: win1.getContentBounds().height,
+  });
+  assert.equal(win1.alwaysOnTopState, true);
+  assert.equal(wbSingle.listTabs().find(t => t.tabId === 'gov').alwaysOnTop, true);
+
+  // Maximize event must re-sync view bounds to maximized width/height
+  win1.maximize();
+  assert.deepEqual(createdViews[0].getBounds(), { x: 0, y: 0, width: 1920, height: 1040 });
+
+  // Highlight verify must succeed while popped out (embedded === false)
+  const verified = await wbSingle.pickTargetElement('gov', {
+    kind: 'highlight_verify',
+    strategies: [{ by: 'text', value: '证明申请', match: 'exact' }],
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.status, 'unique');
+
+  // Toggle alwaysOnTop off & dock back resets alwaysOnTop, and re-popout restores single-monitor alwaysOnTop
+  assert.equal(wbSingle.setAlwaysOnTop('gov', false), false);
+  assert.equal(win1.alwaysOnTopState, false);
+  assert.equal(wbSingle.dock('gov'), true);
+  assert.equal(wbSingle.listTabs().find(t => t.tabId === 'gov').alwaysOnTop, false);
+  assert.equal(wbSingle.popout('gov'), true);
+  assert.equal(win1.alwaysOnTopState, true);
+  assert.equal(wbSingle.listTabs().find(t => t.tabId === 'gov').alwaysOnTop, true);
+  assert.deepEqual(createdViews[0].getBounds(), {
+    x: 0,
+    y: 0,
+    width: win1.getContentBounds().width,
+    height: win1.getContentBounds().height,
+  });
+  wbSingle.close('gov');
+
+  // Multi-monitor popout: targets secondary display, maximizes, and does not force alwaysOnTop
+  const dualScreen = {
+    getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+    getAllDisplays: () => [
+      { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+      { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } },
+    ],
+  };
+  const wbDual = createWorkbenchViews({
+    BaseWindow: TrackingBaseWindow,
+    WebContentsView: TrackingView,
+    session: mocks.session,
+    shell: mocks.shell,
+    screen: dualScreen,
+    getOwner: () => mocks.owner,
+  });
+  await wbDual.open('gov2', 'https://gov.example.test/proofApply', '政务平台2', { embedded: true });
+  assert.equal(wbDual.popout('gov2'), true);
+  const win2 = createdWindows[1];
+  assert.equal(win2.opts.x, 1920);
+  assert.equal(win2.maximized, true);
+  assert.equal(win2.alwaysOnTopState, false);
+  wbDual.close('gov2');
 });

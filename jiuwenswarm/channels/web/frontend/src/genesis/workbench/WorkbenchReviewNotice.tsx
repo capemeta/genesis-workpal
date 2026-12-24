@@ -1,9 +1,12 @@
-import { AlertTriangle, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Clock, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { WorkbenchTurnOutcome } from './types';
 import type { WorkbenchReviewNotice as WorkbenchReviewNoticeData, WorkbenchReviewNoticeReason } from './workbenchUxHelpers';
 
 interface WorkbenchReviewNoticeProps {
   notice: WorkbenchReviewNoticeData;
+  outcome?: WorkbenchTurnOutcome;
+  historical?: boolean;
 }
 
 function formatReviewReason(
@@ -39,9 +42,25 @@ function formatReviewReason(
   }
 }
 
-export function WorkbenchReviewNotice({ notice }: WorkbenchReviewNoticeProps) {
+export function WorkbenchReviewNotice({ notice, outcome, historical = false }: WorkbenchReviewNoticeProps) {
   const { t } = useTranslation();
-  const primaryText = formatReviewReason(t, notice.primaryReason, notice.partialCoverage);
+  const isObservedLive =
+    !historical &&
+    notice.level === 'subtle' &&
+    outcome === 'observed' &&
+    (notice.primaryReason === 'data_deliverable' || notice.primaryReason === 'numeric_summary');
+  const visualTone = historical
+    ? 'history'
+    : notice.level === 'caution'
+      ? 'caution'
+      : isObservedLive
+        ? 'advisory'
+        : 'subtle';
+  const primaryText = historical
+    ? t('workbenchReview.reason.historySnapshot')
+    : isObservedLive
+      ? t('workbenchReview.reason.observedLiveDeliverable')
+      : formatReviewReason(t, notice.primaryReason, notice.partialCoverage);
   const secondaryReason = notice.reasons[1];
   const secondaryText = secondaryReason
     ? formatReviewReason(t, secondaryReason, notice.partialCoverage)
@@ -49,15 +68,22 @@ export function WorkbenchReviewNotice({ notice }: WorkbenchReviewNoticeProps) {
 
   return (
     <div
-      className={`gwb-review-notice gwb-review-notice--${notice.level}`}
+      className={`gwb-review-notice gwb-review-notice--${visualTone}`}
       data-testid="workbench-review-notice"
       data-level={notice.level}
+      data-tone={visualTone}
       data-reason={notice.primaryReason}
       role="note"
       title={secondaryText ? `${primaryText}；${secondaryText}` : primaryText}
     >
       <span className="gwb-review-notice__icon" aria-hidden="true">
-        {notice.level === 'caution' ? <AlertTriangle size={12} /> : <ShieldCheck size={11.5} />}
+        {visualTone === 'history' ? (
+          <Clock size={12} />
+        ) : visualTone === 'caution' || visualTone === 'advisory' ? (
+          <AlertTriangle size={12} />
+        ) : (
+          <ShieldCheck size={11.5} />
+        )}
       </span>
       <span className="gwb-review-notice__text">{primaryText}</span>
     </div>

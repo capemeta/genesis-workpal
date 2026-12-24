@@ -26,14 +26,18 @@ from jiuwenswarm.genesis_workbench.models import WorkbenchApp, WorkbenchIcon, ut
 logger = logging.getLogger(__name__)
 
 _CACHE_TTL_SECONDS = 180.0
-_REQUEST_TIMEOUT_SECONDS = 6.0
+_REQUEST_TIMEOUT_SECONDS = 8.0
+_CONNECT_TIMEOUT_SECONDS = 3.0
 _CACHE_LOCK = threading.RLock()
 
 HttpClientFactory = Callable[[float], httpx.Client]
 
 
 def _default_http_client(timeout: float) -> httpx.Client:
-    return httpx.Client(timeout=timeout, follow_redirects=False)
+    return httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=min(timeout, _CONNECT_TIMEOUT_SECONDS)),
+        follow_redirects=False,
+    )
 
 
 def _cache_file_path() -> Path:
@@ -68,9 +72,21 @@ def _write_disk_cache(payload: dict[str, Any]) -> None:
         raise
 
 
+_UNREACHABLE_BACKOFF_SECONDS = 20.0
+_UNREACHABLE_BACKOFF: dict[str, float] = {}
+
+
+def is_org_catalog_in_backoff() -> bool:
+    """Return True when the platform org catalog recently timed out and is in backoff."""
+    now_ts = time.time()
+    with _CACHE_LOCK:
+        return any((now_ts - ts) < _UNREACHABLE_BACKOFF_SECONDS for ts in _UNREACHABLE_BACKOFF.values())
+
+
 def clear_workbench_org_cache() -> None:
     """Clear cached organization workbench apps (called on logout or org switch)."""
     with _CACHE_LOCK:
+        _UNREACHABLE_BACKOFF.clear()
         path = _cache_file_path()
         if path.exists():
             try:
@@ -187,6 +203,7 @@ class WorkbenchPlatformClient:
         cache_key = f"{platform_base}|{org_id}|{subject}"
         now_ts = time.time()
         stale_cached: dict[str, Any] | None = None
+        in_unreachable_backoff = False
         with _CACHE_LOCK:
             cached = _read_disk_cache()
             if cached and cached.get("cache_key") == cache_key:
@@ -201,6 +218,34 @@ class WorkbenchPlatformClient:
                         "apps": cached.get("apps") or [],
                         "error": None,
                     }
+            last_fail_ts = _UNREACHABLE_BACKOFF.get(cache_key)
+            if last_fail_ts is not None and (now_ts - last_fail_ts) < _UNREACHABLE_BACKOFF_SECONDS:
+                in_unreachable_backoff = True
+
+        if in_unreachable_backoff:
+            backoff_error = {
+                "code": "PLATFORM_UNREACHABLE",
+                "message": "暂时无法连接启元平台应用目录，已展示缓存或基础入口",
+            }
+            if stale_cached and isinstance(stale_cached.get("apps"), list) and stale_cached["apps"]:
+                return {
+                    "authenticated": True,
+                    "org_id": stale_cached.get("org_id") or org_id or None,
+                    "org_name": stale_cached.get("org_name") or org_name,
+                    "sync_source": "stale_cache",
+                    "synced_at": stale_cached.get("synced_at"),
+                    "apps": stale_cached["apps"],
+                    "error": backoff_error,
+                }
+            return {
+                "authenticated": True,
+                "org_id": org_id or None,
+                "org_name": org_name,
+                "sync_source": "configured_ecosystem",
+                "synced_at": utc_now_iso(),
+                "apps": [app.to_dict() for app in fallback_apps],
+                "error": backoff_error,
+            }
 
         endpoint = prefer_ipv4_loopback(f"{platform_base}/api/v1/workbench/apps?surface=workpal")
         extra_headers: dict[str, str] = {"Accept": "application/json"}
@@ -211,6 +256,12 @@ class WorkbenchPlatformClient:
         sync_source = "platform"
         sync_error: dict[str, str] | None = None
         remote_org_name = org_name
+        cache_age_s: float | None = (
+            max(0.0, now_ts - float(stale_cached["fetched_ts"]))
+            if stale_cached and stale_cached.get("fetched_ts") is not None
+            else None
+        )
+        req_t0 = time.monotonic()
 
         try:
             if hasattr(self._auth, "request_with_auth_retry"):
@@ -257,7 +308,17 @@ class WorkbenchPlatformClient:
                 "error": {"code": "TOKEN_UNAVAILABLE", "message": "企业登录令牌暂不可用，已展示基础生态入口"},
             }
         except Exception as exc:
-            logger.warning("Failed to fetch Genesis workbench org apps: %s", exc)
+            elapsed_ms = max(0, int((time.monotonic() - req_t0) * 1000))
+            logger.warning(
+                "Failed to fetch Genesis workbench org apps: %s (ms=%d timeout=%.1fs force_refresh=%s cache_age_s=%s)",
+                exc,
+                elapsed_ms,
+                _REQUEST_TIMEOUT_SECONDS,
+                force_refresh,
+                f"{cache_age_s:.1f}" if cache_age_s is not None else "-",
+            )
+            with _CACHE_LOCK:
+                _UNREACHABLE_BACKOFF[cache_key] = time.time()
             resp = None
             sync_source = "configured_ecosystem"
             remote_apps = fallback_apps
@@ -334,6 +395,7 @@ class WorkbenchPlatformClient:
             }
 
         with _CACHE_LOCK:
+            _UNREACHABLE_BACKOFF.pop(cache_key, None)
             _write_disk_cache(
                 {
                     "cache_key": cache_key,

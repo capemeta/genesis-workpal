@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkbenchChartCategory, WorkbenchChartView, WorkbenchPageTrend } from './pageTrend';
 
@@ -8,9 +8,8 @@ const SERIES_COLORS = [
 ];
 
 function formatChartNumber(value: number): string {
-  if (!Number.isFinite(value)) return '0';
-  if (Number.isInteger(value)) return value.toLocaleString();
-  return Number(value.toFixed(2)).toLocaleString();
+  if (!Number.isFinite(value)) return '—';
+  return value.toLocaleString(undefined, { maximumSignificantDigits: 15 });
 }
 
 function truncateLabel(text: string, maxLen: number): string {
@@ -38,7 +37,13 @@ function resolveSupportedViews(chart: WorkbenchPageTrend, defaultView: Workbench
   return ['donut', 'horizontal_bar', 'bar', 'table'];
 }
 
-export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend }) {
+export function WorkbenchPageTrendCard({
+  chart,
+  headerAction,
+}: {
+  chart: WorkbenchPageTrend;
+  headerAction?: ReactNode;
+}) {
   const { t } = useTranslation();
   const isTimeSeries = Boolean(chart.points && chart.points.length > 0 && chart.unit);
   const categories: WorkbenchChartCategory[] = useMemo(
@@ -180,11 +185,13 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
   };
 
   const renderHorizontalBar = () => {
-    const maxVal = Math.max(...categories.map((c) => Math.abs(c.value)), 1);
+    const minVal = Math.min(0, ...categories.map((item) => item.value));
+    const range = Math.max(0, ...categories.map((item) => item.value)) - minVal || 1;
     return (
       <div className="gwb-chart-hbar" data-testid="workbench-chart-hbar" role="img" aria-label={`${title} · ${subtitle}`}>
         {categories.map((item, idx) => {
-          const widthPct = Math.max(2, (Math.abs(item.value) / maxVal) * 100);
+          const widthPct = (Math.abs(item.value) / range) * 100;
+          const offset = ((Math.min(0, item.value) - minVal) / range) * 100;
           const pctText = item.percent != null ? ` (${item.percent}%)` : '';
           return (
             <div key={`${item.label ?? '__empty__'}-${idx}`} className="gwb-chart-hbar__row">
@@ -202,6 +209,7 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
                   className="gwb-chart-hbar__fill"
                   style={{
                     width: `${widthPct}%`,
+                    marginLeft: `${offset}%`,
                     background: SERIES_COLORS[idx % SERIES_COLORS.length],
                   }}
                 />
@@ -218,33 +226,34 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
       ? (chart.points || []).map((p) => ({ label: p.period, value: p.count, percent: undefined }))
       : categories.map((c) => ({ label: groupLabel(c.label), value: c.value, percent: c.percent }));
     if (!items.length) return null;
-    const maxVal = Math.max(...items.map((item) => Math.abs(item.value)), 1);
+    const minVal = Math.min(0, ...items.map((item) => item.value));
+    const maxVal = Math.max(0, ...items.map((item) => item.value));
     const left = 34;
     const right = 278;
     const top = 18;
     const bottom = 108;
+    const scale = (bottom - top) / (maxVal - minVal || 1);
+    const baseline = top + maxVal * scale;
     const usableW = right - left;
     const step = usableW / items.length;
-    const barW = Math.max(6, Math.min(28, step * 0.62));
+    const barW = Math.min(28, step * 0.62);
 
     return (
       <svg viewBox="0 0 288 138" role="img" aria-label={`${title} · ${subtitle}`} data-testid="workbench-chart-bar">
         <path className="gwb-page-trend__axis" d={`M ${left} ${top} V ${bottom} H ${right}`} />
         <path className="gwb-page-trend__grid" d={`M ${left} ${top} H ${right}`} />
         <text x={left - 5} y={top + 3} textAnchor="end">{formatChartNumber(maxVal)}</text>
-        <text x={left - 5} y={bottom + 3} textAnchor="end">0</text>
+        <text x={left - 5} y={bottom + 3} textAnchor="end">{formatChartNumber(minVal)}</text>
+        <path className="gwb-page-trend__axis" d={`M ${left} ${baseline} H ${right}`} />
         {items.map((item, idx) => {
-          const barH = Math.max(2, ((Math.abs(item.value) / maxVal) * (bottom - top)));
+          const barH = Math.abs(item.value) * scale;
           const x = left + idx * step + (step - barW) / 2;
-          const y = bottom - barH;
+          const y = item.value < 0 ? baseline : baseline - barH;
           const color = isTimeSeries ? SERIES_COLORS[0] : SERIES_COLORS[idx % SERIES_COLORS.length];
           return (
             <g key={`${item.label}-${idx}`}>
               <rect x={x} y={y} width={barW} height={barH} rx={2} fill={color}>
-                <title>
-                  {item.label}: {formatChartNumber(item.value)}
-                  {item.percent != null ? ` (${item.percent}%)` : ''}
-                </title>
+                <title>{`${item.label}: ${formatChartNumber(item.value)}${item.percent != null ? ` (${item.percent}%)` : ''}`}</title>
               </rect>
               {items.length <= 10 ? (
                 <text x={x + barW / 2} y={Math.max(11, y - 3)} textAnchor="middle">
@@ -267,9 +276,11 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
     const points = chart.points || [];
     if (!points.length) return null;
     const series = chart.grouping?.series || [{ label: null, counts: points.map(({ count }) => count) }];
-    const maxCount = effectiveView === 'stacked_bar'
-      ? Math.max(...points.map((p) => p.count), 1)
-      : Math.max(...series.map((group) => Math.max(...group.counts, 0)), 1);
+    const values = effectiveView === 'stacked_bar'
+      ? points.map(({ count }) => count)
+      : series.flatMap(({ counts }) => counts.filter((value): value is number => value != null));
+    const minCount = Math.min(...values, 0);
+    const maxCount = Math.max(...values, 0) || (minCount === 0 ? 1 : 0);
     const toTimestamp = (period: string) => {
       if (chart.unit === 'quarter') {
         const m = /^(\d{4})-Q([1-4])$/.exec(period);
@@ -291,13 +302,13 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
         ? (points.length === 1 ? (left + right) / 2 : left + ((right - left) * idx) / (points.length - 1))
         : left + (right - left) * ((timestamps[idx] - start) / (end - start)),
     }));
-    const y = (count: number) => bottom - (bottom - top) * (count / maxCount);
+    const y = (count: number) => bottom - (bottom - top) * ((count - minCount) / (maxCount - minCount));
     const first = periods[0];
     const last = periods[periods.length - 1];
 
     if (effectiveView === 'stacked_bar') {
       const step = (right - left) / points.length;
-      const barW = Math.max(5, Math.min(24, step * 0.65));
+      const barW = Math.min(24, step * 0.65);
       return (
         <svg viewBox="0 0 286 133" role="img" aria-label={`${title} · ${subtitle}`}>
           <path className="gwb-page-trend__axis" d={`M ${left} ${top} V ${bottom} H ${right}`} />
@@ -322,10 +333,10 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
                       x={x}
                       y={stackBottom}
                       width={barW}
-                      height={Math.max(1, h)}
+                      height={h}
                       fill={SERIES_COLORS[sIdx % SERIES_COLORS.length]}
                     >
-                      <title>{period} · {groupLabel(group)} · {formatChartNumber(val)}</title>
+                      <title>{`${period} · ${groupLabel(group)} · ${formatChartNumber(val)}`}</title>
                     </rect>
                   );
                 })}
@@ -341,17 +352,24 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
         <path className="gwb-page-trend__axis" d={`M ${left} ${top} V ${bottom} H ${right}`} />
         <path className="gwb-page-trend__grid" d={`M ${left} ${top} H ${right}`} />
         <text x={left - 5} y={top + 3} textAnchor="end">{formatChartNumber(maxCount)}</text>
-        <text x={left - 5} y={bottom + 3} textAnchor="end">0</text>
+        <text x={left - 5} y={bottom + 3} textAnchor="end">{formatChartNumber(minCount)}</text>
         <text x={first.x} y={126} textAnchor={first === last ? 'middle' : 'start'}>{first.period}</text>
         {first !== last ? <text x={last.x} y={126} textAnchor="end">{last.period}</text> : null}
         {series.map(({ label: group, counts }, index) => (
           <g key={index} style={{ color: SERIES_COLORS[index % SERIES_COLORS.length] }}>
-            <polyline className="gwb-page-trend__line" points={periods.map(({ x }, i) => `${x},${y(counts[i])}`).join(' ')} />
-            {periods.length <= 80 ? periods.map(({ period, x }, i) => (
-              <circle className="gwb-page-trend__point" key={period} cx={x} cy={y(counts[i])} r={2.8}>
-                <title>{period} · {chart.grouping ? `${groupLabel(group)} · ` : ''}{counts[i]}</title>
-              </circle>
-            )) : null}
+            <path className="gwb-page-trend__line" d={periods.map(({ x }, i) => {
+              const value = counts[i];
+              return value == null ? '' : `${counts[i - 1] == null ? 'M' : 'L'}${x},${y(value)}`;
+            }).join(' ')} />
+            {periods.map(({ period, x }, i) => {
+              const value = counts[i];
+              if (value == null || (periods.length > 80 && (counts[i - 1] != null || counts[i + 1] != null))) return null;
+              return (
+                <circle className="gwb-page-trend__point" key={period} cx={x} cy={y(value)} r={2.8}>
+                  <title>{`${period} · ${chart.grouping ? `${groupLabel(group)} · ` : ''}${formatChartNumber(value)}`}</title>
+                </circle>
+              );
+            })}
           </g>
         ))}
       </svg>
@@ -372,13 +390,13 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
               </tr>
             </thead>
             <tbody>
-              {chart.points.map(({ period }, i) => series.map(({ label: group, counts }, seriesIndex) => (counts[i] > 0 ? (
+              {chart.points.map(({ period }, i) => series.map(({ label: group, counts }, seriesIndex) => (
                 <tr key={`${period}-${seriesIndex}`}>
                   <td>{period}</td>
                   {chart.grouping ? <td>{groupLabel(group)}</td> : null}
-                  <td>{formatChartNumber(counts[i])}</td>
+                  <td>{counts[i] == null ? '—' : formatChartNumber(counts[i])}</td>
                 </tr>
-              ) : null)))}
+              )))}
             </tbody>
           </table>
         </div>
@@ -419,20 +437,25 @@ export function WorkbenchPageTrendCard({ chart }: { chart: WorkbenchPageTrend })
           <strong>{title}</strong>
           <span>{subtitle}</span>
         </div>
-        {supportedViews.length > 1 ? (
-          <div className="gwb-chart-switcher" role="tablist" aria-label={t('workbenchChart.switchView')}>
-            {supportedViews.map((view) => (
-              <button
-                key={view}
-                type="button"
-                role="tab"
-                aria-selected={effectiveView === view}
-                className={`gwb-chart-switcher__btn${effectiveView === view ? ' gwb-chart-switcher__btn--active' : ''}`}
-                onClick={() => setSelectedView(view)}
-              >
-                {t(`workbenchChart.view.${view}`)}
-              </button>
-            ))}
+        {(supportedViews.length > 1 || headerAction) ? (
+          <div className="gwb-page-trend__header-actions">
+            {supportedViews.length > 1 ? (
+              <div className="gwb-chart-switcher" role="tablist" aria-label={t('workbenchChart.switchView')}>
+                {supportedViews.map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveView === view}
+                    className={`gwb-chart-switcher__btn${effectiveView === view ? ' gwb-chart-switcher__btn--active' : ''}`}
+                    onClick={() => setSelectedView(view)}
+                  >
+                    {t(`workbenchChart.view.${view}`)}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {headerAction ? headerAction : null}
           </div>
         ) : null}
       </figcaption>

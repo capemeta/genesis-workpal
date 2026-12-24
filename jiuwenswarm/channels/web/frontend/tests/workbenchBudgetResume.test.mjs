@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 
 await build({
   stdin: {
-    contents: "export * from './src/genesis/workbench/useWorkbenchStore'; export * from './src/genesis/library/libraryChatBridge'; export { toastStore } from './src/components/ui/Toast/toastStore'; export { default as i18n } from './src/i18n';",
+    contents: "export * from './src/genesis/workbench/verification'; export * from './src/genesis/workbench/useWorkbenchStore'; export * from './src/genesis/library/libraryChatBridge'; export { toastStore } from './src/components/ui/Toast/toastStore'; export { default as i18n } from './src/i18n';",
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -19,6 +19,9 @@ await build({
 });
 
 const {
+  contractDigest,
+  parseTaskPlan,
+  verificationSummary,
   discardComposerInjections,
   dispatchLibraryToChat,
   enqueueComposerInjection,
@@ -127,6 +130,110 @@ function resetTabState(tabId) {
   });
 }
 
+test('a confirmed plan is sent once and only host facts appear as verified', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  try {
+    setupBrowserAndElectronEnv();
+    const tab = 'tab_' + 'a'.repeat(32);
+    resetTabState(tab);
+    const plan = { version: 2, sources: [{ scope_values: { team: "A" }, app_id: tab, url: 'https://orders.test/list', tab_id: tab,
+      key_path: 'id', grain: 'shipment', scope_digest: '7'.repeat(64) }], metrics: [{ metric: 'count' }],
+      comparisons: [], formats: [], charts: false };
+    const received = [];
+    const original = '件数';
+    const intent = { route: 'data', goals: [{ kind: 'metric', quote: original, metric: { metric: 'count' } }],
+      full_scope: true, exclusions: [], sources: [{ kind: 'api', all_pages: true, tab_id: tab, req_id: 'x',
+        record_key: 'id', scope_filters: { team: 'A' } }] };
+    const taskPlan = { version: 3, original, intent, token: 'b'.repeat(32), intent_digest: await contractDigest([original, intent]) };
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/sessions')) return Response.json({ session_instance_id: 'inst' });
+      received.push(JSON.parse(init.body).task_contract);
+      const id = 'ds_' + 'a'.repeat(32);
+      const verification = {
+        version: 2, turn_id: 'proof', status: received.length === 1 ? 'observed' : 'verified', missing: [],
+        contract_digest: await contractDigest(plan), contract: plan, deliveries: [], charts: [],
+        sources: [{ dataset_id: id, app: tab, url: plan.sources[0].url, rows: 42, filters: ['team'],
+          binding: plan.sources[0], digest: 'a'.repeat(64) }],
+        facts: [{ dataset_id: 'ds_' + 'b'.repeat(32), metric: 'count', total: '42', comparisons: [],
+          definition: { metric: 'count' }, digest: 'b'.repeat(64), inputs: [id], input_digests: ['a'.repeat(64)] }],
+        candidate: plan,
+      };
+      const request = JSON.parse(init.body);
+      const receipt = { ...verification, request_id: request.turn_request_id, intent_digest: taskPlan.intent_digest };
+      const receipt_digest = await contractDigest(receipt);
+      if (received.length === 3) receipt.facts[0].total = '999';
+      if (received.length === 4) receipt.request_id = 'previous-turn';
+      return new Response([['turn.started', { turn_id: 'proof' }],
+        ['ui.run', { run_id: 'run_req_' + 'd'.repeat(32), kind: 'data' }],
+        ['text.final', { text: '399 verified' }],
+        ['turn.done', { verification: receipt, receipt_digest, artifact_count: 0, turn_id: 'proof', wb_session_id: JSON.parse(init.body).wb_session_id }]].map(([event, data]) =>
+          `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    const run = (opts) => useWorkbenchStore.getState().runAiAnalysis(tab, null, '件数', opts);
+    const result = () => useWorkbenchStore.getState().messagesByTab[tab].at(-1);
+    await run();
+    assert.equal(result().turnOutcome, 'observed');
+    assert.equal(result().verifiedInput, undefined);
+    await run({ taskContract: result().verificationCandidate, taskPlan });
+    assert.equal(result().turnOutcome, 'completed');
+    assert.deepEqual(result().verifiedInput.intent, intent);
+    assert.equal(result().verifiedInput.run_id, 'run_req_' + 'd'.repeat(32));
+    assert.equal(result().verifiedInput.original, original);
+    assert.equal(result().verifiedInput.token, undefined);
+    assert.match(result().content, /42/);
+    assert.doesNotMatch(result().content, /399/);
+    for (const opts of [{ taskContract: plan, taskPlan }, { taskContract: plan, taskPlan }, undefined]) {
+      await run(opts);
+      assert.equal(result().turnOutcome, 'incomplete');
+      assert.equal(result().verifiedInput, undefined);
+      assert.doesNotMatch(result().content, /999/);
+    }
+    assert.deepEqual(received, [undefined, plan, plan, plan, undefined]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('empty success and discarded timeline claims cannot certify a task', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  try {
+    setupBrowserAndElectronEnv();
+    for (const [tab, frames] of [
+      ['empty', [['turn.done', { artifact_count: 0 }]]],
+      ['staged', [
+        ['ui.data_progress', { rows: 200000, row_limit: 200000 }],
+        ['ui.collection', { coverage: { status: 'unknown', reason: 'DATASET_BUDGET_EXCEEDED' } }],
+        ['turn.incomplete', { discard_summary: true, message: 'Limit' }],
+      ]],
+      ['unconfirmed', [['text.final', { text: '399 verified' }], ['turn.done', { artifact_count: 0 }]]],
+      ['discarded', [
+        ['text.delta', { delta: '399 verified' }], ['tool.start', { span_id: '1', tool_name: 'browser_click' }],
+        ['turn.incomplete', { discard_summary: true, message: 'Not verified' }],
+      ]],
+    ]) {
+      resetTabState(tab);
+      globalThis.fetch = async (url) => String(url).includes('/sessions')
+        ? Response.json({ session_instance_id: 'inst' })
+        : new Response([['turn.started', { turn_id: 'turn' }], ...frames].map(
+          ([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+        ).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+      await useWorkbenchStore.getState().runAiAnalysis(tab, null, 'Generate report');
+      const result = useWorkbenchStore.getState().messagesByTab[tab].at(-1);
+      assert.notEqual(result.turnOutcome, 'completed');
+      if (tab === 'staged') {
+        assert.equal(result.collections[0].coverage.reason, 'DATASET_BUDGET_EXCEEDED');
+      }
+      assert.doesNotMatch(JSON.stringify(result), /399 verified|已完成当前/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
 test('staged images move from the composer to the sent message and current turn', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
@@ -179,7 +286,7 @@ test('terminal turn toasts appear only when the result drawer is hidden', async 
     resetTabState(tabId);
     const cases = [
       { visible: true, event: 'turn.done' },
-      { visible: false, event: 'turn.done', outcome: 'completed', variant: 'success', durationMs: 3000 },
+      { visible: false, event: 'turn.done', outcome: 'incomplete', variant: 'warning', durationMs: 5000 },
       { visible: false, event: 'turn.error', outcome: 'failed', variant: 'error', durationMs: 5000 },
     ];
     for (const item of cases) {
@@ -267,6 +374,7 @@ test('stopping a runtime turn retains a chart delivered before the stop', async 
     };
     let streamController;
     globalThis.fetch = async (url, init = {}) => {
+      if (String(url).includes('/sessions')) return Response.json({ session_instance_id: 'inst' });
       if (String(url).endsWith('/cancel')) {
         assert.equal(JSON.parse(init.body).turn_id, 'partial');
         streamController.enqueue(new TextEncoder().encode('event: turn.error\ndata: {"code":"TURN_CANCELLED","message":"已中止"}\n\n'));
@@ -349,7 +457,7 @@ test('workbench discloses an unavailable live browser alongside results for exis
       const events = [
         ['turn.started', { turn_id: 'no-browser', browser_unavailable: true }],
         ['text.final', { text: '已有文件已汇总' }],
-        ['turn.done', { can_compile_skill: false }],
+        ['turn.done', { can_compile_skill: false, verification: { version: 1, status: 'reply', facts: [], sources: [], missing: [] } }],
       ];
       return new Response(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''), {
         headers: { 'Content-Type': 'text/event-stream' },
@@ -358,14 +466,16 @@ test('workbench discloses an unavailable live browser alongside results for exis
     await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '汇总已有文件');
     const result = useWorkbenchStore.getState().messagesByTab[tabId].at(-1);
     assert.equal(result.error, false);
-    assert.equal(result.content, `${i18n.t('workbenchTrace.browserUnavailable')}\n\n已有文件已汇总`);
+    assert.ok(result.content.includes(i18n.t('workbenchTrace.browserUnavailable')));
+    assert.equal(result.turnOutcome, 'incomplete');
+    assert.doesNotMatch(result.content, /已有文件已汇总/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
   }
 });
 
-test('the iteration limit preserves the confirmed summary and delivered Word without marking execution failed', async () => {
+test('the iteration limit discards unsupported summary and preserves delivered Word without marking execution failed', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
   const tabId = 'iteration-limit';
@@ -390,7 +500,8 @@ test('the iteration limit preserves the confirmed summary and delivered Word wit
     assert.equal(result.canCompileSkill, false);
     assert.equal(result.turnOutcome, 'incomplete');
     assert.equal(result.artifacts[0].filename, '阶段摘要.docx');
-    assert.match(result.content, /已生成阶段摘要\s+本轮已达到 100 轮/);
+    assert.doesNotMatch(result.content, /已生成阶段摘要/);
+    assert.match(result.content, /本轮已达到 100 轮/);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
@@ -420,7 +531,7 @@ test('runtime interruption preserves partial output and reports the interrupted 
     assert.match(requests[0], /\/runtime\/turn$/);
     const message = useWorkbenchStore.getState().messagesByTab[tabId].at(-1);
     assert.equal(message.error, true);
-    assert.match(message.content, /部分结果/);
+    assert.doesNotMatch(message.content, /部分结果/);
     assert.match(message.content, /中断/);
     assert.equal(message.artifacts[0].filename, '报告.docx');
   } finally {
@@ -818,6 +929,8 @@ test('superseding an in-flight history detail load clears sessionDetailLoadingBy
     assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], true);
 
     await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '直接开始提问');
+    assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], true);
+    useWorkbenchStore.getState().clearHistoryPreview(tabId);
     await slowSelect;
 
     assert.equal(abortedDetail, true);
@@ -862,7 +975,7 @@ test('history detail retries once when the first response body stalls', async (t
 
     assert.equal(firstSignal.aborted, true);
     assert.equal(attempts, 2);
-    assert.deepEqual(useWorkbenchStore.getState().messagesByTab[tabId], messages);
+    assert.deepEqual(useWorkbenchStore.getState().previewHistorySessionByTab[tabId].messages, messages);
     assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
     assert.equal(useWorkbenchStore.getState().sessionDetailErrorByTab[tabId], null);
   } finally {
@@ -934,11 +1047,12 @@ test('history switches immediately to a recent detail and fetches again after it
     };
 
     const store = useWorkbenchStore.getState();
+    await store.loadAppSessionHistory(tabId, { autoLoadLatest: false });
     await store.selectAppSession(tabId, firstId);
     await store.selectAppSession(tabId, secondId);
 
     const cachedSwitch = store.selectAppSession(tabId, firstId);
-    assert.equal(useWorkbenchStore.getState().activeSessionIdByTab[tabId], firstId);
+    assert.equal(useWorkbenchStore.getState().previewHistorySessionByTab[tabId].session.wb_session_id, firstId);
     assert.equal(useWorkbenchStore.getState().sessionDetailLoadingByTab[tabId], false);
     assert.deepEqual(requestedDetails, [firstId, secondId]);
     await cachedSwitch;
@@ -948,7 +1062,7 @@ test('history switches immediately to a recent detail and fetches again after it
     await store.selectAppSession(tabId, secondId);
     await store.selectAppSession(tabId, firstId);
     assert.deepEqual(requestedDetails, [firstId, secondId, firstId]);
-    assert.equal(useWorkbenchStore.getState().messagesByTab[tabId][0].content, '2');
+    assert.equal(useWorkbenchStore.getState().previewHistorySessionByTab[tabId].messages[0].content, '2');
 
     t.mock.timers.tick(30_001);
     await store.selectAppSession(tabId, secondId);
@@ -960,7 +1074,7 @@ test('history switches immediately to a recent detail and fetches again after it
   }
 });
 
-test('runtime separates reasoning, intermediate notes, and tool spans into chronological timeline', async () => {
+test('runtime displays tool spans without exposing model claims from an uncertified legacy stream', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = globalThis.window;
   const tabId = 'runtime-span-timeline';
@@ -999,7 +1113,7 @@ test('runtime separates reasoning, intermediate notes, and tool spans into chron
         }],
         ['reasoning.delta', { span_id: 'reason_2', delta: 'Now summarizing final counts.' }],
         ['text.final', { text: '证明申请共 46 条记录，按地区统计如下。' }],
-        ['turn.done', {}],
+        ['turn.done', { verification: { version: 1, status: 'reply', facts: [], sources: [], missing: [] } }],
       ];
       return new Response(
         events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
@@ -1009,21 +1123,382 @@ test('runtime separates reasoning, intermediate notes, and tool spans into chron
 
     await useWorkbenchStore.getState().runAiAnalysis(tabId, null, '统计证明申请');
     const msg = useWorkbenchStore.getState().messagesByTab[tabId].at(-1);
-    assert.equal(msg.content, '证明申请共 46 条记录，按地区统计如下。');
-    assert.equal(msg.turnOutcome, 'completed');
-    assert.equal(msg.error, false);
-    assert.deepEqual(
-      msg.timeline.map((s) => s.kind),
-      ['reasoning', 'note', 'tool', 'tool', 'reasoning'],
+    assert.equal(msg.turnOutcome, 'incomplete');
+    assert.doesNotMatch(JSON.stringify(msg), /46 条记录|Actually let me|Now summarizing|先展开/);
+    assert.deepEqual(msg.timeline.map((s) => s.kind), ['tool', 'tool']);
+    assert.equal(msg.timeline[0].result, '控件暂不可用');
+    assert.equal(msg.timeline[1].label, '点击页面控件');
+    assert.equal(msg.timeline[1].argsPreview, 'element=e19');
+    assert.equal(msg.timeline[1].durationMs, 420);
+    assert.deepEqual(msg.timeline.map((s) => s.status), ['error', 'done']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
+
+test('a different source or measure and no delivery can never certify the requested workbook', () => {
+  const request = { version: 1, sources: [{ app_id: 'A' }], metrics: [{ metric: 'sum' }],
+    comparisons: [], formats: ['xlsx'], charts: false };
+  const wrong = { version: 1, status: 'verified', missing: [], sources: [{ app: 'B', dataset_id: 'ds_a', rows: 2 }],
+    facts: [{ dataset_id: 'ds_b', metric: 'count', comparisons: [] }] };
+  assert.equal(verificationSummary(wrong, '', request).outcome, 'incomplete');
+});
+
+test('v2 verifies only the current turn with exact input digests, metric, format and delivered bytes', async () => {
+  const binding = { app_id: 'ledger', tab_id: 'tab_' + 'a'.repeat(32), url: 'https://ledger.test/items',
+    scope_digest: 'e'.repeat(64), scope_values: { team: 'A' }, grain: 'line', key_path: 'id' };
+  const metric = { metric: 'sum', value_column: 'cost', unit_column: 'unit', input_unit: 'CNY', measure_unit: 'CNY' };
+  const plan = { version: 2, sources: [binding], metrics: [metric], comparisons: [], formats: ['xlsx'], charts: false };
+  const id = 'ds_' + 'a'.repeat(32);
+  const key = 'ds_' + 'b'.repeat(32);
+  const ctx = { turnId: 't', digest: await contractDigest(plan), files: new Map([['report.xlsx', 'd'.repeat(64)]]),
+    charts: [], artifactCount: 1, hasActivity: true };
+  const receipt = { version: 2, status: 'verified', turn_id: 't', missing: [], contract: plan, contract_digest: ctx.digest,
+    charts: [], deliveries: [{ format: 'xlsx', ref: 'report.xlsx', sha256: 'd'.repeat(64), dataset_ids: [key], embedded: [] }],
+    sources: [{ dataset_id: id, rows: 2, app: binding.app_id, url: binding.url, filters: ['team'], binding, digest: 'c'.repeat(64) }],
+    facts: [{ dataset_id: key, digest: 'f'.repeat(64), metric: 'sum', field: 'cost', total: '0', unit: 'CNY', comparisons: [],
+      definition: metric, inputs: [id], input_digests: ['c'.repeat(64)] }] };
+  const verify = data => verificationSummary(data, '已完成 999 条', plan, ctx);
+  assert.equal(verify(receipt).outcome, 'completed');
+  assert.match(verify(receipt).text, /0 · CNY/);
+  for (const change of [
+    r => r.turn_id = 'stale', r => r.sources[0].app = 'other', r => r.sources[0].binding.scope_values.team = 'B',
+    r => r.facts[0].metric = 'count', r => r.facts[0].input_digests = [], r => r.deliveries = [],
+    r => r.facts[0].total = '', r => r.deliveries[0].sha256 = 'a'.repeat(64), r => r.deliveries[0].dataset_ids = [id],
+    r => r.contract_digest = 'b'.repeat(64), r => r.sources[0].filters = ['unknown'],
+  ]) {
+    const other = structuredClone(receipt);
+    change(other);
+    assert.equal(verify(other).outcome, 'incomplete', String(change));
+  }
+});
+
+
+const flowRef = { namespace: 'c'.repeat(64), task_id: 'task_' + 'a'.repeat(48), revision: 1,
+  definition_digest: 'e'.repeat(64) };
+const coverage = (kinds) => kinds.map((kind, i) => ({ kind, goal_id: 'g' + (i+1), step_ids: ['result_' + (i+1)],
+  evidence: 'g' + (i+1) + '.' + kind }));
+const pin = { flow_ref: flowRef, activation_id: null, coverage: coverage(['metric']), entry_digest: 'b'.repeat(64), entry_id: null };
+
+test('review plans stay tied to the original turn and never execute on arrival', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  const prompt = '仓储按品类统计';
+  const plan = {
+    version: 3, original: prompt, token: 'b'.repeat(32),
+    intent: { route: 'data', goals: [{ quote: prompt, metric: { metric: 'count', group_column: 'category' } }],
+      exclusions: [], sources: [{ kind: 'mcp', server: 'warehouse', tool: 'inventory', arguments: { area: 'east' }, path: ['items'] }] },
+  };
+  plan.intent_digest = await contractDigest([prompt, plan.intent]);
+  assert.equal(parseTaskPlan(plan, '不同内容'), undefined);
+  assert.equal(parseTaskPlan({ ...plan, token: '' }, prompt), undefined);
+  const calls = [];
+  try {
+    setupBrowserAndElectronEnv();
+    const tab = 'tab_' + 'a'.repeat(32);
+    resetTabState(tab);
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/sessions')) return Response.json({ session_instance_id: 'inst' });
+      calls.push(JSON.parse(init.body));
+      const frames = [['turn.started', { turn_id: 'review' }], ['ui.task_plan', plan],
+        ['turn.incomplete', { detail_key: calls.length === 1 ? 'workbenchPlan.review' : 'workbenchPlan.mcpObserved' }]];
+      if (calls.length === 2) {
+        frames.splice(1, 1, ...['A', 'B'].map((name) => ['ui.collection', {
+          name, coverage: { status: 'unknown', preview: { items: [], count: 0 } },
+        }]));
+      }
+      return new Response(frames.map(([event, data]) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    const run = (opts) => useWorkbenchStore.getState().runAiAnalysis(tab, null, prompt, opts);
+    const result = () => useWorkbenchStore.getState().messagesByTab[tab].at(-1);
+    await run();
+    assert.equal(calls.length, 1);
+    assert.equal(result().turnOutcome, 'incomplete');
+    assert.deepEqual(result().taskPlan, plan);
+    await run({ taskPlan: result().taskPlan });
+    assert.equal(calls[1].plan_token, plan.token);
+    assert.equal(calls[1].intent_digest, plan.intent_digest);
+    assert.deepEqual(result().collections.map((item) => item.name), ['A', 'B']);
+    assert.equal(calls[1].user_prompt, prompt);
+    assert.equal(calls[1].intent, undefined);
+    assert.equal(result().taskPlan, undefined);
+    assert.equal(result().turnOutcome, 'incomplete');
+
+    const snapshot = structuredClone(plan);
+    snapshot.intent.full_scope = true;
+    snapshot.intent.goals[0].kind = 'metric';
+    snapshot.intent_digest = await contractDigest([prompt, snapshot.intent]);
+    snapshot.read_contract = { version: 2, formats: [], comparisons: [], charts: false,
+      metrics: [snapshot.intent.goals[0].metric], sources: [{ tab_id: tab, app_id: 'app', grain: 'stock', key_path: 'id',
+        scope_digest: 'f'.repeat(64), scope_values: { area: 'east' }, url: 'mcp://warehouse/inventory/' + 'a'.repeat(64) }] };
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/sessions')) return Response.json({ session_instance_id: 'inst' });
+      calls.push(JSON.parse(init.body));
+      const frames = [['turn.started', { turn_id: 'snapshot' }]];
+      if (calls.length === 3) frames.push(['ui.task_plan', snapshot]);
+      if (calls.length >= 5) frames.push(['ui.task_plan', { ...snapshot, pin, draft_id: 'wbd_' + 'c'.repeat(64) }]);
+      frames.push(['turn.incomplete', { detail_key: calls.length !== 4 ? 'workbenchPlan.reviewSnapshot' : 'workbenchPlan.mcpLimit' }]);
+      return new Response(frames.map(([event, data]) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    await run();
+    assert.deepEqual(result().taskPlan, snapshot);
+    assert.equal(calls.length, 3);
+    await run({ taskPlan: result().taskPlan, taskContract: result().taskPlan.read_contract });
+    assert.deepEqual(calls[3].task_contract, snapshot.read_contract);
+    assert.equal(calls[3].intent_digest, snapshot.intent_digest);
+    assert.equal(result().taskPlan, undefined);
+    assert.equal(result().turnOutcome, 'incomplete');
+
+    const draftTrial = { flow_ref: flowRef, draft_id: 'wbd_' + 'c'.repeat(64), values: { 's1.area': 'east' } };
+    await run({ draftTrial });
+    assert.deepEqual(calls[4].draft_trial, draftTrial);
+    assert.equal(result().taskPlan?.draft_id, draftTrial.draft_id);
+    for (const wrong of [{ ...draftTrial, flow_ref: { ...flowRef, revision: 2 } },
+      { ...draftTrial, draft_id: 'wbd_' + 'd'.repeat(64) },
+      { ...draftTrial, activation_id: 'e'.repeat(32) },
+      { ...draftTrial, values: { 's1.area': 'west' } }, undefined]) {
+      await run(wrong && { draftTrial: wrong });
+      assert.equal(result().taskPlan, undefined);
+      assert.equal(result().turnOutcome, 'failed');
+      assert.ok(result().content.includes(i18n.t('workbenchPlan.draftInvalid')));
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    globalThis.window = oldWindow;
+  }
+});
+
+test('unmet goal lists use the original quotes and reject an unknown index', () => {
+  const result = verificationSummary({
+    version: 2, status: 'incomplete', facts: [], sources: [], goals: ['部门分组', '状态分组'],
+    missing: ['goal:2', 'goal:99'],
+  }, 'finished');
+  assert.equal(result.outcome, 'incomplete');
+  assert.match(result.text, /状态分组/);
+  assert.doesNotMatch(result.text, /部门分组|undefined|finished/);
+});
+
+
+test('snapshot confirmation pins the same provider, filters, measures and deliveries', () => {
+  const original = 'stock';
+  const metric = { metric: 'sum', value_column: 'qty', unit_column: 'unit' };
+  const source = { kind: 'mcp', server: 'warehouse', tool: 'stock', arguments: { area: 'east' }, path: ['items'] };
+  const binding = { url: 'mcp://warehouse/stock/' + 'a'.repeat(64), app_id: 'app', tab_id: 'tab_a',
+    scope_digest: 'b'.repeat(64), scope_values: { area: 'east' }, grain: 'stock', key_path: 'id' };
+  const contract = { version: 2, sources: [binding], comparisons: [], formats: ['xlsx'], charts: false,
+    metrics: [{ ...metric, measure_unit: 'kg', input_unit: 'kg' }] };
+  const plan = { version: 3, token: 'a'.repeat(32), original, intent_digest: 'b'.repeat(64), read_contract: contract,
+    intent: { route: 'data', full_scope: true, exclusions: [], sources: [source],
+      goals: [{ kind: 'metric', quote: original, metric }, { kind: 'xlsx', quote: original }] } };
+  assert.ok(parseTaskPlan(plan, original));
+  for (const change of [{ formats: [] }, { metrics: [] }, { sources: [{ ...binding, url: 'https://wrong' }] },
+    { sources: [{ ...binding, scope_values: { area: 'west' } }] }, { charts: true }]) {
+    assert.equal(parseTaskPlan({ ...plan, read_contract: { ...contract, ...change } }, original), undefined);
+  }
+});
+
+
+test('a draft must match the approved API scope, keys and all requested outputs', () => {
+  const original = 'Weekly report';
+  const tab = 'tab_' + 'c'.repeat(32);
+  const metric = { metric: 'count', group_column: 'area' };
+  const read_contract = { version: 2, sources: [{ tab_id: tab, app_id: 'orders', grain: 'order', key_path: 'id',
+    url: 'https://orders.test/list', scope_values: { team: 'A' }, scope_digest: 'c'.repeat(64) }],
+    metrics: [metric], comparisons: [], formats: ['docx'], charts: false };
+  const intent = { route: 'data', full_scope: true, exclusions: [], sources: [{
+    kind: 'api', tab_id: tab, all_pages: true, record_key: 'id', scope_filters: { team: 'A' } }],
+    goals: [{ kind: 'metric', quote: original, metric }, { kind: 'docx', quote: original }] };
+  const raw = { version: 3, original, intent, token: 'b'.repeat(32), intent_digest: 'f'.repeat(64),
+    draft_id: 'wbd_' + 'a'.repeat(64), read_contract, pin: { ...pin, coverage: coverage(['metric', 'docx']) } };
+  assert.equal(parseTaskPlan({ ...raw, pin }, original), undefined);
+  assert.equal(parseTaskPlan({ ...raw, pin: { ...pin, coverage: coverage(['metric', 'xlsx']) } }, original), undefined);
+  assert.equal(parseTaskPlan({ ...raw, pin: undefined }, original), undefined);
+  assert.equal(parseTaskPlan({ ...raw, pin: { ...pin, activation_id: 'f'.repeat(32) } }, original), undefined);
+  assert.ok(parseTaskPlan(raw, original));
+  for (const patch of [{ formats: [] }, { metrics: [] }, { sources: [{ ...read_contract.sources[0], key_path: 'x' }] },
+    { sources: [{ ...read_contract.sources[0], scope_values: { team: 'B' } }] }]) {
+    assert.equal(parseTaskPlan({ ...raw, read_contract: { ...read_contract, ...patch } }, original), undefined);
+  }
+});
+
+
+test('desktop turn reservations queue tab IDs only, cancel safely and never dispatch a command', () => {
+  const initial = useWorkbenchStore.getState();
+  try {
+    useWorkbenchStore.setState({ analyzingByTab: { one: true }, desktopQueue: [] });
+    const wait = initial.waitForDesktop;
+    wait('two', true);
+    wait('two', true);
+    wait('three', true);
+    assert.deepEqual(useWorkbenchStore.getState().desktopQueue, ['two', 'three']);
+    wait('two', false);
+    useWorkbenchStore.setState({ analyzingByTab: {} });
+    assert.deepEqual(useWorkbenchStore.getState().desktopQueue, ['three']);
+    assert.equal(useWorkbenchStore.getState().messagesByTab, initial.messagesByTab);
+    wait('three', false);
+    assert.deepEqual(useWorkbenchStore.getState().desktopQueue, []);
+  } finally {
+    useWorkbenchStore.setState(initial);
+  }
+});
+
+test('switching owners clears personal tabs, attachments, reservations and snapshots', async () => {
+  const original = useWorkbenchStore.getState();
+  const prevWindow = globalThis.window;
+  try {
+    let cleared = 0;
+    globalThis.window = { jiuwenDesktop: { workbench: { async clearSessionData() { cleared++; } } } };
+    useWorkbenchStore.setState({
+      openTabs: [{ tabId: 'personal', source: 'personal' }], activeTabId: 'personal',
+      messagesByTab: { personal: [{ content: 'private' }] }, attachmentsByTab: { personal: [{ id: 'private' }] },
+      desktopQueue: ['personal'], thumbnailByTabId: { personal: 'private' }, activeBindingMetaByTab: { personal: {} },
+      loadCatalog: async () => {},
+    });
+    await original.handleAuthChanged(false);
+    const state = useWorkbenchStore.getState();
+    assert.equal(cleared, 1);
+    assert.deepEqual(state.openTabs, []);
+    assert.deepEqual(state.desktopQueue, []);
+    for (const data of [state.messagesByTab, state.attachmentsByTab, state.thumbnailByTabId, state.activeBindingMetaByTab]) {
+      assert.deepEqual(data, {});
+    }
+  } finally {
+    useWorkbenchStore.setState(original);
+    globalThis.window = prevWindow;
+  }
+});
+
+test('sending while viewing read-only history forks a new session, preserves historical markers, and sends continue_from_session_id', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const tabId = 'history-fork-continue-tab';
+  const sourceSessionId = 'wb_hist_src_1001';
+  const requests = [];
+  try {
+    setupBrowserAndElectronEnv();
+    resetTabState(tabId);
+    const sourceMessages = [
+      { id: 'u-old-1', role: 'user', content: '统计证明申请并生成Word报告', createdAt: 1000 },
+      {
+        id: 'a-old-1',
+        role: 'assistant',
+        content: '已生成报告',
+        createdAt: 2000,
+        runtimeTurnId: 'wbt_old_1',
+        canCompileSkill: true,
+        taskPlan: { token: 'stale-token' },
+        artifacts: [
+          {
+            kind: 'docx',
+            filename: '数据统计分析报告.docx',
+            file_path: '/tmp/old/report.docx',
+            historyArtifactRef: 'artifacts/report.docx',
+          },
+        ],
+      },
+    ];
+    useWorkbenchStore.setState({
+      openTabs: [{ tabId, appId: 'app-gov', title: '政务平台', url: 'https://gov.example/app', embedded: true, source: 'org' }],
+      previewHistorySessionByTab: {
+        [tabId]: {
+          session: {
+            wb_session_id: sourceSessionId,
+            app_id: 'app-gov',
+            app_name: '政务平台',
+            agent_id: 'default-general',
+            agent_name: '通用 AI 助手 · WorkPal',
+            title: '统计证明申请',
+            message_count: 2,
+            attachment_count: 0,
+            artifact_count: 1,
+            screenshot_count: 0,
+            referenced_apps: [],
+            created_at: 1000,
+            updated_at: 2000,
+          },
+          messages: sourceMessages,
+        },
+      },
+      pendingForkSessionIdByTab: { [tabId]: 'wb_pre_staged_fork_1' },
+    });
+
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url);
+      const method = init.method || 'GET';
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      requests.push({ method, target, body });
+      if (target.includes('/runtime/sessions')) {
+        return Response.json({
+          wb_session_id: body.wb_session_id,
+          session_instance_id: 'wbi_fork_live_1',
+          mode: body.mode,
+          agent_id: body.agent_id,
+          app_id: body.app_id,
+        });
+      }
+      if (target.includes('/runtime/turn')) {
+        const sse = [
+          'event: turn.started',
+          'data: {"turn_id":"wbt_fork_1","loaded_capabilities":{}}',
+          '',
+          'event: text.final',
+          'data: {"text":"已基于当前页面重新采集并补充趋势图。"}',
+          '',
+          'event: turn.done',
+          'data: {"turn_id":"wbt_fork_1"}',
+          '',
+        ].join('\n');
+        return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      if (method === 'PUT' && target.includes('/sessions/')) {
+        return Response.json({
+          session: {
+            wb_session_id: target.split('/sessions/')[1],
+            app_id: body.app_id,
+            title: '补充趋势图',
+            updated_at: Date.now(),
+          },
+          messages: body.messages,
+        });
+      }
+      return Response.json({});
+    };
+
+    await useWorkbenchStore.getState().runAiAnalysis(
+      tabId,
+      { app_id: 'app-gov', name: '政务平台', source: 'org' },
+      '补充按月趋势图',
     );
-    assert.equal(msg.timeline[0].content, 'Actually let me inspect the sidebar.');
-    assert.equal(msg.timeline[1].content, '先展开左侧菜单定位「证明申请」。');
-    assert.equal(msg.timeline[2].result, '控件暂不可用');
-    assert.equal(msg.timeline[3].label, '点击页面控件');
-    assert.equal(msg.timeline[3].argsPreview, 'element=e19');
-    assert.equal(msg.timeline[3].durationMs, 420);
-    assert.equal(msg.timeline[4].content, 'Now summarizing final counts.');
-    assert.deepEqual(msg.timeline.map((s) => s.status), ['done', 'done', 'error', 'done', 'done']);
+
+    const state = useWorkbenchStore.getState();
+    assert.equal(state.previewHistorySessionByTab[tabId], null);
+    assert.equal(state.activeSessionIdByTab[tabId], 'wb_pre_staged_fork_1');
+    assert.notEqual(state.activeSessionIdByTab[tabId], sourceSessionId);
+
+    const turnReq = requests.find((r) => r.target.includes('/runtime/turn'));
+    assert.ok(turnReq, 'Expected a live /runtime/turn call');
+    assert.equal(turnReq.body.wb_session_id, 'wb_pre_staged_fork_1');
+    assert.equal(turnReq.body.continue_from_session_id, sourceSessionId);
+
+    // Original read-only source session must never be mutated.
+    assert.equal(
+      requests.some((r) => r.method === 'PUT' && r.target.endsWith(`/sessions/${sourceSessionId}`)),
+      false,
+    );
+
+    const msgs = state.messagesByTab[tabId];
+    assert.ok(msgs.length >= 3);
+    assert.equal(msgs[0].continuedFromSessionId, sourceSessionId);
+    assert.equal(msgs[1].continuedFromSessionId, sourceSessionId);
+    assert.equal(msgs[1].historyVerification, 'unknown');
+    assert.equal(msgs[1].canCompileSkill, false);
+    assert.equal(msgs[1].taskPlan, undefined);
+    assert.equal(msgs[1].artifacts[0].receiptSessionId, sourceSessionId);
+    assert.equal(msgs[2].continuedFromSessionId, undefined);
+    assert.equal(msgs[2].content, '补充按月趋势图');
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;

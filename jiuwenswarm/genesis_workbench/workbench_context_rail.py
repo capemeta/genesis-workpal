@@ -6,8 +6,9 @@ Mounted ONLY on workbench sessions (channel_id='workbench'). Never touches main 
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
+from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
@@ -23,12 +24,31 @@ class WorkbenchContextRail(DeepAgentRail):
         super().__init__()
         self._turn_context_text: str = ""
         self._system_prompt_builder: Any = None
+        self.check_access: Callable[[], Awaitable[None]] | None = None
+        self.tool_allowed: Callable[[ToolCallInputs], bool] | None = None
         self.tool_start_observer: Callable[[ToolCallInputs], None] | None = None
         self.tool_observer: Callable[[ToolCallInputs], None] | None = None
         self.tool_error_observer: Callable[[ToolCallInputs], None] | None = None
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
-        if self.tool_start_observer is not None and isinstance(ctx.inputs, ToolCallInputs):
+        if not isinstance(ctx.inputs, ToolCallInputs):
+            return
+        allowed = self.tool_allowed is None or self.tool_allowed(ctx.inputs)
+        if allowed and self.check_access is not None:
+            try:
+                await self.check_access()
+            except Exception:
+                # Rails may log and continue on exceptions. Explicitly prevent dispatch.
+                allowed = False
+                if self.tool_error_observer is not None:
+                    self.tool_error_observer(ctx.inputs)
+        if not allowed:
+            message = "This tool is outside the reviewed task. Stop and request clarification."
+            ctx.extra["_skip_tool"] = True
+            ctx.inputs.tool_result = {"error": message}
+            ctx.inputs.tool_msg = ToolMessage(content=message, tool_call_id=getattr(ctx.inputs.tool_call, "id", ""))
+            return
+        if self.tool_start_observer is not None:
             self.tool_start_observer(ctx.inputs)
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
@@ -65,9 +85,11 @@ class WorkbenchContextRail(DeepAgentRail):
         attachments: list[dict[str, Any]] | None = None,
         image_attachments: dict[str, str] | None = None,
         prior_history: list[dict[str, Any]] | None = None,
+        continued_history_notice: bool = False,
         explicit_skill_slug: str = "",
         explicit_skill_body: str = "",
         app_skills_catalog: list[dict[str, Any]] | None = None,
+        callable_flows_section: str = "",
     ) -> None:
         """Prepare transient prompt section for the active workbench turn."""
         lines: list[str] = [
@@ -79,23 +101,34 @@ class WorkbenchContextRail(DeepAgentRail):
             "- **数据集工作记忆与交付隔离**：所有采集通道（接口、表格、导出文件、视觉提取）及中间计算结果均以不可变 JSON 落盘为会话数据集（`ds_` ID），后续直接引用 ID，不把大批量原始记录复述进对话。**严禁调用 `workbench_export_excel` 充当中间格式转换器或 JSON 展平工具**；只有当用户明确要求导出 Excel 时才调用。",
             "- **多通道自适应取数路由（通吃老旧 JSP 与现代 SPA）**：",
             "  1. **先侦察页面画像**：需要进入菜单、识别同源 iframe、确认列表来源或分页方式时，先调用 `workbench_inspect_page` 查看页面画像（同源框架、可见表格、分页类型与已捕获列表接口）及 `browser_snapshot`。",
-            "  2. **UI 导航与交互**：展开 SPA 左侧手风琴菜单（Vue/ElementUI/RuoYi/AntD）或点击分页/查询按钮优先用 `browser_click`；控件位于同源 `iframe` 时用 `workbench_inspect_page(frame_id=...)` 与 `workbench_frame_click`；传统 `<a href>` 链接可用 `workbench_list_page_links` / `workbench_follow_link`；点击菜单后留意回执中的 `new_list_apis`。",
+            "  2. **UI 导航与交互**：已观察静态链接用 workbench_list_page_links / workbench_follow_link。同源子框架先用 workbench_inspect_page，再用 workbench_frame_click 跟随唯一静态链接。未知动作、表单、脚本控件请用户操作后再读。批量翻页只调用本地采集器，不能通过 browser_click 等绕开停止或人工接管提示。",
             "  3. **全量取数策略阶梯（按实况自由选路与降级）**：",
-            "     - **首选接口通道**：若已捕获目标列表的同源只读 JSON 接口（`workbench_inspect_page` 或点击回执可见 `reqId`、`totalCount`），优先调 `workbench_capture_api_dataset`（需全量且在协同模式时设 `fetch_all_pages=true`），一次高效拿全量并核对总数（回执会附带发现的 `nested_columns` 嵌套字段路径）。",
-            "     - **DOM 批采通道**：若无标准 JSON 接口、接口加密或为传统 JSP 服务端渲染，调 `workbench_capture_visible_table`（支持指定 `frame_id`，需全量且在协同模式时设 `collect_all_pages=true` 自动翻页；也支持手动逐页采集后用 `workbench_combine_datasets(verify_pagination=true)` 合并核验）。",
+            "     - **首选接口通道**：若已捕获目标列表的同源只读 JSON 接口（`workbench_inspect_page` 或点击回执可见 `reqId`、`totalCount`），优先调 `workbench_capture_api_dataset`（需全量且在协同模式时设 `fetch_all_pages=true`），检查快照、范围、主键、终止证据和总数，缺少任一项不得宣称全量（回执会附带发现的 `nested_columns` 嵌套字段路径）。",
+            "     - 普通 GET 从列表起点采集，按用户确认的实际筛选传 scope_filters（确实无筛选用 {}），用 record_key 指定稳定业务键或字段数组。遍历结束与两遍逐键逐值相符均不能证明全量。POST 禁止重放，可在原生翻页后按顺序传首个 req_id 与后续 observed_page_ids（fetch_all_pages=false）。",
+            "     - 数据变化、漏页、超限、中断时保留已观察范围，重新确认页面、权限与筛选后从头读，不能拼接旧批次。可引导使用同范围正式导出，用 workbench_reconcile_datasets 指明双方业务键及 value_fields，说明已采记录的差异或一致，不能据此声称来源完整。",
+            "     - 重复卡片用 record_layout 绑定已观察的 region、两个不同 samples 或一条 row 规则、相对字段 fields 和必填业务键 record_key。排除项 exclude 必须有明确依据，缺少锚点时请求指定或改用导出。预览只抽取首中末，不得据此推算全量。",
+            "     - **DOM 批采通道**：若无标准 JSON 接口、接口加密或为传统 JSP 服务端渲染，调 `workbench_capture_visible_table`（支持指定 `frame_id`，需全量且在协同模式时设 `collect_all_pages=true` 自动翻页；一次调用交给本地执行器，禁止模型逐页循环。页面声明总数用 mode=page_total，遍历计数用 count，分组统计用 project 并传 columns 和 record_key，仅需明细时用 detail。追问未保留字段须告知用户重新采集，不能跨批拼接。视觉仅辅助定位，操作前用 DOM 唯一定位，操作后重新读取业务状态，禁止按推测坐标点击）。",
+            "     - 大批量同源 GET 分页可显式指定 max_records>10000 或 max_pages>50（最多 2000 页），确认 scope_filters 和业务唯一键 record_key，按桌面预算缩小范围。普通系统两遍一致也不能视为快照。超限请先与用户确认分批边界，不得自动拆分绕过限制。",
             "     - **导出文件通道**：页面自带导出 Excel/CSV 且数据量很大时，可用 `workbench_import_downloaded_file` 解析下载目录中的表格文件入库。",
-            "     - **多模态视觉兜底**：遇到 Canvas 图表、图标无语义文本、异常弹窗或非标准排版时，调 `workbench_visual_inspect` 辅助观察或提取数据（明确标注视觉识别口径）。",
+            "     - 无法用结构化证据判断图标或 Canvas 含义时请用户核对，不请求截图、桌面控制或猜测点击。",
             "- **数据处理分级升阶路由（能简则简，绝不心算、绝不绕路）**：",
             "  - **L0 探索/极小表**：不确定字段结构、嵌套路径或数据集 ≤20 行需直接核对内容时，调用 `workbench_inspect_dataset` 查看完整字段画像（含 `a.b.c` 嵌套路径与对应 SQL 列名 `a__b__c`）和分页记录。",
             "  - **L1 单表常规统计**：单表按某列（原生支持点号嵌套路径如 `certification.dept.deptName`）或日期列（day/week/month/quarter）计算 `count`/`sum`/`avg`/`min`/`max` 与占比时，优先 `workbench_analyze_dataset`（支持可选 `value_labels` 编码翻译，最快最稳，一次返回前 100 组）。",
             "  - **L2 多表关联/复杂口径**：涉及多表 `JOIN`（如主表关联字典表翻译状态或部门名）、`WHERE` 过滤、去重、交叉表、自定义分桶或占比排名时，直接调用 `workbench_query_datasets` 在临时纯内存只读 SQLite 中一条 SQL 一步产出目标 `ds_*` 数据集（算完自动释放内存）。",
-            "  - 超过 5 条记录的统计数字必须来自 L1 或 L2 确定性工具结果，严禁口算或估算。",
+            "  - 任何规模的正式统计必须使用 L1；SQL、文件、DOM、视觉仅供探索，不能代替核验。不得估算或自行宣称已核验。",
             "- **统一图表与正式 Word 报告交付**：",
             "  - 任一 L1（`workbench_analyze_dataset`）或 L2（`workbench_query_datasets`）产出的汇总数据集，均可直接调用 `workbench_render_chart(dataset_id, chart_type=\"auto\")` 在侧栏渲染合适图表（环形图/横向条形图/柱状图/折线图）。",
-            "  - 用户要求“包含统计图表的 Word 报告”时，先完成各维度统计，再一次性调用 `workbench_generate_word_report` 传入多个统计 `dataset_id`、核心结论摘要与章节说明，自动生成带高清统计图表与明细表的 `.docx` 并交付。",
+            "  - 用户要求“包含统计图表的 Word 报告”时，先完成各维度统计，再一次性调用 `workbench_generate_word_report` 传入多个统计 `dataset_id`，使用系统从证据生成的标题和摘要，自动生成带高清统计图表与明细表的 `.docx` 并交付。",
             "- **结果核对与收尾**：导航成功不代表已取数。每次以工具回执核实覆盖范围（全量 vs 当前页）、口径与交付状态；只有工具确认图表已展示或文件已交付才报告完成；存在缺口时如实说明已完成部分与缺口。",
             "- **双系统只读核对**：先列出已授权目标，存在 `tab_id` 时精确寻址，分别采集为数据集后再用 `workbench_reconcile_datasets` 和 `workbench_generate_reconciliation_reports` 核对并交付。",
         ]
+
+        if continued_history_notice:
+            lines.append(
+                "- **历史续聊实时核验铁律**：本会话承接自上一只读历史会话，历史对话仅供理解用户多轮意图、口径与字段偏好。"
+                "历史记录中的任何业务数据、计数、图表结论与文件状态均未经本轮重新核验；"
+                "凡涉及当前业务数据查询、统计、核对或新产物交付，必须基于当前页面或接口重新实时采集，严禁直接复用历史数字作为当前实时结论。",
+            )
 
         if browser_unavailable:
             lines.append(
@@ -149,6 +182,10 @@ class WorkbenchContextRail(DeepAgentRail):
                     else ""
                 )
                 lines.append(f"- `{slug}` ({name}): {desc}{param_hint}")
+
+        if callable_flows_section:
+            lines.append("")
+            lines.append(callable_flows_section)
 
         if isinstance(page_snapshot, dict) and (
             page_snapshot.get("url") or page_snapshot.get("textExcerpt") or page_snapshot.get("text_excerpt")
@@ -240,6 +277,8 @@ class WorkbenchContextRail(DeepAgentRail):
 
     def clear_turn_context(self) -> None:
         self._turn_context_text = ""
+        self.check_access = None
+        self.tool_allowed = None
         self.tool_start_observer = None
         self.tool_observer = None
         self.tool_error_observer = None

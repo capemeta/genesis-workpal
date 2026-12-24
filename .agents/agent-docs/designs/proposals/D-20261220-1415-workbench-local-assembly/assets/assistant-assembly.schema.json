@@ -1,0 +1,579 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workpal:assistant:assembly:1",
+  "title": "WorkPal 本机应用助理组装与修订契约 v1",
+  "$comment": "根结构校验可冻结的逻辑组装正文（不含 app_instance_id/owner/tenant/timestamps/revision_no/local_slot_bindings，与 Platform manifest.schema.json v1.0 内容寻址同构）。#/$defs/frozenRevision 校验不可变修订，#/$defs/workspaceRecord 校验本机工作空间落盘壳。",
+  "$ref": "#/$defs/assemblyBody",
+  "$defs": {
+    "packageKey": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$",
+      "maxLength": 64
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$",
+      "maxLength": 64
+    },
+    "appInstanceId": {
+      "type": "string",
+      "pattern": "^(local:[a-z0-9][a-z0-9_-]{1,62}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[a-z0-9][a-z0-9_-]{1,62})$",
+      "maxLength": 72
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
+    },
+    "isoDateTime": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 64
+    },
+    "dateStr": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "maxLength": 10
+    },
+    "dateRangeVal": {
+      "type": "object",
+      "required": ["start", "end_exclusive"],
+      "properties": {
+        "start": { "$ref": "#/$defs/dateStr" },
+        "end_exclusive": { "$ref": "#/$defs/dateStr" }
+      },
+      "additionalProperties": false
+    },
+    "localized64": {
+      "type": "object",
+      "required": ["zh"],
+      "properties": {
+        "zh": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "localized40": {
+      "type": "object",
+      "required": ["zh"],
+      "properties": {
+        "zh": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "additionalProperties": false
+    },
+    "localized200": {
+      "type": "object",
+      "required": ["zh"],
+      "properties": {
+        "zh": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 400 }
+      },
+      "additionalProperties": false
+    },
+    "localizedDesc": {
+      "type": "object",
+      "required": ["zh"],
+      "properties": {
+        "zh": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      },
+      "additionalProperties": false
+    },
+    "egressZone": {
+      "type": "string",
+      "enum": ["local", "intranet", "external"]
+    },
+    "flowRef": {
+      "type": "object",
+      "description": "对齐 Definition v2 #/$defs/flowRef 的不可变流程引用。",
+      "required": ["namespace", "task_id", "revision", "definition_digest"],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{1,126}[a-z0-9]$",
+          "maxLength": 128
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,62}[a-z0-9]$",
+          "maxLength": 64
+        },
+        "revision": { "type": "integer", "minimum": 1 },
+        "definition_digest": { "$ref": "#/$defs/sha256Hex" }
+      },
+      "additionalProperties": false
+    },
+    "logicalTarget": {
+      "type": "object",
+      "description": "可移植逻辑应用目标，与 Platform manifest.schema.json v1.0 完全同构，不含租户或本机 app_instance_id。",
+      "required": ["app_key", "scene_keys"],
+      "properties": {
+        "app_key": { "$ref": "#/$defs/key" },
+        "scene_keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/key" },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "expertCore": {
+      "type": "object",
+      "required": ["kind", "expert_id", "revision_digest", "model_policy"],
+      "properties": {
+        "kind": { "enum": ["builtin", "local_expert", "org_expert"] },
+        "expert_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "revision_digest": { "$ref": "#/$defs/sha256Hex" },
+        "model_policy": {
+          "type": "object",
+          "required": ["max_egress_zone"],
+          "properties": {
+            "max_egress_zone": { "$ref": "#/$defs/egressZone" },
+            "preferred_profile": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "capabilityItem": {
+      "type": "object",
+      "required": ["key", "kind"],
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "kind": {
+          "enum": [
+            "embedded_skill",
+            "embedded_flow",
+            "org_skill",
+            "builtin_tool",
+            "mcp_tool"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "key": { "$ref": "#/$defs/key" },
+            "kind": { "const": "embedded_skill" },
+            "skill_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "revision_digest": { "$ref": "#/$defs/sha256Hex" }
+          },
+          "required": ["key", "kind", "skill_id", "revision_digest"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "key": { "$ref": "#/$defs/key" },
+            "kind": { "const": "embedded_flow" },
+            "flow_ref": { "$ref": "#/$defs/flowRef" },
+            "uses": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "uniqueItems": true
+            }
+          },
+          "required": ["key", "kind", "flow_ref", "uses"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "key": { "$ref": "#/$defs/key" },
+            "kind": { "const": "org_skill" },
+            "ref": {
+              "type": "object",
+              "required": ["catalog_key", "pin"],
+              "properties": {
+                "catalog_key": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "pin": {
+                  "type": "object",
+                  "required": ["checksum_sha256"],
+                  "properties": {
+                    "checksum_sha256": { "$ref": "#/$defs/sha256Hex" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["key", "kind", "ref"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "key": { "$ref": "#/$defs/key" },
+            "kind": { "const": "builtin_tool" },
+            "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "required": ["key", "kind", "id"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "key": { "$ref": "#/$defs/key" },
+            "kind": { "const": "mcp_tool" },
+            "slot": { "$ref": "#/$defs/key" },
+            "tool": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "read_only_hint": { "type": "boolean" },
+            "contract_digest": { "$ref": "#/$defs/sha256Hex" }
+          },
+          "required": ["key", "kind", "slot", "tool"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "inputFieldSpec": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": ["string", "number", "integer", "boolean", "date_range", "decimal"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "type": ["string", "number", "integer", "boolean"] },
+          "uniqueItems": true
+        },
+        "default": {
+          "oneOf": [
+            { "type": ["string", "number", "integer", "boolean"] },
+            { "$ref": "#/$defs/dateRangeVal" }
+          ]
+        },
+        "format": { "enum": ["date", "date-time"] },
+        "maxLength": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "scale": { "type": "integer", "minimum": 0, "maximum": 18 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "decimal" } }, "required": ["type"] },
+          "then": { "required": ["scale"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "date_range" } }, "required": ["type"] },
+          "then": {
+            "not": { "anyOf": [{ "required": ["enum"] }, { "required": ["format"] }, { "required": ["scale"] }] },
+            "properties": {
+              "default": { "$ref": "#/$defs/dateRangeVal" }
+            }
+          }
+        }
+      ]
+    },
+    "inputSchema": {
+      "type": "object",
+      "required": ["type", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "required": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true
+        },
+        "properties": {
+          "type": "object",
+          "maxProperties": 50,
+          "additionalProperties": { "$ref": "#/$defs/inputFieldSpec" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "taskEntry": {
+      "type": "object",
+      "required": ["task_key", "title", "entry", "confirm"],
+      "properties": {
+        "task_key": { "$ref": "#/$defs/key" },
+        "title": { "$ref": "#/$defs/localized40" },
+        "description": { "$ref": "#/$defs/localized200" },
+        "entry": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["flow"],
+              "properties": {
+                "flow": { "$ref": "#/$defs/key" },
+                "mapping_revision": { "type": "integer", "minimum": 1 },
+                "fixed_inputs": {
+                  "type": "object",
+                  "maxProperties": 50,
+                  "additionalProperties": {
+                    "oneOf": [
+                      { "type": ["string", "integer", "boolean"] },
+                      { "$ref": "#/$defs/dateRangeVal" }
+                    ]
+                  }
+                },
+                "input_map": {
+                  "type": "object",
+                  "maxProperties": 50,
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,62}$"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["skill"],
+              "properties": { "skill": { "$ref": "#/$defs/key" } },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["prompt"],
+              "properties": {
+                "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "input_schema": { "$ref": "#/$defs/inputSchema" },
+        "confirm": { "enum": ["none", "required"] },
+        "outputs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["kind", "title"],
+            "properties": {
+              "kind": { "enum": ["report", "table", "file"] },
+              "title": { "type": "string", "minLength": 1, "maxLength": 64 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "slotDeclaration": {
+      "type": "object",
+      "required": ["slot", "kind", "title", "required"],
+      "properties": {
+        "slot": { "$ref": "#/$defs/key" },
+        "kind": { "enum": ["knowledge_base", "mcp", "file_template"] },
+        "title": { "$ref": "#/$defs/localized64" },
+        "description": { "$ref": "#/$defs/localized200" },
+        "required": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "derivedDeclaration": {
+      "type": "object",
+      "description": "由本机词汇表自动推导，禁止由用户手填，安装或加载时必须重算核对。",
+      "required": ["ceiling", "egress", "model_zone", "requires_capabilities", "vocab_version"],
+      "properties": {
+        "ceiling": { "enum": [0, 1, 2] },
+        "egress": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true
+        },
+        "model_zone": {
+          "enum": ["local", "intranet", "external", "unknown"]
+        },
+        "requires_capabilities": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true
+        },
+        "vocab_version": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "forked_from": {
+          "type": "object",
+          "required": ["source", "package_key", "content_digest"],
+          "properties": {
+            "source": { "enum": ["official", "shared", "mine"] },
+            "package_key": { "$ref": "#/$defs/packageKey" },
+            "content_digest": { "$ref": "#/$defs/sha256Hex" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "assemblyBody": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "package_key",
+        "name",
+        "description",
+        "scope",
+        "expert",
+        "capabilities",
+        "tasks",
+        "slots"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "package_key": { "$ref": "#/$defs/packageKey" },
+        "name": { "$ref": "#/$defs/localized64" },
+        "description": { "$ref": "#/$defs/localizedDesc" },
+        "scope": { "enum": ["page_bound", "general"] },
+        "targets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/logicalTarget" }
+        },
+        "expert": { "$ref": "#/$defs/expertCore" },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/capabilityItem" }
+        },
+        "tasks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/taskEntry" }
+        },
+        "slots": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/slotDeclaration" }
+        },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["workpal_local"] },
+          "uniqueItems": true
+        },
+        "os": {
+          "type": "array",
+          "items": { "enum": ["windows", "macos", "linux"] },
+          "uniqueItems": true
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "scope": { "const": "page_bound" } }, "required": ["scope"] },
+          "then": { "required": ["targets"], "properties": { "targets": { "minItems": 1 } } },
+          "else": { "properties": { "targets": { "maxItems": 0 } } }
+        }
+      ]
+    },
+    "dependencyLockItem": {
+      "type": "object",
+      "required": ["kind", "key", "digest"],
+      "properties": {
+        "kind": { "enum": ["expert", "skill", "flow", "org_skill", "mcp_contract", "vocabulary"] },
+        "key": { "type": "string", "minLength": 1, "maxLength": 191 },
+        "digest": { "$ref": "#/$defs/sha256Hex" }
+      },
+      "additionalProperties": false
+    },
+    "frozenRevision": {
+      "type": "object",
+      "required": [
+        "revision_no",
+        "package_key",
+        "body",
+        "dependency_lock",
+        "content_digest",
+        "execution_semantic_digest",
+        "derived",
+        "created_at"
+      ],
+      "properties": {
+        "revision_no": { "type": "integer", "minimum": 1 },
+        "package_key": { "$ref": "#/$defs/packageKey" },
+        "body": { "$ref": "#/$defs/assemblyBody" },
+        "dependency_lock": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/dependencyLockItem" }
+        },
+        "content_digest": { "$ref": "#/$defs/sha256Hex" },
+        "execution_semantic_digest": { "$ref": "#/$defs/sha256Hex" },
+        "derived": { "$ref": "#/$defs/derivedDeclaration" },
+        "note": { "type": "string", "maxLength": 200 },
+        "created_at": { "$ref": "#/$defs/isoDateTime" },
+        "frozen_for_submission": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "localTargetBinding": {
+      "type": "object",
+      "description": "仅留本机的逻辑 app_key 到当前应用实例 app_instance_id 的映射，绝不进入可冻结正文或导出包。",
+      "required": ["app_key", "app_instance_id", "app_origin"],
+      "properties": {
+        "app_key": { "$ref": "#/$defs/key" },
+        "app_instance_id": { "$ref": "#/$defs/appInstanceId" },
+        "app_origin": { "enum": ["enterprise", "local_own"] }
+      },
+      "additionalProperties": false
+    },
+    "localSlotBinding": {
+      "type": "object",
+      "description": "仅留本机的资料插槽映射，严禁写入可冻结正文或导出包。",
+      "required": ["slot", "kind", "resource_id"],
+      "properties": {
+        "slot": { "$ref": "#/$defs/key" },
+        "kind": { "enum": ["knowledge_base", "mcp", "file_template"] },
+        "resource_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "display_name": { "type": "string", "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "workspaceRecord": {
+      "type": "object",
+      "description": "本机工作空间内单个应用助理的落盘元数据壳，分离工作副本、冻结修订与本机实例/插槽映射。",
+      "required": [
+        "schema_version",
+        "package_key",
+        "origin",
+        "edit_version",
+        "draft_body",
+        "local_target_bindings",
+        "local_slot_bindings",
+        "latest_revision_no",
+        "updated_at"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "package_key": { "$ref": "#/$defs/packageKey" },
+        "origin": { "enum": ["mine", "dev"] },
+        "edit_version": { "type": "integer", "minimum": 1 },
+        "base_revision_no": { "type": ["integer", "null"], "minimum": 1 },
+        "draft_body": { "$ref": "#/$defs/assemblyBody" },
+        "local_target_bindings": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/localTargetBinding" }
+        },
+        "local_slot_bindings": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/localSlotBinding" }
+        },
+        "latest_revision_no": { "type": "integer", "minimum": 0 },
+        "active_revision_no": { "type": ["integer", "null"], "minimum": 1 },
+        "updated_at": { "$ref": "#/$defs/isoDateTime" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

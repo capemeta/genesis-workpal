@@ -7,7 +7,6 @@ from pptx import Presentation
 import pytest
 
 from jiuwenswarm.genesis_workbench import runtime_bridge, workbench_toolset
-from jiuwenswarm.genesis_workbench import reconciliation_skills
 from jiuwenswarm.genesis_workbench.datasets import save_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
@@ -93,14 +92,6 @@ async def test_reconciliation_reports_share_counts_lineage_and_recover_from_part
     with pytest.raises(WorkbenchError) as exc:
         runtime_bridge.WorkbenchRuntimeBridge().prepare_report_handoff("wb_published", selection)
     assert exc.value.code == "WORKBENCH_SESSION_UNAVAILABLE"
-
-    monkeypatch.setattr(reconciliation_skills, "get_workspace_root_dir", lambda: tmp_path)
-    saved_skill = reconciliation_skills.save_reconciliation_skill(destination, "local-personal", result_id, "核对订单")
-    assert reconciliation_skills.save_reconciliation_skill(destination, "local-personal", result_id, "核对订单") == saved_skill
-    assert saved_skill["formats"] == ["xlsx", "docx", "pptx"]
-    assert [item["app_id"] for item in saved_skill["inputs"]] == ["orders", "customers"]
-    assert all(dataset_id not in json.dumps(saved_skill) for dataset_id in [result_id, *ids])
-    assert reconciliation_skills.list_reconciliation_skills("f" * 64) == []
 
 
 def test_live_read_targets_require_user_selection_catalog_and_expert_permission(monkeypatch):

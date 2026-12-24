@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workpal:assistant:test-cases:1",
+  "title": "WorkPal 应用助理回归样例集与修订绑定回执契约 v1",
+  "$comment": "根结构校验 tests/cases.json（可随助理包上传至 Platform，严格脱敏，禁止包含凭据/真实客户数据/本机绝对路径）。#/$defs/testRunReceipt 校验本机测试回执（不进入上传包），同时绑定 content_digest 与 execution_semantic_digest。",
+  "$ref": "#/$defs/testSuite",
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$",
+      "maxLength": 64
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
+    },
+    "isoDateTime": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 64
+    },
+    "testCase": {
+      "type": "object",
+      "required": ["case_id", "title", "category", "origin", "task_key", "inputs", "expectations"],
+      "properties": {
+        "case_id": { "$ref": "#/$defs/key" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": {
+          "enum": [
+            "positive",
+            "negative",
+            "boundary",
+            "security_permission",
+            "security_egress"
+          ]
+        },
+        "origin": { "enum": ["auto_baseline", "user_authored"] },
+        "task_key": { "$ref": "#/$defs/key" },
+        "inputs": {
+          "type": "object",
+          "maxProperties": 50,
+          "additionalProperties": { "type": ["string", "number", "integer", "boolean", "null", "object"] }
+        },
+        "fixture_key": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}[a-z0-9]$",
+          "maxLength": 64
+        },
+        "expectations": {
+          "type": "object",
+          "required": ["verdict"],
+          "properties": {
+            "verdict": { "enum": ["pass", "blocked", "incomplete"] },
+            "required_checks": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "uniqueItems": true
+            },
+            "expected_reason_keys": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "uniqueItems": true
+            },
+            "forbidden_conclusions": {
+              "type": "array",
+              "items": { "enum": ["verified_complete", "formal_delivery", "write_committed"] },
+              "uniqueItems": true
+            },
+            "allowed_egress_tags": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "testSuite": {
+      "type": "object",
+      "required": ["schema_version", "cases"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "cases": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/testCase" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "caseResult": {
+      "type": "object",
+      "required": ["case_id", "status", "duration_ms"],
+      "properties": {
+        "case_id": { "$ref": "#/$defs/key" },
+        "status": { "enum": ["pass", "fail", "skipped", "error"] },
+        "reason_key": { "type": ["string", "null"], "maxLength": 64 },
+        "observed_egress": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 64 },
+          "uniqueItems": true
+        },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "detail": { "type": "string", "maxLength": 500 }
+      },
+      "additionalProperties": false
+    },
+    "testRunReceipt": {
+      "type": "object",
+      "description": "本机测试回执，绑定修订 content_digest、执行语义 execution_semantic_digest、依赖锁摘要、测试目标及目标环境摘要。",
+      "required": [
+        "schema_version",
+        "receipt_id",
+        "package_key",
+        "revision_no",
+        "content_digest",
+        "execution_semantic_digest",
+        "dependency_lock_digest",
+        "suite_digest",
+        "test_target",
+        "target_env_digest",
+        "executed_at",
+        "passed",
+        "summary",
+        "case_results"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "receipt_id": {
+          "type": "string",
+          "pattern": "^tr_[0-9a-f]{32}$",
+          "maxLength": 35
+        },
+        "package_key": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$",
+          "maxLength": 64
+        },
+        "revision_no": { "type": "integer", "minimum": 1 },
+        "content_digest": { "$ref": "#/$defs/sha256Hex" },
+        "execution_semantic_digest": { "$ref": "#/$defs/sha256Hex" },
+        "dependency_lock_digest": { "$ref": "#/$defs/sha256Hex" },
+        "suite_digest": { "$ref": "#/$defs/sha256Hex" },
+        "test_target": { "enum": ["local_fixture", "page_readonly", "enterprise_staging"] },
+        "target_env_digest": { "$ref": "#/$defs/sha256Hex" },
+        "executed_at": { "$ref": "#/$defs/isoDateTime" },
+        "passed": { "type": "boolean" },
+        "summary": {
+          "type": "object",
+          "required": ["total", "passed", "failed", "skipped"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "passed": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "skipped": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "case_results": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/caseResult" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

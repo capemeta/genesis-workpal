@@ -98,6 +98,22 @@ DESKTOP_BLOB_CHUNK_SIZE = 1024 * 1024
 MAX_JAVASCRIPT_SAFE_INTEGER = 9_007_199_254_740_991
 _MACOS_RUNTIME_REF: weakref.ReferenceType[Any] | None = None
 
+
+def _loading_logo_data_uri() -> str:
+    """Return the startup loading page logo as a PNG data URI."""
+    web_dir = Path(__file__).resolve().parent.parent / "web" / "frontend"
+    candidates = (
+        web_dir / "public" / "genesis" / "logo@128x128.png",
+        web_dir / "dist" / "genesis" / "logo@128x128.png",
+    )
+    for candidate in candidates:
+        try:
+            payload = base64.b64encode(candidate.read_bytes()).decode("ascii")
+            return f"data:image/png;base64,{payload}"
+        except OSError:
+            continue
+    return ""
+
 DESKTOP_WINDOW_PREFERENCES_FILENAME = "desktop-window.json"
 CLOSE_ACTION_ASK = "ask"
 CLOSE_ACTION_HIDE = "hide"
@@ -567,6 +583,18 @@ def _build_child_command(name: str, extra_args: list[str] | None = None) -> list
     return base
 
 
+def _resolve_default_tasks_dir(env: dict[str, str]) -> str:
+    """Resolve the default WorkPal projectless tasks root for desktop children."""
+    configured = env.get("JIUWENSWARM_TASKS_DIR", "").strip()
+    if configured:
+        return configured
+    if sys.platform.startswith("linux"):
+        return str(Path.home() / "WorkPal")
+    from jiuwenswarm.common.projectless_workspace import _get_documents_dir
+
+    return str(_get_documents_dir() / "WorkPal")
+
+
 def _build_child_env(
     name: str,
     ports: dict[str, int],
@@ -575,9 +603,15 @@ def _build_child_env(
 ) -> dict[str, str]:
     env = os.environ.copy()
     env[DESKTOP_ENV_FLAG] = "1"
+    default_tasks_dir = _resolve_default_tasks_dir(env)
+    if default_tasks_dir:
+        env["JIUWENSWARM_TASKS_DIR"] = default_tasks_dir
     if name == "gateway":
         prepare_local_gateway_config(env)
         env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(get_gateway_config_dir()))
+        from jiuwenswarm.genesis_updates.isolation import configure_isolation_env
+
+        configure_isolation_env(env)
     # 桌面锁定: 仅 web 静态服务的对话页面入口需要校验 token,
     # 其他子进程不注入, API/WS 保持原有访问规则。
     if desktop_token and name == "web":
@@ -1001,9 +1035,6 @@ class _WindowApi:
             except Exception:  # noqa: BLE001
                 pass
         return {"accessToken": state["token"]} if state["token"] else None
-
-    def install_update(self, installer_path: str) -> bool:
-        return self._runtime.install_update(installer_path)
 
     def download_file(self, url: str, filename: str) -> DesktopSaveResult:
         """通过 webview 下载文件，解决桌面端无法使用 <a> 标签下载的问题。"""
@@ -3810,35 +3841,25 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
 .reveal-seq>*:nth-child(4){animation-delay:.34s}
 @keyframes riseIn{to{opacity:1;transform:translateY(0)}}
 .emblem-stage{position:relative;width:220px;height:220px;display:flex;align-items:center;justify-content:center;margin-bottom:14px}
-.ripple-ring{position:absolute;width:106px;height:106px;border-radius:50%;border:1.25px solid rgba(59,130,246,.32);
-  background:radial-gradient(circle,rgba(147,197,253,.08) 0%,transparent 68%);opacity:0;
-  animation:genesisRipple 3.9s cubic-bezier(.22,.61,.36,1) infinite;pointer-events:none}
-.ripple-ring:nth-child(2){animation-delay:1.3s}
-.ripple-ring:nth-child(3){animation-delay:2.6s}
-@keyframes genesisRipple{0%{transform:scale(.86);opacity:0}18%{opacity:.65}100%{transform:scale(2.08);opacity:0}}
+.ripple-ring{position:absolute;width:106px;height:106px;border-radius:50%;border:1px solid rgba(59,130,246,.28);
+  background:radial-gradient(circle,rgba(147,197,253,.07) 0%,transparent 68%);opacity:0;
+  animation:genesisRipple 3.6s cubic-bezier(.22,.61,.36,1) infinite;pointer-events:none}
+.ripple-ring:nth-child(2){animation-delay:1.8s}
+@keyframes genesisRipple{0%{transform:scale(.86);opacity:0}18%{opacity:.62}100%{transform:scale(2.04);opacity:0}}
 .orbit-svg{position:absolute;inset:0;width:220px;height:220px;overflow:visible;pointer-events:none}
-.orbit-group--outer{transform-origin:110px 110px;animation:spinCW 13.5s linear infinite}
-.orbit-group--inner{transform-origin:110px 110px;animation:spinCCW 18.5s linear infinite}
-.orbit-group--accent{transform-origin:110px 110px;animation:spinCW 9.5s linear infinite}
 @keyframes spinCW{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@keyframes spinCCW{from{transform:rotate(360deg)}to{transform:rotate(0deg)}}
 .medallion{position:relative;width:96px;height:96px;border-radius:50%;padding:6px;
   background:linear-gradient(155deg,rgba(255,255,255,.98) 0%,rgba(238,246,255,.92) 100%);
   border:1px solid rgba(255,255,255,.95);
-  box-shadow:0 18px 40px -6px rgba(37,99,235,.18),0 6px 16px -4px rgba(15,23,42,.08),inset 0 1px 1px #fff;
+  box-shadow:0 18px 40px -6px rgba(37,99,235,.16),0 6px 16px -4px rgba(15,23,42,.07),inset 0 1px 1px #fff;
   display:flex;align-items:center;justify-content:center;overflow:hidden;
   animation:emblemFloat 5.2s ease-in-out infinite}
-@keyframes emblemFloat{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.018)}}
+@keyframes emblemFloat{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.016)}}
 .medallion::after{content:'';position:absolute;inset:-25%;
-  background:linear-gradient(115deg,transparent 34%,rgba(255,255,255,.62) 48%,rgba(255,255,255,.08) 56%,transparent 66%);
-  transform:translateX(-115%) rotate(8deg);animation:glassSheen 4.8s cubic-bezier(.4,0,.2,1) infinite;pointer-events:none}
+  background:linear-gradient(115deg,transparent 34%,rgba(255,255,255,.64) 48%,rgba(255,255,255,.08) 56%,transparent 66%);
+  transform:translateX(-115%) rotate(8deg);animation:glassSheen 4.4s cubic-bezier(.4,0,.2,1) infinite;pointer-events:none}
 @keyframes glassSheen{0%,58%{transform:translateX(-120%) rotate(8deg)}100%{transform:translateX(130%) rotate(8deg)}}
-.genesis-logo{width:82px;height:82px;display:block}
-.genesis-logo .ring-1{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out infinite}
-.genesis-logo .ring-2{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .22s infinite}
-.genesis-logo .ring-3{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .44s infinite}
-.genesis-logo .ring-4{transform-origin:0 0;animation:ringBreath 4.2s ease-in-out .66s infinite}
-@keyframes ringBreath{0%,100%{transform:scale(1)}50%{transform:scale(1.032)}}
+.genesis-logo{width:82px;height:82px;display:block;object-fit:contain}
 .brand-block{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:28px}
 .brand-row{display:flex;align-items:center;gap:10px}
 .app-name{font-size:28px;font-weight:700;letter-spacing:-.02em;color:var(--ink-strong);line-height:1.2}
@@ -3910,9 +3931,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
 .close-button:active{transform:translateY(0)}
 .close-button:focus-visible,.copy-btn:focus-visible,.dot-btn:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){
-  .aura,.ripple-ring,.orbit-group--outer,.orbit-group--inner,.orbit-group--accent,.medallion,.medallion::after,
-  .genesis-logo .ring-1,.genesis-logo .ring-2,.genesis-logo .ring-3,.genesis-logo .ring-4,.status-dot::after,
-  .diag-radar{animation:none!important}
+  .aura,.ripple-ring,.medallion,.medallion::after,
+  .status-dot::after,.diag-radar{animation:none!important}
   .reveal-seq>*{animation:none!important;opacity:1!important;transform:none!important}
   .progress-beam{animation-duration:3.6s}
 }
@@ -3932,49 +3952,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
       <div class="emblem-stage" aria-hidden="true">
         <span class="ripple-ring"></span>
         <span class="ripple-ring"></span>
-        <span class="ripple-ring"></span>
         <svg class="orbit-svg" viewBox="0 0 220 220" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <linearGradient id="cometBlue" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#2563EB" stop-opacity="0"/>
-              <stop offset="68%" stop-color="#60A5FA" stop-opacity=".55"/>
-              <stop offset="100%" stop-color="#2563EB" stop-opacity=".95"/>
-            </linearGradient>
-            <linearGradient id="cometCyan" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0"/>
-              <stop offset="100%" stop-color="#0EA5E9" stop-opacity=".85"/>
-            </linearGradient>
-            <filter id="nodeGlow" x="-60%" y="-60%" width="220%" height="220%">
-              <feGaussianBlur stdDeviation="2.5" result="blur"/>
-              <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
-            </filter>
-          </defs>
-          <circle cx="110" cy="110" r="88" stroke="rgba(37,99,235,.13)" stroke-width="1"/>
-          <circle cx="110" cy="110" r="68" stroke="rgba(14,165,233,.18)" stroke-width="1" stroke-dasharray="3 6"/>
-          <g class="orbit-group--outer">
-            <path d="M 110 22 A 88 88 0 0 1 186.2 66" stroke="url(#cometBlue)" stroke-width="1.8" stroke-linecap="round"/>
-            <circle cx="186.2" cy="66" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="2" filter="url(#nodeGlow)"/>
-            <circle cx="33.8" cy="154" r="3.6" fill="#6366F1" stroke="#FFFFFF" stroke-width="1.8" filter="url(#nodeGlow)"/>
-          </g>
-          <g class="orbit-group--inner">
-            <path d="M 110 178 A 68 68 0 0 1 51.1 144" stroke="url(#cometCyan)" stroke-width="1.6" stroke-linecap="round"/>
-            <circle cx="51.1" cy="144" r="3.6" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="1.8" filter="url(#nodeGlow)"/>
-          </g>
-          <g class="orbit-group--accent">
-            <path d="M 110 56 A 54 54 0 0 1 156.8 83" stroke="rgba(37,99,235,.32)" stroke-width="1.4" stroke-linecap="round"/>
-          </g>
+          <circle cx="110" cy="110" r="88" stroke="rgba(37,99,235,.11)" stroke-width="1"/>
+          <circle cx="110" cy="110" r="68" stroke="rgba(14,165,233,.15)" stroke-width="1" stroke-dasharray="3 6"/>
         </svg>
         <div class="medallion">
-          <svg class="genesis-logo" viewBox="-64 -64 128 128" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="启元AI Logo">
-            <circle class="ring-1" cx="0" cy="0" r="56" fill="#D8EEFF"/>
-            <circle class="ring-2" cx="0" cy="0" r="45.5" fill="#A8D0F8"/>
-            <circle class="ring-3" cx="0" cy="0" r="35" fill="#6AAEE8"/>
-            <circle class="ring-4" cx="0" cy="0" r="24.5" fill="#2E7DD8"/>
-            <circle cx="0" cy="0" r="14" fill="#0A50B8"/>
-            <circle cx="0" cy="0" r="5" fill="#082E80"/>
-            <path d="M -39,-39 A 55,55 0 0,1 39,-39" fill="none" stroke="#F0F8FF" stroke-width="1.1" stroke-linecap="round" opacity=".95"/>
-            <text x="0" y="10" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="48" font-weight="400" fill="#FFFFFF">G</text>
-          </svg>
+          <img class="genesis-logo" src="__BOOT_LOGO_SRC__" alt="启元AI Logo"/>
         </div>
       </div>
       <div class="brand-block">
@@ -4010,15 +3993,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-canvas);
           <circle cx="138" cy="74" r="3.8" fill="#D97706" stroke="#FFFFFF" stroke-width="1.8"/>
         </svg>
         <div class="medallion" style="width:84px;height:84px;animation:none">
-          <svg class="genesis-logo" style="width:70px;height:70px" viewBox="-64 -64 128 128" xmlns="http://www.w3.org/2000/svg">
-            <circle cx="0" cy="0" r="56" fill="#D8EEFF"/>
-            <circle cx="0" cy="0" r="45.5" fill="#A8D0F8"/>
-            <circle cx="0" cy="0" r="35" fill="#6AAEE8"/>
-            <circle cx="0" cy="0" r="24.5" fill="#2E7DD8"/>
-            <circle cx="0" cy="0" r="14" fill="#0A50B8"/>
-            <circle cx="0" cy="0" r="5" fill="#082E80"/>
-            <text x="0" y="10" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="48" fill="#FFFFFF">G</text>
-          </svg>
+          <img class="genesis-logo" style="width:70px;height:70px" src="__BOOT_LOGO_SRC__" alt="启元AI Logo"/>
         </div>
       </div>
       <span class="diag-badge">运行环境自检中</span>
@@ -4260,7 +4235,10 @@ if(bridgeNeverResponded||bridgeStoppedResponding){
 },5000);
 </script>
 </body>
-</html>""".replace("__APP_DISPLAY_NAME__", DISPLAY_NAME)
+</html>""".replace("__APP_DISPLAY_NAME__", DISPLAY_NAME).replace(
+            "__BOOT_LOGO_SRC__",
+            _loading_logo_data_uri(),
+        )
 
     def _on_loaded_first(self) -> None:
         if self.window is not None:

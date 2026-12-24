@@ -23,7 +23,7 @@ from jiuwenswarm.genesis_automation.scope_policy import (
     list_main_agent_auto_excluded_wb_skills,
 )
 from jiuwenswarm.genesis_automation.validator import validate_automation_skill_bundle
-from jiuwenswarm.genesis_workbench.agents import WorkbenchAgentOption, hydrate_agent_skills
+from jiuwenswarm.genesis_workbench.agents import instruction_method
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.runtime_bridge import WORKBENCH_CHANNEL_ID, WorkbenchRuntimeBridge
 from jiuwenswarm.genesis_workbench.workbench_context_rail import WorkbenchContextRail
@@ -251,7 +251,7 @@ def test_m1_runner_resolves_defaults_checks_required_and_blocks_param_ssrf(tmp_p
     assert origin_exc.value.code == "PARAM_ORIGIN_FORBIDDEN"
 
 
-def test_m2_explicit_skill_slug_overrides_manual_only_in_hydration(tmp_path: Path):
+def test_m2_manual_workflow_cannot_be_loaded_as_a_method(tmp_path: Path):
     skills_dir = tmp_path / "skills"
     compiled = compile_automation_skill(
         {
@@ -266,24 +266,7 @@ def test_m2_explicit_skill_slug_overrides_manual_only_in_hydration(tmp_path: Pat
     )
     slug = compiled["slug"]
 
-    # Without explicit_skill_slug, manual_only skill is NOT auto-hydrated.
-    agent_auto = hydrate_agent_skills(
-        WorkbenchAgentOption(agent_id="default-general", name="通用助手", kind="default"),
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio",
-        skills_dir=skills_dir,
-    )
-    assert slug not in agent_auto.loaded_skill_instructions
-
-    # With explicit_skill_slug (from / slash command), it IS hydrated with top priority!
-    agent_explicit = hydrate_agent_skills(
-        WorkbenchAgentOption(agent_id="default-general", name="通用助手", kind="default"),
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio",
-        explicit_skill_slug=slug,
-        skills_dir=skills_dir,
-    )
-    assert slug in agent_explicit.loaded_skill_instructions
+    assert instruction_method(skills_dir, slug) is None
 
 
 @pytest.mark.asyncio
@@ -316,6 +299,7 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
     write_skill = compile_automation_skill(
         {
             "name": "自动点击流程",
+            "app_id": "genesis-studio",
             "description": "包含点击操作的测试技能。",
             "app_name": "启元AI Studio",
             "page_url": "http://127.0.0.1:8100/agents",
@@ -374,12 +358,21 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
     assert good_deliver["ok"] is True
     assert good_deliver["delivered"]["kind"] == "pptx"
 
-    # guided_auto reuses shared_step_executor (zero nested CDP subprocess)
+    unbound = WorkbenchTurnEventCollector(
+        session_dir=session_dir, app_id="genesis-studio", app_name="Studio", exec_mode="guided_auto",
+        context_tab_id="tab_" + "a" * 32, allowed_origins=["http://127.0.0.1:8100"], skills_dir=skills_dir,
+    )
+    unbound_tools = {tool.card.name: tool.func for tool in build_workbench_host_tools(unbound)}
+    denied = json.loads(await unbound_tools["run_workbench_automation_skill"](skill_slug=write_skill["slug"]))
+    assert not denied["ok"] and denied["code"] == "WORKBENCH_REPLAY_NOT_ALLOWED"
+
+    # A dedicated executor can observe steps but cannot certify a business result.
     ga_collector = WorkbenchTurnEventCollector(
         session_dir=session_dir,
         app_id="genesis-studio",
         app_name="启元AI Studio",
         exec_mode="guided_auto",
+        context_tab_id="tab_" + "a" * 32,
         allowed_origins=["http://127.0.0.1:8100"],
         skills_dir=skills_dir,
         shared_step_executor=shared_exec,
@@ -387,13 +380,14 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
     )
     ga_tools = {t.card.name: t.func for t in build_workbench_host_tools(ga_collector)}
     ga_res = json.loads(await ga_tools["run_workbench_automation_skill"](skill_slug=write_skill["slug"]))
-    assert ga_res["ok"] is True
+    assert not ga_res["ok"] and ga_res["steps_finished"] and not ga_res["artifacts"]
     assert shared_calls == 1
 
     # High-risk skill suspends on wait_for_approval, rejects cross-session resolve, and completes on approve_once!
     high_risk_skill = compile_automation_skill(
         {
             "name": "高危审批提交技能",
+            "app_id": "genesis-studio",
             "description": "验证运行态高危审批挂起与人工放行闭环。",
             "app_name": "启元AI Studio",
             "page_url": "http://127.0.0.1:8100/agents",
@@ -419,6 +413,7 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
         app_id="genesis-studio",
         app_name="启元AI Studio",
         exec_mode="guided_auto",
+        context_tab_id="tab_" + "a" * 32,
         allowed_origins=["http://127.0.0.1:8100"],
         skills_dir=skills_dir,
         shared_step_executor=shared_exec,
@@ -441,7 +436,7 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
     ok_res = await bridge.resolve_approval("wb_sess_approval", aid, "approve_once")
     assert ok_res["ok"] is True
     hr_out = json.loads(await run_task)
-    assert hr_out["ok"] is True
+    assert not hr_out["ok"] and hr_out["steps_finished"]
     assert hr_out["status"] == "completed"
     # Approval map cleaned up after completion
     assert aid not in bridge._approvals
@@ -468,6 +463,7 @@ async def test_workbench_stopping_skill_waits_for_inflight_step_and_blocks_next_
 
     collector = WorkbenchTurnEventCollector(
         session_dir=tmp_path / "session", app_id="orders", app_name="Orders", exec_mode="guided_auto",
+        context_tab_id="tab_" + "a" * 32,
         skills_dir=skills_dir, allowed_origins=["https://orders.example.test"], shared_step_executor=execute,
     )
     replay = next(t.func for t in build_workbench_host_tools(collector) if t.card.name == "run_workbench_automation_skill")
@@ -637,7 +633,7 @@ async def test_workbench_turn_artifacts_follow_current_stream_and_cancellation_i
     await asyncio.wait_for(waiting.wait(), timeout=2)
     monkeypatch.setattr("jiuwenswarm.genesis_workbench.runtime_bridge._MAX_SESSIONS", 1)
     refused = [frame async for frame in bridge.stream_turn({**payload, "wb_session_id": "wb_excess", "user_prompt": "another"})]
-    assert "WORKBENCH_CAPACITY_REACHED" in refused[0]
+    assert "WORKBENCH_DESKTOP_BUSY" in refused[0]
     assert not (tmp_path / "workbench_sessions" / "wb_excess").exists()
     with monkeypatch.context() as heartbeat:
         heartbeat.setattr("jiuwenswarm.genesis_workbench.runtime_bridge._SSE_HEARTBEAT_S", 0.01)
@@ -647,6 +643,11 @@ async def test_workbench_turn_artifacts_follow_current_stream_and_cancellation_i
     assert (await bridge.cancel_turn("wb_fixture", turn_id=started["turn_id"]))["cancelled"]
     assert "TURN_CANCELLED" in await asyncio.wait_for(anext(stream), timeout=2)
     await stream.aclose()
+
+    async with bridge._sessions["wb_fixture"].lock:
+        refused = [frame async for frame in bridge.stream_turn({**payload, "wb_session_id": "wb_excess", "user_prompt": "another"})]
+        assert "WORKBENCH_CAPACITY_REACHED" in refused[0]
+        assert not (tmp_path / "workbench_sessions" / "wb_excess").exists()
 
     journal = tmp_path / "workbench_sessions" / "wb_fixture" / "turns.jsonl"
     assert [json.loads(row)["event"] for row in journal.read_text(encoding="utf-8").splitlines()] == [
@@ -776,6 +777,22 @@ def test_electron_spawned_workbench_uses_authoritative_endpoints(monkeypatch: py
     assert env["PLAYWRIGHT_MCP_TARGET_RESOLVER"] == "http://127.0.0.1:9223"
     assert env["PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN"] == "spawned"
     assert env["PLAYWRIGHT_MCP_SESSION_ID"] == "workbench:fixture"
+
+
+@pytest.mark.parametrize("op", ["click", "fill", "select"])
+def test_workbench_replay_cannot_authorize_an_action_with_a_locator(monkeypatch, op):
+    executor = McpStdioStepExecutor(app_id="fixture", verify_navigation=True)
+    monkeypatch.setattr(executor, "_ensure_started", lambda: pytest.fail("untrusted dispatch"))
+    for locator in ({"by": "id", "value": "result"}, {"test_id": "result"}, {"css_hint": "#next"}):
+        result = executor({"op": op, "value": "test"}, locator, {"read_only": True})
+        assert result["ok"] is False and result["status"] == "requires_human_confirmation"
+
+
+def test_workbench_step_executor_cannot_use_sleep_as_evidence(monkeypatch):
+    executor = McpStdioStepExecutor(app_id="fixture", verify_navigation=True)
+    monkeypatch.setattr(executor, "_ensure_started", lambda: None)
+    result = executor({"op": "wait_for", "ms": 100}, {}, {})
+    assert result["ok"] is False and result["status"] == "condition_unverified"
 
 
 def test_workbench_step_executor_does_not_treat_rpc_error_as_success(monkeypatch: pytest.MonkeyPatch):
@@ -1193,3 +1210,56 @@ def test_creator_handoff_normalizes_aliases_and_context_rail_preserves_negative_
 
 
 
+
+
+@pytest.mark.parametrize("outcome", ["duplicate", "wrong", "error", "late"])
+def test_protected_response_wait_requires_unique_current_evidence(monkeypatch, outcome):
+    executor = McpStdioStepExecutor(app_id="fixture", verify_navigation=True)
+    monkeypatch.setattr(executor, "_ensure_started", lambda: None)
+    calls = []
+    expected = "https://orders.example/list"
+
+    def rpc(method, params):
+        calls.append(method)
+        assert params["arguments"] == {"keyword": "/api/list", "expected_url": expected}
+        item = {"reqId": "cdp-api-3", "urlPath": "/api/list", "method": "GET", "status": 200}
+        if outcome == "wrong":
+            item["urlPath"] = "/api/list-other"
+        apis = [item, item] if outcome == "duplicate" else [item]
+        if outcome == "late" and len(calls) == 1:
+            apis = []
+        return {"result": {"isError": outcome == "error", "content": [{"text": json.dumps({"apis": apis})}]}}
+
+    monkeypatch.setattr(executor, "_rpc", rpc)
+    result = executor({"op": "wait_for", "ms": 1500, "api_url_pattern": "/api/list", "expected_page_url": expected}, {}, {})
+    assert result["ok"] == (outcome == "late")
+    assert len(calls) == (2 if outcome == "late" else 1)
+
+
+@pytest.mark.parametrize("case", ["suffix", "replaced", "duplicate", "wrong_method", "wrong_status"])
+def test_workbench_response_evidence_cannot_move_between_wait_and_capture(monkeypatch, case):
+    executor = McpStdioStepExecutor(app_id="fixture", verify_navigation=True)
+    monkeypatch.setattr(executor, "_ensure_started", lambda: None)
+    expected = "https://orders.example/list"
+    item = {"reqId": "cdp-api-1", "urlPath": "/api/list", "method": "GET", "status": 200}
+    calls = []
+
+    def rpc(method, params):
+        calls.append(params)
+        return {"result": {"content": [{"text": json.dumps({"apis": [item] * (2 if case == "duplicate" and len(calls) > 1 else 1)})}]}}
+
+    monkeypatch.setattr(executor, "_rpc", rpc)
+    assert executor({"op": "wait_for", "ms": 1500, "api_url_pattern": "/api/list",
+                     "expected_page_url": expected}, {}, {})["ok"]
+    if case == "suffix":
+        item["urlPath"] += "-draft"
+    if case == "replaced":
+        item["reqId"] = "cdp-api-2"
+    if case == "wrong_method":
+        item["method"] = "POST"
+    if case == "wrong_status":
+        item["status"] = 403
+    result = executor({"op": "capture_api", "expected_page_url": expected}, {"url_pattern": "/api/list"}, {})
+    assert not result["ok"]
+    assert len(calls) == 2
+    assert calls[-1]["arguments"]["expected_url"] == expected

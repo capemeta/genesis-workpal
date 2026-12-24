@@ -148,11 +148,8 @@ def _dataset_coverage_status(meta: dict[str, Any]) -> str:
         return cov["status"]
     if meta.get("source_kind") == "visible_table":
         ev = meta.get("page_evidence")
-        if isinstance(ev, dict) and ev.get("total_pages") == 1 and ev.get("total_rows") == meta.get("total_records"):
-            return "complete"
-        return "partial"
-    if meta.get("source_kind") == "exported_file":
-        return "complete"
+        if isinstance(ev, dict) and ev.get("total_rows", 0) > meta.get("total_records", 0):
+            return "partial"
     return "unknown"
 
 
@@ -167,7 +164,7 @@ def _propagate_query_coverage(loaded_metas: list[dict[str, Any]]) -> dict[str, A
     primary_status = _dataset_coverage_status(primary)
 
     if primary_cov:
-        status = "partial" if any_partial else primary_status
+        status = "partial" if any_partial else "unknown"
         out: dict[str, Any] = {
             "status": status,
             "captured_pages": int(primary_cov.get("captured_pages") or primary.get("pages_fetched") or 1),
@@ -179,6 +176,8 @@ def _propagate_query_coverage(loaded_metas: list[dict[str, Any]]) -> dict[str, A
             out["expected_rows"] = primary_cov["expected_rows"]
         if any_partial:
             out["reason"] = "参与关联计算的部分上游数据集仅覆盖部分页面"
+        elif primary_status == "complete":
+            out["reason"] = "来源快照覆盖已核对，SQL 输出范围仍需单独核验"
         elif isinstance(primary_cov.get("reason"), str) and primary_cov["reason"]:
             out["reason"] = primary_cov["reason"]
         return out
@@ -244,7 +243,7 @@ def query_datasets(
     for alias, ds_id in alias_map.items():
         meta, recs = load_dataset(session_dir, ds_id)
         total_input_rows += len(recs)
-        raw_size = len(json.dumps(recs, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        raw_size = meta.get("storage_bytes") or len(json.dumps(recs, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         total_input_bytes += raw_size
         if total_input_rows > MAX_QUERY_INPUT_ROWS or total_input_bytes > MAX_QUERY_INPUT_BYTES:
             raise WorkbenchError(
@@ -282,7 +281,11 @@ def query_datasets(
                             _, resolved = resolve_field_path(row, path)
                             values.append(_to_sqlite_cell(resolved))
                     batch.append(tuple(values))
-                conn.executemany(insert_sql, batch)
+                    if len(batch) == 500:
+                        conn.executemany(insert_sql, batch)
+                        batch.clear()
+                if batch:
+                    conn.executemany(insert_sql, batch)
         conn.commit()
 
         # Apply C-level SQLite resource limits, read-only authorizer, and timeout BEFORE executing user SQL.
@@ -326,7 +329,16 @@ def query_datasets(
 
         try:
             cursor = conn.execute(clean_sql)
-            raw_rows = cursor.fetchmany(MAX_QUERY_OUTPUT_ROWS + 1)
+            raw_rows = []
+            result_bytes = 0
+            for item in cursor:
+                result_bytes += sum(len(value.encode("utf-8")) if isinstance(value, str)
+                                    else len(value) if isinstance(value, bytes) else 1 for value in item)
+                if result_bytes > MAX_QUERY_OUTPUT_BYTES:
+                    raise WorkbenchError(413, "SQL_RESULT_TOO_LARGE", "查询结果超过 4 MiB，请先做聚合")
+                raw_rows.append(item)
+                if len(raw_rows) > MAX_QUERY_OUTPUT_ROWS:
+                    break
             description = cursor.description or ()
         except sqlite3.OperationalError as exc:
             msg = str(exc)
@@ -400,6 +412,7 @@ def query_datasets(
         key=lambda m: (int(m.get("total_records") or 0), int(m.get("pages_fetched") or 0)),
     )
     propagated_cov = _propagate_query_coverage([meta for _, meta, _ in loaded])
+    digests = {meta["dataset_id"]: meta.get("records_sha256") for _, meta, _ in loaded}
 
     saved_meta: dict[str, Any] | None = None
     if save_as_dataset:
@@ -414,6 +427,11 @@ def query_datasets(
             input_dataset_ids=unique_input_ids,
             query_meta={"tables": alias_map, "sql_preview": clean_sql[:400]},
             coverage=propagated_cov,
+            derivation={
+                "version": 1, "definition": {"tables": alias_map, "sql": clean_sql},
+                "input_digests": [digests[dataset_id] for dataset_id in unique_input_ids],
+                "status": "unverified",
+            },
         )
 
     preview, truncated_preview = _bound_preview_rows(result_records, preview_limit)

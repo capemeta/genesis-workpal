@@ -12,7 +12,6 @@ import {
   Lock,
   Loader2,
   PanelRightOpen,
-  PictureInPicture2,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -102,13 +101,16 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   const aiDrawerOpen = useWorkbenchStore((s) => s.aiDrawerOpen);
   const aiDrawerWide = useWorkbenchStore((s) => s.aiDrawerWide);
   const aiDrawerLayoutMode = useWorkbenchStore((s) => s.aiDrawerLayoutMode);
+  const aiDrawerSpaceMode = useWorkbenchStore((s) => s.aiDrawerSpaceMode);
   const aiDrawerWidth = useWorkbenchStore((s) => s.aiDrawerWidth);
+  const aiDrawerSplitPct = useWorkbenchStore((s) => s.aiDrawerSplitPct);
   const aiDrawerPeek = useWorkbenchStore((s) => s.aiDrawerPeek);
   const aiDrawerAutoYieldOnRun = useWorkbenchStore((s) => s.aiDrawerAutoYieldOnRun);
   const aiDrawerYieldedForRun = useWorkbenchStore((s) => s.aiDrawerYieldedForRun);
   const aiEdgeHandleTopPct = useWorkbenchStore((s) => s.aiEdgeHandleTopPct);
   const toggleAiDrawer = useWorkbenchStore((s) => s.toggleAiDrawer);
   const setAiDrawerOpen = useWorkbenchStore((s) => s.setAiDrawerOpen);
+  const exitFocusModeIfActive = useWorkbenchStore((s) => s.exitFocusModeIfActive);
   const setAiDrawerPeek = useWorkbenchStore((s) => s.setAiDrawerPeek);
   const setAiDrawerYieldedForRun = useWorkbenchStore((s) => s.setAiDrawerYieldedForRun);
   const setAiEdgeHandleTopPct = useWorkbenchStore((s) => s.setAiEdgeHandleTopPct);
@@ -125,19 +127,23 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
 
   const setActiveTabId = useWorkbenchStore((s) => s.setActiveTabId);
   const closeTab = useWorkbenchStore((s) => s.closeTab);
-  const popoutTab = useWorkbenchStore((s) => s.popoutTab);
   const dockTab = useWorkbenchStore((s) => s.dockTab);
   const reloadTab = useWorkbenchStore((s) => s.reloadTab);
   const goBackTab = useWorkbenchStore((s) => s.goBackTab);
   const goForwardTab = useWorkbenchStore((s) => s.goForwardTab);
-  const hideAllEmbeddedViews = useWorkbenchStore((s) => s.hideAllEmbeddedViews);
   const openApp = useWorkbenchStore((s) => s.openApp);
   const openBlankTab = useWorkbenchStore((s) => s.openBlankTab);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const prevRunStatusRef = useRef<string | null>(null);
+  const lastViewportKeyRef = useRef<string | null>(null);
   const activeTab = openTabs.find((tab) => tab.tabId === activeTabId) ?? null;
+  const activeTabKeyId = activeTab?.tabId ?? null;
+  const activeTabUrl = activeTab?.url ?? '';
+  const activeTabEmbedded = Boolean(activeTab?.embedded);
+  const activeTabLoading = Boolean(activeTab?.loading);
+  const activeTabHibernated = Boolean(activeTab?.hibernated);
   const activeApp = activeTab?.appId ? allAppsById.get(activeTab.appId) ?? null : null;
   const activeRunEntry = useMemo(() => {
     if (!activeTab) return null;
@@ -149,9 +155,11 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     return null;
   }, [activeTab, automationRunByTab]);
   const activeSkillBanner = activeTab ? skillRunBannerByTab[activeTab.tabId] ?? null : null;
-  const activeIsRecording = Boolean(activeTab && recordingByTab[activeTab.tabId]);
+  const recording = activeTab ? recordingByTab[activeTab.tabId]?.live : undefined;
+  const activeIsRecording = Boolean(recording);
   const drawerVisible = aiDrawerOpen && !aiDrawerPeek && !aiDrawerYieldedForRun;
-  const isOverlayMode = aiDrawerLayoutMode === 'overlay';
+  const isFocusMode = drawerVisible && aiDrawerSpaceMode === 'focus';
+  const isOverlayMode = aiDrawerLayoutMode === 'overlay' && !isFocusMode;
   const showEmbeddedLiveBar = shouldShowEmbeddedLiveBar(activeRunEntry?.run, {
     drawerVisible,
     drawerYielded: aiDrawerYieldedForRun,
@@ -186,6 +194,10 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     prevRunStatusRef.current = nextStatus;
 
     if (isPageAutomationActive && prevStatus !== 'running') {
+      if (aiDrawerOpen && aiDrawerSpaceMode === 'focus') {
+        exitFocusModeIfActive();
+        return;
+      }
       if (aiDrawerOpen && isOverlayMode && aiDrawerAutoYieldOnRun) {
         setAiDrawerYieldedForRun(true);
       }
@@ -198,60 +210,92 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     activeRunEntry?.run.status,
     activeRunEntry?.run.hasPageActivity,
     aiDrawerOpen,
+    aiDrawerSpaceMode,
     isOverlayMode,
     aiDrawerAutoYieldOnRun,
     aiDrawerYieldedForRun,
+    exitFocusModeIfActive,
     setAiDrawerYieldedForRun,
   ]);
 
-  const syncBounds = useCallback(() => {
+  const syncBounds = useCallback((force = false) => {
     const wb = window.jiuwenDesktop?.workbench;
     if (!wb) return;
-    if (!isPageActive || !activeTab?.url || !activeTab.embedded || overlaySuspended) {
-      void wb.hideAll().catch(() => {});
+    const { claimLiveViewport, releaseLiveViewport } = useWorkbenchStore.getState();
+    if (!isPageActive || !activeTabKeyId || !activeTabUrl || !activeTabEmbedded || overlaySuspended || isFocusMode) {
+      lastViewportKeyRef.current = null;
+      void releaseLiveViewport('workbench');
       return;
     }
     const el = viewportRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) {
-      void wb.hideAll().catch(() => {});
+      lastViewportKeyRef.current = null;
+      void releaseLiveViewport('workbench');
       return;
     }
+    claimLiveViewport('workbench');
     const stageRect = stageRef.current?.getBoundingClientRect();
     const shouldLockFullLayout =
       drawerVisible &&
       isOverlayMode &&
       stageRect &&
       stageRect.width > rect.width;
+    const x = Math.round(rect.left);
+    const y = Math.round(rect.top);
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    const layoutWidth = shouldLockFullLayout ? Math.round(stageRect.width) : width;
+    const layoutHeight = shouldLockFullLayout ? Math.round(stageRect.height) : height;
+    const viewportKey = `${activeTabKeyId}:${x},${y},${width},${height}:${layoutWidth},${layoutHeight}`;
+    if (!force && lastViewportKeyRef.current === viewportKey) {
+      return;
+    }
+    lastViewportKeyRef.current = viewportKey;
     void wb
       .setViewport(
-        activeTab.tabId,
-        {
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
+        activeTabKeyId,
+        { x, y, width, height },
         false,
         shouldLockFullLayout
           ? {
               layoutBounds: {
-                width: Math.round(stageRect.width),
-                height: Math.round(stageRect.height),
+                width: layoutWidth,
+                height: layoutHeight,
               },
             }
           : undefined,
       )
       .then((applied) => {
-        // An optimistic tab has no native view yet; hide the previous tab's view
-        // so its stale page cannot cover the loading placeholder.
-        if (!applied && activeTab.loading) {
-          return wb.hideAll();
+        if (!applied) {
+          if (lastViewportKeyRef.current === viewportKey) {
+            lastViewportKeyRef.current = null;
+          }
+          // An optimistic tab has no native view yet; hide the previous tab's view
+          // so its stale page cannot cover the loading placeholder.
+          if (activeTabLoading) {
+            return useWorkbenchStore.getState().releaseLiveViewport('workbench');
+          }
         }
       })
-      .catch(() => {});
-  }, [isPageActive, activeTab, overlaySuspended, drawerVisible, isOverlayMode]);
+      .catch(() => {
+        if (lastViewportKeyRef.current === viewportKey) {
+          lastViewportKeyRef.current = null;
+        }
+      });
+  }, [
+    isPageActive,
+    activeTabKeyId,
+    activeTabUrl,
+    activeTabEmbedded,
+    activeTabLoading,
+    activeTabHibernated,
+    overlaySuspended,
+    drawerVisible,
+    isOverlayMode,
+    isFocusMode,
+  ]);
 
   useLayoutEffect(() => {
     syncBounds();
@@ -260,7 +304,9 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     aiDrawerOpen,
     aiDrawerWide,
     aiDrawerLayoutMode,
+    aiDrawerSpaceMode,
     aiDrawerWidth,
+    aiDrawerSplitPct,
     aiDrawerPeek,
     aiDrawerYieldedForRun,
     recentDownload,
@@ -272,7 +318,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
 
   // Global Alt+K toggle and solo-Alt hold Ghost Peek (180ms guard prevents Alt+Tab / Alt+K flicker).
   useEffect(() => {
-    if (!isPageActive || !activeTab) return;
+    if (!isPageActive || !activeTabKeyId) return;
     let altHoldTimer: number | null = null;
     let altPeeking = false;
 
@@ -332,7 +378,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearAltPeek);
     };
-  }, [isPageActive, activeTab, toggleAiDrawer, setAiDrawerPeek]);
+  }, [isPageActive, activeTabKeyId, toggleAiDrawer, setAiDrawerPeek]);
 
   const handleEdgePillMouseDown = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -390,31 +436,35 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => syncBounds());
+    const onResize = () => syncBounds(false);
+    const onInvalidated = () => syncBounds(true);
+    const observer = new ResizeObserver(onResize);
     observer.observe(el);
     if (stageRef.current) {
       observer.observe(stageRef.current);
     }
-    window.addEventListener('resize', syncBounds);
-    const offLayout = window.jiuwenDesktop?.onLayoutInvalidated?.(() => syncBounds());
+    window.addEventListener('resize', onResize);
+    const offLayout = window.jiuwenDesktop?.onLayoutInvalidated?.(onInvalidated);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', syncBounds);
+      window.removeEventListener('resize', onResize);
       offLayout?.();
     };
   }, [syncBounds]);
 
   useEffect(() => {
     if (!isPageActive) {
-      void hideAllEmbeddedViews();
+      lastViewportKeyRef.current = null;
+      void useWorkbenchStore.getState().releaseLiveViewport('workbench');
     }
-  }, [isPageActive, hideAllEmbeddedViews]);
+  }, [isPageActive]);
 
   useEffect(() => {
     return () => {
-      void hideAllEmbeddedViews();
+      lastViewportKeyRef.current = null;
+      void useWorkbenchStore.getState().releaseLiveViewport('workbench');
     };
-  }, [hideAllEmbeddedViews]);
+  }, []);
 
   if (openTabs.length === 0 && !isElectronWorkbenchAvailable()) {
     return null;
@@ -591,18 +641,6 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                 <Sparkles size={13} />
                 应用助理
               </button>
-              {isElectronWorkbenchAvailable() ? (
-                <button
-                  type="button"
-                  className="gwb-btn-secondary gwb-btn-sm"
-                  title="无刷新弹出为独立桌面窗口"
-                  disabled={!activeTab.url}
-                  onClick={() => void popoutTab(activeTab.tabId)}
-                >
-                  <PictureInPicture2 size={13} />
-                  独立窗
-                </button>
-              ) : null}
               <button
                 type="button"
                 className="gwb-btn-secondary gwb-btn-sm"
@@ -759,14 +797,14 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             <div className="gwb-record-live-bar" role="status">
               <span className="gwb-record-live-bar__dot" />
               <span className="gwb-record-live-bar__text">
-                正在录制操作流程（跨页跳转自动保持 · 密码字段自动跳过），操作完成后在右侧点击「停止」即可沉淀为技能
+                {t(recording?.paused ? 'workbenchTeaching.paused' : 'workbenchTeaching.live')}
               </span>
             </div>
           ) : null}
 
           <div
             ref={stageRef}
-            className={`gwb-embedded-body${drawerVisible && isOverlayMode ? ' gwb-embedded-body--overlay' : ''}`}
+            className={`gwb-embedded-body${drawerVisible && isOverlayMode ? ' gwb-embedded-body--overlay' : ''}${isFocusMode ? ' gwb-embedded-body--focus' : ''}`}
           >
             <div ref={viewportRef} className="gwb-embedded-viewport">
               {overlaySuspended && frozenThumb ? (

@@ -78,7 +78,7 @@ function resolveSessionIdentityKey(session: GenesisSessionSummary | null | undef
   const principal = (user.sub || user.username || '').trim();
   if (!principal) return null;
   const tenant = (user.tenant_id || '').trim();
-  return `${tenant}:${principal}`;
+  return JSON.stringify([session?.issuer, tenant, principal]);
 }
 
 function readLastAuthIdentity(): string | null {
@@ -152,6 +152,15 @@ function openExternalTargetUrl(url: string): void {
 export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
   let sessionGeneration = 0;
 
+  const synchronizeWorkbenchOwner = async (nextSession: GenesisSessionSummary | null, generation: number) => {
+    const previous = resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity();
+    const next = resolveSessionIdentityKey(nextSession);
+    if (previous !== next) {
+      await useWorkbenchStore.getState().handleAuthChanged(false);
+    }
+    if (generation === sessionGeneration) writeLastAuthIdentity(next);
+  };
+
   const handlePollTick = async () => {
     const flowId = get().activeFlowId;
     if (!flowId) {
@@ -166,20 +175,11 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         stopPolling();
         sessionGeneration += 1;
         inFlightRefreshPromise = null;
-        const prevIdentity = resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity();
         useGenesisModelsStore.getState().clear();
         useGenesisSkillsStore.getState().clear();
         set({ refreshing: false, loading: false });
         await get().refreshStatus(true);
         if (get().activeFlowId !== flowId) return;
-        const nextIdentity = resolveSessionIdentityKey(get().session);
-        const switchedAccount = Boolean(prevIdentity && nextIdentity && prevIdentity !== nextIdentity);
-        if (switchedAccount) {
-          await useWorkbenchStore.getState().handleAuthChanged(false);
-        }
-        if (nextIdentity) {
-          writeLastAuthIdentity(nextIdentity);
-        }
         void useGenesisModelsStore.getState().syncCatalog();
         void useGenesisSkillsStore.getState().fetchCatalog({ forceRefresh: true });
         void useWorkbenchStore.getState().handleAuthChanged(true);
@@ -330,6 +330,8 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
       try {
         const res = await fetchGenesisAuthStatus();
         if (generation !== sessionGeneration) return;
+        await synchronizeWorkbenchOwner(res.authenticated ? res.session : null, generation);
+        if (generation !== sessionGeneration) return;
         set({
           authenticated: res.authenticated,
           status: res.status,
@@ -338,12 +340,6 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           error: silent ? get().error : res.last_error,
           loading: false,
         });
-        if (res.authenticated) {
-          const identity = resolveSessionIdentityKey(res.session);
-          if (identity) {
-            writeLastAuthIdentity(identity);
-          }
-        }
         scheduleKeepalive(res.authenticated, res.status, res.session);
       } catch (err) {
         if (generation !== sessionGeneration) return;
@@ -469,6 +465,8 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         try {
           const res = await refreshGenesisSession(force);
           if (generation !== sessionGeneration) return false;
+          await synchronizeWorkbenchOwner(res.authenticated ? res.session : null, generation);
+          if (generation !== sessionGeneration) return false;
           set({
             authenticated: res.authenticated,
             status: 'authenticated',
@@ -485,7 +483,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
             stopKeepalive();
             useGenesisModelsStore.getState().clear();
             useGenesisSkillsStore.getState().clear();
-            void useWorkbenchStore.getState().handleAuthChanged(false, { preservePartitionData: true });
+            void useWorkbenchStore.getState().handleAuthChanged(false);
             set({
               authenticated: false,
               status: 'expired',

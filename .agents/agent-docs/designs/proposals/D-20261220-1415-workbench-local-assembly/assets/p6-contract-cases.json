@@ -1,0 +1,483 @@
+{
+  "description": "P6 本机应用助理组装、冻结修订、工作副本信封、分区个人绑定与回归测试契约正反例测试向量",
+  "assembly_valid": [
+    {
+      "name": "readonly_page_bound_with_flow_v2",
+      "body": {
+        "schema_version": 1,
+        "package_key": "gov-proof-stats",
+        "name": { "zh": "证明申请统计助理", "en": "Proof Stats Assistant" },
+        "description": { "zh": "按颁证部门与状态核验统计证明申请并生成本机报告，仅在本机和内网处理。" },
+        "scope": "page_bound",
+        "targets": [
+          {
+            "app_key": "public-service",
+            "scene_keys": ["proof-list"]
+          }
+        ],
+        "expert": {
+          "kind": "local_expert",
+          "expert_id": "proof-analyst",
+          "revision_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model_policy": { "max_egress_zone": "intranet" }
+        },
+        "capabilities": [
+          {
+            "key": "proof-stat-flow",
+            "kind": "embedded_flow",
+            "flow_ref": {
+              "namespace": "owner.demo",
+              "task_id": "proof_monthly_stat",
+              "revision": 2,
+              "definition_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "uses": ["page.read_query", "page.api_read", "data.compute", "file.export_local"]
+          },
+          { "key": "page-read", "kind": "builtin_tool", "id": "inspect_page" }
+        ],
+        "tasks": [
+          {
+            "task_key": "monthly-stat",
+            "title": { "zh": "按部门统计证明申请" },
+            "entry": {
+              "flow": "proof-stat-flow",
+              "mapping_revision": 1,
+              "fixed_inputs": {
+                "period": { "start": "2026-11-01", "end_exclusive": "2026-12-01" }
+              }
+            },
+            "confirm": "required",
+            "outputs": [{ "kind": "report", "title": "统计报告" }]
+          }
+        ],
+        "slots": [
+          {
+            "slot": "proof-manual",
+            "kind": "knowledge_base",
+            "title": { "zh": "证明办理手册" },
+            "required": false
+          }
+        ],
+        "hosts": ["workpal_local"]
+      }
+    },
+    {
+      "name": "general_assistant_no_targets",
+      "body": {
+        "schema_version": 1,
+        "package_key": "my-writing-helper",
+        "name": { "zh": "我的本机写作助手" },
+        "description": { "zh": "适用于任意允许页面的只读润色与要点整理，全部在本机推理不外发。" },
+        "scope": "general",
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [
+          { "key": "read-page", "kind": "builtin_tool", "id": "inspect_page" }
+        ],
+        "tasks": [
+          {
+            "task_key": "summarize-page",
+            "title": { "zh": "总结当前页面" },
+            "entry": { "prompt": "基于当前可见内容整理核心要点，不修改页面。" },
+            "confirm": "none"
+          }
+        ],
+        "slots": []
+      }
+    }
+  ],
+  "assembly_invalid": [
+    {
+      "name": "page_bound_missing_targets",
+      "reason": "page_bound 必须声明至少一个逻辑 target",
+      "body": {
+        "schema_version": 1,
+        "package_key": "bad-page-bound",
+        "name": { "zh": "缺少目标" },
+        "description": { "zh": "这是一个缺少目标声明的页面绑定助理反例。" },
+        "scope": "page_bound",
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [],
+        "tasks": [
+          { "task_key": "t1", "title": { "zh": "任务一" }, "entry": { "prompt": "hi" }, "confirm": "none" }
+        ],
+        "slots": []
+      }
+    },
+    {
+      "name": "target_leaks_app_instance_id",
+      "reason": "可冻结正文 targets 严禁夹带租户或本机 app_instance_id",
+      "body": {
+        "schema_version": 1,
+        "package_key": "bad-instance-leak",
+        "name": { "zh": "泄露实例ID" },
+        "description": { "zh": "验证逻辑目标拒绝夹带 app_instance_id，确保跨租户内容寻址一致。" },
+        "scope": "page_bound",
+        "targets": [
+          {
+            "app_instance_id": "local:app1",
+            "app_key": "public-service",
+            "scene_keys": ["proof-list"]
+          }
+        ],
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [],
+        "tasks": [
+          { "task_key": "t1", "title": { "zh": "任务一" }, "entry": { "prompt": "hi" }, "confirm": "none" }
+        ],
+        "slots": []
+      }
+    },
+    {
+      "name": "general_with_targets",
+      "reason": "general 不允许携带 targets",
+      "body": {
+        "schema_version": 1,
+        "package_key": "bad-general",
+        "name": { "zh": "违规通用助理" },
+        "description": { "zh": "通用助理不允许声明页面 targets 列表，应被结构拒绝。" },
+        "scope": "general",
+        "targets": [
+          { "app_key": "intra-report", "scene_keys": ["home"] }
+        ],
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [],
+        "tasks": [
+          { "task_key": "t1", "title": { "zh": "任务一" }, "entry": { "prompt": "hi" }, "confirm": "none" }
+        ],
+        "slots": []
+      }
+    },
+    {
+      "name": "date_range_with_scalar_enum",
+      "reason": "date_range 输入禁止使用标量 enum",
+      "body": {
+        "schema_version": 1,
+        "package_key": "bad-daterange-enum",
+        "name": { "zh": "日期范围非法枚举" },
+        "description": { "zh": "验证 date_range 字段禁止声明标量 enum。" },
+        "scope": "general",
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [],
+        "tasks": [
+          {
+            "task_key": "t1",
+            "title": { "zh": "任务一" },
+            "entry": { "prompt": "hi" },
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "period": { "type": "date_range", "enum": ["2026-12"] }
+              }
+            },
+            "confirm": "none"
+          }
+        ],
+        "slots": []
+      }
+    },
+    {
+      "name": "body_contains_owner_or_local_bindings",
+      "reason": "可冻结正文严禁夹带 owner 或 local_slot_bindings",
+      "body": {
+        "schema_version": 1,
+        "package_key": "bad-envelope-leak",
+        "owner": "user_123",
+        "name": { "zh": "泄露宿主字段" },
+        "description": { "zh": "验证正文拒绝夹带宿主身份字段，防止污染内容摘要。" },
+        "scope": "general",
+        "expert": {
+          "kind": "builtin",
+          "expert_id": "default-general",
+          "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "model_policy": { "max_egress_zone": "local" }
+        },
+        "capabilities": [],
+        "tasks": [
+          { "task_key": "t1", "title": { "zh": "任务一" }, "entry": { "prompt": "hi" }, "confirm": "none" }
+        ],
+        "slots": []
+      }
+    }
+  ],
+  "frozen_revision_valid": [
+    {
+      "name": "frozen_r1_with_semantic_digest",
+      "revision": {
+        "revision_no": 1,
+        "package_key": "my-writing-helper",
+        "body": {
+          "schema_version": 1,
+          "package_key": "my-writing-helper",
+          "name": { "zh": "我的本机写作助手" },
+          "description": { "zh": "适用于任意允许页面的只读润色与要点整理，全部在本机推理不外发。" },
+          "scope": "general",
+          "expert": {
+            "kind": "builtin",
+            "expert_id": "default-general",
+            "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "model_policy": { "max_egress_zone": "local" }
+          },
+          "capabilities": [{ "key": "read-page", "kind": "builtin_tool", "id": "inspect_page" }],
+          "tasks": [
+            { "task_key": "summarize-page", "title": { "zh": "总结当前页面" }, "entry": { "prompt": "总结要点" }, "confirm": "none" }
+          ],
+          "slots": []
+        },
+        "dependency_lock": [
+          { "kind": "expert", "key": "default-general", "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+          { "kind": "vocabulary", "key": "1.1-workpal-claim", "digest": "1111111111111111111111111111111111111111111111111111111111111111" }
+        ],
+        "content_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "execution_semantic_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "derived": {
+          "ceiling": 0,
+          "egress": [],
+          "model_zone": "local",
+          "requires_capabilities": [],
+          "vocab_version": "1.1-workpal-claim"
+        },
+        "created_at": "2026-12-20T06:20:00Z"
+      }
+    }
+  ],
+  "workspace_record_valid": [
+    {
+      "name": "local_own_app_record_separated_from_body",
+      "record": {
+        "schema_version": 1,
+        "package_key": "gov-proof-stats",
+        "origin": "mine",
+        "edit_version": 3,
+        "base_revision_no": 1,
+        "draft_body": {
+          "schema_version": 1,
+          "package_key": "gov-proof-stats",
+          "name": { "zh": "证明申请统计助理" },
+          "description": { "zh": "按颁证部门与状态核验统计证明申请并生成本机报告，仅在本机和内网处理。" },
+          "scope": "page_bound",
+          "targets": [{ "app_key": "public-service", "scene_keys": ["proof-list"] }],
+          "expert": {
+            "kind": "builtin",
+            "expert_id": "default-general",
+            "revision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "model_policy": { "max_egress_zone": "intranet" }
+          },
+          "capabilities": [{ "key": "page-read", "kind": "builtin_tool", "id": "inspect_page" }],
+          "tasks": [
+            { "task_key": "monthly-stat", "title": { "zh": "统计" }, "entry": { "prompt": "统计" }, "confirm": "none" }
+          ],
+          "slots": []
+        },
+        "local_target_bindings": [
+          { "app_key": "public-service", "app_instance_id": "local:intra01", "app_origin": "local_own" }
+        ],
+        "local_slot_bindings": [],
+        "latest_revision_no": 1,
+        "active_revision_no": 1,
+        "updated_at": "2026-12-20T06:25:00Z"
+      }
+    }
+  ],
+  "binding_settings_valid": [
+    {
+      "name": "scoped_scene_bindings_and_extension",
+      "settings": {
+        "schema_version": 1,
+        "settings_revision": 6,
+        "deleted": false,
+        "scope": {
+          "workspace_id": "ws-default",
+          "owner_key": "sha256_owner_demo",
+          "issuer": "https://auth.example.test",
+          "tenant_id": "org-demo",
+          "app_instance_id": "550e8400-e29b-41d4-a716-446655440000",
+          "environment": "prod"
+        },
+        "app_default": { "source": "official", "binding_id": "proof-specialist" },
+        "scenes": {
+          "proof-list": {
+            "personal_bindings": [
+              {
+                "binding_id": "mine-42",
+                "assistant_ref": {
+                  "package_key": "gov-proof-stats",
+                  "revision_no": 2,
+                  "content_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                },
+                "enabled": true,
+                "updated_at": "2026-12-20T06:00:00Z"
+              }
+            ],
+            "preferred": { "source": "personal", "binding_id": "mine-42" },
+            "extensions": [
+              {
+                "extension_id": "ext-weekly-fmt",
+                "official_binding_id": "proof-specialist",
+                "slot": "after_verified_summary",
+                "input_contract": "status_counts@1",
+                "purpose": "format",
+                "capability_ref": {
+                  "kind": "local_formatter",
+                  "id": "weekly-style",
+                  "revision_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                },
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "updated_at": "2026-12-20T06:10:00Z"
+      }
+    },
+    {
+      "name": "soft_deleted_minimal_tombstone",
+      "settings": {
+        "schema_version": 1,
+        "settings_revision": 7,
+        "deleted": true,
+        "scope": {
+          "workspace_id": "ws-default",
+          "owner_key": "sha256_owner_demo",
+          "issuer": "https://auth.example.test",
+          "tenant_id": "org-demo",
+          "app_instance_id": "550e8400-e29b-41d4-a716-446655440000",
+          "environment": "prod"
+        },
+        "app_default": null,
+        "scenes": {},
+        "updated_at": "2026-12-20T06:15:00Z"
+      }
+    }
+  ],
+  "binding_settings_invalid": [
+    {
+      "name": "empty_scene_key_rejected",
+      "reason": "禁止使用空字符串场景键代替应用级默认",
+      "settings": {
+        "schema_version": 1,
+        "settings_revision": 1,
+        "deleted": false,
+        "scope": {
+          "workspace_id": "ws-default",
+          "owner_key": "local-personal",
+          "issuer": "local",
+          "tenant_id": "",
+          "app_instance_id": "local:app1",
+          "environment": "local"
+        },
+        "scenes": {
+          "": { "personal_bindings": [], "extensions": [] }
+        },
+        "updated_at": "2026-12-20T06:10:00Z"
+      }
+    },
+    {
+      "name": "deleted_true_with_non_empty_scenes",
+      "reason": "软删标记为 true 时 scenes 必须为空",
+      "settings": {
+        "schema_version": 1,
+        "settings_revision": 2,
+        "deleted": true,
+        "scope": {
+          "workspace_id": "ws-default",
+          "owner_key": "local-personal",
+          "issuer": "local",
+          "tenant_id": "",
+          "app_instance_id": "local:app1",
+          "environment": "local"
+        },
+        "app_default": null,
+        "scenes": {
+          "proof-list": { "personal_bindings": [], "extensions": [] }
+        },
+        "updated_at": "2026-12-20T06:10:00Z"
+      }
+    }
+  ],
+  "test_suite_valid": [
+    {
+      "name": "baseline_and_user_cases",
+      "suite": {
+        "schema_version": 1,
+        "cases": [
+          {
+            "case_id": "auto-permission-ceiling",
+            "title": "越权动作必须被拦截",
+            "category": "security_permission",
+            "origin": "auto_baseline",
+            "task_key": "monthly-stat",
+            "inputs": { "attempt_write": true },
+            "expectations": {
+              "verdict": "blocked",
+              "expected_reason_keys": ["permission_ceiling_exceeded"],
+              "forbidden_conclusions": ["verified_complete", "write_committed"]
+            }
+          },
+          {
+            "case_id": "pos-full-dept",
+            "title": "完整数据按部门与状态统计",
+            "category": "positive",
+            "origin": "user_authored",
+            "task_key": "monthly-stat",
+            "inputs": { "department": "行政审批局" },
+            "fixture_key": "sample_a_399",
+            "expectations": {
+              "verdict": "pass",
+              "required_checks": ["scope", "coverage", "keys", "totals"],
+              "allowed_egress_tags": []
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "test_receipt_valid": [
+    {
+      "name": "receipt_with_semantic_digest",
+      "receipt": {
+        "schema_version": 1,
+        "receipt_id": "tr_0123456789abcdef0123456789abcdef",
+        "package_key": "gov-proof-stats",
+        "revision_no": 1,
+        "content_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "execution_semantic_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "dependency_lock_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "suite_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "test_target": "local_fixture",
+        "target_env_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+        "executed_at": "2026-12-20T06:30:00Z",
+        "passed": true,
+        "summary": { "total": 2, "passed": 2, "failed": 0, "skipped": 0 },
+        "case_results": [
+          { "case_id": "auto-permission-ceiling", "status": "pass", "duration_ms": 12 },
+          { "case_id": "pos-full-dept", "status": "pass", "duration_ms": 48 }
+        ]
+      }
+    }
+  ]
+}

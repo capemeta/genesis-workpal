@@ -351,22 +351,48 @@ def dispatch_genesis_automation_request(
             _write_json(handler, 201, {"item": item})
             return True
 
-        # GET /api/genesis/automation/download-artifact?file_path=...
+        # GET /api/genesis/automation/download-artifact?file_path=...&inline=1
         if method in {"GET", "HEAD"} and subpath == "/download-artifact":
             qs = parse_qs(parsed.query or "")
             raw_file_path = str((qs.get("file_path") or [""])[0] or "").strip()
+            inline_mode = str((qs.get("inline") or [""])[0] or "").strip().lower() in {"1", "true", "yes"}
             src = resolve_workbench_artifact_for_user(raw_file_path, runs_base_dir=store.base_dir)
             raw_bytes = src.read_bytes()
-            mime = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
+            mime_overrides = {
+                ".pdf": "application/pdf",
+                ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                ".xlsm": "application/vnd.ms-excel.sheet.macroenabled.12",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                ".pptm": "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+                ".md": "text/markdown",
+                ".markdown": "text/markdown",
+                ".json": "application/json",
+                ".jsonl": "application/x-ndjson",
+                ".csv": "text/csv",
+                ".html": "text/html",
+                ".htm": "text/html",
+                ".svg": "image/svg+xml",
+                ".webp": "image/webp",
+            }
+            mime = mime_overrides.get(src.suffix.lower()) or mimetypes.guess_type(src.name)[0] or "application/octet-stream"
             encoded_name = quote(src.name, safe="")
+            disposition_type = "inline" if inline_mode else "attachment"
             handler.send_response(200)
             handler.send_header("Content-Type", mime)
             handler.send_header(
                 "Content-Disposition",
-                f"attachment; filename=\"artifact{src.suffix}\"; filename*=UTF-8''{encoded_name}",
+                f"{disposition_type}; filename=\"artifact{src.suffix}\"; filename*=UTF-8''{encoded_name}",
             )
             handler.send_header("X-Content-Type-Options", "nosniff")
-            handler.send_header("Content-Security-Policy", "sandbox")
+            if inline_mode:
+                if mime in {"text/html", "application/xhtml+xml", "image/svg+xml"}:
+                    handler.send_header(
+                        "Content-Security-Policy",
+                        "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+                    )
+            else:
+                handler.send_header("Content-Security-Policy", "sandbox")
             handler.send_header("Cache-Control", "private, no-store")
             handler.send_header("Content-Length", str(len(raw_bytes)))
             handler.end_headers()
@@ -380,9 +406,17 @@ def dispatch_genesis_automation_request(
             _write_json(handler, 200, {"skills": skills})
             return True
 
+        if method == "POST" and subpath in {
+            "/skills/refine", "/skills/refine-stream", "/skills/prepare-creator-handoff", "/skills/compile",
+        }:
+            body = _read_json_body(handler)
+            if str(body.get("source_type") or "").strip().lower() == "recording":
+                _write_json(handler, 409, {"error": {"code": "WORKBENCH_TEACHING_REQUIRED",
+                                                     "detail_key": "workbenchTeaching.incompatible"}})
+                return True
+
         # POST /api/genesis/automation/skills/refine (skill-creator aligned LLM refiner, 5-min timeout, no silent fallback)
         if method == "POST" and subpath == "/skills/refine":
-            body = _read_json_body(handler)
             use_llm = body.get("use_llm", True) is not False
             refined = refine_automation_skill_draft(
                 body,
@@ -394,13 +428,11 @@ def dispatch_genesis_automation_request(
 
         # POST /api/genesis/automation/skills/refine-stream (SSE real-time stage & heartbeat stream)
         if method == "POST" and subpath == "/skills/refine-stream":
-            body = _read_json_body(handler)
             _stream_skill_refine_sse(handler, body)
             return True
 
         # POST /api/genesis/automation/skills/prepare-creator-handoff (export blueprint for Task Space skill-creator)
         if method == "POST" and subpath == "/skills/prepare-creator-handoff":
-            body = _read_json_body(handler)
             handoff = prepare_skill_creator_handoff(body, base_dir=store.base_dir)
             append_audit_event(
                 "automation_skill_creator_handoff",
@@ -414,15 +446,10 @@ def dispatch_genesis_automation_request(
 
         # POST /api/genesis/automation/skills/compile
         if method == "POST" and subpath == "/skills/compile":
-            body = _read_json_body(handler)
-            destination = skills_dir
-            if destination is None:
-                destination = workbench_compiled_skills_dir().resolve()
-                overwrite = str(body.get("overwrite_slug") or "").strip()
-                if not overwrite or compiled_skill_root(overwrite) != destination:
-                    body.pop("overwrite_slug", None)
-                    body["slug"] = f"wb-local-{uuid4().hex}"
-                body["scope_policy"] = "workbench_auto_main_explicit"
+            destination = compiled_skill_root(skills_dir)
+            body.pop("overwrite_slug", None)
+            body.update(source_type="chat_trace", trigger_policy="manual_only", enabled_for_chat=False,
+                        scope_policy="workbench_auto_main_explicit", slug=f"wb-local-{uuid4().hex}")
             compiled = compile_automation_skill(body, skills_dir=destination)
             _notify_workbench_runtime_skills_changed()
             append_audit_event(
@@ -439,7 +466,7 @@ def dispatch_genesis_automation_request(
         if method == "POST" and subpath == "/heal-step":
             body = _read_json_body(handler)
             slug = str(body.get("skill_slug") or "").strip()
-            loaded = load_compiled_skill(slug, skills_dir=compiled_skill_root(slug, skills_dir))
+            loaded = load_compiled_skill(slug, skills_dir=compiled_skill_root(skills_dir))
             step = body.get("step") if isinstance(body.get("step"), dict) else {}
             snapshot = body.get("page_snapshot") if isinstance(body.get("page_snapshot"), dict) else {}
             healer = create_llm_heal_resolver(_default_llm_caller, page_snapshot=snapshot)
@@ -452,7 +479,7 @@ def dispatch_genesis_automation_request(
             rest = subpath[len("/skills/"):]
             if "/" not in rest:
                 slug = unquote(rest).strip()
-                root = compiled_skill_root(slug, skills_dir)
+                root = compiled_skill_root(skills_dir)
                 if method == "GET":
                     loaded = load_compiled_skill(slug, skills_dir=root)
                     _write_json(handler, 200, {"skill": loaded})
@@ -486,13 +513,13 @@ def dispatch_genesis_automation_request(
                 patched = apply_skill_locator_patch(
                     slug,
                     body.get("patch") if isinstance(body.get("patch"), dict) else {},
-                    skills_dir=compiled_skill_root(slug, skills_dir),
+                    skills_dir=compiled_skill_root(skills_dir),
                 )
                 _write_json(handler, 200, patched)
                 return True
             if rest.endswith("/rollback"):
                 slug = unquote(rest[: -len("/rollback")]).strip()
-                restored = rollback_skill_locators(slug, skills_dir=compiled_skill_root(slug, skills_dir))
+                restored = rollback_skill_locators(slug, skills_dir=compiled_skill_root(skills_dir))
                 _write_json(handler, 200, restored)
                 return True
 
@@ -505,8 +532,12 @@ def dispatch_genesis_automation_request(
         if method == "POST" and subpath == "/runs":
             body = _read_json_body(handler)
             skill_slug = str(body.get("skill_slug") or "").strip()
-            root = compiled_skill_root(skill_slug, skills_dir)
+            root = compiled_skill_root(skills_dir)
             loaded = load_compiled_skill(skill_slug, skills_dir=root)
+            if loaded["manifest"].get("source") == "workbench-automation":
+                _write_json(handler, 409, {"error": {"code": "WORKBENCH_RUNTIME_REQUIRED",
+                                                     "detail_key": "workbenchSkills.changed"}})
+                return True
             mcp_exec = None
             if is_electron_mcp_available():
                 manifest = loaded["manifest"]
@@ -548,7 +579,7 @@ def dispatch_genesis_automation_request(
                 run_id = unquote(rest[: -len("/resume")]).strip()
                 body = _read_json_body(handler)
                 existing = store.get_state(run_id)
-                root = compiled_skill_root(existing["skill_slug"], skills_dir)
+                root = compiled_skill_root(skills_dir)
                 workbench_local = root == workbench_compiled_skills_dir().resolve()
                 decision = str(body.get("decision") or "resume").strip().lower()
                 if decision == "abort":
@@ -556,6 +587,10 @@ def dispatch_genesis_automation_request(
                     _write_json(handler, 200, {"run": aborted})
                     return True
                 loaded = load_compiled_skill(existing["skill_slug"], skills_dir=root)
+                if loaded["manifest"].get("source") == "workbench-automation":
+                    _write_json(handler, 409, {"error": {"code": "WORKBENCH_RUNTIME_REQUIRED",
+                                                         "detail_key": "workbenchSkills.changed"}})
+                    return True
                 mcp_exec = None
                 if is_electron_mcp_available():
                     manifest = loaded["manifest"]

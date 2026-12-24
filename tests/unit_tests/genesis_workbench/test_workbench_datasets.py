@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -44,7 +45,9 @@ def test_verified_pagination_requires_all_pages_same_query_and_matching_total(tm
         assert exc.value.code == code
     verified = datasets.combine_datasets(tmp_path, [third, first, second], name="All", verify_pagination=True)
     saved, rows = datasets.load_dataset(tmp_path, verified["dataset_id"])
-    assert saved["coverage"] == {"status": "complete", "captured_pages": 3, "captured_rows": 5}
+    assert saved["coverage"] == {
+        "status": "unknown", "captured_pages": 3, "captured_rows": 5, "reason": "PAGE_COUNTS_ONLY",
+    }
     assert [row["id"] for row in rows] == ["1-0", "1-1", "2-0", "2-1", "3-0"]
 
 
@@ -76,8 +79,13 @@ async def test_named_datasets_remain_distinct_across_tool_lifetimes_and_export_p
     assert all("sample_records" not in item and "raw_json_path" not in item for item in listing["datasets"])
     assert json.loads(await tools["workbench_export_excel"]())["code"] == "EXPORT_INPUT_REQUIRED"
 
+    blocked = json.loads(await tools["workbench_export_excel"](
+        records_json='[{"dept":"A","amount":10,"unit":"USD"},{"dept":"A","amount":20,"unit":"CNY"}]',
+        group_by="dept", sum_fields=["amount"],
+    ))
+    assert blocked["code"] == "AGGREGATION_REQUIRES_DATASET" and not events
     result = json.loads(await tools["workbench_export_excel"](
-        dataset_id=first["dataset_id"], title="=4+4", group_by="customer", sum_fields=["amount"],
+        dataset_id=first["dataset_id"], title="=4+4",
     ))
     assert result["ok"] and result["dataset_id"] == first["dataset_id"]
     assert [payload["dataset_id"] for event, payload in events if event == "ui.artifact"] == [first["dataset_id"]]
@@ -197,3 +205,31 @@ async def test_dataset_size_limit_also_applies_after_json_normalization(tmp_path
     tools = _build_tools(tmp_path)
     assert json.loads(await tools["workbench_register_records"](records))["code"] == "DATASET_TOO_LARGE"
     assert json.loads(await tools["workbench_list_datasets"]())["datasets"] == []
+def test_snapshot_evidence_and_saved_digest_survive_round_trip(tmp_path):
+    proof = {
+        "protocol": "snapshot_v1", "scope_digest": "a" * 64, "scope_fields": ["department"],
+        "snapshot_digest": "b" * 64, "key_path": "record.key", "grain": "case",
+        "page_rows": [1, 1], "received_rows": 2, "terminated": True,
+        "key_digest": sha256(b'["001","002"]').hexdigest(),
+    }
+
+    def save(records, collection):
+        return datasets.save_dataset(
+            tmp_path, json.dumps(records), name="Cases", source_app_id="cases", source_url="https://cases.example/api",
+            pages_fetched=2, source_kind="api_capture",
+            coverage={"status": "complete", "channel": "api_capture", "captured_rows": 2},
+            collection=collection,
+        )
+
+    rows = [{"record": {"key": "001"}}, {"record": {"key": "002"}}]
+    meta, path, _ = save(rows, proof)
+    assert meta["coverage"]["status"] == "complete"
+    persisted, data = datasets.load_dataset(tmp_path, meta["dataset_id"])
+    assert persisted["collection"] == proof and data == rows
+    assert save([rows[0], rows[0]], proof)[0]["coverage"]["status"] == "unknown"
+    assert save(rows, {**proof, "page_rows": [0, 2]})[0]["coverage"]["status"] == "unknown"
+    assert save(rows, {**proof, "terminated": False})[0]["coverage"]["status"] == "unknown"
+    path.write_text(json.dumps([rows[0], {"record": {"key": "003"}}]), encoding="utf-8")
+    with pytest.raises(WorkbenchError, match="损坏"):
+        datasets.load_dataset(tmp_path, meta["dataset_id"])
+    assert meta["dataset_id"] not in {item["dataset_id"] for item in datasets.list_datasets(tmp_path)}

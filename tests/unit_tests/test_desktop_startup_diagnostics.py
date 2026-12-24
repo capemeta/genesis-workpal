@@ -699,6 +699,8 @@ def test_loading_page_polls_state_and_has_bridge_watchdog(desktop_app) -> None:
     assert "desktop-webview-bridge" in html
     assert "desktop-navigation" in html
     assert "window.location.replace(status.frontend_url)" in html
+    assert "data:image/png;base64," in html
+    assert "#0A50B8" not in html
 
 
 def test_desktop_doctor_timeout_leaves_supervisor_cleanup_margin(desktop_app) -> None:

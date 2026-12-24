@@ -46,6 +46,15 @@ import { usePromptSuggestionBox } from './hooks/usePromptSuggestionBox';
 import { DesktopTextEditContextMenu } from './components/DesktopTextEditContextMenu';
 import { SessionSidebar } from './components/SessionSidebar';
 import { CapabilityHubBar, isCapabilityNavKey } from './genesis/CapabilityHubBar';
+import { AssistantWorkbenchPage } from './genesis/workbench/assistants/AssistantWorkbenchPage';
+import { TaskMaintenance } from './genesis/workbench/TaskMaintenance';
+import {
+  OPEN_ASSISTANTS_WORKBENCH_EVENT,
+  OPEN_WORKBENCH_APP_EVENT,
+  OPEN_WORKFLOWS_STUDIO_EVENT,
+  WORKBENCH_DRAWER_INTENT_EVENT,
+  type OpenWorkbenchAppDetail,
+} from './genesis/workbench/workbenchBridgeEvents';
 import { useDeveloperModeEnabled } from './genesis/developerMode';
 import { LibraryPage } from './genesis/library/LibraryPage';
 import { WorkbenchPage } from './genesis/workbench/WorkbenchPage';
@@ -105,6 +114,7 @@ import { ToolPanel } from './components/ToolPanel';
 import { buildMemberMentionQuery } from './components/teamArea/memberConversation';
 import { getMaxTeamChatWidthPct } from './components/teamArea/teamPanelLayout';
 import { UpdatePanel } from './components/UpdatePanel';
+import { WorkpalUpdatesPanel } from './genesis/updates';
 import type { ExternalCliInstallStatuses } from './components/ExternalCliInstallDialog';
 import { PersonalContextPanel } from './components/PersonalContext';
 import { Button, LoadingSpinner, ToastStack, toast } from './components/ui';
@@ -401,7 +411,7 @@ const rightPanelWebUIStyles: WebUIStyleOverrides = {
   Panel: { className: 'flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-auto p-3' },
 };
 
-type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
+type MainNavKey = SidebarNavKey | 'connectorMarket' | 'assistants' | 'workflows' | 'webui' | ApplicationPluginNavKey;
 
 type LoadedHistoryBatch = {
   batchSeq: number;
@@ -781,9 +791,13 @@ function AppContent({
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
   const memoryEnabled = useMemoryEnabled();
-  const masterEnabled = usePersonalContextStore(
+  const personalContextLoaded = usePersonalContextStore(
+    (s) => s.configAppliedGeneration > 0,
+  );
+  const personalContextEnabled = usePersonalContextStore(
     (s) => s.config.collection_enabled || s.config.agent_use_enabled,
   );
+  const masterEnabled = personalContextLoaded && personalContextEnabled;
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
@@ -913,18 +927,68 @@ function AppContent({
   }, [activeNav]);
 
   useEffect(() => {
-    if ((!masterEnabled && activeNav === 'personalContext') || (!memoryEnabled && activeNav === 'memory')) {
+    if (
+      (personalContextLoaded && !personalContextEnabled && activeNav === 'personalContext') ||
+      (!memoryEnabled && activeNav === 'memory')
+    ) {
       setActiveNav('chat');
     }
-  }, [activeNav, masterEnabled, memoryEnabled]);
+  }, [activeNav, personalContextLoaded, personalContextEnabled, memoryEnabled]);
 
   useEffect(() => {
     const handler = (e: Event) => {
       const nav = (e as CustomEvent<MainNavKey>).detail;
       if (nav) setActiveNav(nav);
     };
+    const openAssistantsHandler = () => {
+      setActiveNav('assistants');
+    };
+    const openWorkflowsHandler = () => {
+      setActiveNav('workflows');
+    };
+    const openWorkbenchAppHandler = (event: Event) => {
+      const detail = (event as CustomEvent<OpenWorkbenchAppDetail | undefined>).detail;
+      setActiveNav('appMarket');
+      const wb = useWorkbenchStore.getState();
+      if (detail?.appId) {
+        const existingTab = wb.openTabs.find((tab) => tab.appId === detail.appId);
+        if (existingTab) {
+          wb.setActiveTabId(existingTab.tabId);
+          if (detail.agentId) {
+            wb.setTabAgent(existingTab.tabId, detail.agentId);
+          }
+        } else {
+          const allApps = [...wb.orgApps, ...wb.personalApps];
+          const app = allApps.find((a) => a.app_id === detail.appId);
+          if (app) {
+            void wb.openApp(app).then(() => {
+              if (detail.agentId) {
+                const opened = useWorkbenchStore.getState().openTabs.find((tab) => tab.appId === detail.appId);
+                if (opened) useWorkbenchStore.getState().setTabAgent(opened.tabId, detail.agentId);
+              }
+            });
+          }
+        }
+      }
+      if (detail?.drawerIntent) {
+        wb.setAiDrawerOpen(true);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent<OpenWorkbenchAppDetail>(WORKBENCH_DRAWER_INTENT_EVENT, { detail }),
+          );
+        }, 80);
+      }
+    };
     window.addEventListener('jiuwen:nav', handler);
-    return () => window.removeEventListener('jiuwen:nav', handler);
+    window.addEventListener(OPEN_ASSISTANTS_WORKBENCH_EVENT, openAssistantsHandler);
+    window.addEventListener(OPEN_WORKFLOWS_STUDIO_EVENT, openWorkflowsHandler);
+    window.addEventListener(OPEN_WORKBENCH_APP_EVENT, openWorkbenchAppHandler);
+    return () => {
+      window.removeEventListener('jiuwen:nav', handler);
+      window.removeEventListener(OPEN_ASSISTANTS_WORKBENCH_EVENT, openAssistantsHandler);
+      window.removeEventListener(OPEN_WORKFLOWS_STUDIO_EVENT, openWorkflowsHandler);
+      window.removeEventListener(OPEN_WORKBENCH_APP_EVENT, openWorkbenchAppHandler);
+    };
   }, []);
 
   useEffect(() => {
@@ -2971,7 +3035,8 @@ function AppContent({
   }, [fetchConfig, handleModelsRefresh]);
 
   useEffect(() => {
-    if (isEnterprise() || !FEATURE_APP_UPDATER_UI || !isConnected || startupUpdateCheckRef.current) {
+    if (isEnterprise() || !FEATURE_APP_UPDATER_UI || !isConnected || startupUpdateCheckRef.current
+      || window.jiuwenDesktop?.workpalUpdates) {
       return;
     }
     startupUpdateCheckRef.current = true;
@@ -3059,6 +3124,7 @@ function AppContent({
       const { islogin, userId } = useAuthStore.getState();
       const previous = authIdentityRef.current;
       authIdentityRef.current = { islogin, userId };
+      void window.jiuwenDesktop?.workpalUpdates?.setAccountContext?.(`${islogin ? 'user' : 'public'}:${userId || 'anonymous'}`);
       if (previous && (previous.islogin !== islogin || previous.userId !== userId)) {
         invalidatePendingSessionRestore();
         useChatStore.setState({ runtimes: {} });
@@ -6175,7 +6241,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       if (!FEATURE_APP_UPDATER_UI) return null;
       return (
         <div className="app-section">
-          <UpdatePanel isConnected={isConnected} request={request} />
+          {window.jiuwenDesktop?.workpalUpdates ? (
+            <WorkpalUpdatesPanel />
+          ) : (
+            <UpdatePanel isConnected={isConnected} request={request} />
+          )}
         </div>
       );
     }
@@ -6797,7 +6867,11 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         )}
         {FEATURE_APP_UPDATER_UI && activeNav === 'updatepanel' && (
           <div className="app-section">
-            <UpdatePanel isConnected={isConnected} request={request} />
+            {window.jiuwenDesktop?.workpalUpdates ? (
+              <WorkpalUpdatesPanel />
+            ) : (
+              <UpdatePanel isConnected={isConnected} request={request} />
+            )}
           </div>
         )}
 
@@ -6857,6 +6931,16 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                 }
               />
             </div>
+          </div>
+        )}
+        {activeNav === 'workflows' && (
+          <div className="app-section flex-1 flex min-h-0 overflow-hidden">
+            <TaskMaintenance />
+          </div>
+        )}
+        {activeNav === 'assistants' && (
+          <div className="app-section flex-1 flex min-h-0 overflow-hidden">
+            <AssistantWorkbenchPage isActive={activeNav === 'assistants'} />
           </div>
         )}
         {activeNav === 'appMarket' && (

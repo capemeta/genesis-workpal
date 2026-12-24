@@ -271,7 +271,10 @@ for _lazy_pkg in (
     "jiuwenswarm.genesis_models",
     "jiuwenswarm.genesis_office",
     "jiuwenswarm.genesis_skills",
+    "jiuwenswarm.genesis_updates",
     "jiuwenswarm.genesis_workbench",
+    "tuf",
+    "securesystemslib",
 ):
     if _has_module(_lazy_pkg):
         lazy_runtime_submodules += collect_submodules(_lazy_pkg)

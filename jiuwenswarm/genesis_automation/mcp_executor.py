@@ -136,11 +136,22 @@ class McpStdioStepExecutor:
         self,
         *,
         app_id: str,
+        tab_id: str | None = None,
+        exec_mode: str = "guided_auto",
+        require_discovery_opt_in: bool = True,
+        verify_navigation: bool = False,
+        identity_dir: Path | None = None,
         allowed_origins: list[str] | None = None,
         auto_open: bool = True,
         wrapper_path: Path | None = None,
     ) -> None:
         self.app_id = str(app_id or "").strip()
+        self.tab_id = tab_id
+        self.exec_mode = exec_mode
+        self.require_discovery_opt_in = require_discovery_opt_in
+        self.verify_navigation = verify_navigation
+        self.identity_dir = identity_dir
+        self._observed_requests: dict[tuple[str, str], str] = {}
         self.allowed_origins = [o.lower() for o in (allowed_origins or []) if o]
         self.auto_open = auto_open
         self.wrapper_path = wrapper_path or _WRAPPER_PATH
@@ -152,6 +163,9 @@ class McpStdioStepExecutor:
     def _resolve_command_and_env(self) -> tuple[list[str], dict[str, str]]:
         launch = resolve_workbench_browser_launch(
             app_id=self.app_id,
+            tab_id=self.tab_id,
+            exec_mode=self.exec_mode,
+            require_discovery_opt_in=self.require_discovery_opt_in,
             auto_open=self.auto_open,
             allowed_origins=self.allowed_origins,
             wrapper_path=self.wrapper_path,
@@ -164,6 +178,8 @@ class McpStdioStepExecutor:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         cmd, env = self._resolve_command_and_env()
+        if self.identity_dir is not None:
+            env = {**env, "WORKBENCH_IDENTITY_DIR": str(self.identity_dir)}
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -251,6 +267,8 @@ class McpStdioStepExecutor:
         manifest: dict[str, Any],
     ) -> dict[str, Any]:
         op = str(step.get("op") or "").strip().lower()
+        if self.verify_navigation and op not in {"navigate", "wait_for", "capture_api"}:
+            return {"ok": False, "status": "requires_human_confirmation"}
         target = ""
         if op in {"click", "fill", "select"}:
             if locator.get("test_id"):
@@ -280,6 +298,14 @@ class McpStdioStepExecutor:
 
         try:
             if op == "navigate":
+                if self.verify_navigation:
+                    self._observed_requests.clear()
+                    response = self._structured_result(self._rpc("tools/call", {
+                        "name": "workbench_follow_visible_link", "arguments": {"url": target_url, "accept_current": True},
+                    }))
+                    if response.get("ok") is not True:
+                        return {"ok": False, "status": "navigation_unverified", "error": "未能核实目标页面"}
+                    return {"ok": True, "status": "ok"}
                 resp = self._rpc("tools/call", {"name": "browser_navigate", "arguments": {"url": step.get("url")}})
             elif op == "click":
                 args = {"element": locator.get("name") or step.get("intent") or "", "target": target}
@@ -300,41 +326,38 @@ class McpStdioStepExecutor:
                 resp = self._rpc("tools/call", {"name": "browser_select_option", "arguments": args})
             elif op == "wait_for":
                 ms = max(100, min(5000, int(step.get("ms") or 500)))
+                if self.verify_navigation:
+                    return self._wait_for_response(step, ms)
                 resp = self._rpc("tools/call", {"name": "browser_wait_for", "arguments": {"time": ms / 1000.0}})
             elif op in {"capture_api", "fetch_paginated"}:
-                resp = self._rpc(
-                    "tools/call",
-                    {"name": "workbench_list_apis", "arguments": {"keyword": locator.get("url_pattern") or ""}},
-                )
-                # If a matching API was captured, export its JSON data so downstream run_transform receives records.
-                try:
-                    raw_text = "\n".join(
-                        str(c.get("text") or "")
-                        for c in ((resp.get("result") or {}).get("content") or [])
-                        if isinstance(c, dict)
-                    )
-                    listed = json.loads(raw_text) if raw_text else {}
-                    apis = listed.get("apis") if isinstance(listed, dict) else []
-                    if isinstance(apis, list) and apis and isinstance(apis[0], dict) and apis[0].get("reqId"):
-                        req_id = str(apis[0]["reqId"])
-                        items_path = str(apis[0].get("itemsPath") or locator.get("items_path") or "")
-                        exp_resp = self._rpc(
-                            "tools/call",
-                            {"name": "workbench_export_api_data", "arguments": {"req_id": req_id}},
-                        )
-                        exp_text = "\n".join(
-                            str(c.get("text") or "")
-                            for c in ((exp_resp.get("result") or {}).get("content") or [])
-                            if isinstance(c, dict)
-                        )
-                        exp_meta = json.loads(exp_text) if exp_text else {}
-                        exp_file = Path(str(exp_meta.get("file_path") or ""))
-                        if exp_file.is_file():
-                            raw_payload = json.loads(exp_file.read_text(encoding="utf-8"))
-                            records = _extract_items_by_path(raw_payload, items_path)
-                            return {"ok": True, "status": "ok", "records": records, "output": exp_text[:400]}
-                except Exception:
-                    pass
+                keyword = str(locator.get("url_pattern") or "").strip()
+                if not keyword:
+                    return {"ok": False, "status": "capture_target_missing", "error": "技能缺少接口定位条件"}
+                expected = step.get("expected_page_url") if self.verify_navigation else None
+                if self.verify_navigation and (not isinstance(expected, str) or not expected
+                                               or locator.get("method", "GET") != "GET"):
+                    return {"ok": False, "status": "capture_target_unverified"}
+                request_id = self._resolve_response(keyword, expected)
+                if not request_id:
+                    return {"ok": False, "status": "capture_target_unverified", "error": "无法确认唯一的接口响应"}
+                arguments = {"req_id": request_id, "fetch_all_pages": op == "fetch_paginated"}
+                if self.verify_navigation:
+                    arguments["expected_url"] = expected
+                    arguments["expected_api_path"] = keyword
+                if locator.get("items_path"):
+                    arguments["items_path"] = str(locator["items_path"])
+                capture = self._structured_result(self._rpc(
+                    "tools/call", {"name": "workbench_capture_api", "arguments": arguments},
+                ))
+                records = capture.get("records")
+                coverage = capture.get("coverage")
+                if capture.get("ok") is not True or not isinstance(records, list) or not isinstance(coverage, dict):
+                    return {"ok": False, "status": "capture_failed", "error": "未读到有效的接口记录"}
+                if coverage.get("status") == "partial" or (
+                    op == "fetch_paginated" and coverage.get("status") != "complete"
+                ):
+                    return {"ok": False, "status": "capture_incomplete", "error": "接口数据范围尚未核实，请查看来源或改用正式导出"}
+                return {"ok": True, "status": "ok", "records": records, "coverage": coverage}
             elif op == "switch_tab":
                 resp = self._rpc(
                     "tools/call",
@@ -375,15 +398,59 @@ class McpStdioStepExecutor:
         return {"ok": True, "status": "ok", "output": joined[:800]}
 
 
-def _extract_items_by_path(payload: Any, items_path: str) -> list[dict[str, Any]]:
-    if not items_path or items_path == "$":
-        return [r for r in payload if isinstance(r, dict)] if isinstance(payload, list) else []
-    cur = payload
-    for seg in items_path.split("."):
-        if not isinstance(cur, dict):
-            return []
-        cur = cur.get(seg)
-    return [r for r in cur if isinstance(r, dict)] if isinstance(cur, list) else []
+    def _resolve_response(self, path: str, expected: str | None) -> str | None:
+        """Return an exact receipt, an empty string while pending, or None for conflicting evidence."""
+        arguments = {"keyword": path}
+        if expected:
+            if not path.startswith("/") or path.startswith("//") or "#" in path:
+                return None
+            arguments["expected_url"] = expected
+        payload = self._structured_result(self._rpc("tools/call", {
+            "name": "workbench_list_apis", "arguments": arguments,
+        }))
+        apis = payload.get("apis")
+        if not isinstance(apis, list) or len(apis) > 1 or payload.get("error"):
+            return None
+        if not apis:
+            return ""
+        item = apis[0]
+        if not isinstance(item, dict) or not isinstance(item.get("reqId"), str) or not item["reqId"]:
+            return None
+        if expected:
+            if item.get("status") != 200 or item.get("method") != "GET" or item.get("urlPath") != path or item.get("truncated"):
+                return None
+            if self._observed_requests.setdefault((expected, path), item["reqId"]) != item["reqId"]:
+                return None
+        return item["reqId"]
+
+    def _wait_for_response(self, step: dict[str, Any], timeout_ms: int) -> dict[str, Any]:
+        """Only an observed, exact, current-document response satisfies this condition."""
+        expected = step.get("expected_page_url")
+        path = step.get("api_url_pattern")
+        failure = {"ok": False, "status": "condition_unverified"}
+        if not isinstance(expected, str) or not expected or not isinstance(path, str) or not path.startswith("/"):
+            return failure
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            request_id = self._resolve_response(path, expected)
+            if request_id is None or time.monotonic() >= deadline:
+                return failure
+            if request_id:
+                return {"ok": True, "status": "ok"}
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        return failure
+
+    @staticmethod
+    def _structured_result(response: dict[str, Any]) -> dict[str, Any]:
+        result = response.get("result")
+        if response.get("error") or not isinstance(result, dict) or result.get("isError"):
+            return {}
+        content = result.get("content")
+        if not isinstance(content, list):
+            return {}
+        raw = "\n".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+        payload = json.loads(raw) if raw else {}
+        return payload if isinstance(payload, dict) else {}
 
 
 def create_llm_heal_resolver(

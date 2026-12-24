@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from .table_ingest import import_table
+from .dom_read import DomReadPlan, layout_schema
+from .flow_contract import NEXT_TARGET_SCHEMA, valid_next_target
+from .batch_store import budget, publication_guard
+from .page_stream import capture_stream
 from dataclasses import dataclass, field
 import inspect
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -20,9 +26,7 @@ from jiuwenswarm.common.paths import get_workspace_root_dir
 from jiuwenswarm.genesis_automation.compiler import load_compiled_skill
 from jiuwenswarm.genesis_automation.excel_exporter import export_records_to_excel
 from jiuwenswarm.genesis_automation.mcp_executor import (
-    McpStdioStepExecutor,
     create_llm_heal_resolver,
-    is_electron_mcp_available,
     resolve_workbench_browser_launch,
 )
 from jiuwenswarm.genesis_automation.run_state import RunStateStore
@@ -31,30 +35,46 @@ from jiuwenswarm.genesis_workbench.assistant import _default_llm_caller
 from jiuwenswarm.genesis_workbench.analysis import (
     analyze_dataset,
     build_chart_spec,
+    read_calculation,
 )
-from jiuwenswarm.genesis_workbench.automation_skill_storage import compiled_skill_root, workbench_compiled_skills_dir
+from jiuwenswarm.genesis_workbench.automation_skill_storage import require_current_workflow
 from jiuwenswarm.genesis_workbench.datasets import (
+    ReadResult, SNAPSHOT_KINDS,
     MAX_COMBINE_INPUTS,
+    check_requested_scope,
     combine_datasets,
+    compare_recovered_rows,
     discover_nested_scalar_paths,
     inspect_dataset,
+    is_clean_observed_aggregation,
+    is_exhausted_observed_api_capture,
     list_datasets,
     load_dataset,
     save_dataset,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
-from jiuwenswarm.genesis_workbench.file_parser import MAX_FILE_BYTES, extract_records_from_table_file, extract_text_from_bytes
-from jiuwenswarm.genesis_workbench.history_store import resolve_session_file, session_upload_filename
+from jiuwenswarm.genesis_workbench.file_parser import MAX_FILE_BYTES, extract_text_from_bytes
+from jiuwenswarm.genesis_workbench.verification import TurnEvidence, group_preview
+from jiuwenswarm.genesis_workbench.history_store import requires_delivery_receipt, resolve_session_file, session_upload_filename
 from jiuwenswarm.genesis_workbench.reconciliation import REPORT_MIME_TYPES, generate_report, reconcile_datasets
-from jiuwenswarm.genesis_workbench.reconciliation_skills import list_reconciliation_skills, load_reconciliation_skill
 from jiuwenswarm.genesis_workbench.sql_query import query_datasets
 from jiuwenswarm.genesis_workbench.vision_ocr import inspect_page_via_vision_llm
 from jiuwenswarm.genesis_workbench.word_report import generate_word_report
+from jiuwenswarm.genesis_workbench.report_generators import (
+    generate_multi_sheet_excel_report,
+    generate_ppt_report,
+)
 
 logger = logging.getLogger(__name__)
 
 _SECRET_FIELD_RE = re.compile(r"(password|passwd|pwd|secret|token|cookie|pin|cvv|passcode|密码|口令)", re.IGNORECASE)
-_WRITE_PRIMITIVES = frozenset({"click", "fill", "select", "navigate", "foreach_row", "human_checkpoint"})
+_WRITE_PRIMITIVES = frozenset({
+    "click", "fill", "select", "navigate", "foreach_row", "human_checkpoint", "fetch_paginated", "switch_tab",
+})
+
+DOM_COLLECTION_TIMEOUT_S = 300.0
+DOM_MAX_PAGES = 200
+DOM_MAX_ROWS = 10_000
 
 # M3 -> M1 step trace normalization table (keeps M3 traces directly compilable by compiler.py).
 MCP_TOOL_TO_PRIMITIVE: dict[str, str] = {
@@ -65,6 +85,7 @@ MCP_TOOL_TO_PRIMITIVE: dict[str, str] = {
     "browser_select_option": "select",
     "browser_take_screenshot": "capture_screenshot",
     "workbench_list_apis": "capture_api",
+    "workbench_inspect_api_schema": "capture_api",
     "workbench_export_api_data": "capture_api",
     "workbench_capture_api_dataset": "capture_api",
     "workbench_capture_api": "capture_api",
@@ -73,6 +94,7 @@ MCP_TOOL_TO_PRIMITIVE: dict[str, str] = {
     "workbench_inspect_dataset": "inspect_page",
     "workbench_query_datasets": "run_transform",
     "workbench_generate_word_report": "generate_report",
+    "workbench_generate_ppt_report": "generate_report",
     "workbench_visual_inspect": "capture_screenshot",
     "workbench_export_excel": "run_transform",
     "workbench_switch_target": "switch_tab",
@@ -86,6 +108,121 @@ def normalize_tool_to_trace_op(tool_name: str) -> str:
     if "__" in clean:
         clean = clean.rsplit("__", 1)[-1]
     return MCP_TOOL_TO_PRIMITIVE.get(clean, clean)
+
+
+def _dom_limit_notice(response: dict, args: dict) -> dict | None:
+    """Recheck the actual job budget, even for clients reporting complete coverage."""
+    if args["mode"] == "page_total":
+        return None
+    raw = response.get("coverage")
+    raw = raw if isinstance(raw, dict) else {}
+    limits = {"pages": args["max_pages"], "rows": args["max_records"]}
+    reason = response.get("error") or raw.get("reason")
+    predicted = reason == "DOM_LIMIT_PREDICTED"
+    expected = response if predicted else raw
+    detail = {key: expected[key] for key in ("expected_pages", "expected_rows")
+              if type(expected.get(key)) is int and 0 <= expected[key] <= 2**53 - 1}
+    if not predicted:
+        rows = response.get("records")
+        if (isinstance(rows, list) and rows
+                and len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) >= 3 * 1024 * 1024):
+            reason = "API_CAPTURE_LIMIT"
+        retained = len(rows) if isinstance(rows, list) and args["mode"] != "count" else None
+        for key, actual, budget, code in (
+            ("captured_rows", retained, limits["rows"], "ROW_LIMIT_REACHED"),
+            ("captured_pages", response.get("pages_fetched"), limits["pages"], "PAGE_LIMIT_REACHED"),
+        ):
+            numbers = [n for n in (raw.get(key), actual) if type(n) is int and 0 <= n <= 2**53 - 1]
+            if numbers:
+                if max(numbers) >= budget and reason not in ("ROW_LIMIT_REACHED", "PAGE_LIMIT_REACHED"):
+                    reason = code
+                if len(set(numbers)) == 1 and numbers[0] <= budget:
+                    detail[key] = max(numbers)
+        if reason not in ("ROW_LIMIT_REACHED", "PAGE_LIMIT_REACHED", "API_CAPTURE_LIMIT", "TABLE_READ_LIMIT", "COLLECTION_TIMEOUT"):
+            if detail.get("expected_pages", 0) < limits["pages"] and detail.get("expected_rows", 0) < limits["rows"]:
+                return None
+            reason = "DOM_LIMIT_PREDICTED"
+    return {"status": "partial", "channel": "ui_pagination", "reason": reason, "recovery": "split",
+            "limits": limits, **detail}
+
+
+def _count_observation(collector, response: dict, mode: str, name: str, limits: dict) -> str:
+    """Keep DOM counts out of the dataset store and out of verified claims."""
+    raw = response.get("coverage")
+    if not isinstance(raw, dict) or response.get("mode") != mode or response["records"]:
+        raise WorkbenchError(409, "CAPTURE_METADATA_CONFLICT", "计数回执不一致")
+    counts = {k: raw[k] for k in ("captured_rows", "captured_pages", "expected_rows", "distinct_keys",
+                                   "duplicate_keys", "missing_keys") if k in raw}
+    total = counts.get("expected_rows")
+    rows = counts.get("captured_rows")
+    pages = response.get("pages_fetched")
+    if (any(type(n) is not int or not 0 <= n <= 2**53 - 1 for n in counts.values())
+            or rows is None or rows > limits["max_records"] or type(pages) is not int
+            or not 1 <= pages <= limits["max_pages"] or counts.get("captured_pages", pages) != pages
+            or mode == "count" and not rows
+            or mode == "page_total" and (total is None or rows != 0 or pages != 1)):
+        raise WorkbenchError(409, "CAPTURE_METADATA_CONFLICT", "计数回执不一致")
+    key_counts = ("distinct_keys", "missing_keys", "duplicate_keys")
+    if any(k in counts for k in key_counts) and (
+        any(k not in counts for k in key_counts) or sum(counts[k] for k in key_counts) != rows
+        or counts["distinct_keys"] != rows
+    ):
+        raise WorkbenchError(409, "CAPTURE_METADATA_CONFLICT", "业务键计数不一致")
+    reason = raw.get("reason") or "FULL_SCOPE_UNVERIFIED"
+    if not isinstance(reason, str) or not re.fullmatch(r"[A-Z][A-Z_0-9]{0,63}", reason):
+        raise WorkbenchError(409, "CAPTURE_METADATA_CONFLICT", "计数回执原因无效")
+    if mode == "count" and total is not None and total != rows and reason == "FULL_SCOPE_UNVERIFIED":
+        reason = "ROW_COUNT_CONFLICT"
+    coverage = {
+        **counts, "mode": mode, "channel": "ui_pagination", "reason": reason,
+        "status": "partial" if raw.get("status") == "partial" else "unknown",
+        "recovery": _recovery(reason),
+    }
+    collector.evidence.count_observed = True
+    if coverage["status"] == "partial" or reason != "FULL_SCOPE_UNVERIFIED":
+        collector.unverified_full_capture = True
+    collector.emit_event("ui.collection", {"name": name[:100], "coverage": coverage})
+    collector.emit_step(tool_op="inspect_page", label="读取页面计数", summary=str(total if mode == "page_total" else rows))
+    return json.dumps({"ok": True, "coverage": coverage, "retained_records": 0})
+
+
+def _recovery(code: str, channel: str = "") -> str:
+    """Expose only non-mutating recovery suggestions. Unknown errors never trigger replay."""
+    if code in {
+        "WORKBENCH_PAGE_CHANGED", "WORKBENCH_PAGE_MISMATCH", "TARGET_NOT_AUTHORIZED", "COLLECTION_AUTH_EXPIRED",
+        "DATASET_SOURCE_NOT_ALLOWED", "WORKBENCH_REPLAY_NOT_ALLOWED", "READ_ONLY_POLICY_BLOCKED",
+        "WORKBENCH_PERMISSION_CHANGED", "WORKBENCH_PAGE_OUTSIDE_SCOPE", "DATASET_ACCESS_DENIED",
+    }:
+        return "access"
+    if code in {"REQUIRES_HUMAN_CONFIRMATION", "COLLECTION_NEXT_AMBIGUOUS", "WORKBENCH_TARGET_UNVERIFIED",
+                "NO_PAGE_PROGRESS", "NEXT_CLICK_FAILED", "COLLECTION_PAGE_EVIDENCE_LOST"}:
+        return "manual"
+    if code in {"VISION_VISIBLE_ONLY", "TABLE_HEADERS_UNSUPPORTED", "TABLE_ROWS_UNSUPPORTED", "PAGES_MISSING"}:
+        return "export"
+    if code == "WORKBENCH_IDENTITY_CHANGED":
+        return "access"
+    if code == "DATASET_WORKSPACE_LIMIT":
+        return "space"
+    if code == "DATASET_BUSY":
+        return "wait"
+    if code == "DATASET_DISK_LOW":
+        return "space"
+    if code in {"DATASET_BUDGET_EXCEEDED", "DATASET_SESSION_LIMIT", "DATASET_ROW_LIMIT",
+                "DATASET_COLUMN_LIMIT", "EXPORT_CELL_LIMIT", "GROUP_LIMIT", "ROW_LIMIT_REACHED", "PAGE_LIMIT_REACHED"}:
+        return "split"
+    if code in {"FILE_SCOPE_ONLY", "CALCULATION_CONFLICT", "CALCULATION_UNVERIFIED",
+                "OBSERVED_AGREEMENT", "OBSERVED_DIFFERENCES", "FIELD_SCOPE_INCOMPLETE"}:
+        return "compare"
+    if channel == "exported_file" or code in {"CHECKPOINT_INVALID", "TABLE_FILE_CHANGED", "WORKBOOK_FORMULA",
+                                               "INVALID_JSON_FILE", "TABLE_COLUMN_CONFLICT", "INVALID_TABLE_FILE"}:
+        return "file"
+    if code in {"COLLECTION_TOTAL_CONFLICT", "COLLECTION_INTERRUPTED", "COLLECTION_TIMEOUT", "COLLECTION_DATA_CHANGED",
+                "COLLECTION_PAGE_GAP", "COLLECTION_SNAPSHOT_CHANGED", "CURSOR_LOOP", "API_RECORD_NOT_FOUND"}:
+        return "retry"
+    if code in {"FULL_SCOPE_UNVERIFIED", "VIRTUAL_VIEWPORT_ONLY", "COLLECTION_KEY_REQUIRED",
+                "POST_PAGINATION_BLOCKED", "VISIBLE_VIEW_ONLY", "PAGE_COUNTS_ONLY", "ROW_COUNT_CONFLICT"}:
+        return "export"
+    return "inspect"
 
 
 @dataclass
@@ -113,17 +250,40 @@ class WorkbenchTurnEventCollector:
     open_tab: Callable[..., Awaitable[dict[str, Any]]] | None = None
     open_app_titles: dict[str, str] = field(default_factory=dict)
     browser_read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pagination_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    stopped_pagers: set[tuple[str, str | None]] = field(default_factory=set)
     shared_step_executor: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
+    check_runtime_access: Callable[[], Awaitable[None]] | None = None
+    authorize_dataset_sources: Callable[[list[str]], Awaitable[None]] | None = None
+    dataset_access_denied: bool = False
+    runtime_permissions: frozenset[str] = frozenset()
+    execute_runtime_skill: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    invoke_callable_flow: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     emit: Callable[[str, dict[str, Any]], None] | None = None
     request_approval: Callable[[str, str, str], Awaitable[str] | str] | None = None
     step_counter: int = 0
+    turn_id: str = ""
     delivered_artifacts: list[dict[str, Any]] = field(default_factory=list)
     report_failures: set[tuple[str, str]] = field(default_factory=set)
     replay_failures: dict[str, str] = field(default_factory=dict)
+    evidence: TurnEvidence = field(default_factory=TurnEvidence)
+    unverified_full_capture: bool = False
+    fatal_full_capture: bool = False
+    collection_failure_reason: str = ""
+    requested_full_scope: bool = False
+    verified_source_capture: bool = False
+    calculation_issues: dict[str, str] = field(default_factory=dict)
+    requested_reconciliation: bool = False
+    verified_reconciliation: bool = False
+    unverified_page_reads: set[tuple[str | None, str | None, str]] = field(default_factory=set)
     pending_effects: list[dict[str, Any]] = field(default_factory=list)
     fill_plan: list[dict[str, Any]] = field(default_factory=list)
     risk_findings: list[dict[str, Any]] = field(default_factory=list)
     requires_human_submit: bool = False
+    field_labels: dict[str, str] = field(default_factory=dict)
+    enum_dictionaries: list[dict[str, Any]] = field(default_factory=list)
+    metric_profiles: list[dict[str, Any]] = field(default_factory=list)
+    _emitted_collections: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def origins_for_tab(self, target: str, tab_id: str | None) -> list[str]:
         """Return the current turn's allowed origins for a workbench target."""
@@ -140,6 +300,127 @@ class WorkbenchTurnEventCollector:
     def emit_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.emit is not None:
             self.emit(event_type, payload)
+
+    async def require_dataset_sources(self, ids: list[str], *, mark_denied: bool = True) -> None:
+        if self.authorize_dataset_sources is not None and ids:
+            try:
+                await self.authorize_dataset_sources(ids)
+            except WorkbenchError as exc:
+                if mark_denied and exc.status == 403:
+                    self.dataset_access_denied = True
+                raise
+        elif self.check_runtime_access is not None:
+            await self.check_runtime_access()
+
+    def emit_collection(self, dataset: dict[str, Any], *, required_full: bool = False, projected: list[str] | None = None) -> None:
+        self.evidence.sources[dataset["dataset_id"]] = dataset
+        coverage = dataset.get("coverage") or {}
+        result = ReadResult.from_dataset(dataset)
+        if result.scope == "snapshot":
+            self.verified_source_capture = True
+            coverage = {**coverage, "snapshot_verified": True}
+        elif required_full or self.requested_full_scope:
+            self.unverified_full_capture = True
+            if not is_exhausted_observed_api_capture(dataset):
+                self.fatal_full_capture = True
+                reason = str(coverage.get("reason") or "").strip()
+                if reason and not self.collection_failure_reason:
+                    self.collection_failure_reason = reason
+        payload = {
+            "dataset_id": result.dataset_id, "name": dataset["name"], "read_scope": result.scope,
+            "coverage": {
+                **coverage, "fields": dataset.get("field_coverage"),
+                **({"projected": projected} if projected else {}),
+                "recovery": _recovery(coverage.get("reason", ""), coverage.get("channel", "")),
+            },
+        }
+        self._emitted_collections[result.dataset_id] = payload
+        self.emit_event("ui.collection", payload)
+
+    def emit_collection_provenance(self, dataset_id: str, provenance: dict[str, Any]) -> None:
+        """Enrich an already-emitted collection card with sanitized business/technical field provenance."""
+        base = self._emitted_collections.get(dataset_id)
+        if not base or not isinstance(provenance, dict):
+            return
+        updated = {
+            **base,
+            "coverage": {
+                **(base.get("coverage") or {}),
+                "provenance": provenance,
+            },
+        }
+        self._emitted_collections[dataset_id] = updated
+        self.emit_event("ui.collection", updated)
+
+    @property
+    def full_scope_unverified(self) -> bool:
+        return self.unverified_full_capture or (self.requested_full_scope and not self.verified_source_capture)
+
+    @property
+    def can_deliver_observed_review(self) -> bool:
+        """Allow clearly-labeled review delivery for exhausted real API reads (never for partial/fabricated/contract runs)."""
+        if self.evidence.contract or self.requested_reconciliation or self.fatal_full_capture:
+            return False
+        if not self.evidence.sources:
+            return False
+        if not all(
+            ReadResult.from_dataset(meta).scope == "snapshot" or is_exhausted_observed_api_capture(meta)
+            for meta in self.evidence.sources.values()
+        ):
+            return False
+        if any(issue == "CALCULATION_CONFLICT" for issue in self.calculation_issues.values()):
+            return False
+        return all(
+            (meta.get("derivation") or {}).get("status") == "verified"
+            or is_clean_observed_aggregation(meta, self.evidence.sources)
+            for meta in self.evidence.results.values()
+        )
+
+    def fail_collection(
+        self, code: str, *, required_full: bool, channel: str = "", detail: dict[str, Any] | None = None,
+    ) -> None:
+        if required_full or self.requested_full_scope:
+            self.unverified_full_capture = True
+            self.fatal_full_capture = True
+            if code and not self.collection_failure_reason:
+                self.collection_failure_reason = str(code).strip()
+        counts = {key: detail[key] for key in ("expected_rows", "conflicting_rows", "conflicting_page", "captured_rows")
+                  if detail and type(detail.get(key)) is int and detail[key] >= 0}
+        issue = (detail or {}).get("issue")
+        if (isinstance(issue, dict) and type(issue.get("page")) is int and 1 <= issue["page"] <= DOM_MAX_PAGES
+                and type(issue.get("position")) is int and 1 <= issue["position"] <= 2000):
+            counts["issue"] = {"page": issue["page"], "position": issue["position"]}
+        self.emit_event("ui.collection", {
+            "coverage": {"status": "unknown", "reason": code, "recovery": _recovery(code, channel), **counts},
+        })
+
+    def note_calculation(self, result: dict[str, Any], *, terminal: bool, emit_card: bool = True) -> None:
+        self.evidence.results[result["dataset_id"]] = result
+        status = (result.get("derivation") or {}).get("status")
+        if status == "verified":
+            if result.get("source_kind") == "reconciliation":
+                self.verified_reconciliation = True
+            return
+        dataset_id = result["dataset_id"]
+        reason = "CALCULATION_CONFLICT" if status == "conflict" else "CALCULATION_UNVERIFIED"
+        if status == "unverified" and result.get("source_kind") == "reconciliation":
+            checks = (result.get("derivation") or {}).get("checks", {})
+            if checks.get("no_observed_differences") is False:
+                reason = "OBSERVED_DIFFERENCES"
+            elif all(checks.get(key) for key in (
+                "immutable_inputs", "value_comparison", "observed_pairs", "row_accounting", "no_observed_differences",
+            )):
+                reason = "OBSERVED_AGREEMENT"
+        if terminal:
+            self.calculation_issues[dataset_id] = reason
+        if emit_card:
+            self.emit_event("ui.collection", {
+                "dataset_id": dataset_id, "name": result["name"], "coverage": {"status": "unknown", "reason": reason, "recovery": _recovery(reason)},
+            })
+
+    @property
+    def calculation_pending(self) -> bool:
+        return bool(self.calculation_issues) or (self.requested_reconciliation and not self.verified_reconciliation)
 
     def emit_step(
         self,
@@ -335,6 +616,20 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             ensure_ascii=False,
         )
 
+    def progress(count: int) -> None:
+        collector.emit_event("ui.data_progress", {"rows": count, "row_limit": budget().rows})
+
+    def guard(ids: list[str]):
+        check = collector.check_runtime_access
+
+        async def authorize():
+            if ids:
+                await collector.require_dataset_sources(ids)
+            elif check:
+                await check()
+
+        return publication_guard(authorize, progress)
+
     async def workbench_register_records(
         records_json: str = "",
         source_url: str | None = None,
@@ -373,6 +668,12 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             label=f"保存数据集 {metadata['name']}（{metadata['total_records']} 条）",
             summary=f"共 {metadata['pages_fetched']} 页，数据集 ID：{metadata['dataset_id']}",
         )
+        if collector.requested_full_scope or collector.evidence.contract:
+            collector.emit_collection({
+                **metadata,
+                "coverage": {"status": "unknown", "captured_rows": metadata["total_records"],
+                             "reason": "FULL_SCOPE_UNVERIFIED"},
+            })
         return json.dumps(
             {"ok": True, **metadata, "raw_json_path": str(raw_path), "sample_records": sample},
             ensure_ascii=False,
@@ -381,9 +682,16 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
     async def workbench_list_datasets(query: str | None = None) -> str:
         try:
             matches = await asyncio.to_thread(list_datasets, collector.session_dir, query=query or "")
+            permitted = []
+            for metadata in matches:
+                try:
+                    await collector.require_dataset_sources([metadata["dataset_id"]], mark_denied=False)
+                except WorkbenchError:
+                    continue
+                permitted.append(metadata)
         except (OSError, WorkbenchError):
             return json.dumps({"ok": False, "error": "无法读取当前工作台会话的数据集清单"}, ensure_ascii=False)
-        return json.dumps({"ok": True, "datasets": matches}, ensure_ascii=False)
+        return json.dumps({"ok": True, "datasets": permitted}, ensure_ascii=False)
 
     async def workbench_inspect_dataset(
         dataset_id: str,
@@ -392,6 +700,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         include_fields: bool = True,
     ) -> str:
         try:
+            await collector.require_dataset_sources([dataset_id])
             result = await asyncio.to_thread(
                 inspect_dataset,
                 collector.session_dir,
@@ -414,20 +723,26 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         preview_limit: int = 50,
     ) -> str:
         try:
-            result = await asyncio.to_thread(
-                query_datasets,
-                collector.session_dir,
-                datasets,
-                sql,
-                name,
-                save_as_dataset=save_as_dataset,
-                preview_limit=preview_limit,
-            )
+            ids = list(datasets.values()) if isinstance(datasets, dict) else datasets
+            if isinstance(ids, list) and all(isinstance(item, str) for item in ids):
+                await collector.require_dataset_sources(ids)
+            with guard(ids):
+                result = await asyncio.to_thread(
+                    query_datasets,
+                    collector.session_dir,
+                    datasets,
+                    sql,
+                    name,
+                    save_as_dataset=save_as_dataset,
+                    preview_limit=preview_limit,
+                )
         except WorkbenchError as exc:
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except OSError:
             return json.dumps({"ok": False, "code": "SQL_SAVE_FAILED", "error": "无法保存 SQL 计算结果"}, ensure_ascii=False)
         ds_suffix = f"，结果 ID：{result['dataset_id']}" if result.get("dataset_id") else ""
+        if result.get("dataset_id"):
+            collector.note_calculation(result, terminal=False)
         collector.emit_step(
             tool_op="run_transform",
             label=f"SQL 计算 {result['name']}",
@@ -437,15 +752,19 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
 
     async def workbench_combine_datasets(dataset_ids: list[str], name: str, verify_pagination: bool = False) -> str:
         try:
-            result = await asyncio.to_thread(
-                combine_datasets, collector.session_dir, dataset_ids, name=name, verify_pagination=verify_pagination,
-            )
+            await collector.require_dataset_sources(dataset_ids)
+            with guard(dataset_ids):
+                result = await asyncio.to_thread(
+                    combine_datasets, collector.session_dir, dataset_ids, name=name, verify_pagination=verify_pagination,
+                )
         except WorkbenchError as exc:
             if verify_pagination:
+                collector.fail_collection(exc.code, required_full=True)
                 collector.emit_step(tool_op="combine_datasets", label="核验分页覆盖", status="error", summary=exc.message)
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except OSError:
             return json.dumps({"ok": False, "code": "DATASET_SAVE_FAILED", "error": "无法保存合并后的数据集"}, ensure_ascii=False)
+        collector.emit_collection(result, required_full=bool(verify_pagination))
         collector.emit_step(
             tool_op="combine_datasets", label=f"合并数据集 {result['name']}",
             summary=f"{len(dataset_ids)} 份来源，共 {result['total_records']} 条记录",
@@ -463,27 +782,52 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         sort_by: str = "auto",
         top_n: int | None = None,
         value_labels: dict[str, str] | None = None,
+        denominator_column: str | None = None,
+        unit_column: str | None = None,
+        from_date: str | None = None,
+        until_date: str | None = None,
     ) -> str:
         try:
-            result = await asyncio.to_thread(
-                analyze_dataset,
-                collector.session_dir,
-                dataset_id,
-                name,
-                group_column=group_column,
-                date_column=date_column,
-                time_bucket=time_bucket,
-                metric=metric,
-                value_column=value_column,
-                sort_by=sort_by,
-                top_n=top_n,
-                value_labels=value_labels,
-            )
+            await collector.require_dataset_sources([dataset_id])
+            with guard([dataset_id]):
+                result = await asyncio.to_thread(
+                    analyze_dataset,
+                    collector.session_dir,
+                    dataset_id,
+                    name,
+                    group_column=group_column,
+                    date_column=date_column,
+                    time_bucket=time_bucket,
+                    metric=metric,
+                    value_column=value_column,
+                    sort_by=sort_by,
+                    top_n=top_n,
+                    value_labels=value_labels,
+                    denominator_column=denominator_column,
+                    unit_column=unit_column,
+                    from_date=from_date,
+                    until_date=until_date,
+                )
         except WorkbenchError as exc:
+            if exc.status == 413 or exc.code in {"AMBIGUOUS_FIELD_PATH", "AMBIGUOUS_GROUP_LABEL"}:
+                collector.fail_collection(exc.code, required_full=False)
+            collector.calculation_issues[f"aggregation:{dataset_id}"] = "CALCULATION_UNVERIFIED"
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except OSError:
             return json.dumps({"ok": False, "code": "AGGREGATION_SAVE_FAILED", "error": "无法保存统计结果"}, ensure_ascii=False)
         details = result["aggregation"]
+        collector.calculation_issues.pop(f"aggregation:{dataset_id}", None)
+        evidence = result.get("derivation", {})
+        has_preview_card = evidence.get("status") == "unverified" and bool(evidence.get("checks", {}).get("valid_inputs"))
+        collector.note_calculation(result, terminal=True, emit_card=not has_preview_card)
+        if has_preview_card:
+            _, rows = await asyncio.to_thread(load_dataset, collector.session_dir, result["dataset_id"])
+            collector.emit_event("ui.collection", {
+                "dataset_id": result["dataset_id"], "name": result["name"],
+                "coverage": {"status": "unknown", "reason": "CALCULATION_UNVERIFIED", "recovery": "compare",
+                             "preview": group_preview(rows), "unit": evidence.get("measure_unit"),
+                             "total": str(evidence.get("total")), "metric": details["metric"]},
+            })
         collector.emit_step(
             tool_op="aggregate_dataset",
             label=f"统计 {result['name']}",
@@ -500,6 +844,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         period_column: str | None = None,
     ) -> str:
         try:
+            await collector.require_dataset_sources([dataset_id])
             chart = await asyncio.to_thread(
                 build_chart_spec,
                 collector.session_dir,
@@ -513,6 +858,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         except WorkbenchError as exc:
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         event_name = "ui.trend" if chart.get("points") and chart.get("chartType") == "line" else "ui.chart"
+        collector.evidence.charts.add(dataset_id)
         collector.emit_event(event_name, {"dataset_id": dataset_id, "chart": chart})
         chart_labels = {
             "line": "折线图",
@@ -549,39 +895,26 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
     ) -> str:
         """Import a downloaded or library CSV/TSV/XLSX/JSON file into a session dataset."""
         try:
-            records, file_meta = await asyncio.to_thread(
-                extract_records_from_table_file,
-                file_path,
-                sheet_name=sheet_name,
-                extra_allowed_roots=[collector.session_dir],
-            )
-            cov_status = "partial" if file_meta.get("truncated") else "complete"
-            metadata, _, sample = await asyncio.to_thread(
-                save_dataset,
-                collector.session_dir,
-                json.dumps(records, ensure_ascii=False),
-                name=dataset_name or file_meta["filename"],
-                source_app_id=collector.app_id,
-                source_url="",
-                pages_fetched=1,
-                source_kind="exported_file",
-                coverage={
-                    "status": cov_status,
-                    "channel": "exported_file",
-                    "captured_pages": 1,
-                    "captured_rows": len(records),
-                    **({"reason": "超过单次 10000 条导入上限"} if file_meta.get("truncated") else {}),
-                },
-            )
+            if collector.check_runtime_access:
+                await collector.check_runtime_access()
+            with guard([]) as cancelled:
+                metadata, file_meta, sample = await asyncio.to_thread(
+                    import_table, collector.session_dir, collector.app_id, file_path, dataset_name, sheet_name, cancelled,
+                )
+            if collector.check_runtime_access:
+                await collector.check_runtime_access()
         except WorkbenchError as exc:
+            collector.fail_collection(exc.code, required_full=True, channel="exported_file")
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except OSError:
+            collector.fail_collection("FILE_IMPORT_FAILED", required_full=True, channel="exported_file")
             return json.dumps({"ok": False, "code": "FILE_IMPORT_FAILED", "error": "无法导入指定数据文件"}, ensure_ascii=False)
         collector.emit_step(
             tool_op="run_transform",
             label=f"导入文件 {file_meta['filename']}",
             summary=f"保存 {metadata['total_records']} 条记录，数据集 ID：{metadata['dataset_id']}",
         )
+        collector.emit_collection(metadata)
         return json.dumps(
             {"ok": True, **metadata, "file_meta": file_meta, "sample_records": sample},
             ensure_ascii=False,
@@ -594,58 +927,158 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         filename: str | None = None,
         overview_dataset_id: str | None = None,
     ) -> str:
+        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+            return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
+        ids = [
+            section["dataset_id"] for section in sections
+            if isinstance(section, dict) and isinstance(section.get("dataset_id"), str)
+        ]
         try:
-            report_info = await asyncio.to_thread(
-                generate_word_report,
-                collector.session_dir,
-                title=title,
-                sections=sections,
-                summary_points=summary_points,
-                filename=filename,
-                overview_dataset_id=overview_dataset_id,
-            )
+            report_ids = [*ids, overview_dataset_id] if overview_dataset_id else ids
+            await collector.require_dataset_sources(report_ids)
+            with guard(report_ids):
+                report_info = await asyncio.to_thread(
+                    generate_word_report,
+                    collector.session_dir,
+                    title=title,
+                    sections=[{**section, "narrative": ""} if isinstance(section, dict) else section for section in sections],
+                    summary_points=None,
+                    filename=None if collector.evidence.contract else filename,
+                    overview_dataset_id=overview_dataset_id,
+                    field_labels=dict(collector.field_labels) if collector.field_labels else None,
+                )
         except WorkbenchError as exc:
+            collector.report_failures.add(("word_report", "docx"))
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
             logger.warning("[workbench] Word report generation failed (%s)", type(exc).__name__)
+            collector.report_failures.add(("word_report", "docx"))
             return json.dumps({"ok": False, "code": "WORD_REPORT_FAILED", "error": "无法生成含图表的 Word 统计报告"}, ensure_ascii=False)
-        summary_label = f"{title}（{report_info['sections_count']} 章节，内嵌 {report_info['charts_embedded']} 张统计图表）"
-        delivery = json.loads(workbench_deliver_file(report_info["file_path"], summary_label))
+        for section in sections:
+            section_meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, section["dataset_id"])
+            collector.note_calculation(section_meta, terminal=True, emit_card=False)
+        if report_info["verification"] != "verified":
+            collector.calculation_issues["word_report"] = "CALCULATION_UNVERIFIED"
+        summary_label = f"Word（{report_info['sections_count']} 章节，内嵌 {report_info['charts_embedded']} 张统计图表）"
+        delivery = json.loads(_deliver_file(report_info["file_path"], summary_label, checked_output=True, dataset_ids=ids,
+                                             embedded=report_info.get("embedded_dataset_ids")))
         if delivery.get("ok"):
+            collector.report_failures.discard(("word_report", "docx"))
             collector.emit_step(
                 tool_op="generate_report",
                 label=f"生成 Word 统计报告 {report_info['filename']}",
                 summary=f"{report_info['sections_count']} 个维度 · 内嵌 {report_info['charts_embedded']} 张高清图表",
             )
             return json.dumps({**delivery, **report_info}, ensure_ascii=False)
+        collector.report_failures.add(("word_report", "docx"))
+        return json.dumps(delivery, ensure_ascii=False)
+
+    async def workbench_generate_ppt_report(
+        title: str,
+        sections: list[dict[str, Any]],
+        filename: str | None = None,
+        overview_dataset_id: str | None = None,
+        embed_charts: bool = True,
+        record_embedded: bool = True,
+    ) -> str:
+        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+            return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
+        ids = [
+            section["dataset_id"] for section in sections
+            if isinstance(section, dict) and isinstance(section.get("dataset_id"), str)
+        ]
+        try:
+            report_ids = [*ids, overview_dataset_id] if overview_dataset_id else ids
+            await collector.require_dataset_sources(report_ids)
+            with guard(report_ids):
+                report_info = await asyncio.to_thread(
+                    generate_ppt_report,
+                    collector.session_dir,
+                    title=title,
+                    sections=sections,
+                    filename=None if collector.evidence.contract else filename,
+                    overview_dataset_id=overview_dataset_id,
+                    field_labels=dict(collector.field_labels) if collector.field_labels else None,
+                    embed_charts=embed_charts,
+                )
+        except WorkbenchError as exc:
+            collector.report_failures.add(("ppt_report", "pptx"))
+            return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+        except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
+            logger.warning("[workbench] PPT report generation failed (%s)", type(exc).__name__)
+            collector.report_failures.add(("ppt_report", "pptx"))
+            return json.dumps({"ok": False, "code": "PPT_REPORT_FAILED", "error": "无法生成 PPT 统计汇报"}, ensure_ascii=False)
+        for section in sections:
+            section_meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, section["dataset_id"])
+            collector.note_calculation(section_meta, terminal=True, emit_card=False)
+        if report_info["verification"] != "verified":
+            collector.calculation_issues["ppt_report"] = "CALCULATION_UNVERIFIED"
+        charts_count = int(report_info.get("charts_embedded") or 0)
+        chart_suffix = f"，内嵌 {charts_count} 张统计图表" if charts_count else ""
+        summary_label = f"PPT（共 {report_info['slides_count']} 页{chart_suffix}）"
+        embedded_ids = report_info.get("embedded_dataset_ids") if record_embedded else None
+        delivery = json.loads(_deliver_file(
+            report_info["file_path"], summary_label, checked_output=True, dataset_ids=ids, embedded=embedded_ids,
+        ))
+        if delivery.get("ok"):
+            collector.report_failures.discard(("ppt_report", "pptx"))
+            collector.emit_step(
+                tool_op="generate_report",
+                label=f"生成 PPT 汇报 {report_info['filename']}",
+                summary=f"共 {report_info['slides_count']} 页 · {report_info['sections_count']} 个统计维度",
+            )
+            return json.dumps({**delivery, **report_info}, ensure_ascii=False)
+        collector.report_failures.add(("ppt_report", "pptx"))
         return json.dumps(delivery, ensure_ascii=False)
 
     async def workbench_reconcile_datasets(
         left_id: str, right_id: str, left_key: str, right_key: str,
         name: str | None = None, cardinality: str | None = None,
+        value_fields: list[dict[str, str]] | None = None,
     ) -> str:
         try:
-            metadata, metrics = await asyncio.to_thread(
-                reconcile_datasets, collector.session_dir, left_id, right_id, left_key, right_key,
-                name or "数据核对", cardinality or "one_to_one",
-            )
+            await collector.require_dataset_sources([left_id, right_id])
+            with guard([left_id, right_id]):
+                metadata, metrics = await asyncio.to_thread(
+                    reconcile_datasets, collector.session_dir, left_id, right_id, left_key, right_key,
+                    name or "数据核对", cardinality or "one_to_one",
+                    value_fields=value_fields,
+                )
         except WorkbenchError as exc:
+            if exc.status == 413 or exc.code in {"AMBIGUOUS_FIELD_PATH", "AMBIGUOUS_GROUP_LABEL"}:
+                collector.fail_collection(exc.code, required_full=False)
+            collector.calculation_issues[f"reconciliation:{left_id}:{right_id}"] = "CALCULATION_UNVERIFIED"
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except (OSError, ValueError):
             return json.dumps({"ok": False, "error": "无法保存核对结果"}, ensure_ascii=False)
         collector.emit_step(tool_op="run_transform", label="核对两份数据集", summary=metadata["dataset_id"])
+        collector.calculation_issues.pop(f"reconciliation:{left_id}:{right_id}", None)
+        collector.note_calculation(metadata, terminal=True)
         return json.dumps({"ok": True, **metadata, "metrics": metrics}, ensure_ascii=False)
 
     async def workbench_generate_reconciliation_reports(dataset_id: str, formats: list[str]) -> str:
+        if collector.full_scope_unverified:
+            return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
         if not formats or any(item not in REPORT_MIME_TYPES for item in formats):
             return json.dumps({"ok": False, "error": "请选择 xlsx、docx 或 pptx"}, ensure_ascii=False)
         generated = []
         failed = {}
+        try:
+            await collector.require_dataset_sources([dataset_id])
+            metadata, _ = await asyncio.to_thread(load_dataset, collector.session_dir, dataset_id)
+        except WorkbenchError as exc:
+            return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+        collector.note_calculation(metadata, terminal=True)
         for file_format in dict.fromkeys(formats):
             report_key = (dataset_id, file_format)
             try:
-                path = await asyncio.to_thread(generate_report, collector.session_dir, dataset_id, file_format)
+                with guard([dataset_id]):
+                    path = await asyncio.to_thread(generate_report, collector.session_dir, dataset_id, file_format)
+                if collector.check_runtime_access is not None:
+                    await collector.check_runtime_access()
             except WorkbenchError as exc:
+                if exc.status == 413:
+                    collector.fail_collection(exc.code, required_full=False)
                 failed[file_format] = exc.message
             except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
                 logger.debug("[workbench] Report generation failed (%s)", type(exc).__name__)
@@ -654,6 +1087,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 collector.report_failures.add(report_key)
                 continue
             collector.report_failures.discard(report_key)
+            collector.report_failures.discard(("checked-output", file_format))
             artifact = {
                 "kind": _infer_artifact_kind(path),
                 "filename": path.name,
@@ -663,6 +1097,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 "summary": f"核对结果 {dataset_id}",
                 "can_archive": False,
                 "report_ref": {"dataset_id": dataset_id, "format": file_format},
+                "checked_output": True,
             }
             if artifact not in collector.delivered_artifacts:
                 collector.delivered_artifacts.append(artifact)
@@ -678,44 +1113,150 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         records_json: str = "",
         *,
         dataset_id: str = "",
+        dataset_ids: list[str] | None = None,
+        overview_dataset_id: str | None = None,
     ) -> str:
+        clean_multi_ids = [
+            ds.strip() for ds in (dataset_ids or [])
+            if isinstance(ds, str) and ds.strip()
+        ]
+        if collector.full_scope_unverified and not ((dataset_id or clean_multi_ids) and collector.can_deliver_observed_review):
+            return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
+        if clean_multi_ids:
+            try:
+                if records_json or dataset_id:
+                    raise WorkbenchError(400, "AMBIGUOUS_EXPORT_INPUT", "请选择单一导出方式")
+                req_ids = [*clean_multi_ids, overview_dataset_id] if overview_dataset_id else clean_multi_ids
+                await collector.require_dataset_sources(req_ids)
+                with guard(req_ids):
+                    report_info = await asyncio.to_thread(
+                        generate_multi_sheet_excel_report,
+                        collector.session_dir,
+                        title=title or "数据统计分析报表",
+                        dataset_ids=clean_multi_ids,
+                        filename=None if collector.evidence.contract else (filename or None),
+                        overview_dataset_id=overview_dataset_id,
+                        field_labels=dict(collector.field_labels) if collector.field_labels else None,
+                    )
+                if collector.check_runtime_access is not None:
+                    await collector.check_runtime_access()
+            except WorkbenchError as exc:
+                collector.report_failures.add(("excel", "xlsx"))
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                logger.warning("[workbench] Multi-sheet Excel export failed (%s)", type(exc).__name__)
+                collector.report_failures.add(("excel", "xlsx"))
+                return json.dumps({"ok": False, "code": "EXCEL_EXPORT_FAILED", "error": "无法保存多表 Excel 报表"}, ensure_ascii=False)
+            for ds_id in clean_multi_ids:
+                sec_meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, ds_id)
+                collector.note_calculation(sec_meta, terminal=True, emit_card=False)
+            if report_info["verification"] != "verified":
+                collector.calculation_issues["excel_report"] = "CALCULATION_UNVERIFIED"
+            summary_label = f"Excel（共 {report_info['sheets_count']} 个工作表 · {report_info['total_records']} 条记录）"
+            delivery = json.loads(_deliver_file(
+                report_info["file_path"], summary_label, checked_output=True, dataset_ids=clean_multi_ids,
+            ))
+            if delivery.get("ok"):
+                collector.report_failures.discard(("checked-output", "xlsx"))
+                collector.report_failures.discard(("excel", "xlsx"))
+                collector.emit_step(
+                    tool_op="run_transform",
+                    label=f"生成 Excel 报表 {report_info['filename']}",
+                    summary=f"{report_info['sheets_count']} 个工作表 · 共 {report_info['total_records']} 条记录",
+                )
+                return json.dumps({**delivery, **report_info}, ensure_ascii=False)
+            collector.report_failures.add(("excel", "xlsx"))
+            return json.dumps(delivery, ensure_ascii=False)
         metadata: dict[str, Any] = {}
+        evidence: dict[str, Any] | None = None
         try:
+            if group_by or sum_fields:
+                collector.report_failures.add(("excel", "xlsx"))
+                raise WorkbenchError(400, "AGGREGATION_REQUIRES_DATASET", "请先按指标和单位核验，再导出统计结果。")
+            if records_json and collector.requested_full_scope:
+                collector.report_failures.add(("excel", "xlsx"))
+                raise WorkbenchError(400, "SOURCE_REQUIRED", "请导出本轮已核验的数据集。")
             if records_json and dataset_id:
                 raise WorkbenchError(400, "AMBIGUOUS_EXPORT_INPUT", "请选择数据集或直接传入记录")
             if records_json:
+                if len(records_json.encode("utf-8")) > 4 * 1024 * 1024:
+                    raise WorkbenchError(413, "DATASET_TOO_LARGE", "请通过数据集 ID 导出大型表格")
                 loaded = json.loads(records_json)
                 if not isinstance(loaded, list) or any(not isinstance(row, dict) for row in loaded):
                     raise ValueError("Expected a JSON array of objects")
                 records = loaded
             elif dataset_id:
+                await collector.require_dataset_sources([dataset_id])
                 metadata, records = await asyncio.to_thread(
                     load_dataset, collector.session_dir, dataset_id,
                 )
             else:
                 raise WorkbenchError(400, "EXPORT_INPUT_REQUIRED", "请提供数据集 ID 或要导出的记录")
-            result = await asyncio.to_thread(
-                export_records_to_excel,
-                records,
-                filename=filename or "工作台统计台账.xlsx",
-                title=title or "WorkPal 数据统计报表",
-                group_by=group_by or None,
-                sum_fields=sum_fields or None,
-                source_channel="api" if metadata.get("source_kind") == "api_capture" else (
-                    "ui" if metadata.get("source_kind") in {"visible_table", "vision_extract"} or metadata.get("coverage") else "api"
-                ),
-                source_url=metadata.get("source_url", ""),
-                pages_fetched=metadata.get("pages_fetched", 1),
-                source_dataset_id=metadata.get("dataset_id", ""),
-                literal_text=True,
-                runs_base_dir=collector.session_dir / "artifacts",
-            )
+            if (metadata.get("source_kind") in SNAPSHOT_KINDS
+                    and (metadata.get("field_coverage") or {}).get("status") != "complete"):
+                collector.fail_collection("FIELD_SCOPE_INCOMPLETE", required_full=False)
+                raise WorkbenchError(409, "FIELD_SCOPE_INCOMPLETE", "字段不完整，无法导出原始明细。")
+            if metadata.get("source_kind") == "aggregation":
+                evidence = await asyncio.to_thread(read_calculation, collector.session_dir, metadata, records)
+                collector.note_calculation(metadata, terminal=True)
+            if metadata.get("source_kind") == "reconciliation":
+                raise WorkbenchError(400, "RECONCILIATION_REPORT_REQUIRED", "请从核对结果生成 Excel 核对明细")
+            verification_rows = []
+            if evidence:
+                status_label = (
+                    "已核验计算"
+                    if evidence["status"] == "verified"
+                    else "页面实时采集复算 · 建议与系统导出核对"
+                    if collector.can_deliver_observed_review
+                    else "证据不足 · 仅供复核"
+                )
+                verification_rows = [
+                    ("核验状态", status_label),
+                    ("核验值", evidence["total"]), ("纳入记录数", evidence["included_rows"]),
+                    ("指标", evidence["definition"]["metric"]), ("字段", evidence["definition"]["value_column"]),
+                    ("分组", evidence["definition"]["group_column"]), ("输入单位", evidence.get("input_unit")),
+                    ("计量单位", evidence["measure_unit"]), ("来源摘要", evidence["input_digests"][0]),
+                ]
+                if "denominator" in evidence:
+                    verification_rows.extend([
+                        ("分子", evidence["numerator"]), ("分母", evidence["denominator"]),
+                        ("分母字段", evidence["definition"]["denominator_column"]),
+                    ])
+            with guard([dataset_id] if dataset_id else []):
+                result = await asyncio.to_thread(
+                    export_records_to_excel,
+                    records,
+                    filename="工作台统计台账.xlsx" if collector.evidence.contract else filename or "工作台统计台账.xlsx",
+                    title="WorkPal · " + evidence["definition"]["metric"] if evidence else "WorkPal 数据明细",
+                    source_channel="api" if metadata.get("source_kind") == "api_capture" else (
+                        "ui" if metadata.get("source_kind") in {"visible_table", "vision_extract"} or metadata.get("coverage") else "api"
+                    ),
+                    source_url=metadata.get("source_url", ""),
+                    pages_fetched=metadata.get("pages_fetched", 1),
+                    source_dataset_id=metadata.get("dataset_id", ""),
+                    literal_text=True,
+                    scope_note=(
+                        "仅证明来源查询快照内的范围，业务口径需单独核对"
+                        if (metadata.get("coverage") or {}).get("status") == "complete" or (evidence or {}).get("status") == "verified"
+                        else "仅统计本文件所列记录。完整业务范围尚未核验"
+                    ),
+                    verification_rows=verification_rows,
+                    runs_base_dir=collector.session_dir / "artifacts",
+                    session_dir=collector.session_dir,
+                )
+            if collector.check_runtime_access is not None:
+                await collector.check_runtime_access()
         except WorkbenchError as exc:
+            if exc.status == 413 or exc.code in {"AMBIGUOUS_FIELD_PATH", "AMBIGUOUS_GROUP_LABEL"}:
+                collector.fail_collection(exc.code, required_full=False)
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except (ValueError, RecursionError):
             return json.dumps({"ok": False, "code": "INVALID_EXPORT_RECORDS", "error": "导出记录无效"}, ensure_ascii=False)
         except OSError:
             return json.dumps({"ok": False, "code": "EXCEL_EXPORT_FAILED", "error": "无法保存 Excel 报表"}, ensure_ascii=False)
+        collector.report_failures.discard(("checked-output", "xlsx"))
+        if evidence:
+            collector.report_failures.discard(("excel", "xlsx"))
         collector.emit_step(
             tool_op="run_transform",
             label=f"生成 Excel 报表 {result['filename']}",
@@ -729,6 +1270,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             "excel_artifact": result,
             "summary": f"共 {result['summary']['total_records']} 条记录",
             **({"dataset_id": metadata["dataset_id"]} if metadata else {}),
+            "checked_output": True,
         }
         collector.delivered_artifacts.append(artifact_event)
         collector.emit_event("ui.artifact", artifact_event)
@@ -744,7 +1286,17 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         )
 
     def workbench_deliver_file(file_path: str, summary: str = "") -> str:
+        return _deliver_file(file_path, summary, checked_output=False)
+
+    def _deliver_file(
+        file_path: str, summary: str, *, checked_output: bool, dataset_ids: list[str] | None = None,
+        embedded: list[str] | None = None,
+    ) -> str:
         """Register any generated PPTX/DOCX/PDF/XLSX file as a downloadable sidebar artifact card."""
+        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+            return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
+        if collector.calculation_pending and not checked_output and not collector.can_deliver_observed_review:
+            return json.dumps({"ok": False, "code": "CALCULATION_UNVERIFIED"}, ensure_ascii=False)
         candidate = Path(str(file_path or "").strip())
         if not candidate.is_absolute():
             candidate = collector.session_dir / candidate
@@ -754,6 +1306,14 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 ensure_ascii=False,
             )
         resolved = candidate.resolve()
+        relative = resolved.relative_to(collector.session_dir.resolve())
+        if not checked_output and collector.check_runtime_access is not None and requires_delivery_receipt(relative):
+            collector.report_failures.add(("checked-output", relative.suffix.lower().lstrip(".")))
+            return json.dumps({"ok": False, "code": "REPORT_REFERENCE_REQUIRED"}, ensure_ascii=False)
+        if checked_output:
+            collector.report_failures.discard(("checked-output", relative.suffix.lower().lstrip(".")))
+        if not resolved.is_file() or not resolved.stat().st_size:
+            return json.dumps({"ok": False, "code": "WORKBENCH_OUTPUT_MISSING"}, ensure_ascii=False)
         if _infer_artifact_kind(resolved) == "file" and resolved.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
             return json.dumps({"ok": False, "error": "不支持交付该文件类型"}, ensure_ascii=False)
         artifact = {
@@ -762,6 +1322,9 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             "file_path": str(resolved),
             "size_bytes": int(resolved.stat().st_size) if resolved.is_file() else 0,
             "summary": str(summary or "")[:200],
+            "checked_output": checked_output,
+            **({"embedded_dataset_ids": embedded} if embedded else {}),
+            **({"source_dataset_ids": dataset_ids} if dataset_ids else {}),
         }
         already = any(
             isinstance(item, dict) and str(item.get("file_path") or "") == str(resolved)
@@ -777,13 +1340,32 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         params: dict[str, Any] | None = None,
     ) -> str:
         """Execute a compiled wb-* automation skill deterministically (async, non-blocking, reuses session MCP)."""
+        collector.replay_failures[skill_slug] = "技能回放未完成，请检查目标、数据与执行步骤。"
+        if collector.execute_runtime_skill is not None:
+            try:
+                result = await collector.execute_runtime_skill(skill_slug, params or {})
+            except WorkbenchError as exc:
+                return json.dumps(exc.to_dict(), ensure_ascii=False)
+            completed = result["status"] == "completed"
+            if completed:
+                collector.replay_failures.pop(skill_slug, None)
+            # A finished read-only workflow has no independent business receipt.
+            verified = completed and result.get("verification") == "verified"
+            return json.dumps({**result, "ok": verified, "steps_finished": completed}, ensure_ascii=False)
+        step_executor = collector.shared_step_executor
+        if step_executor is None or collector.skills_dir is None:
+            return json.dumps({"ok": False, "code": "WORKBENCH_REPLAY_NOT_ALLOWED"})
         try:
-            skills_dir = compiled_skill_root(skill_slug, collector.skills_dir)
-            loaded = load_compiled_skill(skill_slug, skills_dir=skills_dir)
+            loaded = load_compiled_skill(skill_slug, skills_dir=collector.skills_dir, include_instructions=False)
+            require_current_workflow(loaded)
         except WorkbenchError as exc:
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
 
         steps = loaded.get("steps") or []
+        manifest = loaded["manifest"]
+        target_app = str(manifest.get("app_id") or "")
+        manifest_origins = set(manifest.get("allowed_origins") or collector.allowed_origins)
+        allowed_origins = [origin for origin in collector.allowed_origins if origin in manifest_origins]
         if collector.exec_mode == "read_only":
             has_write = any(str(s.get("op") or "").lower() in _WRITE_PRIMITIVES for s in steps if isinstance(s, dict))
             if has_write:
@@ -796,44 +1378,18 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     ensure_ascii=False,
                 )
 
-        # Reuse session's shared executor to prevent nested CDP lease deadlock (D-04).
-        owned_mcp: McpStdioStepExecutor | None = None
-        step_executor = collector.shared_step_executor
-        if step_executor is None:
-            if not is_electron_mcp_available():
-                return json.dumps(
-                    {
-                        "ok": False,
-                        "code": "DESKTOP_OFFLINE",
-                        "error": "DESKTOP_OFFLINE: 自动化技能页面回放需要桌面客户端在线运行。",
-                    },
-                    ensure_ascii=False,
-                )
-            manifest = loaded["manifest"]
-            target_app = str(manifest.get("app_id") or collector.app_id)
-            manifest_origins = set(manifest.get("allowed_origins") or collector.allowed_origins)
-            allowed_origins = [origin for origin in collector.allowed_origins if origin in manifest_origins]
-            if target_app != collector.app_id or not allowed_origins:
-                return json.dumps({"ok": False, "code": "SKILL_TARGET_NOT_ALLOWED", "error": "请在技能已授权的目标应用里运行"}, ensure_ascii=False)
-            if collector.release_registered_browser is not None:
-                await collector.release_registered_browser()
-            owned_mcp = McpStdioStepExecutor(
-                app_id=target_app,
-                allowed_origins=allowed_origins,
-                auto_open=False,
-            )
-            step_executor = owned_mcp
+        if target_app != collector.app_id or not allowed_origins or not collector.context_tab_id:
+            return json.dumps({"ok": False, "code": "SKILL_TARGET_NOT_ALLOWED", "error": "请在技能已授权的目标标签内运行"}, ensure_ascii=False)
 
         try:
             run_store = RunStateStore(base_dir=collector.session_dir / "automation_runs")
-            workbench_local = skills_dir == workbench_compiled_skills_dir().resolve()
             stop_requested = Event()
             runner = AutomationSkillRunner(
                 run_store=run_store,
-                skills_dir=skills_dir,
+                skills_dir=collector.skills_dir,
                 step_executor=step_executor,
                 heal_resolver=create_llm_heal_resolver(_default_llm_caller),
-                require_same_workflow_on_resume=workbench_local,
+                require_same_workflow_on_resume=True,
                 protect_workbench_effects=True,
                 stop_requested=stop_requested.is_set,
             )
@@ -853,8 +1409,13 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             collector.pending_effects.append({"run_id": result["run_id"], "operation_id": checkpoint.get("operation_id")})
                     raise
 
+            request_id = ""
+            if collector.turn_id:
+                request_data = [collector.turn_id, collector.context_tab_id, skill_slug, params or {}]
+                request_id = hashlib.sha256(json.dumps(request_data, sort_keys=True).encode()).hexdigest()
             state = await run_until_checkpoint(
                 params=params or {},
+                request_id=request_id,
                 trigger="agent_tool",
                 desktop_online=True,
             )
@@ -899,10 +1460,6 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 {"ok": False, "code": exc.code, "error": exc.message, "detail": exc.detail},
                 ensure_ascii=False,
             )
-        finally:
-            if owned_mcp is not None:
-                with CancelScope(shield=True):
-                    await asyncio.to_thread(owned_mcp.close)
 
         checkpoint = state.get("pending_checkpoint") or {}
         if checkpoint.get("kind") == "unknown_outcome":
@@ -922,24 +1479,15 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     status="done" if tr.get("status") in {"done", "healed", "manual_done"} else str(tr.get("status") or "done"),
                     summary=str(tr.get("detail") or ""),
                 )
-        for art in state.get("artifacts") or []:
-            if isinstance(art, dict) and art.get("file_path"):
-                art_payload = {
-                    "kind": _infer_artifact_kind(Path(str(art["file_path"]))),
-                    "filename": str(art.get("filename") or Path(str(art["file_path"])).name),
-                    "file_path": str(art["file_path"]),
-                    "excel_artifact": art if str(art["file_path"]).lower().endswith(".xlsx") else None,
-                }
-                collector.delivered_artifacts.append(art_payload)
-                collector.emit_event("ui.artifact", art_payload)
 
         return json.dumps(
             {
-                "ok": state.get("status") == "completed",
+                "ok": False,
+                "steps_finished": state.get("status") == "completed",
                 "status": state.get("status"),
                 "run_id": state.get("run_id"),
                 "pending_checkpoint": state.get("pending_checkpoint"),
-                "artifacts": [a.get("file_path") for a in (state.get("artifacts") or []) if isinstance(a, dict)],
+                "artifacts": [],
                 "error": state.get("error"),
             },
             ensure_ascii=False,
@@ -1042,7 +1590,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         LocalFunction(
             card=ToolCard(
                 name="workbench_combine_datasets",
-                description="按输入顺序追加列一致的已保存数据集。需要全量分页结论时设置 verify_pagination=true，服务端会核对同一查询的页码连续性及总行数。",
+                description="合并已保存的数据集。verify_pagination=true 会复核同一查询的连续页码和总行数，缺少固定快照时仍无法证明全量。",
                 input_params={
                     "type": "object",
                     "properties": {
@@ -1068,7 +1616,11 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         "group_column": {"type": "string", "description": "按实际分类列或点号嵌套路径分组，如 status、certification.dept.deptName"},
                         "date_column": {"type": "string", "description": "可选，用于时间分桶的日期列名或嵌套路径"},
                         "time_bucket": {"type": "string", "enum": ["day", "week", "month", "quarter"]},
-                        "metric": {"type": "string", "enum": ["count", "sum", "avg", "min", "max"], "default": "count"},
+                        "metric": {"type": "string", "enum": ["count", "sum", "avg", "min", "max", "ratio"], "default": "count"},
+                        "denominator_column": {"type": "string", "description": "ratio 的分母列，按合计分子除以合计分母"},
+                        "unit_column": {"type": "string", "description": "用于核对数值单位或币种的字段"},
+                        "from_date": {"type": "string", "description": "左闭日期 YYYY-MM-DD"},
+                        "until_date": {"type": "string", "description": "右开日期 YYYY-MM-DD"},
                         "value_column": {"type": "string", "description": "当 metric 不为 count 时的数值列名或嵌套路径"},
                         "sort_by": {"type": "string", "enum": ["auto", "value_desc", "value_asc", "label_asc", "period_asc"]},
                         "top_n": {"type": "integer", "minimum": 2, "maximum": 50},
@@ -1170,6 +1722,38 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         ),
         LocalFunction(
             card=ToolCard(
+                name="workbench_generate_ppt_report",
+                description="将多个已统计的结果数据集一次性生成 16:9 商务风格 PPT (.pptx) 汇报，自动包含封面、核心指标页、各维度高清统计图表与明细表以及数据口径说明页。",
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "PPT 汇报标题"},
+                        "sections": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 10,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "dataset_id": {"type": "string"},
+                                    "chart_type": {"type": "string", "enum": ["auto", "donut", "horizontal_bar", "bar", "line", "none"]},
+                                    "top_n": {"type": "integer", "minimum": 2, "maximum": 20},
+                                },
+                                "required": ["dataset_id"],
+                            },
+                        },
+                        "filename": {"type": "string"},
+                        "overview_dataset_id": {"type": "string"},
+                        "embed_charts": {"type": "boolean", "default": True},
+                        "record_embedded": {"type": "boolean", "default": True},
+                    },
+                    "required": ["title", "sections"],
+                },
+            ),
+            func=workbench_generate_ppt_report,
+        ),
+        LocalFunction(
+            card=ToolCard(
                 name="workbench_reconcile_datasets",
                 description="按明确字段核对两份数据集的匹配、缺失、重复及空值，保存核对结果。订单对客户等主从关系可选多对一。",
                 input_params={
@@ -1179,6 +1763,18 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         "left_key": {"type": "string"}, "right_key": {"type": "string"},
                         "name": {"type": "string"},
                         "cardinality": {"type": "string", "enum": ["one_to_one", "many_to_one"]},
+                        "value_fields": {
+                            "type": "array", "maxItems": 10,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "left": {"type": "string"}, "right": {"type": "string"},
+                                    "type": {"type": "string", "enum": ["text", "decimal"]},
+                                    "left_unit": {"type": "string"}, "right_unit": {"type": "string"},
+                                },
+                                "required": ["left", "right", "type"], "additionalProperties": False,
+                            },
+                        },
                     },
                     "required": ["left_id", "right_id", "left_key", "right_key"],
                 },
@@ -1203,16 +1799,22 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         LocalFunction(
             card=ToolCard(
                 name="workbench_export_excel",
-                description="仅当用户明确要求导出或下载 Excel (.xlsx) 报表/台账时调用，会直接向用户推送下载交付卡片。严禁将其当作中间数据展平或格式转换工具（查看或处理嵌套 JSON 请改用 workbench_inspect_dataset / workbench_analyze_dataset / workbench_query_datasets）。",
+                description="分组、金额或其他计算必须先调用 workbench_analyze_dataset，按统计结果 ID 导出。仅当用户明确要求导出或下载 Excel (.xlsx) 报表/台账时调用，会直接向用户推送下载交付卡片。严禁将其当作中间数据展平或格式转换工具（查看或处理嵌套 JSON 请改用 workbench_inspect_dataset / workbench_analyze_dataset / workbench_query_datasets）。",
                 input_params={
                     "type": "object",
                     "properties": {
                         "filename": {"type": "string"},
                         "title": {"type": "string"},
-                        "group_by": {"type": "string"},
-                        "sum_fields": {"type": "array", "items": {"type": "string"}},
                         "records_json": {"type": "string"},
-                        "dataset_id": {"type": "string", "description": "当前会话的数据集 ID，与 records_json 二选一"},
+                        "dataset_id": {"type": "string", "description": "当前会话的数据集 ID，与 records_json / dataset_ids 二选一"},
+                        "dataset_ids": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 12,
+                            "items": {"type": "string"},
+                            "description": "多统计结果数据集 ID 列表，一次性合并导出为单份多 Sheet Excel 报表",
+                        },
+                        "overview_dataset_id": {"type": "string", "description": "可选，原始源数据集 ID（用于统计总览页展示来源与记录规模）"},
                     },
                 },
             ),
@@ -1281,6 +1883,19 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             } or (tool == "workbench_capture_api" and bool(args.get("fetch_all_pages")))
             try:
                 async with collector.browser_read_lock, asyncio.timeout(timeout_s):
+                    if collector.check_runtime_access is not None:
+                        await collector.check_runtime_access()
+                        permission = {
+                            "workbench_capture_screenshot_data": "capture_screenshot",
+                            "workbench_follow_visible_link": "navigate", "workbench_frame_click": "click",
+                            "workbench_collect_paginated_table": "fetch_paginated",
+                            "workbench_capture_api": "read_api_data",
+                            "workbench_read_visible_table": "inspect_page",
+                        }.get(tool)
+                        paging = tool == "workbench_capture_api" and args.get("fetch_all_pages")
+                        if ((permission is not None and permission not in collector.runtime_permissions)
+                                or (paging and "fetch_paginated" not in collector.runtime_permissions)):
+                            return False, json.dumps({"error": "WORKBENCH_REPLAY_NOT_ALLOWED"})
                     if (
                         collector.read_registered_browser is not None
                         and target_app_id == collector.app_id and selected_tab == collector.context_tab_id
@@ -1301,12 +1916,17 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     if launch is None:
                         return False, ""
                     command, env = launch
+                    env = {**env, "WORKBENCH_IDENTITY_DIR": str(collector.session_dir)}
                     server = StdioServerParameters(command=command[0], args=command[1:], env=env)
                     async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as session:
                         await session.initialize()
                         result = await session.call_tool(tool, args)
                 text = "\n".join(item.text for item in result.content if item.type == "text")
                 return not result.isError and bool(text.strip()), text
+            except TimeoutError:
+                return False, json.dumps({"error": "COLLECTION_TIMEOUT"})
+            except WorkbenchError:
+                raise
             except Exception as exc:
                 logger.warning("[workbench] Browser read failed (%s)", type(exc).__name__)
                 return False, ""
@@ -1491,14 +2111,20 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         async def workbench_capture_api_dataset(
             req_id: str,
             dataset_name: str,
+            observed_page_ids: list[str] | None = None,
+            retry_dataset_id: str | None = None,
             items_path: str | None = None,
             fetch_all_pages: bool = False,
             page_param: str | None = None,
             max_pages: int = 50,
             target_app_id: str | None = None,
             tab_id: str | None = None,
+            scope_filters: dict[str, str] | None = None,
+            record_key: str | list[str] | None = None,
+            max_records: int = 10000,
         ) -> str:
             if fetch_all_pages and collector.exec_mode != "guided_auto":
+                collector.fail_collection("READ_ONLY_POLICY_BLOCKED", required_full=True)
                 return json.dumps(
                     {
                         "ok": False,
@@ -1509,27 +2135,88 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 )
             target, origins, err = _resolve_target_and_origins(target_app_id, tab_id)
             if err:
+                collector.fail_collection("TARGET_NOT_AUTHORIZED", required_full=fetch_all_pages)
                 return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": err}, ensure_ascii=False)
             call_args: dict[str, Any] = {
                 "req_id": str(req_id or "").strip(),
                 "fetch_all_pages": bool(fetch_all_pages),
                 "max_pages": max(1, min(50, int(max_pages or 50))),
+                "max_records": max(1, min(10000, max_records or 10000)),
             }
+            exact_tab = tab_id or (collector.context_tab_id if target == collector.app_id else None)
+            previous = None
+            if retry_dataset_id:
+                try:
+                    await collector.require_dataset_sources([retry_dataset_id])
+                    previous, old_rows = await asyncio.to_thread(load_dataset, collector.session_dir, retry_dataset_id)
+                except WorkbenchError as exc:
+                    collector.fail_collection(exc.code, required_full=True)
+                    return json.dumps({"ok": False, "code": exc.code})
+                prior = previous.get("coverage") or {}
+                if (not fetch_all_pages or not record_key or scope_filters is None or not exact_tab
+                        or previous.get("source_tab_id") != exact_tab or previous["source_app_id"] != (target or "temporary")
+                        or previous["source_kind"] != "api_capture" or not prior.get("scope_digest")
+                        or prior.get("status") != "partial" or prior.get("reason") not in {
+                            "COLLECTION_INTERRUPTED", "COLLECTION_TIMEOUT", "PAGE_LIMIT_REACHED", "ROW_LIMIT_REACHED",
+                        }):
+                    collector.fail_collection("COLLECTION_SCOPE_MISMATCH", required_full=True)
+                    return json.dumps({"ok": False, "code": "COLLECTION_SCOPE_MISMATCH"})
+                call_args["expected_scope_digest"] = prior["scope_digest"]
+            if observed_page_ids is not None:
+                call_args["observed_page_ids"] = observed_page_ids
+            if scope_filters is not None:
+                call_args["scope_filters"] = scope_filters
+            if record_key:
+                call_args["record_key"] = record_key
             if items_path:
                 call_args["items_path"] = str(items_path).strip()
             if page_param:
                 call_args["page_param"] = str(page_param).strip()
+            max_pages, max_records = max_pages or 50, max_records or 10000
+            if fetch_all_pages and (max_pages > 50 or max_records > 10000):
+                async def read_part(request):
+                    ok, raw = await _read_browser(target, origins, "workbench_capture_api", request, tab_id=tab_id)
+                    data = _browser_response(raw)
+                    if collector.check_runtime_access:
+                        await collector.check_runtime_access()
+                        if not {"read_api_data", "fetch_paginated"}.issubset(collector.runtime_permissions):
+                            return {"error": "WORKBENCH_REPLAY_NOT_ALLOWED"}
+                    return data if ok else {"error": data.get("error") or "COLLECTION_INTERRUPTED"}
+
+                try:
+                    if previous or observed_page_ids or scope_filters is None or not exact_tab:
+                        raise WorkbenchError(409, "COLLECTION_START_REQUIRED", "大批量采集请在原标签从首页开始，明确筛选范围")
+                    call_args.update(max_pages=min(max_pages, 2000), max_records=min(max_records, budget().rows))
+                    with guard([]):
+                        metadata, sample = await capture_stream(
+                            collector.session_dir, target or "temporary", exact_tab, origins, call_args, dataset_name, read_part,
+                        )
+                    if collector.check_runtime_access:
+                        await collector.check_runtime_access()
+                    collector.emit_collection(metadata, required_full=True)
+                    return json.dumps({"ok": True, **metadata, "sample_records": sample}, ensure_ascii=False)
+                except WorkbenchError as exc:
+                    collector.fail_collection(exc.code, required_full=True, detail=exc.detail)
+                    return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+
             ok, raw = await _read_browser(
                 target,
                 origins,
                 "workbench_capture_api",
                 call_args,
                 tab_id=tab_id,
-                timeout_s=95.0 if fetch_all_pages else 45.0,
+                timeout_s=125.0 if fetch_all_pages else 45.0,
             )
             parsed = _browser_response(raw)
-            if not ok or parsed.get("ok") is not True:
+            if fetch_all_pages:
+                coverage = parsed.get("coverage")
+                if not ok or parsed.get("ok") is not True or not isinstance(parsed.get("records"), list) or (
+                    not isinstance(coverage, dict) or coverage.get("status") != "complete"
+                ):
+                    collector.unverified_full_capture = True
+            if not ok or parsed.get("ok") is not True or not isinstance(parsed.get("records"), list):
                 code = str(parsed.get("error") or "API_CAPTURE_FAILED")
+                collector.fail_collection(code, required_full=fetch_all_pages)
                 messages = {
                     "API_RECORD_NOT_FOUND": "未找到该 req_id 对应的已捕获接口，请先调用 workbench_inspect_page 查看最新接口列表。",
                     "POST_PAGINATION_BLOCKED": "该 POST 接口不符合只读列表查询安全特征，已拦截自动翻页。",
@@ -1542,14 +2229,31 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     ensure_ascii=False,
                 )
             try:
+                if collector.check_runtime_access is not None:
+                    await collector.check_runtime_access()
                 source = urlparse(str(parsed.get("source_url") or ""))
                 if source.username is not None or f"{source.scheme}://{source.netloc}".lower() not in {o.lower() for o in origins}:
+                    collector.fail_collection("DATASET_SOURCE_NOT_ALLOWED", required_full=fetch_all_pages)
                     return json.dumps({"ok": False, "code": "DATASET_SOURCE_NOT_ALLOWED", "error": "接口来源超出授权范围"}, ensure_ascii=False)
-                exact_tab = tab_id or (collector.context_tab_id if target == collector.app_id else None)
+                check_requested_scope(parsed.get("collection"), scope_filters)
+                if previous is not None:
+                    fresh = parsed.get("coverage") or {}
+                    if (parsed.get("source_url") != previous["source_url"] or parsed.get("collection")
+                            or fresh.get("scope_digest") != call_args["expected_scope_digest"]):
+                        collector.fail_collection("COLLECTION_SCOPE_MISMATCH", required_full=True)
+                        return json.dumps({"ok": False, "code": "COLLECTION_SCOPE_MISMATCH"})
+                    fresh["previous_rows"] = "unchecked"
+                    if fresh.get("consistency") == "matched":
+                        overlap = await asyncio.to_thread(compare_recovered_rows, old_rows, parsed["records"], record_key)
+                        fresh["previous_rows"] = overlap
+                        if overlap == "changed":
+                            fresh.update(reason="COLLECTION_DATA_CHANGED", issues=["COLLECTION_DATA_CHANGED"],
+                                         consistency="changed", status="partial")
+
                 def _save_and_discover() -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
                     meta, _, samp = save_dataset(
                         collector.session_dir,
-                        json.dumps(parsed.get("records") or [], ensure_ascii=False),
+                        json.dumps(parsed["records"], ensure_ascii=False),
                         name=dataset_name,
                         source_app_id=target or "temporary",
                         source_url=str(parsed.get("source_url") or ""),
@@ -1557,6 +2261,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         source_kind="api_capture",
                         source_tab_id=exact_tab,
                         coverage=parsed.get("coverage"),
+                        collection=parsed.get("collection"),
                     )
                     _, redacted_records = load_dataset(collector.session_dir, meta["dataset_id"])
                     nested = discover_nested_scalar_paths(redacted_records)
@@ -1564,13 +2269,16 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
 
                 metadata, sample, nested_cols = await asyncio.to_thread(_save_and_discover)
             except WorkbenchError as exc:
+                collector.fail_collection(exc.code, required_full=fetch_all_pages)
                 return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
             except (ValueError, OSError):
+                collector.fail_collection("DATASET_SAVE_FAILED", required_full=fetch_all_pages)
                 return json.dumps({"ok": False, "code": "DATASET_SAVE_FAILED", "error": "无法保存接口数据集"}, ensure_ascii=False)
 
             cov = metadata.get("coverage") or {}
+            collector.emit_collection(metadata, required_full=fetch_all_pages)
             cov_text = (
-                f"全量 {metadata['total_records']} 条"
+                f"来源查询快照内 {metadata['total_records']} 条"
                 if cov.get("status") == "complete"
                 else f"已采 {metadata['total_records']} 条"
             )
@@ -1616,6 +2324,11 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     else "无法截取当前工作台页面用于视觉分析。"
                 )
                 return json.dumps({"ok": False, "code": code, "error": msg}, ensure_ascii=False)
+            location = urlparse(str(shot.get("url") or ""))
+            if location.username is not None or f"{location.scheme}://{location.netloc}".lower() not in {o.lower() for o in origins}:
+                return json.dumps({"ok": False, "code": "WORKBENCH_SCREENSHOT_OUTSIDE_SCOPE"})
+            if collector.check_runtime_access:
+                await collector.check_runtime_access()
             try:
                 vision_result = await asyncio.to_thread(
                     inspect_page_via_vision_llm,
@@ -1625,7 +2338,11 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     page_url=str(shot.get("url") or ""),
                 )
             except WorkbenchError as exc:
+                collector.fail_collection(exc.code, required_full=False, channel="vision_extract")
                 return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+            if collector.check_runtime_access:
+                await collector.check_runtime_access()
+            collector.emit_event("ui.vision", {"mode": vision_result["mode"]})
             if vision_result["mode"] == "extract_records":
                 records = vision_result.get("records") or []
                 saved_meta: dict[str, Any] | None = None
@@ -1646,9 +2363,12 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             "channel": "vision_extract",
                             "captured_pages": 1,
                             "captured_rows": len(records),
-                            "reason": "来自截图视觉识别，仅覆盖当前可见画面，建议复核关键数值",
+                            "reason": "VISION_VISIBLE_ONLY",
                         },
                     )
+                    collector.emit_collection(saved_meta)
+                elif collector.requested_full_scope:
+                    collector.fail_collection("FULL_SCOPE_UNVERIFIED", required_full=True)
                 collector.emit_step(
                     tool_op="capture_screenshot",
                     label="视觉识别提取页面数据",
@@ -1687,14 +2407,51 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             tab_id: str | None = None,
             frame_id: str | None = None,
             collect_all_pages: bool = False,
-            next_selector: str | None = None,
-            max_pages: int = 20,
+            next_target: dict[str, Any] | None = None,
+            record_layout: dict[str, Any] | None = None,
+            max_pages: int = DOM_MAX_PAGES,
+            mode: str = "detail",
+            columns: list[str] | None = None,
+            expected_url: str | None = None,
+            expected_row: dict[str, str] | None = None,
+            record_key: str | list[str] | None = None,
+            max_records: int = DOM_MAX_ROWS,
         ) -> str:
             target = collector.read_target_tabs.get(tab_id, "") if tab_id else target_app_id or collector.app_id
             if tab_id and target_app_id and target != target_app_id:
+                collector.fail_collection("TARGET_NOT_AUTHORIZED", required_full=collect_all_pages)
+                if expected_url is not None or expected_row is not None:
+                    collector.unverified_page_reads.add((tab_id, expected_url, json.dumps(expected_row, sort_keys=True)))
                 return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标未获授权"}, ensure_ascii=False)
+            mode = "detail" if mode is None else mode
+            if mode not in {"detail", "page_total", "count", "project"} or (
+                mode == "project" and (not columns or len(columns) > 40 or any(not isinstance(k, str) or not k for k in columns))
+            ) or (mode != "project" and columns is not None):
+                return json.dumps({"ok": False, "code": "TABLE_HEADERS_UNSUPPORTED"})
+            if next_target is not None and (not collect_all_pages or mode == "page_total" or not valid_next_target(next_target)):
+                collector.fail_collection("WORKBENCH_TARGET_UNVERIFIED", required_full=collect_all_pages)
+                return json.dumps({"ok": False, "code": "WORKBENCH_TARGET_UNVERIFIED"})
+            if mode == "page_total":
+                collect_all_pages = True
+            try:
+                plan = DomReadPlan(
+                    table_index=table_index, frame_id=frame_id, required_headers=required_headers,
+                    record_key=record_key, record_layout=record_layout, next_target=next_target,
+                    collect_all_pages=collect_all_pages,
+                )
+                if plan.record_layout and (mode == "page_total" or expected_row is not None):
+                    raise ValueError("Ambiguous row scope")
+            except ValueError:
+                collector.fail_collection("TABLE_ROWS_UNSUPPORTED", required_full=True)
+                return json.dumps({"ok": False, "code": "TABLE_ROWS_UNSUPPORTED"})
+            if mode != "detail" and not collect_all_pages:
+                return json.dumps({"ok": False, "code": "TABLE_MODE_REQUIRES_COLLECTION"})
             if collect_all_pages:
-                if collector.exec_mode != "guided_auto":
+                if expected_url is not None or expected_row is not None:
+                    collector.fail_collection("EXPECTED_URL_REQUIRES_SINGLE_PAGE", required_full=True)
+                    return json.dumps({"ok": False, "code": "EXPECTED_URL_REQUIRES_SINGLE_PAGE"}, ensure_ascii=False)
+                if collector.exec_mode != "guided_auto" and mode != "page_total":
+                    collector.fail_collection("READ_ONLY_POLICY_BLOCKED", required_full=True)
                     return json.dumps(
                         {
                             "ok": False,
@@ -1703,74 +2460,123 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         },
                         ensure_ascii=False,
                     )
-                return await _collect_paginated_table(
-                    target,
-                    dataset_name,
-                    table_index,
-                    required_headers=required_headers,
-                    tab_id=tab_id,
-                    frame_id=frame_id,
-                    next_selector=next_selector,
-                    max_pages=max_pages,
-                )
+                # Serialize the decision with recording the stop. A queued
+                # parallel tool call must not restart the same traversal.
+                async with collector.pagination_lock:
+                    return await _collect_paginated_table(
+                        target, dataset_name, plan, tab_id=tab_id, mode=mode, columns=columns,
+                        max_pages=max_pages, max_records=max_records,
+                    )
             return await _capture_visible_table(
-                target,
-                dataset_name,
-                table_index,
-                required_headers=required_headers,
-                tab_id=tab_id,
-                frame_id=frame_id,
+                target, dataset_name, plan, tab_id=tab_id, expected_url=expected_url, expected_row=expected_row,
             )
 
         async def _collect_paginated_table(
             target_app_id: str,
             dataset_name: str,
-            table_index: int | None,
+            plan: DomReadPlan,
             *,
-            required_headers: list[str] | None = None,
-            tab_id: str | None = None,
-            frame_id: str | None = None,
-            next_selector: str | None = None,
-            max_pages: int = 20,
+            tab_id: str | None,
+            max_pages: int,
+            mode: str,
+            columns: list[str] | None,
+            max_records: int,
         ) -> str:
             origins = collector.origins_for_tab(target_app_id, tab_id)
             if not origins:
+                collector.fail_collection("TARGET_NOT_AUTHORIZED", required_full=True)
                 return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标未获授权"}, ensure_ascii=False)
+            exact_tab = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
+            pager = (target_app_id, exact_tab)
+            if mode != "page_total" and pager in collector.stopped_pagers:
+                return json.dumps({"ok": False, "code": "DOM_LIMIT_ALREADY_REPORTED", "retryable": False})
             call_args: dict[str, Any] = {
-                "max_pages": max(1, min(50, int(max_pages or 20))),
+                "max_pages": max(1, min(DOM_MAX_PAGES, int(max_pages or DOM_MAX_PAGES))),
+                "max_records": max(1, min(DOM_MAX_ROWS, budget().rows, max_records or DOM_MAX_ROWS)),
+                "mode": mode,
+                **({"columns": columns} if columns else {}),
             }
-            if frame_id:
-                call_args["frame_id"] = str(frame_id).strip()
-            if table_index is not None:
-                call_args["table_index"] = table_index
-            if required_headers:
-                call_args["required_headers"] = required_headers
-            if next_selector:
-                call_args["next_selector"] = str(next_selector).strip()
-            ok, text = await _read_browser(
-                target_app_id,
-                origins,
-                "workbench_collect_paginated_table",
-                call_args,
-                tab_id=tab_id,
-                timeout_s=95.0,
-            )
+            call_args.update(plan.browser_args())
+            if mode == "page_total":
+                read_args = {k: v for k, v in call_args.items() if k in {"table_index", "frame_id", "required_headers"}}
+                ok, text = await _read_browser(
+                    target_app_id, origins, "workbench_read_visible_table", {**read_args, "total_only": True}, tab_id=tab_id,
+                )
+            else:
+                job = asyncio.create_task(_read_browser(
+                    target_app_id, origins, "workbench_collect_paginated_table", call_args, tab_id=tab_id, timeout_s=DOM_COLLECTION_TIMEOUT_S,
+                ))
+                try:
+                    while not job.done():
+                        await asyncio.wait({job}, timeout=1)
+                        if not job.done() and collector.check_runtime_access:
+                            await collector.check_runtime_access()
+                    ok, text = await job
+                finally:
+                    if not job.done():
+                        job.cancel()
+                        await asyncio.gather(job, return_exceptions=True)
             response = _browser_response(text)
-            if not ok or response.get("ok") is not True:
+            if collector.check_runtime_access is not None:
+                await collector.check_runtime_access()
+            if mode in {"detail", "project"} or collector.requested_full_scope:
+                collector.unverified_full_capture = True
+            if response.get("ok") is True:
+                try:
+                    source = urlparse(str(response.get("source_url") or ""))
+                    allowed_origin = source.username is None and (
+                        f"{source.scheme}://{source.netloc}".lower() in {o.lower() for o in origins}
+                    )
+                except ValueError:
+                    allowed_origin = False
+                if not allowed_origin:
+                    collector.fail_collection("DATASET_SOURCE_NOT_ALLOWED", required_full=True)
+                    return json.dumps({"ok": False, "code": "DATASET_SOURCE_NOT_ALLOWED", "error": "来源超出授权范围"}, ensure_ascii=False)
+            notice = _dom_limit_notice(response, call_args)
+            if notice is not None:
+                collector.stopped_pagers.add(pager)
+                collector.unverified_full_capture = True
+                collector.emit_event("ui.collection", {"name": dataset_name[:100], "coverage": notice})
+                return json.dumps({
+                    "ok": False, "code": notice["reason"], "coverage": notice, "retained_records": 0, "retryable": False,
+                    "error": "无法核实全量，未保存明细。请优先使用授权接口或正式导出，确认前不要自动重试或拆分。",
+                }, ensure_ascii=False)
+            if not ok or response.get("ok") is not True or not isinstance(response.get("records"), list):
                 code = str(response.get("error") or "PAGINATED_TABLE_COLLECT_FAILED")
+                if not re.fullmatch(r"[A-Z_]{1,80}", code):
+                    code = "PAGINATED_TABLE_COLLECT_FAILED"
+                collector.fail_collection(code, required_full=True, detail={"issue": response.get("issue")})
                 return json.dumps(
                     {"ok": False, "code": code, "error": "多页表格自动采集未能完成，可检查分页控件或改用接口采集。"},
                     ensure_ascii=False,
                 )
             try:
-                source = urlparse(str(response.get("source_url") or ""))
-                if source.username is not None or f"{source.scheme}://{source.netloc}".lower() not in {o.lower() for o in origins}:
-                    return json.dumps({"ok": False, "code": "DATASET_SOURCE_NOT_ALLOWED", "error": "来源超出授权范围"}, ensure_ascii=False)
-                exact_tab = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
+                plan.check_receipt(response, mode, columns)
+            except ValueError:
+                coverage = response.get("coverage")
+                reason = coverage.get("reason") if isinstance(coverage, dict) else None
+                code = reason if reason in ("TABLE_ROWS_UNSUPPORTED", "TABLE_HEADERS_UNSUPPORTED",
+                                             "COLLECTION_DUPLICATE_KEY", "COLLECTION_PAGE_GAP",
+                                             "COLLECTION_DATA_CHANGED", "WORKBENCH_TARGET_UNVERIFIED",
+                                             "REQUIRES_HUMAN_CONFIRMATION") else "CAPTURE_METADATA_CONFLICT"
+                collector.fail_collection(code, required_full=True, detail={
+                    "captured_rows": coverage.get("captured_rows") if isinstance(coverage, dict) else None,
+                    "issue": response.get("issue"),
+                })
+                return json.dumps({"ok": False, "code": code, "retained_records": 0})
+            try:
+                if mode in {"count", "page_total"}:
+                    return _count_observation(collector, response, mode, dataset_name, call_args)
+                if mode == "project":
+                    keys = plan.keys
+                    allowed = set(columns or []) | set(keys)
+                    if not response["records"] or any(not isinstance(row, dict) or set(row) != allowed
+                                                      for row in response["records"]):
+                        raise WorkbenchError(409, "TABLE_HEADERS_UNSUPPORTED", "无法核实选取字段")
                 metadata, _, sample = await asyncio.to_thread(
                     save_dataset,
                     collector.session_dir,
-                    json.dumps(response.get("records") or [], ensure_ascii=False),
+                    json.dumps(response["records"], ensure_ascii=False),
                     name=dataset_name,
                     source_app_id=target_app_id or "temporary",
                     source_url=str(response.get("source_url") or ""),
@@ -1780,41 +2586,56 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     coverage=response.get("coverage"),
                 )
             except WorkbenchError as exc:
+                collector.fail_collection(exc.code, required_full=True)
                 return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
             except (ValueError, OSError):
+                collector.fail_collection("DATASET_SAVE_FAILED", required_full=True)
                 return json.dumps({"ok": False, "code": "DATASET_SAVE_FAILED", "error": "无法保存多页表格数据集"}, ensure_ascii=False)
             cov = metadata.get("coverage") or {}
+            collector.emit_collection(metadata, required_full=True, projected=sorted(allowed) if mode == "project" else None)
             status_label = "全量" if cov.get("status") == "complete" else "部分"
             collector.emit_step(
                 tool_op="inspect_page",
                 label=f"多页采集 {metadata['name']}",
                 summary=f"共 {metadata['pages_fetched']} 页 · {status_label} {metadata['total_records']} 条记录 · ID：{metadata['dataset_id']}",
             )
-            return json.dumps({"ok": True, **metadata, "sample_records": sample}, ensure_ascii=False)
+            preview = plan.preview(response, sample) if plan.record_layout else {"sample_records": sample}
+            return json.dumps({"ok": True, **metadata, **preview}, ensure_ascii=False)
 
         async def _capture_visible_table(
             target_app_id: str,
             dataset_name: str,
-            table_index: int | None,
+            plan: DomReadPlan,
             *,
-            required_headers: list[str] | None = None,
             tab_id: str | None = None,
-            frame_id: str | None = None,
+            expected_url: str | None = None,
+            expected_row: dict[str, str] | None = None,
         ) -> str:
+            tab_id = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
+            check_key = (tab_id, expected_url, json.dumps(expected_row, sort_keys=True))
+            if expected_url is not None or expected_row is not None:
+                collector.unverified_page_reads.add(check_key)
+            if expected_row is not None and expected_url is None:
+                return json.dumps({"ok": False, "code": "EXPECTED_URL_REQUIRED"}, ensure_ascii=False)
+            if expected_url is not None and tab_id is None:
+                return json.dumps({"ok": False, "code": "EXACT_TAB_REQUIRED"}, ensure_ascii=False)
             origins = collector.origins_for_tab(target_app_id, tab_id)
             if not origins:
                 return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标未获授权"}, ensure_ascii=False)
             ok, text = await _read_browser(target_app_id, origins, "workbench_read_visible_table", {
-                **({"frame_id": frame_id} if frame_id else {}),
-                **({"table_index": table_index} if table_index is not None else {}),
-                **({"required_headers": required_headers} if required_headers else {}),
+                **plan.browser_args(),
+                **({"expected_url": expected_url} if expected_url is not None else {}),
+                **({"expected_row": expected_row} if expected_row is not None else {}),
             }, tab_id=tab_id)
             try:
                 response = _browser_response(text)
-                if not ok or not response or response.get("error"):
+                if not ok or response.get("error") or not isinstance(response.get("records"), list):
                     code = str(response.get("error", "WORKBENCH_TABLE_UNAVAILABLE"))
                     if not re.fullmatch(r"[A-Z_]{1,80}", code):
                         code = "WORKBENCH_TABLE_UNAVAILABLE"
+                    collector.fail_collection(code, required_full=True, detail={
+                        "issue": {"page": 1, "position": response.get("position")},
+                    })
                     messages = {
                         "AMBIGUOUS_TABLE": "当前页有多张符合技能条件的表格，无法确认目标",
                         "TABLE_NOT_FOUND": "当前页没有找到符合条件的表格",
@@ -1822,19 +2643,32 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         "TABLE_HEADERS_UNSUPPORTED": "当前页表格的列标题为空、重复或无法解析",
                         "TABLE_ROWS_UNSUPPORTED": "当前页存在合并单元格或行列结构不一致",
                         "WORKBENCH_PAGE_OUTSIDE_SCOPE": "当前页签来源超出本次授权范围",
+                        "WORKBENCH_PAGE_MISMATCH": "当前地址与任务预期不符，请先定位目标页面",
+                        "WORKBENCH_ROW_UNVERIFIED": "当前视图未找到唯一匹配的业务记录",
                     }
                     return json.dumps({
                         "ok": False, "code": code, "error": messages.get(code, "目标页的表格无法读取"),
                     }, ensure_ascii=False)
+                try:
+                    plan.check_receipt(response, "detail", None)
+                except ValueError:
+                    collector.fail_collection("CAPTURE_METADATA_CONFLICT", required_full=True)
+                    return json.dumps({"ok": False, "code": "CAPTURE_METADATA_CONFLICT"})
                 source = urlparse(response["source_url"])
                 if source.username is not None or f"{source.scheme}://{source.netloc}".lower() not in origins:
                     return json.dumps({"ok": False, "code": "DATASET_SOURCE_NOT_ALLOWED", "error": "来源超出授权范围"}, ensure_ascii=False)
+                if collector.check_runtime_access is not None:
+                    await collector.check_runtime_access()
                 exact_tab = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
+                page_evidence = response.get("page_evidence")
+                expected_rows = page_evidence.get("total_rows") if isinstance(page_evidence, dict) else None
+                row_count = len(response["records"])
                 fingerprint = response.get("page_fingerprint")
                 page_key = (exact_tab, fingerprint) if exact_tab and isinstance(fingerprint, str) else None
                 if page_key is not None and page_key in collector.captured_pages:
+                    collector.unverified_page_reads.discard(check_key)
                     return json.dumps({"ok": True, "already_captured": True, **collector.captured_pages[page_key]}, ensure_ascii=False)
-                metadata, _, _ = await asyncio.to_thread(
+                metadata, _, sample = await asyncio.to_thread(
                     save_dataset,
                     collector.session_dir,
                     json.dumps(response["records"], ensure_ascii=False),
@@ -1845,7 +2679,14 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     source_kind="visible_table",
                     page_fingerprint=fingerprint if isinstance(fingerprint, str) else None,
                     source_tab_id=exact_tab,
-                    page_evidence=response.get("page_evidence"),
+                    page_evidence=page_evidence,
+                    coverage={
+                        "status": "partial" if type(expected_rows) is int and expected_rows > row_count else "unknown",
+                        "channel": "visible_table",
+                        "captured_rows": row_count,
+                        "expected_rows": expected_rows,
+                        "reason": "VIRTUAL_VIEWPORT_ONLY" if response.get("virtual") else "VISIBLE_VIEW_ONLY",
+                    },
                 )
             except WorkbenchError as exc:
                 return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
@@ -1853,66 +2694,15 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 return json.dumps({"ok": False, "code": "DATASET_SAVE_FAILED", "error": "无法保存表格数据集"}, ensure_ascii=False)
             if page_key is not None:
                 collector.captured_pages[page_key] = metadata
+            collector.unverified_page_reads.discard(check_key)
+            collector.emit_collection(metadata)
             collector.emit_step(
                 tool_op="inspect_page", label=f"采集 {metadata['name']}",
                 summary=(f"第 {metadata['page_evidence']['page']} / {metadata['page_evidence']['total_pages']} 页"
                          if "page_evidence" in metadata else "当前页面")
                         + f" · 保存 {metadata['total_records']} 条记录",
             )
-            return json.dumps({"ok": True, **metadata}, ensure_ascii=False)
-
-        async def workbench_list_reconciliation_skills() -> str:
-            try:
-                skills = await asyncio.to_thread(list_reconciliation_skills, collector.owner_key)
-            except (OSError, WorkbenchError):
-                return json.dumps({"ok": False, "error": "无法读取当前账号的核对技能"}, ensure_ascii=False)
-            return json.dumps({"ok": True, "skills": skills}, ensure_ascii=False)
-
-        async def workbench_run_reconciliation_skill(skill_id: str, formats: list[str] | None = None) -> str:
-            result = await _replay_reconciliation_skill(skill_id, formats)
-            if result["ok"]:
-                collector.replay_failures.pop(skill_id, None)
-            elif result.get("error"):
-                collector.replay_failures[skill_id] = str(result["error"])
-            return json.dumps(result, ensure_ascii=False)
-
-        async def _replay_reconciliation_skill(skill_id: str, formats: list[str] | None) -> dict[str, Any]:
-            try:
-                skill = await asyncio.to_thread(load_reconciliation_skill, collector.owner_key, skill_id)
-            except WorkbenchError as exc:
-                return {"ok": False, "code": exc.code, "error": exc.message}
-            inputs = skill["inputs"]
-            if any(item["app_id"] not in collector.read_targets for item in inputs):
-                return {"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "请打开并选择授权两个来源页签"}
-            outputs = skill["formats"] if formats is None else formats
-            if not outputs or any(item not in REPORT_MIME_TYPES for item in outputs):
-                return {"ok": False, "error": "请选择 xlsx、docx 或 pptx"}
-            captured = []
-            for index, item in enumerate(inputs, start=1):
-                app_id = item["app_id"]
-                selected_tab = collector.context_tab_id if app_id == collector.app_id else None
-                if selected_tab is None:
-                    matching_tabs = [tab for tab, target in collector.read_target_tabs.items() if target == app_id]
-                    if len(matching_tabs) > 1:
-                        return {
-                            "ok": False, "code": "TARGET_AMBIGUOUS",
-                            "error": "同一来源有多个已授权标签，请重新选择唯一的业务页签。",
-                            "failed_source": index, "captured_dataset_ids": captured,
-                        }
-                    selected_tab = next(iter(matching_tabs), None)
-                result = json.loads(await _capture_visible_table(
-                    app_id, f"{skill['name']} · {index}", 1, required_headers=item["columns"], tab_id=selected_tab,
-                ))
-                if not result["ok"]:
-                    return {**result, "failed_source": index, "captured_dataset_ids": captured}
-                captured.append(result["dataset_id"])
-            result = json.loads(await workbench_reconcile_datasets(
-                captured[0], captured[1], inputs[0]["field"], inputs[1]["field"], skill["name"], skill["cardinality"],
-            ))
-            if not result["ok"]:
-                return {**result, "captured_dataset_ids": captured}
-            output = json.loads(await workbench_generate_reconciliation_reports(result["dataset_id"], outputs))
-            return {**output, "dataset_id": result["dataset_id"], "metrics": result["metrics"]}
+            return json.dumps({"ok": True, **metadata, **plan.preview(response, sample)}, ensure_ascii=False)
 
         tools.extend([
             LocalFunction(
@@ -1935,16 +2725,28 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             LocalFunction(
                 card=ToolCard(
                     name="workbench_capture_api_dataset",
-                    description="从当前页已捕获的同源只读 JSON 接口（req_id 来自 workbench_inspect_page 或点击回执）提取结构化记录并保存为会话数据集。设 fetch_all_pages=true（协同模式）可自动安全分页拉取全量记录并核对总数。",
+                    description="读取当前页已捕获的同源 JSON 接口。分页尝试只限协同模式。仅有来源快照、用户确认的 scope_filters、连续位置和唯一键时报告来源快照覆盖；其余展示已观察范围。普通 GET 用 record_key 指定唯一键或组合键以逐键复读，POST 仅观察原生翻页。scope_filters 必须取自本次业务请求，不能从页面隐藏条件推断用户已确认。",
                     input_params={
                         "type": "object",
                         "properties": {
                             "req_id": {"type": "string", "description": "已捕获接口的 reqId"},
+                            "retry_dataset_id": {"type": "string", "description": "同一标签中断的普通接口数据集，重采并核对旧行，不拼接"},
+                            "observed_page_ids": {"type": "array", "minItems": 1, "maxItems": 29,
+                                                  "items": {"type": "string", "maxLength": 120},
+                                                  "description": "已观察到的后续 POST 页 ID，按顺序，不重发请求"},
                             "dataset_name": {"type": "string", "description": "数据集名称"},
                             "items_path": {"type": "string", "description": "可选，记录数组路径如 rows/data.list"},
                             "fetch_all_pages": {"type": "boolean", "default": False, "description": "是否自动分页拉取全量（仅协同模式）"},
                             "page_param": {"type": "string", "description": "可选，分页参数名如 pageNum/page/current"},
-                            "max_pages": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50},
+                            "scope_filters": {"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": 32},
+                            "record_key": {"oneOf": [
+                                {"type": "string", "maxLength": 120},
+                                {"type": "array", "minItems": 1, "maxItems": 8,
+                                 "items": {"type": "string", "maxLength": 120}},
+                            ]},
+                            "max_records": {"type": "integer", "minimum": 1, "maximum": budget().rows,
+                                            "description": "超过 10000 启用按页读取，需明确 scope_filters，普通系统还需 record_key"},
+                            "max_pages": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 50},
                             "target_app_id": {"type": "string"},
                             "tab_id": {"type": "string"},
                         },
@@ -1978,7 +2780,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 LocalFunction(
                     card=ToolCard(
                         name="workbench_frame_click",
-                        description="在已验证同源的 iframe（frame_id 来自 workbench_inspect_page）内点击非高危控件（菜单、分页按钮、筛选按钮等）。",
+                        description="仅在直接同源子框架内跟随唯一可见的静态页面链接。脚本、查询、表单和多层框架由用户操作。",
                         input_params={
                             "type": "object",
                             "properties": {
@@ -2054,29 +2856,6 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             ),
             LocalFunction(
                 card=ToolCard(
-                    name="workbench_list_reconciliation_skills",
-                    description="列出当前账号在工作台保存的只读核对技能，用于用户要求查找或复用核对流程时。",
-                    input_params={"type": "object", "properties": {}},
-                ),
-                func=workbench_list_reconciliation_skills,
-            ),
-            LocalFunction(
-                card=ToolCard(
-                    name="workbench_run_reconciliation_skill",
-                    description="运行指定的已保存核对技能。从这次已授权页签的当前表格重新取数，按保存的字段和口径核对。用户先设置页面的筛选条件。可覆盖输出格式。",
-                    input_params={
-                        "type": "object",
-                        "properties": {
-                            "skill_id": {"type": "string"},
-                            "formats": {"type": "array", "items": {"type": "string", "enum": list(REPORT_MIME_TYPES)}},
-                        },
-                        "required": ["skill_id"],
-                    },
-                ),
-                func=workbench_run_reconciliation_skill,
-            ),
-            LocalFunction(
-                card=ToolCard(
                     name="workbench_list_read_targets",
                     description="列出用户为本轮选择且服务端已授权只读采集的工作台应用 ID。",
                     input_params={"type": "object", "properties": {}},
@@ -2086,7 +2865,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             LocalFunction(
                 card=ToolCard(
                     name="workbench_capture_visible_table",
-                    description="读取已授权页签或同源 iframe 中可见的 HTML 表格/ARIA 网格并保存为命名数据集。设 collect_all_pages=true（协同模式）可由宿主自动翻页采集全量（兼容 JSP URL/表单分页及 Vue/ElementUI/AntD SPA 分页器）。",
+                    description="获取已授权页面或同源框架的可见表格并保存数据集。已知预期页面时传 expected_url 与实际 tab_id 核对页面，并用 required_headers 确认表格。读取成功只代表已获取所返回的观察范围。协同模式可尝试多页采集，必须依据 coverage 说明限制。",
                     input_params={
                         "type": "object",
                         "properties": {
@@ -2096,9 +2875,26 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             "dataset_name": {"type": "string"},
                             "table_index": {"type": "integer", "minimum": 1},
                             "required_headers": {"type": "array", "maxItems": 40, "items": {"type": "string"}},
-                            "collect_all_pages": {"type": "boolean", "default": False, "description": "是否自动翻页采集全量（仅协同模式）"},
-                            "next_selector": {"type": "string", "description": "可选，自定义下一页按钮选择器"},
-                            "max_pages": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                            "expected_url": {"type": "string", "description": "单页模式预期的完整地址，以核对已授权目标页面或框架"},
+                            "expected_row": {
+                                "type": "object", "description": "可选，搭配 expected_url 核对唯一可见的业务记录",
+                                "properties": {"column": {"type": "string"}, "value": {"type": "string"}},
+                                "required": ["column", "value"], "additionalProperties": False,
+                            },
+                            "collect_all_pages": {"type": "boolean", "default": False, "description": "是否尝试多页采集（仅协同模式）"},
+                            "record_key": {"oneOf": [
+                                {"type": "string", "maxLength": 120},
+                                {"type": "array", "minItems": 1, "maxItems": 8,
+                                 "items": {"type": "string", "maxLength": 120}},
+                            ]},
+                            "max_records": {"type": "integer", "minimum": 1, "maximum": DOM_MAX_ROWS},
+                            "next_target": NEXT_TARGET_SCHEMA,
+                            "record_layout": layout_schema(),
+                            "max_pages": {"type": "integer", "minimum": 1, "maximum": DOM_MAX_PAGES, "default": DOM_MAX_PAGES},
+                            "mode": {"type": "string", "enum": ["page_total", "count", "project", "detail"], "default": "detail",
+                                     "description": "page_total 仅读页面声明总数，无需协同模式。其余批采使用协同模式 collect_all_pages=true。count 本地自动遍历只返回计数；project 只保存 columns 及业务键；detail 保存明细。禁止逐页请求模型。"},
+                            "columns": {"type": "array", "minItems": 1, "maxItems": 40,
+                                        "items": {"type": "string", "maxLength": 120}},
                         },
                         "required": ["dataset_name"],
                     },
@@ -2140,6 +2936,94 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     },
                 ),
                 func=search_workbench_knowledge,
+            ),
+        )
+
+    if collector.invoke_callable_flow is not None:
+
+        async def workbench_invoke_saved_flow(
+            flow_id: str,
+            inputs: dict[str, Any] | None = None,
+            source_dataset_id: str | None = None,
+            field_mapping: dict[str, str] | None = None,
+        ) -> str:
+            """Invoke an authorized AI-callable saved data recipe or automation flow by flow_id."""
+            if collector.check_runtime_access is not None:
+                await collector.check_runtime_access()
+            try:
+                res = await collector.invoke_callable_flow(
+                    {
+                        "flow_id": str(flow_id or "").strip(),
+                        "inputs": inputs if isinstance(inputs, dict) else None,
+                        "source_dataset_id": str(source_dataset_id or "").strip() or None,
+                        "field_mapping": field_mapping if isinstance(field_mapping, dict) else None,
+                    },
+                )
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+            except Exception as exc:
+                return json.dumps(
+                    {"ok": False, "code": "CALLABLE_FLOW_FAILED", "error": f"调用已保存流程失败 ({type(exc).__name__})"},
+                    ensure_ascii=False,
+                )
+            summary_label = str(res.get("flow_name") or flow_id)[:40]
+            if res.get("status") == "confirmation_required":
+                collector.emit_step(
+                    tool_op="fill",
+                    label=f"准备执行「{summary_label}」",
+                    summary="已生成确认卡片，等待用户确认",
+                )
+            elif res.get("kind") == "data_recipe" and res.get("ok"):
+                collector.emit_step(
+                    tool_op="read_api_data",
+                    label=f"调用取数流程「{summary_label}」",
+                    summary=f"已采集 {res.get('total_records', 0)} 条记录",
+                )
+            else:
+                collector.emit_step(
+                    tool_op="click",
+                    label=f"调用流程「{summary_label}」",
+                    summary=str(res.get("status") or ("已完成" if res.get("ok") else "未完成")),
+                )
+            return json.dumps(res, ensure_ascii=False)
+
+        tools.append(
+            LocalFunction(
+                card=ToolCard(
+                    name="workbench_invoke_saved_flow",
+                    description=(
+                        "调用当前已授权打开应用中用户沉淀并开启「允许 AI 调用」的业务流程（数据取数流程或页面操作流程）。"
+                        "数据取数流程返回本地 dataset_id（ds_*）和字段结构，可直接用于跨系统 SQL 合并/对账/出报告；"
+                        "含填写或写入的操作流程可传单条 inputs，或传跨系统取数得到的 source_dataset_id + field_mapping，"
+                        "系统将自动生成执行确认卡片供用户一键试跑或确认执行。"
+                    ),
+                    input_params={
+                        "type": "object",
+                        "properties": {
+                            "flow_id": {
+                                "type": "string",
+                                "description": "上下文中列出的精确 flow_id（recipe:... 或 flow:...）",
+                            },
+                            "inputs": {
+                                "type": "object",
+                                "description": "可选，单条调用页面操作流程时传入的参数字典（键为目标流程的 inputs[].ref）",
+                                "additionalProperties": {"type": "string"},
+                            },
+                            "source_dataset_id": {
+                                "type": "string",
+                                "description": "可选，跨系统 A→B 批量录入时传入本会话已采集的源数据集 ID（ds_*）",
+                            },
+                            "field_mapping": {
+                                "type": "object",
+                                "description": "可选，搭配 source_dataset_id 使用，将目标流程 input ref 映射到源数据集列名",
+                                "additionalProperties": {"type": "string"},
+                            },
+                        },
+                        "required": ["flow_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                func=workbench_invoke_saved_flow,
             ),
         )
 

@@ -1,0 +1,3680 @@
+/**
+ * 3-Zone Surgical Automation Flow Studio mounted as a top-level Capability Hub tab (#workflows).
+ *
+ * Keeps full compatibility with P5.10 TaskEditor / Definition v2 contracts while adding:
+ * - Left rail: open business apps selector, flow & teaching note catalog, honest 3-path creation modal;
+ * - Center stage: visual execution step spine, embedded TaskEditor, collapsible 44px verification dock;
+ * - Right contextual inspector: selected step properties, bound data sources, read-only Definition v2 JSON;
+ * - Bidirectional links: pin flow revision directly into an editable App Assistant, or jump to business page.
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Code2,
+  Columns2,
+  Crosshair,
+  Download,
+  ExternalLink,
+  Eye,
+  FileSpreadsheet,
+  GitBranch,
+  Hand,
+  Layers,
+  MoreHorizontal,
+  MousePointerClick,
+  PanelLeft,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Store,
+  Table2,
+  Target,
+  Trash2,
+  Workflow,
+  X,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { toast } from '../../components/ui';
+import { ConfirmDialog } from '../components';
+import { fetchAssistantDetail, fetchAssistantsList, saveAssistantDraftApi } from './assistants/assistantsApi';
+import { resolveLocalized, sanitizeKebabKey } from './assistants/assistantUxHelpers';
+import type { AssistantSummary, CapabilityItem } from './assistants/types';
+import type { ElectronWorkbenchPickTargetResult, RecordedControlHint, TargetLocatorStrategy } from '../../types/electron';
+import {
+  isElectronWorkbenchAvailable,
+  resolveEffectiveAgentId,
+  resolveEffectiveExecMode,
+  useWorkbenchStore,
+} from './useWorkbenchStore';
+import {
+  automationExtractedExportUrl,
+  automationLedgerExportUrl,
+  compileTeachingNote,
+  confirmAutomationHeal,
+  deleteAutomationDraft,
+  deleteTeachingNote,
+  fetchTaskDrafts,
+  preflightAutomationDraft,
+  resolveAutomationUnknownRow,
+  reviseAutomationDraft,
+  runAutomationDraft,
+  uploadAutomationDataset,
+  type AutomationPreflightResult,
+  type AutomationRunResult,
+  type TaskCatalog,
+  type TaskDraft,
+  type TeachingNote,
+} from './workbenchApi';
+import { AutomationLocatorEditor } from './AutomationLocatorEditor';
+import { LiveSplitViewport } from './LiveSplitViewport';
+import {
+  ExecuteConfirmModal,
+  InsertExtractModal,
+  InsertHumanPauseModal,
+  InsertIfModal,
+  UpgradeBatchModal,
+  UpgradeDatasetModal,
+} from './AutomationBatchModal';
+import {
+  consumePendingWorkflowsIntent,
+  dispatchOpenAssistantsWorkbench,
+  dispatchOpenWorkbenchApp,
+  OPEN_WORKFLOWS_STUDIO_EVENT,
+  type OpenWorkflowsStudioDetail,
+} from './workbenchBridgeEvents';
+import { TaskEditor } from './TaskEditor';
+import './assistants/assistantWorkbench.css';
+import './workflowStudio.css';
+
+type DefinitionStep = {
+  id?: string;
+  op?: string;
+  source_ref?: string;
+  target_ref?: string;
+  table_ref?: string;
+  row_ref?: string;
+  mutating?: boolean;
+  fields?: string[];
+  format?: string;
+  body?: DefinitionStep[];
+  then?: DefinitionStep[];
+  else?: DefinitionStep[];
+  max_pages?: number;
+  max_rows?: number;
+  pagination?: { mode?: string; next_ref?: string };
+  filter?: Record<string, unknown>;
+  when?: Record<string, unknown>;
+  value_binding?: { source?: 'input' | 'constant' | 'row_field'; ref?: string; value?: string; column?: string };
+  option_binding?: { source?: 'input' | 'constant' | 'row_field'; ref?: string; value?: string; column?: string };
+  [key: string]: unknown;
+};
+
+function flattenDefinitionSteps(list: DefinitionStep[]): DefinitionStep[] {
+  const out: DefinitionStep[] = [];
+  for (const s of list) {
+    out.push(s);
+    if (Array.isArray(s.body)) out.push(...flattenDefinitionSteps(s.body));
+    if (Array.isArray(s.then)) out.push(...flattenDefinitionSteps(s.then));
+    if (Array.isArray(s.else)) out.push(...flattenDefinitionSteps(s.else));
+  }
+  return out;
+}
+
+function strategiesFromHint(hint?: RecordedControlHint): TargetLocatorStrategy[] {
+  if (!hint) return [];
+  const list: TargetLocatorStrategy[] = [];
+  if (hint.testId) list.push({ by: 'test_id', value: hint.testId });
+  if (hint.idAttr) list.push({ by: 'id', value: hint.idAttr });
+  if (hint.role && /^[a-z][a-z0-9_]{0,62}$/.test(hint.role) && hint.accessibleName) {
+    list.push({ by: 'role', role: hint.role, name: hint.accessibleName, exact: true });
+  }
+  if (hint.labelText) list.push({ by: 'label', value: hint.labelText });
+  if (hint.textExact && list.length < 5) {
+    list.push({ by: 'text', tag: hint.tag, value: hint.textExact, match: 'exact' });
+  }
+  if (hint.stableClasses?.length && list.length < 5) {
+    list.push({ by: 'class_tokens', tag: hint.tag, tokens: hint.stableClasses.slice(0, 4) });
+  }
+  return list.slice(0, 5);
+}
+
+const HIGHLIGHT_SUPPORTED_BY = new Set([
+  'id',
+  'test_id',
+  'role',
+  'label',
+  'alt',
+  'text',
+  'class_tokens',
+  'attr',
+  'css_safe',
+]);
+
+function summarizeStrategy(strat: TargetLocatorStrategy): string {
+  switch (strat.by) {
+    case 'role':
+      return `role=${strat.role} "${strat.name}"`;
+    case 'class_tokens':
+      return `${strat.tag || '*'}.${strat.tokens.join('.')}`;
+    case 'css_safe':
+      return `css: ${strat.selector}`;
+    case 'attr':
+      return `[${strat.name}="${strat.value}"]`;
+    case 'text':
+      return `${strat.tag || '*'} text="${strat.value}"`;
+    default:
+      return `${strat.by}="${strat.value}"`;
+  }
+}
+
+export function TaskMaintenance() {
+  const { t, i18n } = useTranslation();
+  const [selectedTabId, setSelectedTabId] = useState('');
+  const [selectedDraftId, setSelectedDraftId] = useState('');
+  const [selectedNoteId, setSelectedNoteId] = useState('');
+  const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
+  const [selectedStepIdx, setSelectedStepIdx] = useState(0);
+  const [selectedStepId, setSelectedStepId] = useState<string>('');
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [version, refresh] = useState(0);
+  const [result, setResult] = useState<{ key: string; catalog?: TaskCatalog }>();
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    { kind: 'teaching'; note: TeachingNote } | { kind: 'draft'; draft: TaskDraft } | null
+  >(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<ElectronWorkbenchPickTargetResult | null>(null);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [datasetModalOpen, setDatasetModalOpen] = useState(false);
+  const [extractModalOpen, setExtractModalOpen] = useState(false);
+  const [ifModalOpen, setIfModalOpen] = useState(false);
+  const [humanPauseModalOpen, setHumanPauseModalOpen] = useState(false);
+  const [preflightData, setPreflightData] = useState<AutomationPreflightResult | null>(null);
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'issues'>('all');
+  const [saveHealAsDraft, setSaveHealAsDraft] = useState(true);
+  const [runBusy, setRunBusy] = useState(false);
+  const [stepRunId, setStepRunId] = useState<string | null>(null);
+  const [pickInsertBusy, setPickInsertBusy] = useState(false);
+  const [runResult, setRunResult] = useState<AutomationRunResult | null>(null);
+  const [trialInputs, setTrialInputs] = useState<Record<string, string>>({});
+  const [trialInputsOpen, setTrialInputsOpen] = useState(false);
+  const [studioLayout, setStudioLayout] = useState<'split' | 'focus'>(() =>
+    isElectronWorkbenchAvailable() ? 'split' : 'focus',
+  );
+  const [splitTab, setSplitTab] = useState<'steps' | 'inspector' | 'run'>('steps');
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const [splitPct, setSplitPct] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('workpal_wfs_split_pct_v1'));
+      if (Number.isFinite(saved) && saved >= 38 && saved <= 68) return saved;
+    } catch {}
+    return 56;
+  });
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const verifySeqRef = useRef(0);
+  const preserveRunDraftIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Modals: honest 3-path create guide, read-only Definition v2 viewer, pin-to-assistant picker
+  const [createGuideOpen, setCreateGuideOpen] = useState(false);
+  const [jsonModalOpen, setJsonModalOpen] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinTargets, setPinTargets] = useState<AssistantSummary[]>([]);
+  const [pinLoading, setPinLoading] = useState(false);
+  const [pinFeedback, setPinFeedback] = useState<string | null>(null);
+  const pinReqSeqRef = useRef(0);
+
+  const tabs = useWorkbenchStore((s) => s.openTabs);
+  const active = useWorkbenchStore((s) => s.activeTabId);
+  const personalApps = useWorkbenchStore((s) => s.personalApps);
+  const orgApps = useWorkbenchStore((s) => s.orgApps);
+  const popoutTab = useWorkbenchStore((s) => s.popoutTab);
+  const dockTab = useWorkbenchStore((s) => s.dockTab);
+  const setTabAlwaysOnTop = useWorkbenchStore((s) => s.setTabAlwaysOnTop);
+  const openAppInWorkbench = useWorkbenchStore((s) => s.openApp);
+
+  const tab = tabs.find((item) => item.tabId === (selectedTabId || active)) ?? tabs.find((item) => Boolean(item.appId));
+  const app = useMemo(
+    () => [...personalApps, ...orgApps].find((a) => a.app_id === tab?.appId),
+    [personalApps, orgApps, tab?.appId],
+  );
+  const agent = useWorkbenchStore(
+    (s) =>
+      tab &&
+      (s.selectedAgentByTab[tab.tabId] ||
+        (app && resolveEffectiveAgentId(app, s.preferences)) ||
+        'default-general'),
+  );
+  const mode = useWorkbenchStore((s) => tab && resolveEffectiveExecMode(tab.tabId, app ?? null, s));
+  const appId = tab?.appId ?? undefined;
+  const key = JSON.stringify([tab?.tabId, appId, agent, mode, version]);
+
+  // Consume any pending intent queued before mount, and listen for live cross-navigation events
+  useEffect(() => {
+    const applyIntent = (detail: OpenWorkflowsStudioDetail | null | undefined) => {
+      if (!detail) return;
+      if (detail.appId) {
+        const matchedTab = useWorkbenchStore.getState().openTabs.find((x) => x.appId === detail.appId);
+        if (matchedTab) setSelectedTabId(matchedTab.tabId);
+      }
+      if (detail.taskId) {
+        setPendingTaskId(detail.taskId);
+      }
+      refresh((n) => n + 1);
+    };
+    applyIntent(consumePendingWorkflowsIntent());
+    const handler = (event: Event) => {
+      const evDetail = (event as CustomEvent<OpenWorkflowsStudioDetail | undefined>).detail;
+      consumePendingWorkflowsIntent();
+      applyIntent(evDetail);
+    };
+    window.addEventListener(OPEN_WORKFLOWS_STUDIO_EVENT, handler);
+    return () => window.removeEventListener(OPEN_WORKFLOWS_STUDIO_EVENT, handler);
+  }, []);
+
+  // Close header dropdown popovers on outside click or Escape
+  useEffect(() => {
+    if (!addMenuOpen && !moreMenuOpen) return;
+    const onPointerDown = (evt: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(evt.target as Node)) {
+        setAddMenuOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') {
+        setAddMenuOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [addMenuOpen, moreMenuOpen]);
+
+  // Close open modals cleanly on Escape
+  useEffect(() => {
+    if (
+      !createGuideOpen &&
+      !jsonModalOpen &&
+      !pinModalOpen &&
+      !batchModalOpen &&
+      !datasetModalOpen &&
+      !extractModalOpen &&
+      !ifModalOpen &&
+      !humanPauseModalOpen &&
+      !preflightData
+    )
+      return;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') {
+        setCreateGuideOpen(false);
+        setJsonModalOpen(false);
+        setPinModalOpen(false);
+        setBatchModalOpen(false);
+        setDatasetModalOpen(false);
+        setExtractModalOpen(false);
+        setIfModalOpen(false);
+        setHumanPauseModalOpen(false);
+        setPreflightData(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    createGuideOpen,
+    jsonModalOpen,
+    pinModalOpen,
+    batchModalOpen,
+    datasetModalOpen,
+    extractModalOpen,
+    ifModalOpen,
+    humanPauseModalOpen,
+    preflightData,
+  ]);
+
+  useEffect(() => {
+    let live = true;
+    if (appId && agent && mode) {
+      fetchTaskDrafts(appId, agent, mode)
+        .then((catalog) => {
+          if (live) setResult({ key, catalog });
+        })
+        .catch(() => {
+          if (live) setResult({ key });
+        });
+    }
+    return () => {
+      live = false;
+    };
+  }, [key, appId, agent, mode]);
+
+  const catalog = result?.key === key ? result.catalog : undefined;
+  const loading = Boolean(appId && agent && mode && result?.key !== key);
+  const drafts = useMemo(
+    () => (catalog?.drafts ?? []).filter((d): d is TaskDraft => d.status === 'draft'),
+    [catalog],
+  );
+  const teachingNotes = useMemo(
+    () => (catalog?.drafts ?? []).filter((d): d is TeachingNote => d.status === 'needs_review'),
+    [catalog],
+  );
+
+  const activeNote = useMemo(() => {
+    if (selectedNoteId) {
+      return teachingNotes.find((n) => n.draft_id === selectedNoteId) ?? null;
+    }
+    if (!selectedDraftId && drafts.length === 0 && teachingNotes.length > 0) {
+      return teachingNotes[0];
+    }
+    return null;
+  }, [teachingNotes, selectedNoteId, selectedDraftId, drafts.length]);
+
+  const activeDraft = useMemo(
+    () => (activeNote ? null : drafts.find((d) => d.draft_id === selectedDraftId) ?? drafts[0] ?? null),
+    [drafts, selectedDraftId, activeNote],
+  );
+
+  useEffect(() => {
+    if (!pendingTaskId || drafts.length === 0) return;
+    const matched = drafts.find((d) => d.flow_ref.task_id === pendingTaskId);
+    if (matched) {
+      setSelectedNoteId('');
+      setSelectedDraftId(matched.draft_id);
+      setPendingTaskId(null);
+    }
+  }, [pendingTaskId, drafts]);
+
+  useEffect(() => {
+    setSelectedStepIdx(0);
+    setSelectedStepId('');
+    setSplitTab('steps');
+    setAddMenuOpen(false);
+    setMoreMenuOpen(false);
+    setDeleteTarget(null);
+    setDeleteError(null);
+    setActionError(null);
+    setVerifyResult(null);
+    if (preserveRunDraftIdRef.current && preserveRunDraftIdRef.current === activeDraft?.draft_id) {
+      preserveRunDraftIdRef.current = null;
+    } else {
+      setRunResult(null);
+    }
+  }, [activeDraft?.draft_id, activeNote?.draft_id]);
+
+  useEffect(() => {
+    setVerifyResult(null);
+  }, [selectedStepIdx, selectedStepId]);
+
+  const activeDefinition = activeDraft ? (activeDraft.pending ?? activeDraft.definition) : null;
+  const activeSummary = activeDraft ? (activeDraft.pending_summary ?? activeDraft.summary) : null;
+  const isAutomationDraft = activeDraft?.purpose === 'automation' || activeDefinition?.purpose === 'automation';
+  const steps: DefinitionStep[] = useMemo(
+    () => (Array.isArray(activeDefinition?.steps) ? (activeDefinition.steps as DefinitionStep[]) : []),
+    [activeDefinition],
+  );
+  const flatSteps = useMemo(() => flattenDefinitionSteps(steps), [steps]);
+  const noteSteps = activeNote?.summary.teaching.steps ?? [];
+  const safeStepIdx = activeNote
+    ? (noteSteps.length > 0 ? Math.min(selectedStepIdx, noteSteps.length - 1) : 0)
+    : (flatSteps.length > 0 ? Math.min(selectedStepIdx, flatSteps.length - 1) : 0);
+  const selectedStep = activeNote
+    ? null
+    : (selectedStepId ? flatSteps.find((s) => s.id === selectedStepId) : undefined) ?? flatSteps[safeStepIdx] ?? null;
+  const selectedStepDisplayIdx = selectedStep ? Math.max(0, flatSteps.indexOf(selectedStep)) : safeStepIdx;
+  const selectedNoteStep = activeNote ? (noteSteps[safeStepIdx] ?? null) : null;
+  const selectedNoteHint = selectedNoteStep?.control_ref
+    ? activeNote?.summary.teaching.controls?.[selectedNoteStep.control_ref]
+    : undefined;
+  const selectedTargetId = selectedStep?.target_ref || selectedStep?.row_ref || selectedStep?.table_ref || '';
+  const selectedTargetSpec = selectedTargetId
+    ? activeDraft?.catalog?.targets?.[selectedTargetId]
+    : undefined;
+  const activeStrategies: TargetLocatorStrategy[] = activeNote
+    ? strategiesFromHint(selectedNoteHint)
+    : (selectedTargetSpec?.strategies ?? []);
+  const verifiableStrategies: TargetLocatorStrategy[] = useMemo(
+    () => activeStrategies.filter((s) => HIGHLIGHT_SUPPORTED_BY.has(s.by)),
+    [activeStrategies],
+  );
+  const firstLoopStep = useMemo(
+    () => steps.find((s) => s.op === 'table.for_each_row' || s.op === 'dataset.for_each'),
+    [steps],
+  );
+  const activeTaskId = activeDraft?.flow_ref?.task_id ?? '';
+  useEffect(() => {
+    setTrialInputs({});
+    setTrialInputsOpen(false);
+  }, [activeTaskId]);
+
+  const formFillSteps = useMemo(
+    () =>
+      flatSteps
+        .filter((s) => s.op === 'browser.fill' || s.op === 'browser.select')
+        .map((s, idx) => ({
+          stepId: s.id || `step_${idx + 1}`,
+          label: (s.id && activeDraft?.catalog?.step_labels?.[s.id]) || s.id || `字段 ${idx + 1}`,
+        })),
+    [flatSteps, activeDraft?.catalog?.step_labels],
+  );
+
+  const dynamicInputEntries = useMemo(() => {
+    if (!activeDraft || !isAutomationDraft) return [];
+    const meta = activeDraft.catalog?.input_meta ?? {};
+    const seen = new Set<string>();
+    const entries: Array<{ ref: string; label: string; required: boolean; stepId?: string }> = [];
+    for (const s of flatSteps) {
+      const binding = s.op === 'browser.fill' ? s.value_binding : s.op === 'browser.select' ? s.option_binding : undefined;
+      if (binding?.source === 'input' && binding.ref && !seen.has(binding.ref)) {
+        seen.add(binding.ref);
+        const targetLabel = s.target_ref ? activeDraft.catalog?.targets?.[s.target_ref]?.label : undefined;
+        entries.push({
+          ref: binding.ref,
+          label: meta[binding.ref]?.label || targetLabel || binding.ref,
+          required: meta[binding.ref]?.required !== false,
+          stepId: s.id,
+        });
+      }
+    }
+    for (const [ref, info] of Object.entries(meta)) {
+      if (!seen.has(ref)) {
+        seen.add(ref);
+        entries.push({ ref, label: info?.label || ref, required: info?.required !== false });
+      }
+    }
+    return entries;
+  }, [activeDraft, isAutomationDraft, flatSteps]);
+
+  const filledTrialInputCount = useMemo(
+    () => dynamicInputEntries.filter((entry) => Boolean((trialInputs[entry.ref] ?? '').trim())).length,
+    [dynamicInputEntries, trialInputs],
+  );
+
+  const selectedStepInputBinding = useMemo(() => {
+    if (!selectedStep || !isAutomationDraft) return null;
+    const binding =
+      selectedStep.op === 'browser.fill'
+        ? selectedStep.value_binding
+        : selectedStep.op === 'browser.select'
+          ? selectedStep.option_binding
+          : undefined;
+    if (!binding || binding.source !== 'input' || !binding.ref) return null;
+    const entry = dynamicInputEntries.find((e) => e.ref === binding.ref);
+    return {
+      ref: binding.ref,
+      label: entry?.label || selectedTargetSpec?.label || binding.ref,
+    };
+  }, [selectedStep, isAutomationDraft, dynamicInputEntries, selectedTargetSpec?.label]);
+
+  const handleReviseAutomation = async (
+    action:
+      | 'update_target'
+      | 'upgrade_batch'
+      | 'upgrade_dataset_batch'
+      | 'insert_if'
+      | 'insert_human_pause'
+      | 'insert_extract_fields'
+      | 'insert_download'
+      | 'convert_pause_to_click'
+      | 'insert_picked_click'
+      | 'delete_step'
+      | 'update_step',
+    payload: Record<string, unknown>,
+  ) => {
+    if (!activeDraft || !appId || !agent || !mode || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const next = await reviseAutomationDraft(
+        { app_id: appId, agent_id: agent, mode },
+        activeDraft.draft_id,
+        activeDraft.edit_version,
+        action,
+        payload,
+      );
+      setSelectedDraftId(next.draft_id);
+      refresh((n) => n + 1);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed');
+      setActionError(msg);
+      throw err;
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const resolveTabOrigin = (): string | undefined => {
+    try {
+      return tab?.url ? new URL(tab.url).origin : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const handleOpenExecuteConfirm = async () => {
+    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy) return;
+    if (dynamicInputEntries.length > 0) {
+      const missing = dynamicInputEntries.find(
+        (entry) => entry.required && !(trialInputs[entry.ref] ?? '').trim(),
+      );
+      if (missing) {
+        setSplitTab('steps');
+        setTrialInputsOpen(true);
+        setActionError(
+          t('workbenchFlow.studio.trialInputMissingWarn', {
+            label: missing.label,
+          }),
+        );
+        return;
+      }
+    }
+    setRunBusy(true);
+    setActionError(null);
+    try {
+      const pre = await preflightAutomationDraft({ app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
+        tab_id: tab.tabId,
+        expected_origin: resolveTabOrigin(),
+        inputs: trialInputs,
+      });
+      if (mountedRef.current) setPreflightData(pre);
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setRunBusy(false);
+    }
+  };
+
+  const handleRunAutomation = async (
+    executionMode: 'dry_run' | 'sample_trial' | 'execute',
+    options?: {
+      resumeRunId?: string;
+      resumeFromHuman?: boolean;
+      confirmationToken?: string;
+    },
+  ) => {
+    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy) return;
+    if (executionMode !== 'dry_run' && !options?.resumeRunId && dynamicInputEntries.length > 0) {
+      const missing = dynamicInputEntries.find(
+        (entry) => entry.required && !(trialInputs[entry.ref] ?? '').trim(),
+      );
+      if (missing) {
+        setSplitTab('steps');
+        setTrialInputsOpen(true);
+        setActionError(
+          t('workbenchFlow.studio.trialInputMissingWarn', {
+            label: missing.label,
+          }),
+        );
+        return;
+      }
+    }
+    setRunBusy(true);
+    setActionError(null);
+    setDockExpanded(true);
+    try {
+      const requestId = `req_${crypto.getRandomValues(new Uint32Array(2)).join('')}`;
+      const res = await runAutomationDraft({ app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
+        tab_id: tab.tabId,
+        expected_origin: resolveTabOrigin(),
+        execution_mode: executionMode,
+        sample_limit: 3,
+        inputs: trialInputs,
+        request_id: requestId,
+        ...(options?.confirmationToken ? { confirmation_token: options.confirmationToken } : {}),
+        ...(options?.resumeRunId ? { resume_run_id: options.resumeRunId } : {}),
+        ...(options?.resumeFromHuman ? { resume_from_human: true } : {}),
+      });
+      if (mountedRef.current) {
+        setPreflightData(null);
+        setRunResult(res);
+        setSplitTab('run');
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setRunBusy(false);
+    }
+  };
+
+  const handleResolveUnknownRow = async (rowKeyHash: string, resolution: 'mark_succeeded' | 'retry_once') => {
+    if (!runResult || !appId || !agent || !mode || runBusy) return;
+    setRunBusy(true);
+    setActionError(null);
+    try {
+      const out = await resolveAutomationUnknownRow(
+        { app_id: appId, agent_id: agent, mode },
+        runResult.run_id,
+        rowKeyHash,
+        resolution,
+      );
+      if (mountedRef.current) {
+        setRunResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                counters: out.counters,
+                ledger_preview: prev.ledger_preview.map((row) =>
+                  row.row_key_hash === rowKeyHash
+                    ? {
+                        ...row,
+                        outcome: out.outcome,
+                        error_code: resolution === 'mark_succeeded' ? null : 'HUMAN_RETRY_APPROVED',
+                        post_assert: resolution === 'mark_succeeded' ? 'human_verified' : 'human_allow_retry',
+                      }
+                    : row,
+                ),
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setRunBusy(false);
+    }
+  };
+
+  const handleConfirmHeal = async (action: 'confirm_heal' | 'reject_heal', candidateIndex?: number) => {
+    if (!runResult || !activeDraft || !appId || !agent || !mode || runBusy) return;
+    setRunBusy(true);
+    setActionError(null);
+    try {
+      const out = await confirmAutomationHeal({ app_id: appId, agent_id: agent, mode }, runResult.run_id, {
+        action,
+        ...(candidateIndex !== undefined ? { candidate_index: candidateIndex } : {}),
+        save_patch_as_draft: action === 'confirm_heal' && saveHealAsDraft,
+        draft_id: activeDraft.draft_id,
+        expected_edit_version: activeDraft.edit_version,
+      });
+      if (!mountedRef.current) return;
+      const effectiveDraftId = out.saved_draft?.draft_id || activeDraft.draft_id;
+      if (out.saved_draft) {
+        preserveRunDraftIdRef.current = out.saved_draft.draft_id;
+        setSelectedDraftId(out.saved_draft.draft_id);
+        refresh((n) => n + 1);
+      }
+      if (action === 'confirm_heal' && tab?.tabId) {
+        const resumed = await runAutomationDraft({ app_id: appId, agent_id: agent, mode }, effectiveDraftId, {
+          tab_id: tab.tabId,
+          expected_origin: resolveTabOrigin(),
+          execution_mode: runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial',
+          sample_limit: 3,
+          inputs: trialInputs,
+          resume_run_id: runResult.run_id,
+        });
+        if (mountedRef.current) setRunResult(resumed);
+      } else {
+        setRunResult((prev) => (prev ? { ...prev, status: out.status, active_heal: null } : prev));
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setRunBusy(false);
+    }
+  };
+
+  const handleCompileTeaching = async (note: TeachingNote) => {
+    if (!appId || !agent || !mode || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const compiled = await compileTeachingNote({ app_id: appId, agent_id: agent, mode }, note.draft_id, {
+        compile_mode: 'direct',
+      });
+      setSelectedNoteId('');
+      setSelectedDraftId(compiled.draft_id);
+      setDeleteTarget(null);
+      setDeleteError(null);
+      refresh((n) => n + 1);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDeleteTeaching = async (note: TeachingNote) => {
+    if (!appId || !agent || !mode || actionBusy) return;
+    setActionBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteTeachingNote({ app_id: appId, agent_id: agent, mode }, note.draft_id);
+      setSelectedNoteId('');
+      setDeleteTarget(null);
+      setDeleteError(null);
+      refresh((n) => n + 1);
+      toast.open({
+        content: t('workbenchFlow.studio.deleteTeachingSuccess', { name: note.summary.name }),
+        variant: 'success',
+      });
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDeleteAutomationDraft = async (draft: TaskDraft) => {
+    if (!appId || !agent || !mode || actionBusy) return;
+    setActionBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteAutomationDraft({ app_id: appId, agent_id: agent, mode }, draft.draft_id);
+      setSelectedDraftId('');
+      setDeleteTarget(null);
+      setDeleteError(null);
+      refresh((n) => n + 1);
+      toast.open({
+        content: t('workbenchFlow.studio.deleteDraftSuccess', { name: draft.summary.name }),
+        variant: 'success',
+      });
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const anyModalOpen =
+    createGuideOpen ||
+    jsonModalOpen ||
+    pinModalOpen ||
+    batchModalOpen ||
+    datasetModalOpen ||
+    extractModalOpen ||
+    ifModalOpen ||
+    humanPauseModalOpen ||
+    Boolean(deleteTarget) ||
+    Boolean(preflightData);
+
+  const isPoppedOut = Boolean(tab?.tabId && !tab.embedded);
+  const liveLinkedView = Boolean(
+    tab?.tabId && ((studioLayout === 'split' && tab.embedded) || isPoppedOut),
+  );
+
+  const handleRunSingleStep = async (stepId: string) => {
+    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy || stepRunId) return;
+    const targetStep = flatSteps.find((s) => s.id === stepId);
+    if (targetStep && (targetStep.op === 'browser.fill' || targetStep.op === 'browser.select')) {
+      const binding = targetStep.op === 'browser.fill' ? targetStep.value_binding : targetStep.option_binding;
+      if (binding?.source === 'input' && binding.ref && !(trialInputs[binding.ref] ?? '').trim()) {
+        const entry = dynamicInputEntries.find((e) => e.ref === binding.ref);
+        setTrialInputsOpen(true);
+        setActionError(
+          t('workbenchFlow.studio.trialInputMissingWarn', {
+            label: entry?.label || binding.ref,
+          }),
+        );
+        return;
+      }
+    }
+    setStepRunId(stepId);
+    setActionError(null);
+    try {
+      const res = await runAutomationDraft({ app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
+        tab_id: tab.tabId,
+        expected_origin: resolveTabOrigin(),
+        execution_mode: 'sample_trial',
+        single_step_id: stepId,
+        inputs: trialInputs,
+      });
+      if (!mountedRef.current) return;
+      if (res.status !== 'completed') {
+        setActionError(
+          t('workbenchFlow.studio.singleStepFailed', {
+            reason: res.stop_reason || 'FAILED',
+          }),
+        );
+      } else if (liveLinkedView && activeStrategies.length > 0) {
+        window.setTimeout(() => {
+          if (mountedRef.current) void handleVerifyHighlight(false);
+        }, 260);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setStepRunId(null);
+    }
+  };
+
+  const handleInsertPickedClickBefore = async (beforeStepId: string) => {
+    const wb = window.jiuwenDesktop?.workbench;
+    if (!tab?.tabId || !wb?.pickTargetElement || !activeDraft || pickInsertBusy || actionBusy) return;
+    setPickInsertBusy(true);
+    setActionError(null);
+    try {
+      if (!liveLinkedView && appId) {
+        dispatchOpenWorkbenchApp({ appId });
+        await new Promise((resolve) => setTimeout(resolve, 260));
+      }
+      const picked = await wb.pickTargetElement(tab.tabId, { kind: 'control' });
+      if (!mountedRef.current) return;
+      if (picked.cancelled) return;
+      if (!picked.ok || !picked.picked || !picked.locator) {
+        setActionError(t('workbenchFlow.studio.verifyUnavailable'));
+        return;
+      }
+      await handleReviseAutomation('insert_picked_click', {
+        before_step_id: beforeStepId,
+        label: picked.label || t('workbenchFlow.studio.targetLocatorTitle'),
+        strategies: [picked.locator],
+      });
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+      }
+    } finally {
+      if (mountedRef.current) setPickInsertBusy(false);
+    }
+  };
+
+  const handleDeleteStep = async (stepId: string) => {
+    if (!activeDraft || actionBusy || flatSteps.length <= 1) return;
+    try {
+      await handleReviseAutomation('delete_step', { step_id: stepId });
+    } catch {
+      // Action error is already surfaced via handleReviseAutomation
+    }
+  };
+
+  const handleVerifyHighlight = async (jumpToPage = false) => {
+    const wb = window.jiuwenDesktop?.workbench;
+    if (!tab?.tabId || !wb?.pickTargetElement || verifiableStrategies.length === 0) {
+      if (mountedRef.current) setVerifyResult({ ok: false, reason: 'PICKER_UNAVAILABLE' });
+      return;
+    }
+    const seq = ++verifySeqRef.current;
+    setVerifyBusy(true);
+    try {
+      if (jumpToPage && appId && !liveLinkedView) {
+        dispatchOpenWorkbenchApp({ appId });
+        await new Promise((resolve) => setTimeout(resolve, 260));
+      }
+      const withinStrat = selectedTargetSpec?.within_ref
+        ? activeDraft?.catalog?.targets?.[selectedTargetSpec.within_ref]?.strategies?.find((s) =>
+            HIGHLIGHT_SUPPORTED_BY.has(s.by),
+          )
+        : undefined;
+      const res = await wb.pickTargetElement(tab.tabId, {
+        kind: 'highlight_verify',
+        strategies: verifiableStrategies,
+        within: withinStrat,
+        cardinality: selectedTargetSpec?.cardinality ?? 'one',
+      });
+      if (mountedRef.current && verifySeqRef.current === seq) {
+        if (!res.ok && res.reason === 'PICKER_STALE') {
+          setVerifyResult(null);
+        } else {
+          setVerifyResult(res);
+        }
+      }
+    } catch {
+      if (mountedRef.current && verifySeqRef.current === seq) {
+        setVerifyResult({ ok: false, reason: 'PICKER_UNAVAILABLE' });
+      }
+    } finally {
+      if (mountedRef.current && verifySeqRef.current === seq) setVerifyBusy(false);
+    }
+  };
+
+  // Auto-highlight the selected step directly on the live side-by-side (or popped-out) page
+  const verifiableStrategiesKey = useMemo(() => JSON.stringify(verifiableStrategies), [verifiableStrategies]);
+  useEffect(() => {
+    if (!liveLinkedView || anyModalOpen || runBusy || !tab?.tabId || verifiableStrategies.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void handleVerifyHighlight(false);
+    }, 220);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    liveLinkedView,
+    anyModalOpen,
+    runBusy,
+    runResult?.run_id,
+    tab?.tabId,
+    tab?.url,
+    selectedStepId,
+    selectedStepIdx,
+    verifiableStrategiesKey,
+    activeDraft?.draft_id,
+    activeNote?.draft_id,
+  ]);
+
+  // Persist draggable split ratio
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('workpal_wfs_split_pct_v1', String(splitPct));
+    } catch {}
+  }, [splitPct]);
+
+  const startDragSplit = (e: React.PointerEvent<HTMLDivElement>) => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    e.preventDefault();
+    setDraggingSplit(true);
+    const rect = shell.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => {
+      const nextPct = Math.round(((ev.clientX - rect.left) / Math.max(rect.width, 1)) * 100);
+      setSplitPct(Math.max(38, Math.min(68, nextPct)));
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const liveHighlightBadge = useMemo<
+    { tone: 'safe' | 'warn' | 'danger' | 'neutral'; text: string; tooltip?: string } | null
+  >(() => {
+    const stepNum = (activeNote ? safeStepIdx : selectedStepDisplayIdx) + 1;
+    const tooltip = t('workbenchFlow.studio.badgeStepScopeTip', { index: stepNum });
+    if (verifyBusy) {
+      return { tone: 'neutral', text: t('workbenchFlow.studio.verifyingHighlightBtn'), tooltip };
+    }
+    if (!verifyResult) return null;
+    if (!verifyResult.ok) {
+      if (verifyResult.reason === 'PICKER_STALE') return null;
+      if (verifyResult.reason === 'TAB_BUSY_WITH_AI') {
+        return { tone: 'neutral', text: t('workbenchFlow.studio.badgeBusyShort'), tooltip };
+      }
+      return { tone: 'warn', text: t('workbenchFlow.studio.badgeUnavailableShort'), tooltip };
+    }
+    if (verifyResult.status === 'unique') {
+      return { tone: 'safe', text: t('workbenchFlow.studio.badgeUniqueStepShort', { index: stepNum }), tooltip };
+    }
+    if (verifyResult.status === 'multiple') {
+      return {
+        tone: 'safe',
+        text: t('workbenchFlow.studio.badgeMultipleStepShort', { index: stepNum, count: verifyResult.matchCount ?? 0 }),
+        tooltip,
+      };
+    }
+    if (verifyResult.status === 'ambiguous') {
+      return {
+        tone: 'warn',
+        text: t('workbenchFlow.studio.badgeAmbiguousStepShort', { index: stepNum, count: verifyResult.matchCount ?? 0 }),
+        tooltip,
+      };
+    }
+    return { tone: 'neutral', text: t('workbenchFlow.studio.badgeNoneStepShort', { index: stepNum }), tooltip };
+  }, [verifyBusy, verifyResult, activeNote, safeStepIdx, selectedStepDisplayIdx, t]);
+
+  const openPinModal = async () => {
+    const seq = ++pinReqSeqRef.current;
+    setPinModalOpen(true);
+    setPinLoading(true);
+    setPinFeedback(null);
+    try {
+      const res = await fetchAssistantsList();
+      if (pinReqSeqRef.current !== seq) return;
+      const editable = (res.assistants || []).filter(
+        (item) => (item.origin === 'mine' || item.origin === 'dev') && item.scope !== 'general',
+      );
+      setPinTargets(editable);
+    } catch {
+      if (pinReqSeqRef.current === seq) setPinTargets([]);
+    } finally {
+      if (pinReqSeqRef.current === seq) setPinLoading(false);
+    }
+  };
+
+  const handlePinToAssistant = async (target: AssistantSummary) => {
+    if (!activeDraft) return;
+    setPinLoading(true);
+    setPinFeedback(null);
+    try {
+      const detail = await fetchAssistantDetail(target.package_key);
+      const capKey = sanitizeKebabKey(`flow-${activeDraft.flow_ref.task_id}`, 'flow-item');
+      const flowUses = isAutomationDraft
+        ? [activeSummary?.risk_tier === 'readonly' ? 'page.read' : 'page.interact']
+        : ['page.api_read'];
+      const newCap: CapabilityItem = {
+        key: capKey,
+        kind: 'embedded_flow',
+        flow_ref: activeDraft.flow_ref,
+        uses: flowUses,
+      };
+      const prevCaps = detail.workspace.draft_body.capabilities;
+      const nextCaps = prevCaps.some((c) => c.key === capKey)
+        ? prevCaps.map((c) => (c.key === capKey ? newCap : c))
+        : [...prevCaps, newCap];
+      await saveAssistantDraftApi(target.package_key, {
+        expected_edit_version: detail.workspace.edit_version,
+        draft_body: { ...detail.workspace.draft_body, capabilities: nextCaps },
+        local_target_bindings: detail.workspace.local_target_bindings,
+        local_slot_bindings: detail.workspace.local_slot_bindings,
+      });
+      setPinModalOpen(false);
+      dispatchOpenAssistantsWorkbench({ packageKey: target.package_key, tab: 'assemble' });
+    } catch (err) {
+      setPinFeedback(err instanceof Error ? err.message : t('workbenchFlow.studio.pinFailed'));
+    } finally {
+      setPinLoading(false);
+    }
+  };
+
+  const openTabsWithApp = tabs.filter((x) => Boolean(x.appId));
+
+  const formatStepTitle = (step: DefinitionStep, index: number): string => {
+    if (step.id && activeDraft?.catalog?.step_labels?.[step.id]) {
+      return activeDraft.catalog.step_labels[step.id];
+    }
+    const rawOp = typeof step.op === 'string' ? step.op : '';
+    const opKey = `workbenchFlow.ops.${rawOp.replace('.', '_')}`;
+    const translated = rawOp ? t(opKey, { defaultValue: '' }) : '';
+    return translated || step.id || t('workbenchFlow.studio.stepFallback', { index: index + 1 });
+  };
+
+  const activationStatus = activeDraft?.activation?.status ?? 'testing';
+  const activationPassed = activeDraft?.activation?.passed ?? 0;
+  const isSplitMode = studioLayout === 'split';
+  const currentSelectorValue = activeNote
+    ? `note:${activeNote.draft_id}`
+    : activeDraft
+      ? `draft:${activeDraft.draft_id}`
+      : '';
+
+  const handleSelectorChange = (value: string) => {
+    if (value.startsWith('note:')) {
+      setSelectedDraftId('');
+      setSelectedNoteId(value.slice(5));
+    } else if (value.startsWith('draft:')) {
+      setSelectedNoteId('');
+      setSelectedDraftId(value.slice(6));
+    }
+  };
+
+  const showLiveSplitPane = isSplitMode && !isPoppedOut;
+  const totalStepCount = activeNote ? noteSteps.length : flatSteps.length;
+  const currentStepNum = (activeNote ? safeStepIdx : selectedStepDisplayIdx) + 1;
+
+  const stepToIndex = (nextIdx: number) => {
+    if (activeNote) {
+      if (nextIdx >= 0 && nextIdx < noteSteps.length) {
+        setSelectedStepIdx(nextIdx);
+      }
+      return;
+    }
+    if (nextIdx >= 0 && nextIdx < flatSteps.length) {
+      const target = flatSteps[nextIdx];
+      setSelectedStepId(target.id || '');
+      setSelectedStepIdx(nextIdx);
+    }
+  };
+
+  const renderRunActionButtons = (compact = false) => {
+    if (!isAutomationDraft) {
+      return (
+        <button
+          type="button"
+          className="aw-btn aw-btn--secondary aw-btn--sm"
+          onClick={() => dispatchOpenWorkbenchApp({ appId, drawerIntent: 'pick' })}
+        >
+          <Target size={13} aria-hidden />
+          {t('workbenchFlow.studio.goPickBtn')}
+        </button>
+      );
+    }
+    return (
+      <div className="aw-row-actions">
+        <button
+          type="button"
+          className="aw-btn aw-btn--secondary aw-btn--sm"
+          disabled={runBusy || !tab?.tabId}
+          data-testid="workbench-automation-dryrun-btn"
+          onClick={() => void handleRunAutomation('dry_run')}
+        >
+          <Eye size={13} aria-hidden />
+          {runBusy ? t('workbenchFlow.studio.runningBatchBtn') : t('workbenchFlow.studio.dryRunBtn')}
+        </button>
+        <button
+          type="button"
+          className="aw-btn aw-btn--secondary aw-btn--sm"
+          disabled={runBusy || !tab?.tabId}
+          data-testid="workbench-automation-trial-btn"
+          onClick={() => void handleRunAutomation('sample_trial')}
+        >
+          <Play size={13} aria-hidden />
+          {firstLoopStep
+            ? t('workbenchFlow.studio.sampleTrialBtn')
+            : t('workbenchFlow.studio.sampleTrialSingleBtn')}
+        </button>
+        <button
+          type="button"
+          className="aw-btn aw-btn--primary aw-btn--sm"
+          disabled={runBusy || !tab?.tabId}
+          data-testid="workbench-automation-execute-btn"
+          onClick={() => void handleOpenExecuteConfirm()}
+        >
+          <ShieldCheck size={13} aria-hidden />
+          {t('workbenchFlow.studio.executeFullBtn')}
+        </button>
+        {runResult && runResult.status !== 'completed' && (
+          <button
+            type="button"
+            className="aw-btn aw-btn--secondary aw-btn--sm"
+            disabled={runBusy || !tab?.tabId}
+            onClick={() =>
+              void handleRunAutomation(
+                runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial',
+                {
+                  resumeRunId: runResult.run_id,
+                  resumeFromHuman: runResult.status === 'waiting_human',
+                },
+              )
+            }
+          >
+            <RotateCcw size={13} aria-hidden />
+            {t('workbenchFlow.studio.resumeRunBtn')}
+          </button>
+        )}
+        {!compact && runResult && appId && agent && mode && (
+          <a
+            className="aw-btn aw-btn--secondary aw-btn--sm"
+            href={automationLedgerExportUrl({ app_id: appId, agent_id: agent, mode }, runResult.run_id)}
+            download={`workpal-ledger-${runResult.run_id}.xlsx`}
+            data-testid="workbench-ledger-export-link"
+          >
+            <Download size={13} aria-hidden />
+            {t('workbenchFlow.studio.exportLedgerBtn')}
+          </a>
+        )}
+        {!compact && runResult && (runResult.counters.extracted ?? 0) > 0 && appId && agent && mode && (
+          <a
+            className="aw-btn aw-btn--secondary aw-btn--sm"
+            href={automationExtractedExportUrl({ app_id: appId, agent_id: agent, mode }, runResult.run_id)}
+            download={`workpal-extracted-${runResult.run_id}.xlsx`}
+            data-testid="workbench-extracted-export-link"
+          >
+            <Table2 size={13} aria-hidden />
+            {t('workbenchFlow.studio.exportExtractedBtn')}
+          </a>
+        )}
+      </div>
+    );
+  };
+
+  const renderRunLedgerBody = () => {
+    if (!isAutomationDraft) {
+      return (
+        <>
+          <div className="wfs-trial-row">
+            <span className={`wfs-trial-chip${activationPassed >= 1 ? ' is-pass' : ''}`}>
+              {activationPassed >= 1 ? <CheckCircle2 size={13} aria-hidden /> : <Clock size={13} aria-hidden />}
+              <span>{t('workbenchFlow.studio.trialSample1')}</span>
+            </span>
+            <span className={`wfs-trial-chip${activationPassed >= 2 ? ' is-pass' : ''}`}>
+              {activationPassed >= 2 ? <CheckCircle2 size={13} aria-hidden /> : <Clock size={13} aria-hidden />}
+              <span>{t('workbenchFlow.studio.trialSample2')}</span>
+            </span>
+          </div>
+          <p className="aw-muted" style={{ margin: 0, fontSize: '12px' }}>
+            {t('workbenchFlow.studio.dockHint')}
+          </p>
+        </>
+      );
+    }
+    if (!runResult) {
+      return (
+        <p className="aw-muted" style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.6 }}>
+          {t('workbenchFlow.studio.upgradeBatchDesc')}
+        </p>
+      );
+    }
+    const issueRows = runResult.ledger_preview.filter((r) =>
+      ['failed', 'uncertain', 'unknown_outcome'].includes(r.outcome || ''),
+    );
+    const visibleRows = ledgerFilter === 'issues' ? issueRows : runResult.ledger_preview;
+    return (
+      <>
+        {runResult.status === 'completed' && !runResult.single_step_id && runResult.execution_mode !== 'dry_run' && (
+          <div className="wfs-next-steps" data-testid="workbench-automation-next-steps" role="status">
+            <div className="wfs-next-steps__head">
+              <CheckCircle2 size={14} aria-hidden />
+              <span>{t('workbenchFlow.studio.nextStepsTitle')}</span>
+            </div>
+            <div className="wfs-next-steps__actions">
+              {!firstLoopStep && (
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary aw-btn--sm"
+                  onClick={() => setDatasetModalOpen(true)}
+                >
+                  <FileSpreadsheet size={12.5} aria-hidden />
+                  <span>{t('workbenchFlow.studio.nextStepBatchExcel')}</span>
+                </button>
+              )}
+              {appId && (
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary aw-btn--sm"
+                  onClick={() => dispatchOpenWorkbenchApp({ appId })}
+                >
+                  <ExternalLink size={12.5} aria-hidden />
+                  <span>{t('workbenchFlow.studio.nextStepUseInApp')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="aw-btn aw-btn--secondary aw-btn--sm"
+                onClick={() => void openPinModal()}
+              >
+                <Pin size={12.5} aria-hidden />
+                <span>{t('workbenchFlow.studio.pinToAssistantBtn')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+        {runResult.status === 'waiting_heal' && runResult.active_heal && (
+          <div
+            className="aw-banner aw-banner--warn"
+            role="alert"
+            data-testid="workbench-heal-panel"
+            style={{ marginBottom: '8px', flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>
+                {t('workbenchFlow.studio.healBannerTitle', {
+                  target: runResult.active_heal.target_label,
+                })}
+              </strong>
+              <button
+                type="button"
+                className="aw-btn aw-btn--secondary aw-btn--sm"
+                disabled={runBusy}
+                onClick={() => void handleConfirmHeal('reject_heal')}
+              >
+                {t('workbenchFlow.studio.healRejectBtn')}
+              </button>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px' }}>{t('workbenchFlow.studio.healBannerDesc')}</p>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+              <input
+                type="checkbox"
+                checked={saveHealAsDraft}
+                onChange={(e) => setSaveHealAsDraft(e.target.checked)}
+              />
+              <span>{t('workbenchFlow.studio.healSaveDraftCheckbox')}</span>
+            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {runResult.active_heal.candidates.map((cand) => (
+                <div key={cand.index} className="wfs-ledger-row">
+                  <span>
+                    #{cand.index + 1} · {cand.maskedText}{' '}
+                    <small className="aw-mono">
+                      ({cand.tag}
+                      {cand.role ? `/${cand.role}` : ''})
+                    </small>
+                  </span>
+                  <button
+                    type="button"
+                    className="aw-btn aw-btn--primary aw-btn--sm"
+                    disabled={runBusy}
+                    data-testid={`workbench-heal-confirm-${cand.index}`}
+                    onClick={() => void handleConfirmHeal('confirm_heal', cand.index)}
+                  >
+                    {t('workbenchFlow.studio.healConfirmBtn')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {runResult.status === 'waiting_human' && (
+          <div className="aw-banner aw-banner--warn" role="alert" style={{ marginBottom: '8px', justifyContent: 'space-between' }}>
+            <div>
+              <strong>{t('workbenchFlow.studio.humanTakeoverBannerTitle')}</strong>
+              {runResult.human_instruction && (
+                <div style={{ fontSize: '12px', marginTop: '2px' }}>{runResult.human_instruction}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="aw-btn aw-btn--primary aw-btn--sm"
+              disabled={runBusy}
+              data-testid="workbench-human-continue-btn"
+              onClick={() =>
+                void handleRunAutomation(
+                  runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial',
+                  { resumeRunId: runResult.run_id, resumeFromHuman: true },
+                )
+              }
+            >
+              <Play size={12} aria-hidden />
+              {t('workbenchFlow.studio.humanContinueBtn')}
+            </button>
+          </div>
+        )}
+        <div className="wfs-run-counters">
+          <span className="aw-pill aw-pill--neutral aw-tabular">
+            {t('workbenchFlow.studio.runCounterPages', { count: runResult.counters.pages_scanned })}
+          </span>
+          <span className="aw-pill aw-pill--neutral aw-tabular">
+            {t('workbenchFlow.studio.runCounterMatched', { count: runResult.counters.matched })}
+          </span>
+          <span className="aw-pill aw-pill--safe aw-tabular">
+            {t('workbenchFlow.studio.runCounterSucceeded', { count: runResult.counters.succeeded })}
+          </span>
+          <span className="aw-pill aw-pill--neutral aw-tabular">
+            {t('workbenchFlow.studio.runCounterSkipped', {
+              count: runResult.counters.skipped_condition + runResult.counters.skipped_already_done,
+            })}
+          </span>
+          {(runResult.counters.failed +
+            runResult.counters.uncertain +
+            runResult.counters.unknown_outcome) > 0 && (
+            <span className="aw-pill aw-pill--warn aw-tabular">
+              {t('workbenchFlow.studio.runCounterIssues', {
+                count:
+                  runResult.counters.failed +
+                  runResult.counters.uncertain +
+                  runResult.counters.unknown_outcome,
+              })}
+            </span>
+          )}
+        </div>
+        {showLiveSplitPane && appId && agent && mode && (
+          <div className="aw-row-actions" style={{ marginTop: '8px' }}>
+            <a
+              className="aw-btn aw-btn--secondary aw-btn--sm"
+              href={automationLedgerExportUrl({ app_id: appId, agent_id: agent, mode }, runResult.run_id)}
+              download={`workpal-ledger-${runResult.run_id}.xlsx`}
+              data-testid="workbench-ledger-export-link"
+            >
+              <Download size={13} aria-hidden />
+              {t('workbenchFlow.studio.exportLedgerBtn')}
+            </a>
+            {(runResult.counters.extracted ?? 0) > 0 && (
+              <a
+                className="aw-btn aw-btn--secondary aw-btn--sm"
+                href={automationExtractedExportUrl({ app_id: appId, agent_id: agent, mode }, runResult.run_id)}
+                download={`workpal-extracted-${runResult.run_id}.xlsx`}
+                data-testid="workbench-extracted-export-link"
+              >
+                <Table2 size={13} aria-hidden />
+                {t('workbenchFlow.studio.exportExtractedBtn')}
+              </a>
+            )}
+          </div>
+        )}
+        {runResult.ledger_preview.length > 0 && (
+          <>
+            <div className="aw-row-actions" style={{ marginTop: '8px' }}>
+              <button
+                type="button"
+                className={`aw-btn aw-btn--sm ${ledgerFilter === 'all' ? 'aw-btn--primary' : 'aw-btn--secondary'}`}
+                onClick={() => setLedgerFilter('all')}
+              >
+                {t('workbenchFlow.studio.ledgerFilterAll', { count: runResult.ledger_preview.length })}
+              </button>
+              <button
+                type="button"
+                className={`aw-btn aw-btn--sm ${ledgerFilter === 'issues' ? 'aw-btn--primary' : 'aw-btn--secondary'}`}
+                onClick={() => setLedgerFilter('issues')}
+              >
+                {t('workbenchFlow.studio.ledgerFilterIssues', { count: issueRows.length })}
+              </button>
+            </div>
+            <div className="wfs-ledger-list">
+              {visibleRows.map((row) => (
+                <div key={row.seq} className="wfs-ledger-row">
+                  <span>
+                    #{row.seq} · P{row.page_index ?? 1} · {row.display_label}
+                  </span>
+                  <div className="aw-row-actions">
+                    {row.outcome === 'unknown_outcome' && row.row_key_hash && (
+                      <>
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={runBusy}
+                          onClick={() => void handleResolveUnknownRow(row.row_key_hash!, 'mark_succeeded')}
+                        >
+                          {t('workbenchFlow.studio.resolveMarkDoneBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={runBusy}
+                          onClick={() => void handleResolveUnknownRow(row.row_key_hash!, 'retry_once')}
+                        >
+                          {t('workbenchFlow.studio.resolveAllowRetryBtn')}
+                        </button>
+                      </>
+                    )}
+                    <span
+                      className={`aw-pill aw-pill--${
+                        row.outcome === 'succeeded' || row.outcome === 'dry_run_matched'
+                          ? 'safe'
+                          : row.outcome === 'skipped_condition'
+                            ? 'neutral'
+                            : 'warn'
+                      }`}
+                    >
+                      {row.outcome}
+                      {row.error_code ? ` · ${row.error_code}` : ''}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </>
+    );
+  };
+
+  const renderLayoutSwitcher = () => (
+    <div className="wfs-mode-switch" role="group" aria-label={t('workbenchFlow.studio.layoutModeAria')}>
+      <button
+        type="button"
+        className={`wfs-mode-switch__btn${showLiveSplitPane ? ' is-active' : ''}`}
+        data-testid="workbench-layout-split-btn"
+        title={t('workbenchFlow.studio.layoutSplitTip')}
+        onClick={() => {
+          setStudioLayout('split');
+          if (tab?.tabId && !tab.embedded) {
+            void dockTab(tab.tabId);
+          }
+        }}
+      >
+        <Columns2 size={13} aria-hidden />
+        <span>{t('workbenchFlow.studio.layoutSplitBtn')}</span>
+      </button>
+      <button
+        type="button"
+        className={`wfs-mode-switch__btn${!showLiveSplitPane ? ' is-active' : ''}`}
+        data-testid="workbench-layout-focus-btn"
+        title={t('workbenchFlow.studio.layoutFocusTip')}
+        onClick={() => setStudioLayout('focus')}
+      >
+        <PanelLeft size={13} aria-hidden />
+        <span>{t('workbenchFlow.studio.layoutFocusBtn')}</span>
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="wfs-root" data-testid="workbench-flow-studio">
+      {isPoppedOut && tab && (
+        <div className="wfs-popout-bar" data-testid="workbench-popout-linked-bar">
+          <div className="wfs-popout-bar__left">
+            <span className="wfs-live-dot" aria-hidden />
+            <span className="wfs-popout-bar__text">
+              {t('workbenchFlow.studio.popoutLinkedBanner', { title: tab.title || app?.name || '' })}
+            </span>
+            {liveHighlightBadge && (
+              <span
+                className={`aw-pill aw-pill--${liveHighlightBadge.tone}`}
+                title={liveHighlightBadge.tooltip || liveHighlightBadge.text}
+                data-testid="workbench-live-highlight-badge"
+              >
+                {liveHighlightBadge.text}
+              </span>
+            )}
+          </div>
+          <div className="wfs-popout-bar__actions">
+            <button
+              type="button"
+              className={`aw-btn aw-btn--sm ${tab.alwaysOnTop ? 'aw-btn--primary' : 'aw-btn--secondary'}`}
+              data-testid="workbench-popout-pin-toggle"
+              title={t('workbenchFlow.studio.popoutPinTip')}
+              onClick={() => void setTabAlwaysOnTop(tab.tabId, !tab.alwaysOnTop)}
+            >
+              {tab.alwaysOnTop ? <Pin size={12} aria-hidden /> : <PinOff size={12} aria-hidden />}
+              <span>
+                {tab.alwaysOnTop
+                  ? t('workbenchFlow.studio.popoutPinActive')
+                  : t('workbenchFlow.studio.popoutPinInactive')}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="aw-btn aw-btn--secondary aw-btn--sm"
+              onClick={() => void popoutTab(tab.tabId)}
+            >
+              <ExternalLink size={12} aria-hidden />
+              <span>{t('workbenchFlow.studio.popoutBringFrontBtn')}</span>
+            </button>
+            <button
+              type="button"
+              className="aw-btn aw-btn--secondary aw-btn--sm"
+              data-testid="workbench-popout-dock-btn"
+              onClick={() => {
+                void dockTab(tab.tabId);
+                setStudioLayout('split');
+              }}
+            >
+              <Columns2 size={12} aria-hidden />
+              <span>{t('workbenchFlow.studio.dockBackSplitBtn')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        ref={shellRef}
+        className={`wfs-shell${showLiveSplitPane ? ' wfs-shell--split' : ''}${draggingSplit ? ' is-resizing' : ''}`}
+      >
+      {showLiveSplitPane ? (
+        <>
+          <div className="wfs-live-col" style={{ width: `${splitPct}%` }}>
+            <LiveSplitViewport
+              tab={tab}
+              app={app}
+              suspended={anyModalOpen || draggingSplit}
+              highlightBadge={liveHighlightBadge}
+              onPopout={async () => {
+                if (tab?.tabId) {
+                  setSelectedTabId(tab.tabId);
+                  await popoutTab(tab.tabId);
+                }
+              }}
+              onDock={async () => {
+                if (tab?.tabId) await dockTab(tab.tabId);
+              }}
+              onOpenApp={() => {
+                if (app) {
+                  void openAppInWorkbench(app, { forceMode: 'embedded', navigateToPage: false });
+                } else {
+                  dispatchOpenWorkbenchApp();
+                }
+              }}
+            />
+          </div>
+          <div
+            className="wfs-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('workbenchFlow.studio.resizeSplitAria')}
+            onPointerDown={startDragSplit}
+          />
+        </>
+      ) : (
+        /* Left Rail: Business App Context & Flow Catalog (Focus 3-column mode) */
+        <aside className="wfs-rail" aria-label={t('workbenchFlow.title')}>
+          <div className="wfs-rail__head">
+            <h2>{t('workbenchFlow.title')}</h2>
+            <div className="aw-row-actions">
+              {renderLayoutSwitcher()}
+              <button
+                type="button"
+                className="aw-btn aw-btn--primary aw-btn--sm"
+                data-testid="workbench-flow-new-guide"
+                onClick={() => setCreateGuideOpen(true)}
+              >
+                <Plus size={13} aria-hidden />
+                {t('workbenchFlow.studio.newBtn')}
+              </button>
+            </div>
+          </div>
+
+          <div className="wfs-rail__toolbar">
+            <select
+              data-testid="workbench-maintain-app"
+              aria-label={t('workbenchFlow.app')}
+              value={tab?.tabId ?? ''}
+              onChange={(e) => {
+                setSelectedTabId(e.target.value);
+                setSelectedDraftId('');
+                setSelectedNoteId('');
+              }}
+            >
+              <option value="" disabled>
+                {t('workbenchFlow.selectApp')}
+              </option>
+              {openTabsWithApp.map((x) => (
+                <option value={x.tabId} key={x.tabId}>
+                  {x.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="aw-icon-btn"
+              data-testid="workbench-maintain-refresh"
+              title={t('workbenchSkills.refresh')}
+              aria-label={t('workbenchSkills.refresh')}
+              onClick={() => refresh((n) => n + 1)}
+            >
+              <RefreshCw size={14} aria-hidden />
+            </button>
+          </div>
+
+          <div className="wfs-rail__list">
+          {!appId ? (
+            <div className="aw-empty-inline">
+              <p>{t('workbenchFlow.selectApp')}</p>
+              <button
+                type="button"
+                className="aw-btn aw-btn--secondary aw-btn--sm"
+                onClick={() => dispatchOpenWorkbenchApp()}
+              >
+                <Store size={13} aria-hidden />
+                {t('workbenchFlow.studio.openAppCenter')}
+              </button>
+            </div>
+          ) : loading ? (
+            <p className="aw-muted aw-pad-sm">{t('workbenchSkills.loading')}</p>
+          ) : !catalog ? (
+            <div className="aw-banner aw-banner--warn" role="alert">
+              <AlertTriangle size={14} aria-hidden />
+              <span>{t('workbenchSkills.changed')}</span>
+            </div>
+          ) : (
+            <>
+              <div className="wfs-group-label">
+                <span>{t('workbenchFlow.studio.groupWorkflows')}</span>
+                <span className="aw-tabular">{drafts.length}</span>
+              </div>
+              {drafts.length === 0 ? (
+                <p className="aw-muted aw-pad-sm">{t('workbenchDraft.noSkills')}</p>
+              ) : (
+                drafts.map((row) => {
+                  const isActive = !activeNote && activeDraft?.draft_id === row.draft_id;
+                  const actSt = row.activation?.status;
+                  const riskTier = row.summary.risk_tier;
+                  return (
+                    <button
+                      key={row.draft_id}
+                      type="button"
+                      className={`wfs-flow-item${isActive ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setSelectedNoteId('');
+                        setSelectedDraftId(row.draft_id);
+                      }}
+                    >
+                      <div className="wfs-flow-item__top">
+                        <span className="wfs-flow-item__title">{row.summary.name}</span>
+                        <span
+                          className={`aw-pill aw-tabular aw-pill--${
+                            actSt === 'active'
+                              ? 'safe'
+                              : row.pending || riskTier === 'write_batch'
+                                ? 'warn'
+                                : 'neutral'
+                          }`}
+                        >
+                          {row.pending
+                            ? t('workbenchFlow.studio.badgePending', { rev: row.flow_ref.revision })
+                            : riskTier
+                              ? t(`workbenchFlow.studio.riskTier_${riskTier}`)
+                              : `r${row.flow_ref.revision}`}
+                        </span>
+                      </div>
+                      <div className="wfs-flow-item__meta">
+                        <span>{t('workbenchFlow.studio.stepCount', { count: row.definition.steps.length })}</span>
+                        <span>·</span>
+                        <span>
+                          {actSt === 'active'
+                            ? t('workbenchFlow.studio.statusActive')
+                            : t('workbenchFlow.studio.trialRatio', { passed: row.activation?.passed ?? 0 })}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+
+              {teachingNotes.length > 0 && (
+                <>
+                  <div className="wfs-group-label">
+                    <span>{t('workbenchFlow.studio.groupTeachingNotes')}</span>
+                    <span className="aw-tabular">{teachingNotes.length}</span>
+                  </div>
+                  {teachingNotes.map((note) => {
+                    const isNoteActive = activeNote?.draft_id === note.draft_id;
+                    return (
+                      <button
+                        key={note.draft_id}
+                        type="button"
+                        data-testid={`workbench-teaching-note-${note.draft_id}`}
+                        className={`wfs-flow-item${isNoteActive ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setSelectedDraftId('');
+                          setSelectedNoteId(note.draft_id);
+                        }}
+                      >
+                        <div className="wfs-flow-item__top">
+                          <span className="wfs-flow-item__title">{note.summary.name}</span>
+                          <span className="aw-pill aw-pill--warn">{t('workbenchFlow.studio.badgeNeedsReview')}</span>
+                        </div>
+                        <div className="wfs-flow-item__meta">
+                          <span>
+                            {t('workbenchFlow.studio.recordedSteps', {
+                              count: note.summary.teaching.steps.length,
+                            })}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        <footer className="wfs-rail__foot">
+          <strong>{t('workbenchFlow.studio.footTitle')}</strong>
+          <span>{t('workbenchFlow.studio.footDesc')}</span>
+        </footer>
+      </aside>
+      )}
+
+      {/* Right / Center Workspace Wrapper */}
+      <div className={showLiveSplitPane ? 'wfs-split-right' : 'wfs-focus-right'}>
+        {showLiveSplitPane && (
+          <>
+            <div className="wfs-split-switcher">
+              <select
+                data-testid="workbench-maintain-app"
+                aria-label={t('workbenchFlow.app')}
+                value={tab?.tabId ?? ''}
+                onChange={(e) => {
+                  setSelectedTabId(e.target.value);
+                  setSelectedDraftId('');
+                  setSelectedNoteId('');
+                }}
+              >
+                <option value="" disabled>
+                  {t('workbenchFlow.selectApp')}
+                </option>
+                {openTabsWithApp.map((x) => (
+                  <option value={x.tabId} key={x.tabId}>
+                    {x.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                data-testid="workbench-split-flow-select"
+                aria-label={t('workbenchFlow.studio.groupWorkflows')}
+                value={currentSelectorValue}
+                onChange={(e) => handleSelectorChange(e.target.value)}
+              >
+                {drafts.length === 0 && teachingNotes.length === 0 && (
+                  <option value="">{t('workbenchDraft.noSkills')}</option>
+                )}
+                {drafts.length > 0 && (
+                  <optgroup label={`${t('workbenchFlow.studio.groupWorkflows')} (${drafts.length})`}>
+                    {drafts.map((row) => (
+                      <option key={row.draft_id} value={`draft:${row.draft_id}`}>
+                        {row.summary.name} · r{row.flow_ref.revision}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {teachingNotes.length > 0 && (
+                  <optgroup label={`${t('workbenchFlow.studio.groupTeachingNotes')} (${teachingNotes.length})`}>
+                    {teachingNotes.map((note) => (
+                      <option key={note.draft_id} value={`note:${note.draft_id}`}>
+                        [{t('workbenchFlow.studio.badgeNeedsReview')}] {note.summary.name} ({note.summary.teaching.steps.length})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+
+              <div className="wfs-split-head__ops" ref={menuWrapRef}>
+                {activeDraft && isAutomationDraft && (
+                  <div className="wfs-menu-anchor">
+                    <button
+                      type="button"
+                      className={`aw-btn aw-btn--secondary aw-btn--sm${addMenuOpen ? ' is-open' : ''}`}
+                      disabled={actionBusy}
+                      data-testid="workbench-add-upgrade-menu"
+                      aria-expanded={addMenuOpen}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setAddMenuOpen((v) => !v);
+                      }}
+                    >
+                      <Plus size={13} aria-hidden />
+                      <span>{t('workbenchFlow.studio.addUpgradeMenuBtn')}</span>
+                      <ChevronDown size={12} aria-hidden />
+                    </button>
+                    {addMenuOpen && (
+                      <div className="wfs-popover" role="menu">
+                        {!firstLoopStep && (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="wfs-popover__item"
+                              data-testid="workbench-upgrade-batch-btn"
+                              onClick={() => {
+                                setAddMenuOpen(false);
+                                setBatchModalOpen(true);
+                              }}
+                            >
+                              <Layers size={14} aria-hidden />
+                              <div>
+                                <strong>{t('workbenchFlow.studio.upgradeBatchBtn')}</strong>
+                                <small>{t('workbenchFlow.studio.menuBatchDesc')}</small>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="wfs-popover__item"
+                              data-testid="workbench-upgrade-dataset-btn"
+                              onClick={() => {
+                                setAddMenuOpen(false);
+                                setDatasetModalOpen(true);
+                              }}
+                            >
+                              <FileSpreadsheet size={14} aria-hidden />
+                              <div>
+                                <strong>{t('workbenchFlow.studio.upgradeDatasetBtn')}</strong>
+                                <small>{t('workbenchFlow.studio.menuDatasetDesc')}</small>
+                              </div>
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item"
+                          data-testid="workbench-insert-extract-btn"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            setExtractModalOpen(true);
+                          }}
+                        >
+                          <Table2 size={14} aria-hidden />
+                          <div>
+                            <strong>{t('workbenchFlow.studio.insertExtractBtn')}</strong>
+                            <small>{t('workbenchFlow.studio.menuExtractDesc')}</small>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item"
+                          data-testid="workbench-insert-if-btn"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            setIfModalOpen(true);
+                          }}
+                        >
+                          <GitBranch size={14} aria-hidden />
+                          <div>
+                            <strong>{t('workbenchFlow.studio.insertIfBtn')}</strong>
+                            <small>{t('workbenchFlow.studio.menuIfDesc')}</small>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item"
+                          data-testid="workbench-insert-human-pause-btn"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            setHumanPauseModalOpen(true);
+                          }}
+                        >
+                          <Hand size={14} aria-hidden />
+                          <div>
+                            <strong>{t('workbenchFlow.studio.insertHumanPauseBtn')}</strong>
+                            <small>{t('workbenchFlow.studio.menuPauseDesc')}</small>
+                          </div>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="wfs-menu-anchor">
+                  <button
+                    type="button"
+                    className="aw-icon-btn"
+                    data-testid="workbench-more-actions-menu"
+                    title={t('workbenchFlow.studio.moreActionsAria')}
+                    aria-label={t('workbenchFlow.studio.moreActionsAria')}
+                    aria-expanded={moreMenuOpen}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      setMoreMenuOpen((v) => !v);
+                    }}
+                  >
+                    <MoreHorizontal size={15} aria-hidden />
+                  </button>
+                  {moreMenuOpen && (
+                    <div className="wfs-popover wfs-popover--compact" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="wfs-popover__item"
+                        data-testid="workbench-flow-new-guide"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setCreateGuideOpen(true);
+                        }}
+                      >
+                        <Plus size={14} aria-hidden />
+                        <span>{t('workbenchFlow.studio.newBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="wfs-popover__item"
+                        data-testid="workbench-maintain-refresh"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          refresh((n) => n + 1);
+                        }}
+                      >
+                        <RefreshCw size={14} aria-hidden />
+                        <span>{t('workbenchSkills.refresh')}</span>
+                      </button>
+                      {activeDraft && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setJsonModalOpen(true);
+                          }}
+                        >
+                          <Code2 size={14} aria-hidden />
+                          <span>{t('workbenchFlow.studio.viewDefinitionBtn')}</span>
+                        </button>
+                      )}
+                      {activeDraft && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void openPinModal();
+                          }}
+                        >
+                          <Pin size={14} aria-hidden />
+                          <span>{t('workbenchFlow.studio.pinToAssistantBtn')}</span>
+                        </button>
+                      )}
+                      {activeDraft && isAutomationDraft && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item is-danger"
+                          data-testid="workbench-automation-delete-btn"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setDeleteError(null);
+                            setDeleteTarget({ kind: 'draft', draft: activeDraft });
+                          }}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                          <span>{t('workbenchFlow.studio.deleteDraftBtn')}</span>
+                        </button>
+                      )}
+                      {activeNote && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="wfs-popover__item is-danger"
+                          data-testid="workbench-teaching-delete-btn"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setDeleteError(null);
+                            setDeleteTarget({ kind: 'teaching', note: activeNote });
+                          }}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                          <span>{t('workbenchFlow.studio.deleteTeachingBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {renderLayoutSwitcher()}
+              </div>
+            </div>
+
+            {(activeDraft || activeNote) && (
+              <div className="wfs-split-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={splitTab === 'steps'}
+                  data-testid="workbench-split-tab-steps"
+                  className={`wfs-split-tabs__btn${splitTab === 'steps' ? ' is-active' : ''}`}
+                  onClick={() => setSplitTab('steps')}
+                >
+                  <span>{t('workbenchFlow.studio.tabSteps')}</span>
+                  <span className="wfs-split-tabs__count aw-tabular">{totalStepCount}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={splitTab === 'inspector'}
+                  data-testid="workbench-split-tab-inspector"
+                  className={`wfs-split-tabs__btn${splitTab === 'inspector' ? ' is-active' : ''}`}
+                  onClick={() => setSplitTab('inspector')}
+                >
+                  <span>{t('workbenchFlow.studio.tabInspector')}</span>
+                  {(selectedStep || selectedNoteStep) && (
+                    <span className="wfs-split-tabs__count aw-tabular">#{currentStepNum}</span>
+                  )}
+                </button>
+                {activeDraft && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={splitTab === 'run'}
+                    data-testid="workbench-split-tab-run"
+                    className={`wfs-split-tabs__btn${splitTab === 'run' ? ' is-active' : ''}`}
+                    onClick={() => setSplitTab('run')}
+                  >
+                    <span>{t('workbenchFlow.studio.tabRunLedger')}</span>
+                    {runResult && (
+                      <span
+                        className={`aw-pill aw-pill--${runResult.status === 'completed' ? 'safe' : 'warn'}`}
+                        style={{ padding: '0 5px', fontSize: '10.5px' }}
+                      >
+                        {runResult.status}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+      {/* Center Stage: Pipeline Spine + Embedded TaskEditor + Collapsible Verification Dock */}
+      {(!showLiveSplitPane || splitTab !== 'inspector') && (
+      <section className="wfs-center" aria-label={t('workbenchFlow.studio.canvasAria')}>
+        {!appId ? (
+          <div className="wfs-empty">
+            <div className="wfs-empty__icon">
+              <Workflow size={24} aria-hidden />
+            </div>
+            <h3>{t('workbenchFlow.studio.emptyNoAppTitle')}</h3>
+            <p>{t('workbenchFlow.maintain')}</p>
+            <div className="aw-row-actions">
+              <button
+                type="button"
+                className="aw-btn aw-btn--primary"
+                onClick={() => dispatchOpenWorkbenchApp()}
+              >
+                <Store size={14} aria-hidden />
+                {t('workbenchFlow.studio.openAppCenter')}
+              </button>
+              <button
+                type="button"
+                className="aw-btn aw-btn--secondary"
+                onClick={() => setCreateGuideOpen(true)}
+              >
+                <Plus size={14} aria-hidden />
+                {t('workbenchFlow.studio.howToCreateBtn')}
+              </button>
+            </div>
+          </div>
+        ) : catalog && !catalog.access?.design ? (
+          <div className="wfs-empty" data-testid="workbench-maintain-readonly">
+            <div className="wfs-empty__icon">
+              <ShieldCheck size={24} aria-hidden />
+            </div>
+            <h3>{t('workbenchFlow.studio.readonlyTitle')}</h3>
+            <p>{t('workbenchFlow.readOnly')}</p>
+            <button
+              type="button"
+              className="aw-btn aw-btn--secondary"
+              onClick={() => dispatchOpenWorkbenchApp({ appId })}
+            >
+              <Store size={14} aria-hidden />
+              {t('workbenchFlow.studio.backToPageTasks')}
+            </button>
+          </div>
+        ) : activeNote ? (
+          <>
+            {!showLiveSplitPane ? (
+            <header className="wfs-topbar">
+              <div>
+                <div className="wfs-topbar__title-row">
+                  <h1>
+                    <bdi>{activeNote.summary.name}</bdi>
+                  </h1>
+                  <span className="aw-pill aw-pill--warn">{t('workbenchFlow.studio.badgeNeedsReview')}</span>
+                </div>
+                <div className="wfs-topbar__sub">
+                  {tab?.title} · {t('workbenchFlow.studio.teachingPreviewSub')}
+                </div>
+              </div>
+
+              <div className="wfs-topbar__actions">
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--danger-subtle aw-btn--sm"
+                  disabled={actionBusy}
+                  data-testid="workbench-teaching-delete-btn"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteTarget({ kind: 'teaching', note: activeNote });
+                  }}
+                >
+                  <Trash2 size={13} aria-hidden />
+                  {t('workbenchFlow.studio.deleteTeachingBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--primary aw-btn--sm"
+                  disabled={actionBusy || noteSteps.length === 0}
+                  data-testid="workbench-teaching-compile-btn"
+                  onClick={() => void handleCompileTeaching(activeNote)}
+                >
+                  <Sparkles size={13} aria-hidden />
+                  {actionBusy ? t('workbenchFlow.studio.compilingBtn') : t('workbenchFlow.studio.compileDirectBtn')}
+                </button>
+              </div>
+            </header>
+            ) : (
+              <div className="wfs-split-note-bar">
+                <span className="aw-pill aw-pill--warn">{t('workbenchFlow.studio.badgeNeedsReview')}</span>
+                <span className="aw-muted" style={{ fontSize: '12px', flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t('workbenchFlow.studio.teachingPreviewSub')}
+                </span>
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--primary aw-btn--sm"
+                  disabled={actionBusy || noteSteps.length === 0}
+                  data-testid="workbench-teaching-compile-btn"
+                  onClick={() => void handleCompileTeaching(activeNote)}
+                >
+                  <Sparkles size={13} aria-hidden />
+                  {actionBusy ? t('workbenchFlow.studio.compilingBtn') : t('workbenchFlow.studio.compileDirectBtn')}
+                </button>
+              </div>
+            )}
+
+            <div className="wfs-canvas">
+              <div className="wfs-canvas__inner">
+                {actionError && (
+                  <div className="aw-banner aw-banner--danger" role="alert" style={{ marginBottom: '12px' }}>
+                    <AlertTriangle size={14} aria-hidden />
+                    <span>{actionError}</span>
+                  </div>
+                )}
+
+                {(!activeNote.summary.teaching.controls ||
+                  Object.keys(activeNote.summary.teaching.controls).length === 0) && (
+                  <div className="aw-banner aw-banner--warn" role="status" style={{ marginBottom: '12px' }}>
+                    <AlertTriangle size={14} aria-hidden />
+                    <span>{t('workbenchFlow.studio.teachingNoHintsNotice')}</span>
+                  </div>
+                )}
+
+                {activeNote.summary.teaching.gaps.length > 0 && (
+                  <div className="aw-banner aw-banner--warn" role="status" style={{ marginBottom: '12px' }}>
+                    <AlertTriangle size={14} aria-hidden />
+                    <span>
+                      {t('workbenchFlow.studio.teachingGapsTitle', {
+                        count: activeNote.summary.teaching.gaps.length,
+                      })}
+                      ：
+                      {activeNote.summary.teaching.gaps
+                        .map((g) => t(`workbenchTeaching.reason.${g.reason}`))
+                        .join(' / ')}
+                    </span>
+                  </div>
+                )}
+
+                <div className="wfs-spine" role="list" aria-label={t('workbenchFlow.studio.stepsAria')}>
+                  {noteSteps.map((step, idx) => {
+                    const selected = idx === safeStepIdx;
+                    const hint = step.control_ref ? activeNote.summary.teaching.controls?.[step.control_ref] : undefined;
+                    const label = hint?.accessibleName || hint?.labelText || hint?.textExact;
+                    const hintMeta = hint
+                      ? [
+                          hint.tag,
+                          hint.testId ? `testId=${hint.testId}` : null,
+                          hint.idAttr ? `id=${hint.idAttr}` : null,
+                          hint.tableContext?.columnHeader ? `列「${hint.tableContext.columnHeader}」` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : '';
+                    return (
+                      <div
+                        key={idx}
+                        className={`wfs-spine-node${selected ? ' is-selected' : ''}`}
+                        role="listitem"
+                      >
+                        <span className="wfs-spine-badge">{idx + 1}</span>
+                        <div className="wfs-step-card-wrap">
+                          <button
+                            type="button"
+                            className="wfs-step-card"
+                            onClick={() => setSelectedStepIdx(idx)}
+                          >
+                            <div className="wfs-step-card__main">
+                              <div className="wfs-step-card__head">
+                                <span
+                                  className="wfs-step-card__title"
+                                  title={`${t(`workbenchTeaching.kind.${step.kind}`)}${label ? `「${label}」` : ''}`}
+                                >
+                                  {t(`workbenchTeaching.kind.${step.kind}`)}
+                                  {label ? `「${label}」` : ''}
+                                </span>
+                                <span className="wfs-step-card__op">{step.kind}</span>
+                              </div>
+                              <div className="wfs-step-card__meta">
+                                {hintMeta
+                                  ? t('workbenchFlow.studio.teachingStepWithHint', { hint: hintMeta })
+                                  : t('workbenchFlow.studio.teachingStepNoHint', {
+                                      frame: step.frame,
+                                      control: step.control,
+                                    })}
+                              </div>
+                            </div>
+                            <ChevronRight size={14} aria-hidden />
+                          </button>
+                          {showLiveSplitPane && (
+                            <button
+                              type="button"
+                              className="aw-icon-btn wfs-step-run-btn"
+                              title={t('workbenchFlow.studio.editLocatorBtn')}
+                              aria-label={t('workbenchFlow.studio.editLocatorBtn')}
+                              onClick={() => {
+                                setSelectedStepIdx(idx);
+                                setSplitTab('inspector');
+                              }}
+                            >
+                              <SlidersHorizontal size={12} aria-hidden />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </>
+        ) : !activeDraft || !activeSummary ? (
+          <div className="wfs-empty">
+            <div className="wfs-empty__icon">
+              <Workflow size={24} aria-hidden />
+            </div>
+            <h3>{loading ? t('workbenchSkills.loading') : t('workbenchFlow.studio.emptyNoDraftTitle')}</h3>
+            <p>{t('workbenchFlow.studio.emptyNoDraftDesc')}</p>
+            {!loading && (
+              <div className="aw-row-actions">
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--primary"
+                  onClick={() => dispatchOpenWorkbenchApp({ appId, drawerIntent: 'teach' })}
+                >
+                  <Play size={14} aria-hidden />
+                  {t('workbenchFlow.studio.goTeachBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary"
+                  onClick={() => dispatchOpenWorkbenchApp({ appId, drawerIntent: 'pick' })}
+                >
+                  <Target size={14} aria-hidden />
+                  {t('workbenchFlow.studio.goPickBtn')}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {!showLiveSplitPane && (
+            <header className="wfs-topbar">
+              <div>
+                <div className="wfs-topbar__title-row">
+                  <h1>
+                    <bdi>{activeSummary.name}</bdi>
+                  </h1>
+                  <span
+                    className={`aw-pill aw-tabular aw-pill--${
+                      activationStatus === 'active'
+                        ? 'safe'
+                        : activeDraft.pending || activeSummary.risk_tier === 'write_batch'
+                          ? 'warn'
+                          : 'neutral'
+                    }`}
+                  >
+                    {activationStatus === 'active'
+                      ? t('workbenchFlow.studio.activeRevBadge', { rev: activeDraft.flow_ref.revision })
+                      : activeDraft.pending
+                        ? t('workbenchFlow.studio.pendingRevBadge', { rev: activeDraft.flow_ref.revision })
+                        : activeSummary.risk_tier
+                          ? `${t(`workbenchFlow.studio.riskTier_${activeSummary.risk_tier}`)} · r${activeDraft.flow_ref.revision}`
+                          : `r${activeDraft.flow_ref.revision}`}
+                  </span>
+                </div>
+                <div className="wfs-topbar__sub">
+                  {tab?.title} · {t('workbenchFlow.studio.headerSub')}
+                </div>
+              </div>
+
+              <div className="wfs-topbar__actions">
+                {isAutomationDraft && (
+                  <>
+                    {!firstLoopStep && (
+                      <>
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={actionBusy}
+                          data-testid="workbench-upgrade-batch-btn"
+                          onClick={() => setBatchModalOpen(true)}
+                        >
+                          <Layers size={13} aria-hidden />
+                          {t('workbenchFlow.studio.upgradeBatchBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={actionBusy}
+                          data-testid="workbench-upgrade-dataset-btn"
+                          onClick={() => setDatasetModalOpen(true)}
+                        >
+                          <FileSpreadsheet size={13} aria-hidden />
+                          {t('workbenchFlow.studio.upgradeDatasetBtn')}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--secondary aw-btn--sm"
+                      disabled={actionBusy}
+                      data-testid="workbench-insert-extract-btn"
+                      onClick={() => setExtractModalOpen(true)}
+                    >
+                      <Table2 size={13} aria-hidden />
+                      {t('workbenchFlow.studio.insertExtractBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--secondary aw-btn--sm"
+                      disabled={actionBusy}
+                      data-testid="workbench-insert-if-btn"
+                      onClick={() => setIfModalOpen(true)}
+                    >
+                      <GitBranch size={13} aria-hidden />
+                      {t('workbenchFlow.studio.insertIfBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--secondary aw-btn--sm"
+                      disabled={actionBusy}
+                      data-testid="workbench-insert-human-pause-btn"
+                      onClick={() => setHumanPauseModalOpen(true)}
+                    >
+                      <Hand size={13} aria-hidden />
+                      {t('workbenchFlow.studio.insertHumanPauseBtn')}
+                    </button>
+                  </>
+                )}
+                {isAutomationDraft && (
+                  <button
+                    type="button"
+                    className="aw-btn aw-btn--danger-subtle aw-btn--sm"
+                    disabled={actionBusy}
+                    data-testid="workbench-automation-delete-btn"
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget({ kind: 'draft', draft: activeDraft });
+                    }}
+                  >
+                    <Trash2 size={13} aria-hidden />
+                    {t('workbenchFlow.studio.deleteDraftBtn')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary aw-btn--sm"
+                  onClick={() => setJsonModalOpen(true)}
+                >
+                  <Code2 size={13} aria-hidden />
+                  {t('workbenchFlow.studio.viewDefinitionBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary aw-btn--sm"
+                  onClick={() => void openPinModal()}
+                >
+                  <Pin size={13} aria-hidden />
+                  {t('workbenchFlow.studio.pinToAssistantBtn')}
+                </button>
+                {!liveLinkedView && (
+                  <button
+                    type="button"
+                    className="aw-btn aw-btn--primary aw-btn--sm"
+                    onClick={() => dispatchOpenWorkbenchApp({ appId, drawerIntent: 'tasks' })}
+                  >
+                    <Play size={13} aria-hidden />
+                    {t('workbenchFlow.studio.trialOnPageBtn')}
+                  </button>
+                )}
+              </div>
+            </header>
+            )}
+
+            {showLiveSplitPane && splitTab === 'run' ? (
+              <div className="wfs-canvas wfs-run-pane" data-testid="workbench-split-run-pane">
+                <div className="wfs-canvas__inner">
+                  {actionError && (
+                    <div className="aw-banner aw-banner--danger" role="alert">
+                      <AlertTriangle size={14} aria-hidden />
+                      <span>{actionError}</span>
+                    </div>
+                  )}
+                  {renderRunLedgerBody()}
+                </div>
+              </div>
+            ) : (
+            <div className="wfs-canvas">
+              <div className="wfs-canvas__inner">
+                {actionError && (
+                  <div className="aw-banner aw-banner--danger" role="alert" style={{ marginBottom: '12px' }}>
+                    <AlertTriangle size={14} aria-hidden />
+                    <span>{actionError}</span>
+                  </div>
+                )}
+
+                {isAutomationDraft && (activeDraft.catalog?.review_items?.length ?? 0) > 0 && (() => {
+                  const reviewItems = activeDraft.catalog!.review_items;
+                  const manualCount = reviewItems.filter((it) => it.code === 'MANUAL_STEP').length;
+                  return (
+                    <details className="wfs-review-fold" data-testid="workbench-review-items-fold">
+                      <summary className="wfs-review-fold__summary">
+                        <span className="wfs-review-fold__left">
+                          <AlertTriangle size={14} aria-hidden />
+                          <strong>{t('workbenchFlow.studio.reviewItemsTitle', { count: reviewItems.length })}</strong>
+                          <span className="aw-muted">{t('workbenchFlow.studio.reviewItemsExpandHint')}</span>
+                        </span>
+                        {manualCount > 0 && (
+                          <button
+                            type="button"
+                            className="aw-btn aw-btn--secondary aw-btn--sm"
+                            disabled={actionBusy}
+                            data-testid="workbench-convert-all-pauses-btn"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void handleReviseAutomation('convert_pause_to_click', { convert_all: true });
+                            }}
+                          >
+                            <MousePointerClick size={12} aria-hidden />
+                            {t('workbenchFlow.studio.convertAllPausesBtn', { count: manualCount })}
+                          </button>
+                        )}
+                      </summary>
+                      <ul className="wfs-review-fold__list">
+                        {reviewItems.map((item, idx) => (
+                          <li key={idx}>
+                            <button
+                              type="button"
+                              className="wfs-review-fold__item"
+                              onClick={() => {
+                                const hitIdx = flatSteps.findIndex((s) => s.id === item.step_id);
+                                if (hitIdx >= 0) {
+                                  setSelectedStepId(item.step_id);
+                                  setSelectedStepIdx(hitIdx);
+                                }
+                              }}
+                            >
+                              {item.message}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  );
+                })()}
+
+                {isAutomationDraft && dynamicInputEntries.length > 0 && (
+                  <details
+                    className="wfs-trial-inputs"
+                    open={trialInputsOpen}
+                    onToggle={(ev) => setTrialInputsOpen((ev.currentTarget as HTMLDetailsElement).open)}
+                    data-testid="workbench-trial-inputs-fold"
+                  >
+                    <summary className="wfs-trial-inputs__summary">
+                      <span className="wfs-trial-inputs__title">
+                        <strong>
+                          {t('workbenchFlow.studio.trialInputsTitle', {
+                            filled: filledTrialInputCount,
+                            total: dynamicInputEntries.length,
+                          })}
+                        </strong>
+                        <span className="aw-muted">{t('workbenchFlow.studio.trialInputsMemoryHint')}</span>
+                      </span>
+                    </summary>
+                    <div className="wfs-trial-inputs__grid">
+                      {dynamicInputEntries.map((entry) => (
+                        <label key={entry.ref} className="wfs-trial-inputs__field">
+                          <span>{entry.label}</span>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={trialInputs[entry.ref] ?? ''}
+                            placeholder={t('workbenchFlow.studio.trialInputPlaceholder', { label: entry.label })}
+                            data-testid={`workbench-trial-input-${entry.ref}`}
+                            onChange={(ev) =>
+                              setTrialInputs((prev) => ({ ...prev, [entry.ref]: ev.target.value }))
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </details>
+                )}
+
+                {/* Connected Visual Execution Spine (supports M3 indented blocks for table.for_each_row / flow.if) */}
+                <div className="wfs-spine" role="list" aria-label={t('workbenchFlow.studio.stepsAria')}>
+                  {(() => {
+                    const executableSingleOps = new Set([
+                      'browser.click',
+                      'browser.fill',
+                      'browser.select',
+                      'browser.check',
+                      'browser.wait_for',
+                      'browser.download',
+                      'data.extract_fields',
+                    ]);
+                    const renderLeaf = (step: DefinitionStep, keyPrefix: string, badgeNum: number) => {
+                      const selected = selectedStep === step;
+                      const tref = step.target_ref || step.row_ref || step.table_ref;
+                      const targetSpec = tref ? activeDraft.catalog?.targets?.[tref] : undefined;
+                      const canStepOver = Boolean(
+                        isAutomationDraft &&
+                          step.id &&
+                          step.op &&
+                          executableSingleOps.has(step.op) &&
+                          targetSpec?.within_ref !== '$current_row' &&
+                          tab?.tabId,
+                      );
+                      const stepTitleText = formatStepTitle(step, badgeNum - 1);
+                      const hasVerifiableForStep = Boolean(
+                        targetSpec?.strategies?.some((st) => HIGHLIGHT_SUPPORTED_BY.has(st.by)),
+                      );
+                      return (
+                        <div
+                          key={step.id ?? keyPrefix}
+                          className={`wfs-spine-node${selected ? ' is-selected' : ''}`}
+                          role="listitem"
+                        >
+                          <span className="wfs-spine-badge">{badgeNum}</span>
+                          <div className="wfs-step-card-col">
+                            <div className="wfs-step-card-wrap">
+                              <button
+                                type="button"
+                                className="wfs-step-card"
+                                onClick={() => {
+                                  setSelectedStepId(step.id || '');
+                                  setSelectedStepIdx(Math.max(0, flatSteps.indexOf(step)));
+                                }}
+                              >
+                                <div className="wfs-step-card__main">
+                                  <div className="wfs-step-card__head">
+                                    <span className="wfs-step-card__title" title={stepTitleText}>
+                                      {stepTitleText}
+                                    </span>
+                                    {step.mutating && (
+                                      <span className="aw-pill aw-pill--warn">{t('workbenchFlow.studio.mutatingTag')}</span>
+                                    )}
+                                    {(step.op === 'browser.fill' || step.op === 'browser.select') && (() => {
+                                      const b = step.op === 'browser.fill' ? step.value_binding : step.option_binding;
+                                      if (b?.source !== 'input' || !b.ref) return null;
+                                      const hasVal = Boolean((trialInputs[b.ref] ?? '').trim());
+                                      return (
+                                        <span className={`aw-pill ${hasVal ? 'aw-pill--safe' : 'aw-pill--neutral'}`}>
+                                          {hasVal
+                                            ? t('workbenchFlow.studio.trialInputFilledBadge')
+                                            : t('workbenchFlow.studio.trialInputEmptyBadge')}
+                                        </span>
+                                      );
+                                    })()}
+                                    {step.op && <span className="wfs-step-card__op">{step.op}</span>}
+                                  </div>
+                                  <div className="wfs-step-card__meta" title={targetSpec?.label || undefined}>
+                                    {[
+                                      step.id ? `id: ${step.id}` : null,
+                                      targetSpec ? `${t('workbenchFlow.studio.targetLocatorTitle')}: ${targetSpec.label}` : null,
+                                      targetSpec?.within_ref ? `scope: ${targetSpec.within_ref}` : null,
+                                      step.source_ref ? `${t('workbenchFlow.studio.sourceLabel')}: ${step.source_ref}` : null,
+                                      step.format ? step.format.toUpperCase() : null,
+                                      Array.isArray(step.fields) && step.fields.length > 0
+                                        ? `${t('workbenchFlow.studio.fieldsLabel')}: ${step.fields.join(', ')}`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ') || t('workbenchFlow.studio.controlledStepHint')}
+                                  </div>
+                                </div>
+                                {!showLiveSplitPane && <ChevronRight size={14} aria-hidden />}
+                              </button>
+                              {canStepOver && (
+                                <button
+                                  type="button"
+                                  className="aw-icon-btn wfs-step-run-btn"
+                                  disabled={runBusy || Boolean(stepRunId)}
+                                  title={t('workbenchFlow.studio.runSingleStepBtn')}
+                                  aria-label={t('workbenchFlow.studio.runSingleStepBtn')}
+                                  data-testid={`workbench-single-step-run-${step.id}`}
+                                  onClick={() => step.id && void handleRunSingleStep(step.id)}
+                                >
+                                  <Play size={12} aria-hidden />
+                                </button>
+                              )}
+                              {showLiveSplitPane && !selected && (
+                                <button
+                                  type="button"
+                                  className="aw-icon-btn wfs-step-run-btn"
+                                  title={t('workbenchFlow.studio.editLocatorBtn')}
+                                  aria-label={t('workbenchFlow.studio.editLocatorBtn')}
+                                  data-testid={`workbench-step-inspect-${step.id ?? badgeNum}`}
+                                  onClick={() => {
+                                    setSelectedStepId(step.id || '');
+                                    setSelectedStepIdx(Math.max(0, flatSteps.indexOf(step)));
+                                    setSplitTab('inspector');
+                                  }}
+                                >
+                                  <SlidersHorizontal size={12} aria-hidden />
+                                </button>
+                              )}
+                            </div>
+                            {showLiveSplitPane && selected && (
+                              <div className="wfs-step-quickbar">
+                                {hasVerifiableForStep && tab?.tabId && (
+                                  <button
+                                    type="button"
+                                    className="wfs-quickbar-btn"
+                                    disabled={verifyBusy}
+                                    onClick={() => void handleVerifyHighlight(false)}
+                                  >
+                                    <Crosshair size={12} aria-hidden />
+                                    <span>{t('workbenchFlow.studio.reHighlightLiveBtn')}</span>
+                                  </button>
+                                )}
+                                {isAutomationDraft && step.op === 'human.pause' && tref && (
+                                  <button
+                                    type="button"
+                                    className="wfs-quickbar-btn is-primary"
+                                    disabled={actionBusy}
+                                    data-testid="workbench-inline-convert-pause-btn"
+                                    onClick={() =>
+                                      step.id &&
+                                      void handleReviseAutomation('convert_pause_to_click', { step_id: step.id })
+                                    }
+                                  >
+                                    <MousePointerClick size={12} aria-hidden />
+                                    <span>{t('workbenchFlow.studio.convertPauseToClickBtn')}</span>
+                                  </button>
+                                )}
+                                {isAutomationDraft && step.id && tab?.tabId && (
+                                  <button
+                                    type="button"
+                                    className="wfs-quickbar-btn"
+                                    disabled={actionBusy || pickInsertBusy}
+                                    title={t('workbenchFlow.studio.insertPickedBeforeTip')}
+                                    data-testid="workbench-inline-insert-picked-btn"
+                                    onClick={() => step.id && void handleInsertPickedClickBefore(step.id)}
+                                  >
+                                    <Plus size={12} aria-hidden />
+                                    <span>
+                                      {pickInsertBusy
+                                        ? t('workbenchFlow.studio.pickingInsertBusy')
+                                        : t('workbenchFlow.studio.insertPickedBeforeBtn')}
+                                    </span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="wfs-quickbar-btn"
+                                  onClick={() => setSplitTab('inspector')}
+                                >
+                                  <SlidersHorizontal size={12} aria-hidden />
+                                  <span>{t('workbenchFlow.studio.editLocatorBtn')}</span>
+                                </button>
+                                {isAutomationDraft && step.id && flatSteps.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="wfs-quickbar-btn is-danger"
+                                    disabled={actionBusy}
+                                    title={t('workbenchFlow.studio.deleteStepTip')}
+                                    data-testid="workbench-inline-delete-step-btn"
+                                    onClick={() => step.id && void handleDeleteStep(step.id)}
+                                  >
+                                    <Trash2 size={12} aria-hidden />
+                                    <span>{t('workbenchFlow.studio.deleteStepBtn')}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    };
+
+                    const renderNode = (step: DefinitionStep, keyPrefix: string): React.ReactNode => {
+                      const badgeNum = Math.max(1, flatSteps.indexOf(step) + 1);
+                      const selected = selectedStep === step;
+                      if (step.op === 'table.for_each_row') {
+                        return (
+                          <div
+                            key={step.id ?? keyPrefix}
+                            className={`wfs-block wfs-block--loop${selected ? ' is-selected' : ''}`}
+                            role="listitem"
+                          >
+                            <button
+                              type="button"
+                              className="wfs-block__head"
+                              onClick={() => {
+                                setSelectedStepId(step.id || '');
+                                setSelectedStepIdx(badgeNum - 1);
+                              }}
+                            >
+                              <div className="wfs-step-card__main">
+                                <div className="wfs-step-card__head">
+                                  <Layers size={14} aria-hidden />
+                                  <span className="wfs-step-card__title">{formatStepTitle(step, badgeNum - 1)}</span>
+                                  <span className="aw-pill aw-pill--neutral">
+                                    ≤ {step.max_pages ?? 500} 页 / {step.max_rows ?? 5000} 条
+                                  </span>
+                                  <span className="wfs-step-card__op">{step.op}</span>
+                                </div>
+                                <div className="wfs-step-card__meta">
+                                  {t('workbenchFlow.studio.loopBodyLabel')}
+                                  {step.pagination?.mode === 'next_button'
+                                    ? ` · ${t('workbenchFlow.studio.paginationNextBtn')}`
+                                    : ` · ${t('workbenchFlow.studio.paginationCurrentOnly')}`}
+                                </div>
+                              </div>
+                              <ChevronRight size={14} aria-hidden />
+                            </button>
+                            <div className="wfs-block__children">
+                              {(step.body ?? []).map((child, ci) => renderNode(child, `${keyPrefix}-b-${ci}`))}
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (step.op === 'flow.if') {
+                        return (
+                          <div
+                            key={step.id ?? keyPrefix}
+                            className={`wfs-block wfs-block--if${selected ? ' is-selected' : ''}`}
+                            role="listitem"
+                          >
+                            <button
+                              type="button"
+                              className="wfs-block__head"
+                              onClick={() => {
+                                setSelectedStepId(step.id || '');
+                                setSelectedStepIdx(badgeNum - 1);
+                              }}
+                            >
+                              <div className="wfs-step-card__main">
+                                <div className="wfs-step-card__head">
+                                  <GitBranch size={14} aria-hidden />
+                                  <span className="wfs-step-card__title">{formatStepTitle(step, badgeNum - 1)}</span>
+                                  <span className="wfs-step-card__op">{step.op}</span>
+                                </div>
+                              </div>
+                              <ChevronRight size={14} aria-hidden />
+                            </button>
+                            <div className="wfs-block__children">
+                              <div className="wfs-block__branch-label">{t('workbenchFlow.studio.branchThenLabel')}</div>
+                              {(step.then ?? []).map((child, ci) => renderNode(child, `${keyPrefix}-t-${ci}`))}
+                              {Array.isArray(step.else) && step.else.length > 0 && (
+                                <>
+                                  <div className="wfs-block__branch-label">{t('workbenchFlow.studio.branchElseLabel')}</div>
+                                  {step.else.map((child, ci) => renderNode(child, `${keyPrefix}-e-${ci}`))}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }
+                      return renderLeaf(step, keyPrefix, badgeNum);
+                    };
+
+                    return steps.map((s, idx) => renderNode(s, `top-${idx}`));
+                  })()}
+                </div>
+
+                {/* Real P5.10 TaskEditor for read-only ReadPlan drafts only */}
+                {!isAutomationDraft && activeDraft.editable && appId && agent && mode && (
+                  <section className="wfs-editor-section gwb-task-draft">
+                    <div className="wfs-editor-section__head">
+                      <h3>{t('workbenchFlow.studio.editorSectionTitle')}</h3>
+                      <span className="aw-pill aw-pill--neutral">Definition v2</span>
+                    </div>
+                    <TaskEditor
+                      key={activeDraft.edit_version}
+                      professional
+                      row={activeDraft}
+                      scope={{ app_id: appId, agent_id: agent, mode }}
+                      disabled={false}
+                      onChange={() => refresh((n) => n + 1)}
+                    />
+                  </section>
+                )}
+              </div>
+            </div>
+            )}
+
+            {/* Slim Sticky Run Bar in Live Split mode; Collapsible 44px Verification Dock in Focus 3-Col mode */}
+            {showLiveSplitPane ? (
+              <footer className="wfs-split-runbar" aria-label={t('workbenchFlow.studio.dockAria')}>
+                {renderRunActionButtons(true)}
+              </footer>
+            ) : (
+            <section className="wfs-dock" aria-label={t('workbenchFlow.studio.dockAria')}>
+              <div className="wfs-dock__bar">
+                <button
+                  type="button"
+                  className="wfs-dock__toggle"
+                  aria-expanded={dockExpanded}
+                  onClick={() => setDockExpanded((v) => !v)}
+                >
+                  {dockExpanded ? <ChevronDown size={15} aria-hidden /> : <ChevronUp size={15} aria-hidden />}
+                  <span>
+                    {isAutomationDraft ? t('workbenchFlow.studio.batchDockTitle') : t('workbenchFlow.studio.dockTitle')}
+                  </span>
+                  {!isAutomationDraft && (
+                    <span
+                      className={`aw-pill aw-tabular aw-pill--${
+                        activationStatus === 'active' || activationPassed >= 2 ? 'safe' : 'neutral'
+                      }`}
+                    >
+                      {t('workbenchFlow.studio.trialRatio', { passed: activationPassed })}
+                    </span>
+                  )}
+                  {isAutomationDraft && runResult && (
+                    <span
+                      className={`aw-pill aw-tabular aw-pill--${
+                        runResult.status === 'completed' ? 'safe' : 'warn'
+                      }`}
+                    >
+                      {runResult.status} · {t('workbenchFlow.studio.runCounterZeroLlm')}
+                    </span>
+                  )}
+                </button>
+                {renderRunActionButtons(false)}
+              </div>
+              {dockExpanded && (
+                <div className="wfs-dock__body">
+                  {renderRunLedgerBody()}
+                </div>
+              )}
+            </section>
+            )}
+          </>
+        )}
+      </section>
+      )}
+
+      {/* Right Contextual Step Inspector (full-height tab in Live Split; 3rd column in Focus 3-Col) */}
+      {(!showLiveSplitPane || splitTab === 'inspector') && (
+      <aside className="wfs-inspector" aria-label={t('workbenchFlow.studio.inspectorAria')}>
+        <div className="wfs-inspector__head">
+          <div className="wfs-inspector__head-left">
+            {showLiveSplitPane && (
+              <button
+                type="button"
+                className="aw-btn aw-btn--secondary aw-btn--sm"
+                data-testid="workbench-inspector-back-btn"
+                onClick={() => setSplitTab('steps')}
+              >
+                <ArrowLeft size={12} aria-hidden />
+                <span>{t('workbenchFlow.studio.backToStepsBtn')}</span>
+              </button>
+            )}
+            <h3>
+              {selectedStep || selectedNoteStep
+                ? t('workbenchFlow.studio.inspectorStepTitle', {
+                    index: currentStepNum,
+                  })
+                : t('workbenchFlow.studio.inspectorEmptyTitle')}
+            </h3>
+          </div>
+          <div className="wfs-inspector__head-right">
+            {showLiveSplitPane && totalStepCount > 1 && (
+              <div className="wfs-step-nav">
+                <button
+                  type="button"
+                  className="aw-icon-btn"
+                  disabled={currentStepNum <= 1}
+                  aria-label={t('workbenchFlow.studio.prevStepAria')}
+                  title={t('workbenchFlow.studio.prevStepAria')}
+                  onClick={() => stepToIndex(currentStepNum - 2)}
+                >
+                  <ChevronLeft size={13} aria-hidden />
+                </button>
+                <span className="aw-tabular wfs-step-nav__label">
+                  {currentStepNum}/{totalStepCount}
+                </span>
+                <button
+                  type="button"
+                  className="aw-icon-btn"
+                  disabled={currentStepNum >= totalStepCount}
+                  aria-label={t('workbenchFlow.studio.nextStepAria')}
+                  title={t('workbenchFlow.studio.nextStepAria')}
+                  onClick={() => stepToIndex(currentStepNum)}
+                >
+                  <ChevronRight size={13} aria-hidden />
+                </button>
+              </div>
+            )}
+            {(selectedStep?.op || selectedNoteStep?.kind) && (
+              <span className="wfs-step-card__op">{selectedStep?.op || selectedNoteStep?.kind}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="wfs-inspector__body">
+          {activeNote && selectedNoteStep ? (
+            <>
+              <div>
+                <div className="wfs-kv">
+                  <span className="wfs-kv__k">{t('workbenchFlow.studio.stepNameLabel')}</span>
+                  <span
+                    className="wfs-kv__v wfs-kv__v--clamp"
+                    title={`${t(`workbenchTeaching.kind.${selectedNoteStep.kind}`)}${
+                      selectedNoteHint?.accessibleName || selectedNoteHint?.labelText || selectedNoteHint?.textExact
+                        ? `「${selectedNoteHint?.accessibleName || selectedNoteHint?.labelText || selectedNoteHint?.textExact}」`
+                        : ''
+                    }`}
+                  >
+                    {t(`workbenchTeaching.kind.${selectedNoteStep.kind}`)}
+                    {selectedNoteHint?.accessibleName || selectedNoteHint?.labelText || selectedNoteHint?.textExact
+                      ? `「${selectedNoteHint?.accessibleName || selectedNoteHint?.labelText || selectedNoteHint?.textExact}」`
+                      : ''}
+                  </span>
+                </div>
+                <div className="wfs-kv">
+                  <span className="wfs-kv__k">{t('workbenchFlow.studio.targetLocatorTitle')}</span>
+                  <span className="wfs-kv__v aw-mono">
+                    {selectedNoteStep.control_ref || `f${selectedNoteStep.frame}:c${selectedNoteStep.control}`}
+                  </span>
+                </div>
+              </div>
+
+              {verifiableStrategies.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div className="aw-row-actions">
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--secondary aw-btn--sm"
+                      disabled={verifyBusy || !tab?.tabId}
+                      data-testid="workbench-highlight-verify-btn"
+                      onClick={() => void handleVerifyHighlight(false)}
+                    >
+                      <Crosshair size={13} aria-hidden />
+                      {verifyBusy
+                        ? t('workbenchFlow.studio.verifyingHighlightBtn')
+                        : liveLinkedView
+                          ? t('workbenchFlow.studio.reHighlightLiveBtn')
+                          : t('workbenchFlow.studio.verifyHighlightBtn')}
+                    </button>
+                    {!liveLinkedView && (
+                      <button
+                        type="button"
+                        className="aw-btn aw-btn--secondary aw-btn--sm"
+                        disabled={verifyBusy || !tab?.tabId}
+                        onClick={() => void handleVerifyHighlight(true)}
+                      >
+                        <ExternalLink size={13} aria-hidden />
+                        {t('workbenchFlow.studio.verifyOnPageBtn')}
+                      </button>
+                    )}
+                  </div>
+                  {verifyResult && (
+                    <div
+                      className={`aw-banner aw-banner--${
+                        verifyResult.ok && (verifyResult.status === 'unique' || verifyResult.status === 'multiple')
+                          ? 'info'
+                          : verifyResult.ok && verifyResult.status === 'ambiguous'
+                            ? 'warn'
+                            : verifyResult.reason === 'TAB_BUSY_WITH_AI'
+                              ? 'info'
+                              : 'warn'
+                      }`}
+                      role="status"
+                    >
+                      <span>
+                        {!verifyResult.ok
+                          ? verifyResult.reason === 'TAB_BUSY_WITH_AI'
+                            ? t('workbenchFlow.studio.badgeBusyShort')
+                            : t('workbenchFlow.studio.verifyUnavailable')
+                          : verifyResult.status === 'unique'
+                            ? t('workbenchFlow.studio.verifyUnique')
+                            : verifyResult.status === 'multiple'
+                              ? t('workbenchFlow.studio.verifyMultiple', { count: verifyResult.matchCount ?? 0 })
+                              : verifyResult.status === 'ambiguous'
+                                ? t('workbenchFlow.studio.verifyAmbiguous', { count: verifyResult.matchCount ?? 0 })
+                                : t('workbenchFlow.studio.verifyNone')}
+                      </span>
+                    </div>
+                  )}
+                  <details>
+                    <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                      {t('workbenchFlow.studio.locatorStrategiesTitle', { count: activeStrategies.length })}
+                    </summary>
+                    <ul style={{ margin: '6px 0 0 16px', padding: 0, fontSize: '12px' }}>
+                      {activeStrategies.map((st, i) => (
+                        <li key={i} className="aw-mono">
+                          {summarizeStrategy(st)}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </div>
+              ) : (
+                <p className="aw-muted" style={{ fontSize: '12px' }}>
+                  {t('workbenchFlow.studio.noStrategiesHint')}
+                </p>
+              )}
+
+              {selectedNoteHint && (
+                <details>
+                  <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                    {t('workbenchFlow.studio.stepJsonTitle')}
+                  </summary>
+                  <pre className="wfs-json-box">{JSON.stringify(selectedNoteHint, null, 2)}</pre>
+                </details>
+              )}
+            </>
+          ) : !activeDraft || !activeSummary || !selectedStep ? (
+            <p className="aw-muted">{t('workbenchFlow.studio.inspectorEmptyDesc')}</p>
+          ) : (
+            <>
+              <div>
+                <div className="wfs-kv">
+                  <span className="wfs-kv__k">{t('workbenchFlow.studio.stepNameLabel')}</span>
+                  <span
+                    className="wfs-kv__v wfs-kv__v--clamp"
+                    title={formatStepTitle(selectedStep, safeStepIdx)}
+                  >
+                    {formatStepTitle(selectedStep, safeStepIdx)}
+                  </span>
+                </div>
+                {selectedStep.id && (
+                  <div className="wfs-kv">
+                    <span className="wfs-kv__k">{t('workbenchFlow.studio.stepIdLabel')}</span>
+                    <span className="wfs-kv__v aw-mono">{selectedStep.id}</span>
+                  </div>
+                )}
+                {selectedStep.source_ref && (
+                  <div className="wfs-kv">
+                    <span className="wfs-kv__k">{t('workbenchFlow.studio.sourceLabel')}</span>
+                    <span className="wfs-kv__v aw-mono">{selectedStep.source_ref}</span>
+                  </div>
+                )}
+                {selectedTargetSpec && (
+                  <div className="wfs-kv">
+                    <span className="wfs-kv__k">{t('workbenchFlow.studio.targetLocatorTitle')}</span>
+                    <span className="wfs-kv__v wfs-kv__v--clamp" title={selectedTargetSpec.label}>
+                      {selectedTargetSpec.label}
+                    </span>
+                  </div>
+                )}
+                <div className="wfs-kv">
+                  <span className="wfs-kv__k">{t('workbenchFlow.studio.revisionLabel')}</span>
+                  <span className="wfs-kv__v aw-tabular">r{activeDraft.flow_ref.revision}</span>
+                </div>
+              </div>
+
+              {isAutomationDraft && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {selectedStepInputBinding && (
+                    <div className="wfs-inspector-trial-box" data-testid="workbench-inspector-trial-input">
+                      <label className="wfs-trial-inputs__field">
+                        <span>{t('workbenchFlow.studio.inspectorTrialInputLabel', { label: selectedStepInputBinding.label })}</span>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={trialInputs[selectedStepInputBinding.ref] ?? ''}
+                          placeholder={t('workbenchFlow.studio.trialInputPlaceholder', {
+                            label: selectedStepInputBinding.label,
+                          })}
+                          onChange={(ev) =>
+                            setTrialInputs((prev) => ({
+                              ...prev,
+                              [selectedStepInputBinding.ref]: ev.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+                      <div className="wfs-inspector-trial-box__foot">
+                        <small className="aw-muted">{t('workbenchFlow.studio.trialInputsMemoryHint')}</small>
+                        {selectedStep.id && tab?.tabId && (
+                          <button
+                            type="button"
+                            className="aw-btn aw-btn--primary aw-btn--sm"
+                            disabled={runBusy || Boolean(stepRunId)}
+                            onClick={() => selectedStep.id && void handleRunSingleStep(selectedStep.id)}
+                          >
+                            <Play size={12} aria-hidden />
+                            {t('workbenchFlow.studio.runSingleStepBtn')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedStep.op === 'human.pause' && selectedTargetId && (
+                    <button
+                      type="button"
+                      className="aw-btn aw-btn--primary aw-btn--sm"
+                      disabled={actionBusy}
+                      data-testid="workbench-convert-pause-to-click-btn"
+                      onClick={() =>
+                        selectedStep.id &&
+                        void handleReviseAutomation('convert_pause_to_click', { step_id: selectedStep.id })
+                      }
+                    >
+                      <MousePointerClick size={13} aria-hidden />
+                      {t('workbenchFlow.studio.convertPauseToClickBtn')}
+                    </button>
+                  )}
+
+                  {selectedStep.id && (
+                    <div className="aw-row-actions">
+                      {tab?.tabId && (
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={actionBusy || pickInsertBusy}
+                          title={t('workbenchFlow.studio.insertPickedBeforeTip')}
+                          data-testid="workbench-inspector-insert-picked-btn"
+                          onClick={() => selectedStep.id && void handleInsertPickedClickBefore(selectedStep.id)}
+                        >
+                          <Plus size={13} aria-hidden />
+                          {pickInsertBusy
+                            ? t('workbenchFlow.studio.pickingInsertBusy')
+                            : t('workbenchFlow.studio.insertPickedBeforeBtn')}
+                        </button>
+                      )}
+                      {flatSteps.length > 1 && (
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--danger-subtle aw-btn--sm"
+                          disabled={actionBusy}
+                          title={t('workbenchFlow.studio.deleteStepTip')}
+                          data-testid="workbench-inspector-delete-step-btn"
+                          onClick={() => selectedStep.id && void handleDeleteStep(selectedStep.id)}
+                        >
+                          <Trash2 size={13} aria-hidden />
+                          {t('workbenchFlow.studio.deleteStepBtn')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {verifiableStrategies.length > 0 ? (
+                    <>
+                      <div className="aw-row-actions">
+                        <button
+                          type="button"
+                          className="aw-btn aw-btn--secondary aw-btn--sm"
+                          disabled={verifyBusy || !tab?.tabId}
+                          data-testid="workbench-highlight-verify-btn"
+                          onClick={() => void handleVerifyHighlight(false)}
+                        >
+                          <Crosshair size={13} aria-hidden />
+                          {verifyBusy
+                            ? t('workbenchFlow.studio.verifyingHighlightBtn')
+                            : liveLinkedView
+                              ? t('workbenchFlow.studio.reHighlightLiveBtn')
+                              : t('workbenchFlow.studio.verifyHighlightBtn')}
+                        </button>
+                        {!liveLinkedView && (
+                          <button
+                            type="button"
+                            className="aw-btn aw-btn--secondary aw-btn--sm"
+                            disabled={verifyBusy || !tab?.tabId}
+                            onClick={() => void handleVerifyHighlight(true)}
+                          >
+                            <ExternalLink size={13} aria-hidden />
+                            {t('workbenchFlow.studio.verifyOnPageBtn')}
+                          </button>
+                        )}
+                      </div>
+                      {verifyResult && (
+                        <div
+                          className={`aw-banner aw-banner--${
+                            verifyResult.ok && (verifyResult.status === 'unique' || verifyResult.status === 'multiple')
+                              ? 'info'
+                              : verifyResult.ok && verifyResult.status === 'ambiguous'
+                                ? 'warn'
+                                : verifyResult.reason === 'TAB_BUSY_WITH_AI'
+                                  ? 'info'
+                                  : 'warn'
+                          }`}
+                          role="status"
+                        >
+                          <span>
+                            {!verifyResult.ok
+                              ? verifyResult.reason === 'TAB_BUSY_WITH_AI'
+                                ? t('workbenchFlow.studio.badgeBusyShort')
+                                : t('workbenchFlow.studio.verifyUnavailable')
+                              : verifyResult.status === 'unique'
+                                ? t('workbenchFlow.studio.verifyUnique')
+                                : verifyResult.status === 'multiple'
+                                  ? t('workbenchFlow.studio.verifyMultiple', { count: verifyResult.matchCount ?? 0 })
+                                  : verifyResult.status === 'ambiguous'
+                                    ? t('workbenchFlow.studio.verifyAmbiguous', { count: verifyResult.matchCount ?? 0 })
+                                    : t('workbenchFlow.studio.verifyNone')}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="aw-muted" style={{ fontSize: '12px' }}>
+                      {t('workbenchFlow.studio.noStrategiesHint')}
+                    </p>
+                  )}
+
+                  {selectedTargetId && selectedTargetSpec && (
+                    <AutomationLocatorEditor
+                      targetId={selectedTargetId}
+                      spec={selectedTargetSpec}
+                      allTargetIds={Object.keys(activeDraft.catalog?.targets ?? {})}
+                      tabId={tab?.tabId}
+                      appId={appId}
+                      liveEmbedded={liveLinkedView}
+                      busy={actionBusy}
+                      onSave={(patch) => handleReviseAutomation('update_target', patch)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {activeSummary.sources.length > 0 && (
+                <div>
+                  <span className="aw-meta-label">{t('workbenchFlow.studio.boundSourcesTitle')}</span>
+                  {activeSummary.sources.map((src, i) => (
+                    <div key={i} className="wfs-kv">
+                      <span className="wfs-kv__k">{src.app_id}</span>
+                      <span className="wfs-kv__v">
+                        {src.grain} · {src.key_path}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <details open={!isAutomationDraft}>
+                <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                  {t('workbenchFlow.studio.stepJsonTitle')}
+                </summary>
+                <pre className="wfs-json-box">{JSON.stringify(selectedStep, null, 2)}</pre>
+              </details>
+            </>
+          )}
+        </div>
+      </aside>
+      )}
+      </div>
+      </div>
+
+      {/* Modal 1: Honest 3-Path Flow Creation Guide */}
+      {createGuideOpen && (
+        <div
+          className="aw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wfs-create-guide-title"
+          onClick={() => setCreateGuideOpen(false)}
+        >
+          <div className="aw-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="aw-modal__header">
+              <div>
+                <h2 id="wfs-create-guide-title">{t('workbenchFlow.studio.createModalTitle')}</h2>
+                <p className="aw-muted">{t('workbenchFlow.studio.createModalDesc')}</p>
+              </div>
+              <button
+                type="button"
+                className="aw-icon-btn"
+                aria-label={t('common.close')}
+                onClick={() => setCreateGuideOpen(false)}
+              >
+                <X size={16} aria-hidden />
+              </button>
+            </header>
+            <div className="aw-modal__body">
+              <button
+                type="button"
+                className="wfs-choice-card"
+                onClick={() => {
+                  setCreateGuideOpen(false);
+                  dispatchOpenWorkbenchApp({ appId, drawerIntent: 'teach' });
+                }}
+              >
+                <div>
+                  <strong>{t('workbenchFlow.studio.pathTeachTitle')}</strong>
+                  <small>{t('workbenchFlow.studio.pathTeachDesc')}</small>
+                </div>
+                <span className="aw-pill aw-pill--safe">{t('workbenchFlow.studio.tagRecommended')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="wfs-choice-card"
+                onClick={() => {
+                  setCreateGuideOpen(false);
+                  dispatchOpenWorkbenchApp({ appId, drawerIntent: 'pick' });
+                }}
+              >
+                <div>
+                  <strong>{t('workbenchFlow.studio.pathPickTitle')}</strong>
+                  <small>{t('workbenchFlow.studio.pathPickDesc')}</small>
+                </div>
+                <span className="aw-pill aw-pill--neutral">{t('workbenchFlow.studio.tagVisual')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="wfs-choice-card"
+                onClick={() => {
+                  setCreateGuideOpen(false);
+                  dispatchOpenWorkbenchApp({ appId, drawerIntent: 'chat' });
+                }}
+              >
+                <div>
+                  <strong>{t('workbenchFlow.studio.pathChatTitle')}</strong>
+                  <small>{t('workbenchFlow.studio.pathChatDesc')}</small>
+                </div>
+                <span className="aw-pill aw-pill--neutral">{t('workbenchFlow.studio.tagNoRecord')}</span>
+              </button>
+
+              <footer className="aw-modal__footer">
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary"
+                  onClick={() => setCreateGuideOpen(false)}
+                >
+                  {t('common.close')}
+                </button>
+              </footer>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Read-Only Full Definition v2 JSON */}
+      {jsonModalOpen && activeDraft && activeDefinition && (
+        <div
+          className="aw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wfs-json-title"
+          onClick={() => setJsonModalOpen(false)}
+        >
+          <div className="aw-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="aw-modal__header">
+              <div>
+                <h2 id="wfs-json-title">{t('workbenchFlow.studio.definitionModalTitle')}</h2>
+                <p className="aw-muted aw-mono">
+                  {activeDraft.flow_ref.task_id} · r{activeDraft.flow_ref.revision}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="aw-icon-btn"
+                aria-label={t('common.close')}
+                onClick={() => setJsonModalOpen(false)}
+              >
+                <X size={16} aria-hidden />
+              </button>
+            </header>
+            <div className="aw-modal__body">
+              <pre className="wfs-json-box" style={{ maxHeight: '360px' }}>
+                {JSON.stringify(activeDefinition, null, 2)}
+              </pre>
+              <footer className="aw-modal__footer">
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary"
+                  onClick={() => setJsonModalOpen(false)}
+                >
+                  {t('common.close')}
+                </button>
+              </footer>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 3: Pin Flow Revision Directly Into an App Assistant */}
+      {pinModalOpen && activeDraft && activeSummary && (
+        <div
+          className="aw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wfs-pin-title"
+          onClick={() => setPinModalOpen(false)}
+        >
+          <div className="aw-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="aw-modal__header">
+              <div>
+                <h2 id="wfs-pin-title">
+                  {t('workbenchFlow.studio.pinModalTitle', {
+                    name: activeSummary.name,
+                    rev: activeDraft.flow_ref.revision,
+                  })}
+                </h2>
+                <p className="aw-muted">{t('workbenchFlow.studio.pinModalDesc')}</p>
+              </div>
+              <button
+                type="button"
+                className="aw-icon-btn"
+                aria-label={t('common.close')}
+                onClick={() => setPinModalOpen(false)}
+              >
+                <X size={16} aria-hidden />
+              </button>
+            </header>
+            <div className="aw-modal__body">
+              {pinFeedback && (
+                <div className="aw-banner aw-banner--danger" role="alert">
+                  <AlertTriangle size={14} aria-hidden />
+                  <span>{pinFeedback}</span>
+                </div>
+              )}
+              {pinLoading ? (
+                <p className="aw-muted">{t('common.loading')}</p>
+              ) : pinTargets.length === 0 ? (
+                <div className="aw-banner aw-banner--info">
+                  <span>{t('workbenchFlow.studio.pinNoAssistants')}</span>
+                </div>
+              ) : (
+                pinTargets.map((item) => (
+                  <button
+                    key={item.package_key}
+                    type="button"
+                    className="wfs-choice-card"
+                    disabled={pinLoading}
+                    onClick={() => void handlePinToAssistant(item)}
+                  >
+                    <div>
+                      <strong>{resolveLocalized(item.name, i18n.language)}</strong>
+                      <small className="aw-mono">{item.package_key}</small>
+                    </div>
+                    <span className="aw-pill aw-pill--safe">
+                      {t('workbenchFlow.studio.pinActionTag', { rev: activeDraft.flow_ref.revision })}
+                    </span>
+                  </button>
+                ))
+              )}
+              <footer className="aw-modal__footer">
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary"
+                  onClick={() => setPinModalOpen(false)}
+                >
+                  {t('common.cancel')}
+                </button>
+              </footer>
+            </div>
+          </div>
+        </div>
+      )}
+      <UpgradeBatchModal
+        open={batchModalOpen}
+        busy={actionBusy}
+        onClose={() => setBatchModalOpen(false)}
+        onConfirm={(payload) => handleReviseAutomation('upgrade_batch', payload)}
+      />
+
+      <UpgradeDatasetModal
+        open={datasetModalOpen}
+        busy={actionBusy}
+        formFields={formFillSteps}
+        onClose={() => setDatasetModalOpen(false)}
+        onUpload={(filePayload) => {
+          if (!appId || !agent || !mode) return Promise.reject(new Error('No app selected'));
+          return uploadAutomationDataset({ app_id: appId, agent_id: agent, mode }, filePayload);
+        }}
+        onConfirm={(payload) => handleReviseAutomation('upgrade_dataset_batch', payload)}
+      />
+
+      <InsertExtractModal
+        open={extractModalOpen}
+        busy={actionBusy}
+        parentLoopId={firstLoopStep?.id}
+        onClose={() => setExtractModalOpen(false)}
+        onConfirm={(payload) => handleReviseAutomation('insert_extract_fields', payload)}
+      />
+
+      <InsertIfModal
+        open={ifModalOpen}
+        busy={actionBusy}
+        parentLoopId={firstLoopStep?.id}
+        onClose={() => setIfModalOpen(false)}
+        onConfirm={(payload) => handleReviseAutomation('insert_if', payload)}
+      />
+
+      <InsertHumanPauseModal
+        open={humanPauseModalOpen}
+        busy={actionBusy}
+        parentLoopId={firstLoopStep?.id}
+        onClose={() => setHumanPauseModalOpen(false)}
+        onConfirm={(payload) => handleReviseAutomation('insert_human_pause', payload)}
+      />
+
+      <ExecuteConfirmModal
+        preflight={preflightData}
+        tabTitle={tab?.title}
+        busy={runBusy}
+        onClose={() => setPreflightData(null)}
+        onConfirm={(pre) => handleRunAutomation('execute', { confirmationToken: pre.confirmation_token })}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (actionBusy) return;
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          if (deleteTarget.kind === 'teaching') {
+            return handleDeleteTeaching(deleteTarget.note);
+          }
+          return handleDeleteAutomationDraft(deleteTarget.draft);
+        }}
+        title={
+          deleteTarget?.kind === 'teaching'
+            ? t('workbenchFlow.studio.deleteTeachingTitle')
+            : t('workbenchFlow.studio.deleteDraftTitle')
+        }
+        targetName={
+          deleteTarget?.kind === 'teaching'
+            ? deleteTarget.note.summary.name
+            : deleteTarget?.draft.summary.name
+        }
+        targetBadge={
+          deleteTarget?.kind === 'teaching'
+            ? t('workbenchFlow.studio.badgeNeedsReview')
+            : deleteTarget
+              ? `r${deleteTarget.draft.flow_ref.revision}`
+              : undefined
+        }
+        targetMeta={
+          deleteTarget?.kind === 'teaching'
+            ? t('workbenchFlow.studio.recordedSteps', {
+                count: deleteTarget.note.summary.teaching.steps.length,
+              })
+            : deleteTarget
+              ? t('workbenchFlow.studio.stepCount', {
+                  count: deleteTarget.draft.definition.steps.length,
+                })
+              : undefined
+        }
+        description={
+          deleteTarget?.kind === 'teaching'
+            ? t('workbenchFlow.studio.deleteTeachingDesc')
+            : t('workbenchFlow.studio.deleteDraftDesc')
+        }
+        note={t('workbenchFlow.studio.deleteSafeNote')}
+        error={deleteError}
+        confirmLabel={t('workbenchFlow.studio.confirmDeleteBtn')}
+        confirmLoadingLabel={t('workbenchFlow.studio.deletingBtn')}
+        cancelLabel={t('common.cancel')}
+        loading={actionBusy}
+        testId={
+          deleteTarget?.kind === 'teaching'
+            ? 'workbench-teaching-delete-dialog'
+            : 'workbench-automation-delete-dialog'
+        }
+      />
+    </div>
+  );
+}

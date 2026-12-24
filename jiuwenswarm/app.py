@@ -163,6 +163,9 @@ def main() -> None:
     gateway_env = child_env.copy()
     prepare_local_gateway_config(gateway_env)
     gateway_env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_config_dir))
+    from jiuwenswarm.genesis_updates.isolation import configure_isolation_env
+
+    configure_isolation_env(gateway_env)
     agent_env = {
         key: value
         for key, value in child_env.items()

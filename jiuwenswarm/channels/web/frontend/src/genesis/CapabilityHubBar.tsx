@@ -1,26 +1,38 @@
+import { ArrowUpRight, Store } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { dispatchOpenWorkbenchApp } from './workbench/workbenchBridgeEvents';
+import { useWorkbenchStore } from './workbench/useWorkbenchStore';
 import './CapabilityHubBar.css';
 
-export type CapabilityNavKey = 'agents' | 'skills' | 'connectorMarket';
+export type TeamCapabilityNavKey = 'agents' | 'skills' | 'connectorMarket';
+export type CapabilityNavKey = TeamCapabilityNavKey | 'assistants' | 'workflows';
 
 const PERSONAL_CAPABILITY_TABS: readonly { key: CapabilityNavKey; labelKey: string }[] = [
   { key: 'agents', labelKey: 'nav.agent' },
   { key: 'skills', labelKey: 'nav.skills' },
   { key: 'connectorMarket', labelKey: 'nav.connectorMarket' },
+  { key: 'workflows', labelKey: 'workbenchFlow.title' },
+  { key: 'assistants', labelKey: 'nav.assistants' },
 ];
 
-const TEAM_CAPABILITY_TABS: readonly { key: CapabilityNavKey; labelKey: string }[] = [
+const TEAM_CAPABILITY_TABS: readonly { key: TeamCapabilityNavKey; labelKey: string }[] = [
   { key: 'agents', labelKey: 'jiuwenmate.nav.plaza' },
   { key: 'skills', labelKey: 'jiuwenmate.nav.skills' },
   { key: 'connectorMarket', labelKey: 'jiuwenmate.nav.extensions' },
 ];
 
 export function isCapabilityNavKey(nav: string): nav is CapabilityNavKey {
-  return nav === 'agents' || nav === 'skills' || nav === 'connectorMarket';
+  return (
+    nav === 'agents'
+    || nav === 'skills'
+    || nav === 'connectorMarket'
+    || nav === 'assistants'
+    || nav === 'workflows'
+  );
 }
 
-export function isTeamCapabilityNavKey(nav: string): nav is CapabilityNavKey {
-  return isCapabilityNavKey(nav);
+export function isTeamCapabilityNavKey(nav: string): nav is TeamCapabilityNavKey {
+  return nav === 'agents' || nav === 'skills' || nav === 'connectorMarket';
 }
 
 export interface CapabilityHubBarProps {
@@ -37,12 +49,17 @@ export function CapabilityHubBar({
   onNavigate,
 }: CapabilityHubBarProps) {
   const { t } = useTranslation();
+  const openTabs = useWorkbenchStore((s) => s.openTabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const activeWorkbenchTab = openTabs.find((tab) => tab.tabId === activeTabId) ?? openTabs[0] ?? null;
+
   const sourceTabs = variant === 'team' ? TEAM_CAPABILITY_TABS : PERSONAL_CAPABILITY_TABS;
   const tabs = sourceTabs.filter((item) => !hiddenNavItems.includes(item.key));
 
   if (tabs.length <= 1) return null;
 
   const hubTitle = t('genesis.capabilityHub.title');
+  const showReturnToWorkbench = variant === 'personal' && !hiddenNavItems.includes('appMarket');
 
   return (
     <div className="genesis-capability-bar" data-testid="genesis-capability-bar" data-variant={variant}>
@@ -67,6 +84,24 @@ export function CapabilityHubBar({
             );
           })}
         </div>
+        {showReturnToWorkbench && (
+          <div className="genesis-capability-bar__actions">
+            <button
+              type="button"
+              className="genesis-capability-bar__return-btn"
+              data-testid="genesis-capability-return-workbench"
+              onClick={() => dispatchOpenWorkbenchApp({ appId: activeWorkbenchTab?.appId ?? undefined })}
+            >
+              <Store size={14} className="genesis-capability-bar__return-icon" aria-hidden />
+              <span className="genesis-capability-bar__return-label">
+                {activeWorkbenchTab?.title
+                  ? t('workbenchFlow.studio.returnToApp', { app: activeWorkbenchTab.title })
+                  : t('workbenchFlow.studio.returnToWorkbench')}
+              </span>
+              <ArrowUpRight size={13.5} strokeWidth={2.2} className="genesis-capability-bar__return-arrow" aria-hidden />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

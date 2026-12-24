@@ -10,6 +10,7 @@ PUBLIC_GENESIS_DIR="${PROJECT_ROOT}/jiuwenswarm/channels/web/frontend/public/gen
 TARGET_ID="${TARGET_ID:?TARGET_ID must be set}"
 TARGET_DISPLAY_NAME="${TARGET_DISPLAY_NAME:-${TARGET_ID}}"
 BUILD_VERSION="${BUILD_VERSION:?BUILD_VERSION must be set}"
+PACKAGE_VERSION="${WORKPAL_NATIVE_VERSION:-${BUILD_VERSION}}"
 DEB_ARCH="${DEB_ARCH:?DEB_ARCH must be set}"
 DEB_DEPENDS="${DEB_DEPENDS:-libc6}"
 PACKAGE_ARCH_TAG="${PACKAGE_ARCH_TAG:-${TARGET_ID}}"
@@ -17,7 +18,7 @@ PAYLOAD_DIR="${PAYLOAD_DIR:?PAYLOAD_DIR must be set}"
 
 STAGE_DIR="${PROJECT_ROOT}/build/linux/${TARGET_ID}/deb-root"
 OUT_DIR="${PROJECT_ROOT}/dist/linux/${TARGET_ID}"
-OUT_DEB="${OUT_DIR}/workpal_${BUILD_VERSION}_${PACKAGE_ARCH_TAG}.deb"
+OUT_DEB="${OUT_DIR}/workpal_${PACKAGE_VERSION}_${PACKAGE_ARCH_TAG}.deb"
 
 echo "==> [Stage 2 / DEB] Staging Debian package for target=${TARGET_ID} (Architecture: ${DEB_ARCH})..."
 
@@ -54,7 +55,7 @@ INSTALLED_SIZE="$(du -sk "${STAGE_DIR}/opt" "${STAGE_DIR}/usr" | awk '{s+=$1} EN
 
 # Render DEBIAN/control
 sed \
-    -e "s|@VERSION@|${BUILD_VERSION}|g" \
+    -e "s|@VERSION@|${PACKAGE_VERSION}|g" \
     -e "s|@DEB_ARCH@|${DEB_ARCH}|g" \
     -e "s|@INSTALLED_SIZE@|${INSTALLED_SIZE}|g" \
     -e "s|@DEB_DEPENDS@|${DEB_DEPENDS}|g" \

@@ -683,20 +683,9 @@ def test_router_phase3_skills_and_vision_validation(
 ) -> None:
     from jiuwenswarm.genesis_workbench.vision_ocr import validate_image_data_url
 
-    skills_dir = tmp_path / "agent_skills"
-    monkeypatch.setattr("jiuwenswarm.genesis_workbench.skills_recorder.get_agent_skills_dir", lambda: skills_dir)
-
     store = WorkbenchStore(base_dir=tmp_path / "wb")
     platform = WorkbenchPlatformClient(auth_service=_FakeAuthService(authenticated=False))
 
-    skill_dir = skills_dir / "travel-recorded"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: travel-recorded\nsource: workbench-recorder\n---\nRecorded guidance\n",
-        encoding="utf-8",
-    )
-
-    # New recordings have a single compiler endpoint.
     synth_req = _FakeHandler(
         "POST",
         "/api/genesis/workbench/skills/synthesize",
@@ -710,11 +699,9 @@ def test_router_phase3_skills_and_vision_validation(
     assert dispatch_genesis_workbench_request(synth_req, urlparse(synth_req.path), store=store, platform_client=platform)
     assert synth_req.status_code == 404
 
-    # GET /skills lists the recorded skill.
     list_req = _FakeHandler("GET", "/api/genesis/workbench/skills")
     assert dispatch_genesis_workbench_request(list_req, urlparse(list_req.path), store=store, platform_client=platform)
-    assert list_req.status_code == 200
-    assert any(s["slug"] == "travel-recorded" for s in list_req.json_body()["skills"])
+    assert list_req.status_code == 404
 
     # Invalid image data URLs are strictly rejected by O(n) validator.
     with pytest.raises(WorkbenchError):
@@ -840,7 +827,7 @@ def test_platform_client_401_triggers_refresh_retry_and_updates_auth_degraded_st
 
 
 def test_phase1_default_agent_profile_yaml_and_skill_hydration(tmp_path: Path) -> None:
-    from jiuwenswarm.genesis_workbench.agents import default_workbench_agent, hydrate_agent_skills
+    from jiuwenswarm.genesis_workbench.agents import default_workbench_agent, instruction_method
 
     agent = default_workbench_agent()
     assert agent.agent_id == "default-general"
@@ -848,7 +835,7 @@ def test_phase1_default_agent_profile_yaml_and_skill_hydration(tmp_path: Path) -
     assert "navigate" in agent.tool_allowlist
     assert "shell" not in agent.tool_allowlist
 
-    # Create a matching workbench recorded skill and verify hydration injects SKILL.md guidance.
+    # A recorded trace cannot supply model instructions.
     skills_root = tmp_path / "skills"
     skill_dir = skills_root / "wb-studio-agents"
     skill_dir.mkdir(parents=True)
@@ -864,14 +851,7 @@ def test_phase1_default_agent_profile_yaml_and_skill_hydration(tmp_path: Path) -
         encoding="utf-8",
     )
 
-    hydrated = hydrate_agent_skills(
-        agent,
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio/knowledge-base",
-        skills_dir=skills_root,
-    )
-    assert "Studio智能体统计" in hydrated.loaded_skill_names
-    assert "点击顶部导航「智能体」" in hydrated.loaded_skill_instructions
+    assert instruction_method(skills_root, skill_dir.name) is None
 
 
 def test_agent_catalog_resolves_localized_dicts_and_capability_hub_layout(
@@ -883,7 +863,6 @@ def test_agent_catalog_resolves_localized_dicts_and_capability_hub_layout(
         ensure_default_workbench_browser_skill,
         list_workbench_agents,
     )
-    from jiuwenswarm.genesis_workbench.skills_recorder import list_recorded_workbench_skills
 
     # 1) Localized dict fields on built-in group must render clean Chinese strings, never raw Python dict repr.
     grp_root = tmp_path / "groups"
@@ -972,13 +951,12 @@ def test_agent_catalog_resolves_localized_dicts_and_capability_hub_layout(
     assert studio.editable is True
     assert studio.source == "local"
 
-    # 3) ensure_default_workbench_browser_skill creates once, preserves user edits, and stays out of recorded skills.
+    # 3) ensure_default_workbench_browser_skill creates once and preserves user edits.
     skills_dir = tmp_path / "skills"
     skill_id = ensure_default_workbench_browser_skill(skills_dir=skills_dir)
     assert skill_id == DEFAULT_BROWSER_AUTOMATION_SKILL_ID
     skill_md = skills_dir / skill_id / "SKILL.md"
     assert skill_md.is_file()
-    assert list_recorded_workbench_skills(skills_dir=skills_dir) == []
 
     skill_md.write_text("---\nname: workbench-browser-automation\nsource: workbench-builtin\n---\n自定义内容\n", encoding="utf-8")
     ensure_default_workbench_browser_skill(skills_dir=skills_dir)

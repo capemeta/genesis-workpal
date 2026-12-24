@@ -17,6 +17,29 @@ from jiuwenswarm.genesis_automation.runner import AutomationSkillRunner
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
 
+def test_capture_without_records_cannot_complete_workbench_run(tmp_path):
+    skills = tmp_path / "skills"
+    bundle = compile_automation_skill({
+        "name": "Inventory", "app_id": "inventory", "steps": [{"op": "capture_api", "url_pattern": "/items"}],
+    }, skills_dir=skills)
+    runner = AutomationSkillRunner(
+        run_store=RunStateStore(base_dir=tmp_path / "runs"), skills_dir=skills,
+        step_executor=lambda *_: {"ok": True}, protect_workbench_effects=True,
+    )
+    state = runner.run_skill(bundle["slug"])
+    assert state["status"] == "failed"
+    assert state["error"] == "CAPTURE_RECORDS_REQUIRED"
+    assert runner.run_store.get_state(state["run_id"])["current_step_index"] == 0
+
+
+def test_incomplete_recording_cannot_silently_drop_excess_steps(tmp_path):
+    with pytest.raises(WorkbenchError) as error:
+        compile_automation_skill({
+            "name": "Inventory", "app_id": "inventory",
+            "steps": [{"op": "wait_for", "ms": 300}] * 81,
+        }, skills_dir=tmp_path / "skills")
+    assert error.value.code == "SKILL_STEP_LIMIT"
+
 def test_business_verification_after_a_lost_response_does_not_resubmit(tmp_path):
     submissions = []
     committed = {}

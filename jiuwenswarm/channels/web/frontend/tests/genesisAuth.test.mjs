@@ -188,3 +188,32 @@ test('openEcosystemApp aborts and does not open stale handoff link if logout occ
 });
 
 
+
+
+test('refresh switches browser ownership on issuer, tenant or subject changes only', async (t) => {
+  setupWindow(t);
+  const previous = useGenesisAuthStore.getState();
+  t.after(() => useGenesisAuthStore.setState(previous));
+  let resets = 0;
+  window.jiuwenDesktop = { workbench: { async clearSessionData() { resets++; } } };
+  let session = { issuer: 'a', user: { tenant_id: 'x', sub: 'person' }, has_refresh_token: false };
+  useGenesisAuthStore.setState({ authenticated: true, session });
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/catalog')) return Response.json({ authenticated: true });
+    assert.ok(url.endsWith('/refresh'));
+    return Response.json({ authenticated: true, ok: true, session });
+  });
+  const refresh = async () => assert.equal(await previous.refreshSession(true), true);
+  await refresh();
+  assert.equal(resets, 0);
+  session = { ...session, issuer: 'b' };
+  await refresh();
+  assert.equal(resets, 1);
+  session = { ...session, user: { ...session.user, tenant_id: 'y' } };
+  await refresh();
+  assert.equal(resets, 2);
+  session = { ...session, user: { ...session.user, sub: 'someone' } };
+  await refresh();
+  await refresh();
+  assert.equal(resets, 3);
+});

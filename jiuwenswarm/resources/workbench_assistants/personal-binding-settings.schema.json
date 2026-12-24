@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workpal:assistant:personal-binding-settings:1",
+  "title": "WorkPal 本机分区个人绑定与增强配置契约 v1",
+  "$comment": "按 (workspace, owner_key, app_instance_id, environment) 独立落盘，与布局偏好 user_prefs.json 分离。所有写入须在跨进程文件锁内比对 settings_revision 乐观并发版本并原子替换；整份配置清空/删除时保留最小软删骨架（deleted=true + 递增 settings_revision），拒绝陈旧客户端以 expected_revision=0 覆盖。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "settings_revision",
+    "deleted",
+    "scope",
+    "scenes",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "settings_revision": { "type": "integer", "minimum": 1 },
+    "deleted": {
+      "type": "boolean",
+      "description": "最小文件级墓碑标记：置为 true 时 app_default 为 null、scenes 为空对象，阻止陈旧客户端按初始修订 0 重建覆盖。"
+    },
+    "scope": {
+      "type": "object",
+      "description": "全部由服务端从可信登录态与应用目录解析，禁止由客户端自报覆盖。",
+      "required": ["workspace_id", "owner_key", "issuer", "tenant_id", "app_instance_id", "environment"],
+      "properties": {
+        "workspace_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "owner_key": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "tenant_id": { "type": "string", "maxLength": 128 },
+        "app_instance_id": {
+          "type": "string",
+          "pattern": "^(local:[a-z0-9][a-z0-9_-]{1,62}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[a-z0-9][a-z0-9_-]{1,62})$",
+          "maxLength": 72
+        },
+        "environment": { "enum": ["local", "staging", "prod"] }
+      },
+      "additionalProperties": false
+    },
+    "app_default": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/preferredSelection" }
+      ]
+    },
+    "scenes": {
+      "type": "object",
+      "description": "键为应用内稳定 scene_key（禁止使用空字符串代替应用级默认）。",
+      "maxProperties": 100,
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/sceneSettings" }
+    },
+    "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "deleted": { "const": true } }, "required": ["deleted"] },
+      "then": {
+        "properties": {
+          "app_default": { "type": "null" },
+          "scenes": { "maxProperties": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$",
+      "maxLength": 64
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
+    },
+    "preferredSelection": {
+      "type": "object",
+      "required": ["source", "binding_id"],
+      "properties": {
+        "source": { "enum": ["official", "shared", "personal"] },
+        "binding_id": { "$ref": "#/$defs/key" }
+      },
+      "additionalProperties": false
+    },
+    "personalBinding": {
+      "type": "object",
+      "required": ["binding_id", "assistant_ref", "enabled", "updated_at"],
+      "properties": {
+        "binding_id": { "$ref": "#/$defs/key" },
+        "assistant_ref": {
+          "type": "object",
+          "required": ["package_key", "revision_no", "content_digest"],
+          "properties": {
+            "package_key": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$",
+              "maxLength": 64
+            },
+            "revision_no": { "type": "integer", "minimum": 1 },
+            "content_digest": { "$ref": "#/$defs/sha256Hex" }
+          },
+          "additionalProperties": false
+        },
+        "enabled": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "additionalProperties": false
+    },
+    "extensionAttachment": {
+      "type": "object",
+      "required": [
+        "extension_id",
+        "official_binding_id",
+        "slot",
+        "input_contract",
+        "purpose",
+        "capability_ref",
+        "enabled"
+      ],
+      "properties": {
+        "extension_id": { "$ref": "#/$defs/key" },
+        "official_binding_id": { "$ref": "#/$defs/key" },
+        "slot": { "enum": ["after_verified_summary"] },
+        "input_contract": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,48}@[1-9][0-9]{0,3}$",
+          "maxLength": 64
+        },
+        "purpose": { "enum": ["format", "review"] },
+        "capability_ref": {
+          "type": "object",
+          "required": ["kind", "id", "revision_digest"],
+          "properties": {
+            "kind": { "enum": ["local_formatter", "local_skill", "local_subagent"] },
+            "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "revision_digest": { "$ref": "#/$defs/sha256Hex" }
+          },
+          "additionalProperties": false
+        },
+        "enabled": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "sceneSettings": {
+      "type": "object",
+      "required": ["personal_bindings", "extensions"],
+      "properties": {
+        "personal_bindings": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/personalBinding" }
+        },
+        "preferred": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/preferredSelection" }
+          ]
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/extensionAttachment" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

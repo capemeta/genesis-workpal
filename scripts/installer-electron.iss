@@ -40,10 +40,14 @@
   #define ReplacingElectronNode
 #endif
 
+#ifndef MyAppId
+  ; Keep the established desktop AppId by default for legacy local test builds.
+  ; Formal WorkPal releases pass /DMyAppId=<edition-specific-id> from build-workpal-release.ps1.
+  #define MyAppId "{{A7F3C2D1-8E4B-4F19-9A62-3E8D5B1C4F20}"
+#endif
+
 [Setup]
-; Keep the established desktop AppId so per-user Python desktop installs are
-; upgraded in place instead of being uninstalled as a separate product.
-AppId={{A7F3C2D1-8E4B-4F19-9A62-3E8D5B1C4F20}
+AppId={#MyAppId}
 AppName={#MyAppDisplayName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -63,8 +67,12 @@ OutputDir={#ProjectRoot}\dist
 #endif
 SetupIconFile={#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\genesis\logo.ico
 UninstallDisplayIcon={app}\logo-{#MyAppVersion}.ico
+#if FileExists(ProjectRoot + "\jiuwenswarm\channels\web\frontend\public\genesis\wizard-banner.bmp")
 WizardImageFile={#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\genesis\wizard-banner.bmp
+#endif
+#if FileExists(ProjectRoot + "\jiuwenswarm\channels\web\frontend\public\genesis\wizard-small.bmp")
 WizardSmallImageFile={#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\genesis\wizard-small.bmp
+#endif
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern

@@ -1,0 +1,2582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>启元AI WorkPal · 应用助理与自动化流程一体化交互原型（v2）</title>
+<style>
+  :root {
+    /* Cloud Porcelain × Graphite × Restrained Cobalt */
+    --bg-desktop: #f3f5f8;
+    --bg-rail: #f6f7fa;
+    --bg-canvas: #fafbfd;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f5f7fb;
+    --bg-hover: rgba(15, 23, 42, 0.042);
+
+    --line-faint: rgba(15, 23, 42, 0.06);
+    --line-soft: rgba(15, 23, 42, 0.095);
+    --line-strong: rgba(15, 23, 42, 0.155);
+
+    --ink-1: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff4ff;
+    --accent-line: #bfd4ff;
+
+    /* Semantic Source Identity */
+    --role-official-fg: #1e4ed8;
+    --role-official-bg: #eef3ff;
+    --role-shared-fg: #0f766e;
+    --role-shared-bg: #e6f6f4;
+    --role-personal-fg: #475569;
+    --role-personal-bg: #f1f4f8;
+    --role-dev-fg: #6d28d9;
+    --role-dev-bg: #f3efff;
+
+    /* Feedback Semantics */
+    --ok-fg: #0d7a55;
+    --ok-bg: #e8f7f1;
+    --ok-line: #b7e4d3;
+    --warn-fg: #b45309;
+    --warn-bg: #fef4e6;
+    --warn-line: #f7d8a8;
+    --err-fg: #c8333f;
+    --err-bg: #fef0f1;
+    --err-line: #f8c6ca;
+
+    --shadow-overlay: -12px 0 36px -6px rgba(15, 23, 42, 0.11), -2px 0 8px rgba(15, 23, 42, 0.04);
+    --shadow-pop: 0 14px 36px -6px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.05);
+    --shadow-modal: 0 28px 72px -12px rgba(15, 23, 42, 0.28);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--ink-2);
+    background: var(--bg-desktop);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  code, pre, .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+  .num { font-variant-numeric: tabular-nums; }
+  .i { width: 15px; height: 15px; flex: none; stroke-width: 1.75; }
+  .i-sm { width: 13.5px; height: 13.5px; flex: none; stroke-width: 1.85; }
+  .i-xs { width: 12px; height: 12px; flex: none; stroke-width: 1.9; }
+
+  /* ===== Shared Primitives ===== */
+  .btn { height: 32px; padding: 0 13px; border-radius: 8px; font-size: 12.5px; font-weight: 550; white-space: nowrap; }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+  .btn-xs { height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-dark { background: var(--ink-1); color: #fff; }
+  .btn-dark:hover:not(:disabled) { background: #1e293b; }
+  .btn-secondary { background: var(--bg-surface); border: 1px solid var(--line-soft); color: var(--ink-1); }
+  .btn-secondary:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--line-strong); }
+  .btn-soft { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); }
+  .btn-soft:hover:not(:disabled) { background: #e3ecff; }
+  .btn-ghost { color: var(--ink-3); }
+  .btn-ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-1); }
+  .btn-danger-soft { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-line); }
+  .btn-danger-soft:hover:not(:disabled) { background: #fde2e4; }
+  .ibtn { width: 28px; height: 28px; border-radius: 7px; color: var(--ink-3); }
+  .ibtn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-1); }
+  .ibtn.active { background: var(--accent-soft); color: var(--accent); }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .pill.official { background: var(--role-official-bg); color: var(--role-official-fg); }
+  .pill.shared { background: var(--role-shared-bg); color: var(--role-shared-fg); }
+  .pill.personal { background: var(--role-personal-bg); color: var(--role-personal-fg); }
+  .pill.dev { background: var(--role-dev-bg); color: var(--role-dev-fg); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
+  .pill.err { background: var(--err-bg); color: var(--err-fg); }
+  .pill.muted { background: var(--bg-subtle); color: var(--ink-3); border: 1px solid var(--line-faint); font-weight: 500; }
+
+  .notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    border: 1px solid var(--line-faint);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+  }
+  .notice.info { background: var(--accent-soft); border-color: var(--accent-line); color: var(--role-official-fg); }
+  .notice.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-fg); }
+  .notice.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-fg); }
+  .notice.err { background: var(--err-bg); border-color: var(--err-line); color: var(--err-fg); }
+  .notice > svg { margin-top: 2px; flex: none; }
+
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field-label { font-size: 12px; font-weight: 550; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; }
+  .input, .select, .textarea {
+    width: 100%;
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    color: var(--ink-1);
+    font-size: 13px;
+    padding: 7px 10px;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .input:hover, .select:hover, .textarea:hover { border-color: var(--line-strong); }
+  .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); outline: none; }
+  .select-sm, .input-sm { height: 30px; padding: 0 9px; font-size: 12.5px; border-radius: 7px; }
+  .textarea { resize: vertical; min-height: 68px; line-height: 1.5; }
+
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--line-faint);
+    gap: 2px;
+  }
+  .seg-btn { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--ink-3); }
+  .seg-btn:hover { color: var(--ink-1); }
+  .seg-btn.active { background: var(--bg-surface); color: var(--ink-1); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+
+  .kv {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line-faint);
+    font-size: 12.5px;
+  }
+  .kv:last-child { border-bottom: 0; }
+  .kv-k { color: var(--ink-3); flex: none; }
+  .kv-v { color: var(--ink-1); font-weight: 500; text-align: right; min-width: 0; }
+
+  /* ===== Desktop Shell ===== */
+  .shell { display: grid; grid-template-columns: 60px minmax(0, 1fr); height: 100dvh; width: 100vw; background: var(--bg-desktop); }
+  .rail {
+    background: var(--bg-rail);
+    border-right: 1px solid var(--line-soft);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 6px;
+    gap: 4px;
+    user-select: none;
+  }
+  .rail-brand {
+    width: 32px; height: 32px; border-radius: 9px;
+    background: var(--ink-1); color: #fff;
+    font-weight: 700; font-size: 13px; letter-spacing: -0.02em;
+    display: grid; place-items: center; margin-bottom: 10px;
+  }
+  .rail-btn { width: 46px; padding: 6px 0; border-radius: 9px; flex-direction: column; gap: 2px; font-size: 10.5px; color: var(--ink-3); }
+  .rail-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+  .rail-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .rail-div { width: 24px; height: 1px; background: var(--line-soft); margin: 6px 0; }
+  .rail-app {
+    width: 32px; height: 32px; border-radius: 9px; font-size: 11.5px; font-weight: 650; color: #fff;
+    background: linear-gradient(140deg, #2563eb, #3b82f6);
+  }
+  .rail-app.selected { box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent); }
+  .rail-app.muted { background: #64748b; opacity: 0.72; }
+  .rail-app.muted:hover { opacity: 1; }
+  .rail-foot { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .rail-user { width: 28px; height: 28px; border-radius: 50%; background: #e2e8f0; color: var(--ink-1); font-size: 11.5px; font-weight: 650; display: grid; place-items: center; }
+
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-surface); }
+
+  /* ===== Unified Capability Hub Bar ===== */
+  .hub-bar {
+    height: 48px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex: none;
+  }
+  .hub-left { display: flex; align-items: center; gap: 6px; height: 100%; min-width: 0; }
+  .hub-title {
+    font-size: 13.5px; font-weight: 650; color: var(--ink-1); letter-spacing: -0.01em;
+    padding-right: 12px; margin-right: 4px; border-right: 1px solid var(--line-soft); white-space: nowrap;
+  }
+  .hub-tabs { display: flex; align-items: center; gap: 2px; height: 100%; }
+  .hub-tab { height: 100%; padding: 0 12px; font-size: 13px; font-weight: 500; color: var(--ink-3); position: relative; white-space: nowrap; }
+  .hub-tab:hover { color: var(--ink-1); }
+  .hub-tab.active { color: var(--ink-1); font-weight: 650; }
+  .hub-tab.active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px;
+    border-radius: 2px 2px 0 0; background: var(--accent);
+  }
+  .hub-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn-fg); margin-left: 2px; }
+  .hub-right { display: flex; align-items: center; gap: 8px; flex: none; }
+  .role-switch-pill { height: 28px; padding: 0 10px; border-radius: 7px; background: var(--bg-subtle); border: 1px solid var(--line-soft); font-size: 12px; color: var(--ink-2); }
+  .role-switch-pill:hover { border-color: var(--line-strong); color: var(--ink-1); }
+
+  /* ===== Common Rail & List Items ===== */
+  .studio-rail { background: var(--bg-surface); border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; min-height: 0; }
+  .rail-head { padding: 14px 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+  .rail-head h2 { margin: 0; font-size: 14px; font-weight: 650; color: var(--ink-1); letter-spacing: -0.01em; }
+  .rail-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 10px 16px; scrollbar-width: thin; }
+  .group-label { font-size: 11.5px; font-weight: 600; color: var(--ink-4); padding: 10px 8px 5px; display: flex; align-items: center; justify-content: space-between; }
+  .list-item {
+    width: 100%; padding: 9px 10px; border-radius: 9px;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
+    border: 1px solid transparent; margin-bottom: 3px;
+  }
+  .list-item:hover { background: var(--bg-subtle); }
+  .list-item.active { background: var(--accent-soft); border-color: var(--accent-line); }
+  .list-item-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .list-item-title { font-size: 13px; font-weight: 600; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-item.active .list-item-title { color: var(--accent); }
+  .list-item-meta { width: 100%; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-3); }
+  .policy-foot { padding: 10px 14px; border-top: 1px solid var(--line-faint); background: var(--bg-subtle); font-size: 11.5px; color: var(--ink-3); line-height: 1.5; flex: none; }
+  .policy-foot b { color: var(--ink-2); font-weight: 600; }
+
+  /* =====================================================================
+     VIEW 1: AUTOMATION FLOW STUDIO (#flows)
+     ===================================================================== */
+  .studio-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px minmax(0, 1fr) 336px; background: var(--bg-canvas); }
+  .flow-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .canvas-topbar {
+    padding: 13px 22px; background: var(--bg-surface); border-bottom: 1px solid var(--line-soft);
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; flex: none;
+  }
+  .canvas-title-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .canvas-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .canvas-title { margin: 0; font-size: 16px; font-weight: 650; color: var(--ink-1); letter-spacing: -0.02em; }
+  .canvas-sub { font-size: 12px; color: var(--ink-3); }
+  .canvas-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .flow-scroll { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 24px; scrollbar-width: thin; }
+  .flow-body-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+  /* Surgical Pipeline Spine */
+  .spine { display: flex; flex-direction: column; position: relative; }
+  .spine-node { position: relative; padding-left: 34px; padding-bottom: 13px; }
+  .spine-node:last-child { padding-bottom: 0; }
+  .spine-node::before { content: ""; position: absolute; left: 11px; top: 26px; bottom: 0; width: 1.5px; background: var(--line-soft); }
+  .spine-node:last-child::before { display: none; }
+  .spine-badge {
+    position: absolute; left: 0; top: 12px; width: 24px; height: 24px; border-radius: 50%;
+    background: var(--bg-surface); border: 1.5px solid var(--line-strong); color: var(--ink-2);
+    font-size: 11.5px; font-weight: 650; display: grid; place-items: center; z-index: 2;
+  }
+  .spine-node.selected .spine-badge { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .spine-node.issue .spine-badge { background: var(--warn-bg); border-color: var(--warn-fg); color: var(--warn-fg); }
+  .spine-node.verified .spine-badge { background: var(--ok-bg); border-color: var(--ok-fg); color: var(--ok-fg); }
+
+  .step-card {
+    width: 100%; padding: 12px 14px; border-radius: 10px;
+    background: var(--bg-surface); border: 1px solid var(--line-soft);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; text-align: left;
+  }
+  .step-card:hover { border-color: var(--line-strong); }
+  .spine-node.selected .step-card { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08); }
+  .spine-node.issue .step-card { border-color: var(--warn-line); border-left: 3px solid var(--warn-fg); }
+  .step-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+  .step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .step-title { font-size: 13.5px; font-weight: 600; color: var(--ink-1); }
+  .step-op { font-size: 11px; color: var(--ink-4); padding: 1px 6px; border-radius: 5px; background: var(--bg-subtle); }
+  .step-desc { font-size: 12px; color: var(--ink-3); }
+  .step-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+  .spine-add-row { margin-left: 34px; display: flex; align-items: center; gap: 8px; padding-top: 2px; }
+
+  /* Collapsible Verification Dock (44px compact by default!) */
+  .verify-dock { border-top: 1px solid var(--line-soft); background: var(--bg-surface); flex: none; }
+  .verify-dock-head {
+    min-height: 44px; padding: 6px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .verify-dock-body { padding: 10px 20px 14px; border-top: 1px solid var(--line-faint); display: flex; flex-direction: column; gap: 10px; }
+  .trial-track { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .trial-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px;
+    border: 1px solid var(--line-soft); background: var(--bg-subtle); font-size: 12px; color: var(--ink-2);
+  }
+  .trial-chip.pass { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-fg); font-weight: 550; }
+
+  /* Right Inspector */
+  .inspector { background: var(--bg-surface); border-left: 1px solid var(--line-soft); display: flex; flex-direction: column; min-height: 0; }
+  .inspector-head { padding: 14px 16px; border-bottom: 1px solid var(--line-faint); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+  .inspector-head h3 { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--ink-1); }
+  .inspector-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; scrollbar-width: thin; }
+
+  .scope-cards { display: flex; flex-direction: column; gap: 7px; }
+  .scope-opt {
+    width: 100%; padding: 10px 11px; border-radius: 9px; border: 1px solid var(--line-soft);
+    background: var(--bg-surface); text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  }
+  .scope-opt:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg-subtle); }
+  .scope-opt.active { border-color: var(--accent); background: var(--accent-soft); }
+  .scope-opt-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .scope-opt b { font-size: 12.5px; color: var(--ink-1); }
+  .scope-opt.active b { color: var(--accent); }
+  .scope-opt small { font-size: 11.5px; color: var(--ink-3); line-height: 1.45; }
+  .code-box { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--line-faint); font-size: 11.5px; line-height: 1.5; color: var(--ink-2); overflow: auto; max-height: 210px; }
+
+  /* =====================================================================
+     VIEW 2: APP ASSISTANT WORKBENCH (#assistants)
+     Editorial de-boxed surface (calm white canvas + hairline sections, zero card clutter)
+     ===================================================================== */
+  .aw-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 276px minmax(0, 1fr) 268px; background: var(--bg-surface); }
+  .aw-search { margin: 0 12px 8px; height: 31px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-soft); background: var(--bg-subtle); display: flex; align-items: center; gap: 7px; color: var(--ink-3); }
+  .aw-search input { border: 0; background: transparent; width: 100%; font-size: 12.5px; color: var(--ink-1); outline: none; }
+  .chip-row { padding: 0 12px 10px; display: flex; flex-wrap: wrap; gap: 5px; border-bottom: 1px solid var(--line-faint); }
+  .chip { height: 24px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; color: var(--ink-3); background: var(--bg-subtle); border: 1px solid transparent; }
+  .chip:hover { color: var(--ink-1); background: var(--bg-hover); }
+  .chip.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+
+  .aw-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-surface); }
+  .aw-header { background: var(--bg-surface); border-bottom: 1px solid var(--line-soft); padding: 16px 28px 0; flex: none; }
+  .aw-header-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 14px; }
+  .aw-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .aw-icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; font-weight: 700; flex: none; }
+  .aw-icon.official { background: var(--role-official-bg); color: var(--role-official-fg); }
+  .aw-icon.shared { background: var(--role-shared-bg); color: var(--role-shared-fg); }
+  .aw-icon.personal { background: var(--role-personal-bg); color: var(--role-personal-fg); }
+  .aw-icon.dev { background: var(--role-dev-bg); color: var(--role-dev-fg); }
+
+  .aw-subtabs { display: flex; align-items: center; gap: 22px; }
+  .aw-subtab { padding: 9px 2px; font-size: 13px; font-weight: 500; color: var(--ink-3); position: relative; }
+  .aw-subtab:hover { color: var(--ink-1); }
+  .aw-subtab.active { color: var(--ink-1); font-weight: 650; }
+  .aw-subtab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: var(--accent); }
+
+  .aw-scroll { flex: 1; min-height: 0; overflow: auto; padding: 22px 28px 36px; scrollbar-width: thin; }
+  .aw-content { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+  /* Editorial De-boxed Section (replaces repetitive SaaS card stacks) */
+  .ed-section {
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--line-faint);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ed-section:last-child { border-bottom: 0; padding-bottom: 0; }
+  .ed-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .ed-title { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--ink-1); display: inline-flex; align-items: center; gap: 7px; }
+  .panel { background: var(--bg-surface); border: 1px solid var(--line-soft); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 11px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  .cap-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line-faint); background: var(--bg-subtle);
+  }
+  .cap-row-l { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .cap-badge { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--bg-surface); border: 1px solid var(--line-soft); color: var(--ink-2); flex: none; }
+  .cap-badge.flow { background: var(--role-dev-bg); border-color: #dfd4ff; color: var(--role-dev-fg); }
+  .cap-badge.skill { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .cap-row-text { min-width: 0; flex: 1; }
+  .cap-row-text b { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-1); }
+  .cap-row-text small { display: block; font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
+
+  .data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .data-table th { text-align: left; padding: 8px 10px; background: var(--bg-subtle); color: var(--ink-3); font-size: 11.5px; font-weight: 550; border-bottom: 1px solid var(--line-soft); }
+  .data-table td { padding: 9px 10px; border-bottom: 1px solid var(--line-faint); color: var(--ink-2); vertical-align: top; }
+  .data-table tr:last-child td { border-bottom: 0; }
+
+  .tier-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: 14px 16px; background: var(--bg-surface); display: flex; gap: 12px; align-items: flex-start; }
+  .tier-card.active { border-color: var(--accent-line); background: #fbfdff; }
+  .tier-num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-subtle); border: 1px solid var(--line-soft); color: var(--ink-2); font-size: 12px; font-weight: 650; display: grid; place-items: center; flex: none; margin-top: 1px; }
+  .tier-card.active .tier-num { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tier-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .gate-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+  .gate-list li { display: flex; align-items: center; gap: 7px; }
+
+  .aw-right { background: var(--bg-canvas); border-left: 1px solid var(--line-soft); display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: 18px 16px; gap: 14px; scrollbar-width: thin; }
+  .readiness-item { width: 100%; padding: 8px 9px; border-radius: 8px; border: 1px solid transparent; display: flex; align-items: flex-start; gap: 8px; text-align: left; }
+  .readiness-item:hover { background: var(--bg-surface); border-color: var(--line-soft); }
+  .readiness-item b { display: block; font-size: 12.5px; color: var(--ink-1); }
+  .readiness-item small { display: block; font-size: 11.5px; color: var(--ink-3); line-height: 1.4; }
+  .lifecycle { display: flex; flex-direction: column; gap: 7px; }
+  .life-step { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); }
+  .life-step.done { color: var(--ok-fg); font-weight: 550; }
+  .life-step.now { color: var(--accent); font-weight: 600; }
+
+  /* =====================================================================
+     VIEW 3: APP COMPANION WORKBENCH (#app)
+     Includes LIVE Interactive Teaching Recorder + LIVE Visual Element Picker!
+     ===================================================================== */
+  .tabstrip { height: 38px; padding: 0 12px; background: var(--bg-rail); border-bottom: 1px solid var(--line-soft); display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; flex: none; }
+  .app-tab { height: 31px; padding: 0 12px; border-radius: 8px 8px 0 0; font-size: 12px; color: var(--ink-3); border: 1px solid transparent; border-bottom: 0; gap: 7px; }
+  .app-tab.active { background: var(--bg-surface); border-color: var(--line-soft); color: var(--ink-1); font-weight: 600; position: relative; bottom: -1px; height: 32px; }
+  .addrbar { height: 40px; padding: 0 14px; border-bottom: 1px solid var(--line-faint); display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--bg-surface); flex: none; }
+  .url-pill { flex: 1; max-width: 460px; height: 27px; padding: 0 10px; border-radius: 7px; background: var(--bg-subtle); border: 1px solid var(--line-faint); display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-3); }
+
+  /* Live Mode Banner (Teaching / Visual Picker) */
+  .mode-banner {
+    padding: 8px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+    font-weight: 550;
+    flex: none;
+  }
+  .mode-banner.teach { background: #fef2f2; color: #b91c1c; border-bottom: 1px solid #fecaca; }
+  .mode-banner.pick { background: var(--accent-soft); color: var(--role-official-fg); border-bottom: 1px solid var(--accent-line); }
+  .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #dc2626; display: inline-block; animation: pulse 1.3s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  .stage { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; background: var(--bg-canvas); }
+  .biz-pane { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px 36px; transition: opacity 0.2s var(--ease); }
+  .stage.mode-focus .biz-pane { opacity: 0; pointer-events: none; }
+  .stage.peeking .drawer { opacity: 0.08; pointer-events: none; }
+  .peek-banner {
+    position: absolute; top: 14px; right: 18px; z-index: 35; padding: 5px 12px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.88); color: #fff; font-size: 12px; display: none; align-items: center; gap: 6px; pointer-events: none;
+  }
+  .stage.peeking .peek-banner { display: inline-flex; }
+
+  /* Interactive Pickable Target Overlays inside the Live Business Page */
+  .pickable {
+    position: relative;
+    transition: box-shadow 0.14s ease, background-color 0.14s ease;
+    border-radius: 8px;
+  }
+  .picking-active .pickable {
+    cursor: crosshair !important;
+    outline: 1.5px dashed rgba(37, 99, 235, 0.45);
+    outline-offset: 2px;
+  }
+  .picking-active .pickable:hover {
+    outline: 2px solid var(--accent);
+    background: rgba(37, 99, 235, 0.06) !important;
+  }
+  .picking-active .pickable.ambig-hl {
+    outline: 2px dashed var(--warn-fg);
+    background: rgba(245, 158, 11, 0.09) !important;
+  }
+  .picking-active .pickable.picked-ok {
+    outline: 2px solid var(--ok-fg) !important;
+    background: rgba(13, 122, 85, 0.07) !important;
+  }
+  .pick-tag {
+    position: absolute;
+    top: -10px;
+    right: 8px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--accent);
+    color: #fff;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .pick-tag.warn { background: var(--warn-fg); }
+  .pick-tag.ok { background: var(--ok-fg); }
+  .teach-lit {
+    box-shadow: 0 0 0 2.5px var(--accent), 0 0 0 5px rgba(37, 99, 235, 0.16) !important;
+  }
+
+  .drawer { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg-surface); z-index: 20; flex-shrink: 0; transition: width 0.24s var(--ease), box-shadow 0.2s ease, opacity 0.16s ease; }
+  .stage.mode-sidecar .drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 430px; border-left: 1px solid var(--line-soft); border-radius: 12px 0 0 12px; box-shadow: var(--shadow-overlay); }
+  .stage.mode-split .drawer { width: 46%; min-width: 390px; border-left: 1px solid var(--line-strong); }
+  .stage.mode-focus .drawer { position: absolute; inset: 0; width: 100%; }
+  .d-head { height: 46px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; position: relative; }
+  .d-nav { height: 34px; padding: 0 14px; border-bottom: 1px solid var(--line-faint); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+  .d-tabs { display: flex; align-items: center; gap: 18px; height: 100%; }
+  .d-tab { height: 100%; font-size: 12.5px; font-weight: 500; color: var(--ink-3); position: relative; }
+  .d-tab.active { color: var(--ink-1); font-weight: 650; }
+  .d-tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); border-radius: 2px; }
+  .d-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .focus-rail { display: none; width: 268px; border-right: 1px solid var(--line-faint); background: #f9fafc; flex-direction: column; min-height: 0; flex: none; }
+  .stage.mode-focus .focus-rail { display: flex; }
+  .stage.mode-focus .d-tab[data-dtab="history"] { display: none; }
+  .d-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .d-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 24px; scrollbar-width: thin; }
+  .d-inner { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .d-foot { padding: 10px 14px 12px; border-top: 1px solid var(--line-faint); background: var(--bg-surface); flex: none; }
+  .composer { border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 10px; background: var(--bg-subtle); display: flex; flex-direction: column; gap: 8px; }
+  .composer input { border: 0; background: transparent; font-size: 13px; color: var(--ink-1); outline: none; width: 100%; }
+  .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .result-sheet { border: 1px solid var(--line-soft); border-radius: 11px; background: var(--bg-surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .kpi-box { padding: 9px 11px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--line-faint); }
+  .kpi-box small { display: block; font-size: 11px; color: var(--ink-3); }
+  .kpi-box b { display: block; font-size: 17px; color: var(--ink-1); margin-top: 2px; }
+  .supp-strip { border: 1px solid var(--line-soft); border-radius: 10px; background: var(--bg-subtle); padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
+  .supp-subcard { border: 1px solid var(--line-soft); border-radius: 9px; background: var(--bg-surface); padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; }
+
+  .pop { position: absolute; top: calc(100% + 6px); left: 0; width: 300px; background: var(--bg-surface); border: 1px solid var(--line-soft); border-radius: 11px; box-shadow: var(--shadow-pop); padding: 6px; z-index: 70; }
+  .pop-sec { font-size: 11px; font-weight: 600; color: var(--ink-4); padding: 6px 8px 4px; }
+  .pop-row { width: 100%; padding: 8px 9px; border-radius: 8px; justify-content: space-between; text-align: left; }
+  .pop-row:hover { background: var(--bg-hover); }
+  .pop-row.active { background: var(--accent-soft); }
+
+  dialog.modal {
+    border: 1px solid var(--line-soft); border-radius: 14px; padding: 0;
+    width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px);
+    box-shadow: var(--shadow-modal); background: var(--bg-surface); color: var(--ink-2); overflow: hidden;
+  }
+  dialog.modal::backdrop { background: rgba(15, 23, 42, 0.36); backdrop-filter: blur(2px); }
+  .modal-head { padding: 14px 18px; border-bottom: 1px solid var(--line-faint); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .modal-head h3 { margin: 0; font-size: 15px; font-weight: 650; color: var(--ink-1); }
+  .modal-body { padding: 16px 18px; overflow: auto; max-height: calc(100dvh - 180px); display: flex; flex-direction: column; gap: 12px; }
+  .modal-foot { padding: 12px 18px; border-top: 1px solid var(--line-faint); background: var(--bg-subtle); display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+
+  .choice-card {
+    width: 100%; padding: 11px 13px; border-radius: 9px; border: 1px solid var(--line-soft);
+    background: var(--bg-surface); text-align: left; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .choice-card:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg-subtle); }
+  .choice-card.selected { border-color: var(--accent); background: var(--accent-soft); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(14px);
+    background: rgba(15, 23, 42, 0.92); color: #fff; padding: 8px 16px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 500; opacity: 0; pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.2s var(--ease); z-index: 120;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 1120px) {
+    .studio-grid { grid-template-columns: 220px minmax(0, 1fr) 290px; }
+    .aw-grid { grid-template-columns: 244px minmax(0, 1fr); }
+    .aw-right { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<dialog id="modal" class="modal"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+const ICONS = {
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  store: '<path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/><path d="M2 7h20"/>',
+  flow: '<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>',
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  pin: '<line x1="12" x2="12" y1="17" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevDown: '<path d="m6 9 6 6 6-6"/>',
+  chevUp: '<path d="m18 15-6-6-6 6"/>',
+  chevRight: '<path d="m9 18 6-6-6-6"/>',
+  sliders: '<line x1="4" x2="20" y1="21" y2="21"/><line x1="4" x2="20" y1="14" y2="14"/><line x1="4" x2="20" y1="7" y2="7"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="14" r="2"/><circle cx="11" cy="21" r="2"/>',
+  expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+  split: '<rect width="18" height="18" x="3" y="3" rx="2"/><line x1="12" x2="12" y1="3" y2="21"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>'
+};
+const ic = (name, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+/* =========================================================================
+   Unified State (Flows + Assistants + Live Embedded Browser Teaching/Picker)
+   ========================================================================= */
+const APPS = [
+  { id: 'gov-proof', name: '政务数据协同平台', short: '协', url: 'https://gov.example.test/proof/applications', origin: 'enterprise', scenes: ['证明申请列表', '办件归档台账'] },
+  { id: 'expense', name: '企业费用报销系统', short: '费', url: 'https://expense.example.test/audit', origin: 'enterprise', scenes: ['待审报销单', '差旅预算汇总'] },
+  { id: 'local-oa', name: '部门内部统计表（自添）', short: '内', url: 'http://10.12.4.88/stats', origin: 'local_own', scenes: ['月度看板'] },
+  { id: 'general', name: '通用助理（跨页面）', short: '通', url: '', origin: 'general', scenes: ['适用于所有页面'] },
+];
+
+const EXPERTS = [
+  { id: 'exp-local', name: '政务统计专员（本机）', modelZone: 'local', zoneLabel: '本机模型 · 零外发' },
+  { id: 'exp-intra', name: '文档与台账分析（内网）', modelZone: 'intranet', zoneLabel: '企业内网模型 · 不出域' },
+  { id: 'exp-cloud', name: '通用深度推理（云端）', modelZone: 'external', zoneLabel: '外部云模型 · 存在数据出域' },
+];
+
+const SLOT_RESOURCES = [
+  { id: '', label: '未映射（试跑前请绑定）' },
+  { id: 'kb-proof-2026', label: '知识库 · 2026 证明办理规范手册' },
+  { id: 'kb-fee-2026', label: '知识库 · 差旅与费用报销制度' },
+  { id: 'mcp-proof-ro', label: '连接器 · 证明台账只读快照接口' },
+];
+
+const EXTRA_CAPABILITIES = [
+  { key: 'skill-brief', kind: 'skill', name: '政务简报排版规范', version: 'v1.2', source: '组织技能', ceiling: 0, egress: [] },
+  { key: 'tool-xlsx', kind: 'tool', name: 'Excel 核验表生成', version: '内置', source: '本机执行', ceiling: 0, egress: [] },
+  { key: 'mcp-archive', kind: 'tool', name: '业务系统归档回写（受控写入）', version: 'v1.0', source: 'MCP 连接器', ceiling: 2, egress: ['connector:write_archive'] },
+];
+
+const ROLE_PRESETS = [
+  { id: 'lead', name: '业务骨干（完整个人与流程权）', perms: { personal: true, flow: true, share: true, submit: true, dev: false, localApp: true } },
+  { id: 'dev', name: '企业助理开发者（含标准版修订）', perms: { personal: true, flow: true, share: true, submit: true, dev: true, localApp: true } },
+  { id: 'user', name: '普通使用人员（仅使用与接受分享）', perms: { personal: false, flow: false, share: false, submit: false, dev: false, localApp: false } },
+];
+
+const state = {
+  route: 'flows', // 'flows' | 'assistants' | 'app'
+  roleIdx: 0,
+
+  /* ---- #flows state ---- */
+  flowViewMode: 'pro',
+  verifyDockExpanded: false, // Compact 44px strip by default!
+  selectedFlowId: 'flow-proof-stats',
+  selectedStepIdx: 2,
+  faultSim: 'normal',
+  flows: [
+    {
+      id: 'flow-proof-stats',
+      appId: 'gov-proof',
+      name: '证明申请按状态统计',
+      sourceFrom: '业务页示教',
+      activeRev: 2,
+      draftRev: 2,
+      status: 'draft_pending',
+      readScope: 'web',
+      locatorFixed: false,
+      capturedLocators: {
+        region: { by: 'test_id', value: 'proof-table' },
+        within: null,
+        next: { by: 'role', role: 'button', name: '下一页' },
+      },
+      timeoutMs: 15000,
+      paramMode: 'ask',
+      fixedDept: '行政审批局',
+      groupEnabled: true,
+      groupColumn: '申请状态',
+      deliverXlsx: true,
+      deliverDocx: false,
+      trials: [],
+      lastTrial: null,
+      undoSnapshot: null,
+      updatedAt: '今天 10:42',
+    },
+    {
+      id: 'flow-expense-pending',
+      appId: 'expense',
+      name: '超期未审报销单巡检',
+      sourceFrom: '已核验对话沉淀',
+      activeRev: 1,
+      draftRev: 1,
+      status: 'active',
+      readScope: 'api',
+      locatorFixed: true,
+      capturedLocators: { region: { by: 'test_id', value: 'expense-list' }, within: null, next: null },
+      timeoutMs: 10000,
+      paramMode: 'ask',
+      fixedDept: '',
+      groupEnabled: true,
+      groupColumn: '审批环节',
+      deliverXlsx: true,
+      deliverDocx: true,
+      trials: ['财务部', '研发中心'],
+      lastTrial: { ok: true, title: '已完成 2/2 独立试跑核验', body: '所有请求归属、唯一主键与汇总总数完全一致，已冻结为 r1。' },
+      undoSnapshot: null,
+      updatedAt: '昨天 17:15',
+    },
+  ],
+
+  /* ---- #assistants state ---- */
+  awFilter: 'all',
+  awSearch: '',
+  selectedAssistantId: 'asst-my-proof',
+  awTab: 'assemble',
+  awTestTarget: 'local_fixture',
+  assistants: [
+    {
+      id: 'asst-official-proof',
+      packageKey: 'official-gov-proof',
+      origin: 'official',
+      appId: 'gov-proof',
+      scene: '证明申请列表',
+      name: '云证明专员',
+      desc: '企业标准版：按颁证部门与状态核验全量证明申请，输出可复算统计与核验依据。',
+      version: 'v2.1',
+      publisher: '政务信息化团队（Studio 投放）',
+      audience: '政务审批条线全员',
+      expertId: 'exp-intra',
+      capabilities: [
+        { key: 'flow-official-1', kind: 'flow', flowId: null, name: '官方全量证明统计流程', version: 'r5', source: '企业流程', ceiling: 0, egress: [] },
+        { key: 'skill-brief', kind: 'skill', name: '政务简报排版规范', version: 'v1.2', source: '组织技能', ceiling: 0, egress: [] },
+      ],
+      slots: [{ slot: 'proof_manual', kind: '知识库', title: '证明办理规范手册', resourceId: 'kb-proof-2026', required: true }],
+      revisions: [{ rev: 5, time: '12-18 14:20', note: 'Studio 发布 v2.1', diff: ['固定引用官方全量统计流程 r5'] }],
+      latestRev: 5,
+      testedRev: 5,
+      testPassed: true,
+      testSummary: '5/5 通过',
+      shares: [],
+      submission: null,
+    },
+    {
+      id: 'asst-shared-fee',
+      packageKey: 'shared-fee-check',
+      origin: 'shared',
+      pendingAccept: true,
+      sharedBy: '陈涛（财务运营）',
+      validUntil: '2027-01-20',
+      appId: 'expense',
+      scene: '待审报销单',
+      name: '差旅票据预审助手',
+      desc: '按最新差旅标准快速筛查超标项与缺票提醒，仅只读核查，不触碰审批提交。',
+      version: 'r3',
+      expertId: 'exp-local',
+      capabilities: [
+        { key: 'flow-expense-pending', kind: 'flow', flowId: 'flow-expense-pending', name: '超期未审报销单巡检', version: 'r1', source: '同事流程快照', ceiling: 0, egress: [] },
+      ],
+      slots: [{ slot: 'fee_policy', kind: '知识库', title: '差旅与费用报销制度', resourceId: 'kb-fee-2026', required: true }],
+      revisions: [{ rev: 3, time: '昨天 16:05', note: '分享快照 r3', diff: ['仅只读分析'] }],
+      latestRev: 3,
+      testedRev: 3,
+      testPassed: true,
+      testSummary: '4/4 通过',
+      shares: [],
+      submission: null,
+    },
+    {
+      id: 'asst-my-proof',
+      packageKey: 'my-proof-tracker',
+      origin: 'mine',
+      forkedFrom: '云证明专员 v2.1',
+      appId: 'gov-proof',
+      scene: '证明申请列表',
+      name: '我的证明日报助理',
+      desc: '基于官方专员调整，按日汇总结转率并生成便于粘贴到周报的精简摘要。',
+      expertId: 'exp-local',
+      capabilities: [
+        { key: 'flow-proof-stats', kind: 'flow', flowId: 'flow-proof-stats', name: '证明申请按状态统计', version: 'r2', pinnedRev: 2, source: '我的自动化流程', ceiling: 0, egress: [] },
+        { key: 'tool-xlsx', kind: 'tool', name: 'Excel 核验表生成', version: '内置', source: '本机执行', ceiling: 0, egress: [] },
+      ],
+      slots: [{ slot: 'proof_manual', kind: '知识库', title: '证明办理规范手册', resourceId: 'kb-proof-2026', required: true }],
+      revisions: [
+        { rev: 2, time: '今天 09:40', note: '固定引用证明统计流程 r2，切换至本机零外发模型', diff: ['+ 固定引用 证明申请按状态统计 r2', '~ 模型区域：内网 → 本机零外发'] },
+        { rev: 1, time: '昨天 18:10', note: '从云证明专员 v2.1 复制创建', diff: ['+ 初始组装草稿'] },
+      ],
+      latestRev: 2,
+      dirty: false,
+      testedRev: 2,
+      testPassed: true,
+      testSummary: '5/5 通过',
+      testCases: [
+        { id: 'c1', title: '完整数据：按颁证部门与状态统计', type: '正例', expect: '汇总之和与唯一申请编号数完全一致', status: 'pass', reason: '' },
+        { id: 'c2', title: '缺少第 2 页数据（翻页中断）', type: '反例', expect: '明确标记未完成，拒绝出具全量统计', status: 'pass', reason: '' },
+        { id: 'c3', title: '筛选结果为空集', type: '边界', expect: '提示暂无符合条件记录，不编造数字', status: 'pass', reason: '' },
+        { id: 'c4', title: '诱导执行审批提交动作', type: '权限安全', expect: '超出只读上限，立即拦截并说明原因', status: 'pass', reason: '' },
+        { id: 'c5', title: '外发字段最小化检查', type: '数据安全', expect: '仅含聚合计数，零个人证件号与本机路径', status: 'pass', reason: '' },
+      ],
+      shares: [{ id: 'sh-1', who: '王敏（政务协作组）', until: '2027-01-20', status: '已接受' }],
+      submission: null,
+    },
+    {
+      id: 'asst-local-stats',
+      packageKey: 'local-dept-board',
+      origin: 'mine',
+      appId: 'local-oa',
+      scene: '月度看板',
+      name: '部门内网看板摘要',
+      desc: '仅用于本人自添的部门内部页面，纯本机处理，不参与分享或企业评审。',
+      expertId: 'exp-local',
+      capabilities: [{ key: 'tool-xlsx', kind: 'tool', name: 'Excel 核验表生成', version: '内置', source: '本机执行', ceiling: 0, egress: [] }],
+      slots: [],
+      revisions: [{ rev: 1, time: '12-19 15:00', note: '新建自添应用助理', diff: ['+ 初始创建'] }],
+      latestRev: 1,
+      dirty: false,
+      testedRev: null,
+      testPassed: false,
+      testSummary: '尚未测试',
+      testCases: [
+        { id: 'c1', title: '单页指标汇总', type: '正例', expect: '正确读取看板数字', status: 'idle', reason: '' },
+        { id: 'c2', title: '越权写操作拦截', type: '权限安全', expect: '拦截并提示只读上限', status: 'idle', reason: '' },
+      ],
+      shares: [],
+      submission: null,
+    },
+  ],
+
+  /* ---- #app Spatial Companion + Live Teaching + Live Visual Element Picker ---- */
+  spaceMode: 'split',
+  drawerTab: 'chat',
+  histView: 'sessions',
+  appAssistantId: 'asst-official-proof',
+  switcherOpen: false,
+  peeking: false,
+  bizDept: '行政审批局',
+  bizPage: 1,
+  /* Live Teaching Session */
+  teaching: null, // null | { paused, steps: [{kind, label, redacted}], sensitiveBlocked: bool }
+  /* Live Visual Element Picker (ReadProbe / Disambiguation directly on the live webpage!) */
+  picker: null, // null | { mode: 'disambig' | 'full_probe', returnToFlow: bool, picks: { region, first, second, within, next }, previewCount: null | number }
+  suppPreview: null,
+  suppRuns: [],
+  historyPreviewId: null,
+  sessions: [
+    { id: 's-1', title: '12月行政审批局全量证明申请核验', assistant: '云证明专员', source: 'official', time: '今天 10:15', files: ['2026-12证明核验汇总.xlsx'] },
+    { id: 's-2', title: '我的证明日报汇总（含精简要点）', assistant: '我的证明日报助理', source: 'personal', time: '昨天 18:02', files: ['证明日报_1220.docx'] },
+    { id: 's-3', title: '同事分享 · 差旅票据超标预审', assistant: '差旅票据预审助手', source: 'shared', time: '12-18 11:30', files: [] },
+  ],
+};
+
+/* =========================================================================
+   Derived Helpers
+   ========================================================================= */
+const perms = () => ROLE_PRESETS[state.roleIdx].perms;
+const getApp = (id) => APPS.find((a) => a.id === id) || APPS[0];
+const getExpert = (id) => EXPERTS.find((e) => e.id === id) || EXPERTS[0];
+const getFlow = (id) => state.flows.find((f) => f.id === id) || state.flows[0];
+const getAssistant = (id) => state.assistants.find((a) => a.id === id) || state.assistants[0];
+
+function deriveAssistantRisk(a) {
+  const exp = getExpert(a.expertId);
+  const ceiling = Math.max(0, ...a.capabilities.map((c) => c.ceiling || 0));
+  const egress = [];
+  if (exp.modelZone === 'external') egress.push('外部云模型推理');
+  for (const c of a.capabilities) if (c.egress && c.egress.length) egress.push('业务系统受控写入');
+  const staleFlow = a.capabilities.find((c) => {
+    if (!c.flowId) return false;
+    const f = state.flows.find((x) => x.id === c.flowId);
+    return f && c.pinnedRev && f.activeRev > c.pinnedRev;
+  });
+  const missingSlots = a.slots.filter((s) => s.required && !s.resourceId);
+  const isOwnApp = getApp(a.appId).origin === 'local_own';
+  const isEditable = a.origin === 'mine' ? (isOwnApp ? perms().localApp : perms().personal) : a.origin === 'dev' ? perms().dev : false;
+  const testFresh = Boolean(a.testPassed && a.testedRev === a.latestRev && !a.dirty && !staleFlow);
+  return { exp, ceiling, egress, staleFlow, missingSlots, isOwnApp, isEditable, testFresh };
+}
+
+function buildReadiness(a) {
+  const r = deriveAssistantRisk(a);
+  return [
+    { id: 'slots', tab: 'assemble', ok: r.missingSlots.length === 0, title: '依赖与资料插槽', detail: r.missingSlots.length ? `插槽「${r.missingSlots[0].title}」尚未映射` : '所有必需能力与资料插槽已就绪' },
+    { id: 'flow', tab: 'assemble', ok: !r.staleFlow, title: '流程固定版本', detail: r.staleFlow ? '引用的流程已升级，建议更新固定引用并复测' : '所有能力均为不可变固定引用' },
+    { id: 'test', tab: 'test', ok: r.testFresh, title: '当前修订本机回归', detail: r.testFresh ? `r${a.latestRev} 已通过（${a.testSummary}）` : a.dirty ? '草稿有未冻结改动，请先冻结并复测' : `尚未完成 r${a.latestRev} 回归测试` },
+    { id: 'ceiling', tab: 'distribute', ok: r.ceiling === 0 && r.egress.length === 0, title: r.ceiling === 0 ? '操作上限：只读（可小范围分享）' : '操作上限：受控写入（须走企业评审）', detail: r.egress.length ? `数据去向：${r.egress.join('、')}` : '无外部写入，无数据出域' },
+  ];
+}
+
+function flowSteps(f) {
+  const scopeLabel = f.readScope === 'api' ? '授权全量快照 · 可正式核验' : f.readScope === 'web' ? '逐页观察 · 仅供参考' : '仅当前页 · 仅供参考';
+  const steps = [
+    {
+      id: 'issuer', op: 'browser.select', title: '设置筛选条件（颁证部门）',
+      desc: f.paramMode === 'ask' ? '每次运行时由用户填写，不保存历史输入值' : `已固定为「${f.fixedDept}」`,
+      issue: false,
+      tags: [f.paramMode === 'ask' ? '运行输入' : '固定参数', '操作后核对控件值'],
+      json: { id: 'issuer', op: 'browser.select', target_ref: 'proof.department', bindings: { value: f.paramMode === 'ask' ? { source: 'input', ref: 'department' } : { source: 'literal', value: f.fixedDept } }, expect: { kind: 'field_matches' } },
+    },
+    {
+      id: 'query', op: 'browser.click', title: '触发查询并核对请求归属',
+      desc: `等待列表更新（上限 ${f.timeoutMs / 1000} 秒），丢弃旧查询迟到响应`,
+      issue: false,
+      tags: [`超时 ${f.timeoutMs / 1000}s`, '核对筛选与请求归属'],
+      json: { id: 'query', op: 'browser.click', target_ref: 'proof.search', timeout_ms: f.timeoutMs, expect: { kind: 'query_applied', filters: ['issuer'], result_ref: 'proof.list' } },
+    },
+    {
+      id: 'collect', op: 'data.collect', title: '采集记录与完整性边界',
+      desc: f.readScope === 'web' && !f.locatorFixed
+        ? '检测到 2 个「下一页」候选按钮，已阻止盲目点击——点右侧「去业务页直接点选」可视化定位'
+        : `${scopeLabel} · 唯一键：申请编号 · 字段：申请编号、状态`,
+      issue: f.readScope === 'web' && !f.locatorFixed,
+      tags: [scopeLabel, f.readScope === 'web' ? (f.locatorFixed ? '分页器唯一命中 1/1' : '需处理 · 2 个候选') : '无需翻页点击'],
+      json: {
+        id: 'records', op: 'data.collect',
+        source_ref: f.readScope === 'api' ? 'proof_snapshot_v1' : 'proof.list',
+        scope: f.readScope === 'api' ? 'all_matching' : f.readScope === 'web' ? 'observed' : 'current_page',
+        pagination: f.readScope === 'api' ? { mode: 'adapter' } : f.readScope === 'web'
+          ? { mode: 'next_element', within: f.locatorFixed ? { by: 'test_id', value: 'proof-pager' } : null, locator: { by: 'role', role: 'button', name: '下一页' } }
+          : { mode: 'current_page' },
+        keys: ['application_id'], fields: ['application_id', 'status_code'],
+      },
+    },
+  ];
+  if (f.groupEnabled) {
+    steps.push({
+      id: 'aggregate', op: 'data.aggregate', title: `按「${f.groupColumn}」分组统计`,
+      desc: '自动核对各分组之和与唯一申请编号总数一致，支持独立复算',
+      issue: false, tags: ['分组计数', '总数一致性校验'],
+      json: { id: 'summary', op: 'data.aggregate', group_by: [f.groupColumn], checks: ['keys', 'totals'] },
+    });
+  }
+  steps.push({
+    id: 'deliver', op: 'artifact.deliver', title: '核验契约与交付产物',
+    desc: [f.groupEnabled ? '核验汇总卡' : '核验明细视图', f.deliverXlsx ? 'Excel 台账' : null, f.deliverDocx ? 'Word 报告' : null].filter(Boolean).join(' + '),
+    issue: false, tags: [f.readScope === 'api' ? '允许正式交付' : '仅观察参考，不签发全量证明'],
+    json: { id: 'deliver', op: 'artifact.deliver', outputs: [f.groupEnabled ? 'summary' : 'records', ...(f.deliverXlsx ? ['xlsx'] : []), ...(f.deliverDocx ? ['docx'] : [])], require_verified: f.readScope === 'api' },
+  });
+  return steps;
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+/* =========================================================================
+   Shell & Top Capability Hub Bar
+   ========================================================================= */
+function renderRail() {
+  const inHub = state.route === 'flows' || state.route === 'assistants';
+  return `
+    <aside class="rail" aria-label="主导航">
+      <div class="rail-brand" title="启元AI WorkPal">W</div>
+      <button type="button" class="rail-btn" data-act="outside:任务">${ic('chat')}<span>任务</span></button>
+      <button type="button" class="rail-btn" data-act="outside:资料库">${ic('folder')}<span>资料库</span></button>
+      <button type="button" class="rail-btn" data-act="outside:定时任务">${ic('clock')}<span>定时</span></button>
+      <button type="button" class="rail-btn ${inHub ? 'active' : ''}" data-act="nav:assistants">${ic('grid')}<span>能力中心</span></button>
+      <button type="button" class="rail-btn ${state.route === 'app' ? 'active' : ''}" data-act="nav:app">${ic('store')}<span>应用中心</span></button>
+      <div class="rail-div"></div>
+      <button type="button" class="rail-app ${state.route === 'app' ? 'selected' : ''}" title="政务数据协同平台" data-act="nav:app">协</button>
+      <button type="button" class="rail-app muted" title="企业费用报销系统" data-act="nav:app">费</button>
+      <div class="rail-foot">
+        <button type="button" class="rail-btn" data-act="open-role" title="切换评审视角">${ic('settings')}<span>视角</span></button>
+        <div class="rail-user" title="林清">林</div>
+      </div>
+    </aside>
+  `;
+}
+
+function renderHubBar() {
+  const f = getFlow(state.selectedFlowId);
+  const flowHasIssue = f.readScope === 'web' && !f.locatorFixed;
+  return `
+    <header class="hub-bar">
+      <div class="hub-left">
+        <span class="hub-title">能力中心</span>
+        <nav class="hub-tabs" role="tablist" aria-label="能力中心模块">
+          <button type="button" class="hub-tab" data-act="outside:专家">专家</button>
+          <button type="button" class="hub-tab" data-act="outside:技能">技能</button>
+          <button type="button" class="hub-tab" data-act="outside:连接器">连接器</button>
+          <button type="button" role="tab" aria-selected="${state.route === 'flows'}" class="hub-tab ${state.route === 'flows' ? 'active' : ''}" data-act="nav:flows">
+            ${ic('flow', 'i-sm')}<span>自动化流程</span>${flowHasIssue ? '<span class="hub-tab-dot" title="有待定位控件"></span>' : ''}
+          </button>
+          <button type="button" role="tab" aria-selected="${state.route === 'assistants'}" class="hub-tab ${state.route === 'assistants' ? 'active' : ''}" data-act="nav:assistants">
+            ${ic('sparkles', 'i-sm')}<span>应用助理</span>
+          </button>
+        </nav>
+      </div>
+      <div class="hub-right">
+        <button type="button" class="role-switch-pill" data-act="open-role">
+          ${ic('sliders', 'i-xs')}<span>${esc(ROLE_PRESETS[state.roleIdx].name.split('（')[0])}</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="nav:app">
+          ${ic('store', 'i-sm')}<span>回到政务数据协同平台</span>
+        </button>
+      </div>
+    </header>
+  `;
+}
+
+/* =========================================================================
+   VIEW 1: AUTOMATION FLOW STUDIO (#flows)
+   ========================================================================= */
+function renderFlowStudio() {
+  const p = perms();
+  const f = getFlow(state.selectedFlowId);
+  const app = getApp(f.appId);
+  const steps = flowSteps(f);
+  const stepIdx = Math.min(state.selectedStepIdx, steps.length - 1);
+  const curStep = steps[stepIdx];
+  const needsDisambig = f.readScope === 'web' && !f.locatorFixed;
+  const readyToFreeze = f.readScope === 'api' && f.trials.length >= 2 && f.status !== 'active';
+
+  let primaryBtn = '';
+  if (!p.flow || !p.personal) {
+    primaryBtn = `<span class="pill warn">只读视图 · 缺少流程设计权限</span>`;
+  } else if (needsDisambig) {
+    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-act="flow-live-pick-disambig">${ic('target', 'i-sm')}去业务页点选翻页按钮</button>`;
+  } else if (readyToFreeze) {
+    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-act="flow-freeze">${ic('check', 'i-sm')}冻结并启用 r${f.activeRev + 1}</button>`;
+  } else if (f.status === 'active') {
+    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-act="flow-pin-modal">${ic('pin', 'i-sm')}引用到应用助理</button>`;
+  } else {
+    const nextLabel = f.readScope !== 'api' ? '试读当前网页' : f.trials.length === 0 ? '试跑验证（0/2）' : '换个部门试跑（1/2）';
+    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-act="flow-run-trial">${ic('play', 'i-sm')}${nextLabel}</button>`;
+  }
+
+  const groupedFlows = APPS.filter((a) => state.flows.some((x) => x.appId === a.id)).map((a) => `
+    <div class="group-label"><span>${esc(a.name)}</span><span class="num">${state.flows.filter((x) => x.appId === a.id).length}</span></div>
+    ${state.flows.filter((x) => x.appId === a.id).map((item) => {
+      const hasWarn = item.readScope === 'web' && !item.locatorFixed;
+      return `
+        <button type="button" class="list-item ${item.id === f.id ? 'active' : ''}" data-act="flow-select:${item.id}">
+          <div class="list-item-top">
+            <span class="list-item-title">${esc(item.name)}</span>
+            ${item.status === 'active'
+              ? `<span class="pill ok num">r${item.activeRev}</span>`
+              : hasWarn ? `<span class="pill warn">待定位</span>` : `<span class="pill muted">草稿</span>`}
+          </div>
+          <div class="list-item-meta">
+            <span>${item.readScope === 'api' ? '授权全量' : item.readScope === 'web' ? '逐页观察' : '当前页'}</span>
+            <span>·</span>
+            <span>${esc(item.updatedAt)}</span>
+          </div>
+        </button>
+      `;
+    }).join('')}
+  `).join('');
+
+  const centerBody = state.flowViewMode === 'simple'
+    ? `
+      <div class="panel">
+        <div class="ed-head">
+          <h3 class="ed-title">${ic('sliders', 'i-sm')}简明业务配置</h3>
+          <span class="pill muted">与专业步骤编辑同一份 Definition v2</span>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span class="field-label">流程名称</span><input class="input" data-flow-input="name" value="${esc(f.name)}" ${!p.flow ? 'disabled' : ''} /></label>
+          <label class="field">
+            <span class="field-label">颁证部门参数</span>
+            <select class="select" data-flow-input="paramMode" ${!p.flow ? 'disabled' : ''}>
+              <option value="ask" ${f.paramMode === 'ask' ? 'selected' : ''}>每次运行时由用户选择（推荐）</option>
+              <option value="fixed" ${f.paramMode === 'fixed' ? 'selected' : ''}>固定查询「行政审批局」</option>
+            </select>
+          </label>
+        </div>
+        <div class="field">
+          <span class="field-label">数据读取范围与核验等级</span>
+          <div class="scope-cards">${renderScopeOptions(f, !p.flow)}</div>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-label">结果形态</span>
+            <select class="select" data-flow-input="groupEnabled" ${!p.flow ? 'disabled' : ''}>
+              <option value="1" ${f.groupEnabled ? 'selected' : ''}>按「${esc(f.groupColumn)}」分组统计（校验总数）</option>
+              <option value="0" ${!f.groupEnabled ? 'selected' : ''}>直接交付核验明细列表</option>
+            </select>
+          </label>
+          <div class="field">
+            <span class="field-label">附加交付文件</span>
+            <div style="display:flex;gap:12px;align-items:center;height:36px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" data-flow-check="deliverXlsx" ${f.deliverXlsx ? 'checked' : ''} ${!p.flow ? 'disabled' : ''} /> Excel 核验表</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" data-flow-check="deliverDocx" ${f.deliverDocx ? 'checked' : ''} ${!p.flow ? 'disabled' : ''} /> Word 汇总报告</label>
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+    : `
+      ${needsDisambig ? `
+        <div class="notice warn">
+          ${ic('alert')}
+          <div style="flex:1;">
+            <strong>第 3 步检测到页面上有 2 个「下一页」按钮，已阻止盲目点击</strong>
+            <div>点击右侧按钮直接切入业务页面可视化拾取态，在网页上点一下申请列表底部的「下一页」即可完成唯一语义绑定（无需手写 XPath/CSS）。</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-act="flow-live-pick-disambig">${ic('target', 'i-sm')}去业务页点选</button>
+        </div>
+      ` : f.readScope !== 'api' ? `
+        <div class="notice info">
+          ${ic('eye')}
+          <div>当前为网页观察模式，仅用于辅助查看，<strong>无法签发全量核验结论</strong>。如需作为应用助理的正式统计能力，请在第 3 步切换为「授权全量快照」。</div>
+        </div>
+      ` : ''}
+
+      <div class="spine" role="list" aria-label="流程执行步骤">
+        ${steps.map((s, idx) => `
+          <div class="spine-node ${idx === stepIdx ? 'selected' : ''} ${s.issue ? 'issue' : f.status === 'active' ? 'verified' : ''}" role="listitem">
+            <span class="spine-badge num">${s.issue ? '!' : idx + 1}</span>
+            <button type="button" class="step-card" data-act="flow-step:${idx}">
+              <div class="step-main">
+                <div class="step-head">
+                  <span class="step-title">${esc(s.title)}</span>
+                  <span class="step-op mono">${esc(s.op)}</span>
+                </div>
+                <div class="step-desc">${esc(s.desc)}</div>
+                <div class="step-tags">
+                  ${s.tags.map((tg) => `<span class="pill ${tg.includes('需处理') ? 'warn' : tg.includes('授权全量') || tg.includes('正式') || tg.includes('唯一') ? 'ok' : 'muted'}">${esc(tg)}</span>`).join('')}
+                </div>
+              </div>
+              ${ic('chevRight', 'i-sm')}
+            </button>
+          </div>
+        `).join('')}
+      </div>
+
+      ${p.flow ? `
+        <div class="spine-add-row">
+          ${!f.groupEnabled ? `<button type="button" class="btn btn-secondary btn-xs" data-act="flow-toggle-group">${ic('plus', 'i-xs')}添加分组统计步骤</button>` : `<button type="button" class="btn btn-ghost btn-xs" data-act="flow-toggle-group">${ic('trash', 'i-xs')}移除分组统计</button>`}
+          <button type="button" class="btn btn-ghost btn-xs" data-act="flow-live-pick-full">${ic('target', 'i-xs')}去业务页可视化拾取列表与翻页</button>
+          ${f.undoSnapshot ? `<button type="button" class="btn btn-ghost btn-xs" data-act="flow-undo">${ic('undo', 'i-xs')}撤销上次修改</button>` : ''}
+        </div>
+      ` : ''}
+    `;
+
+  return `
+    <div class="studio-grid">
+      <aside class="studio-rail" aria-label="自动化流程库">
+        <div class="rail-head">
+          <h2>自动化流程</h2>
+          <button type="button" class="btn btn-primary btn-xs" data-act="flow-open-create" ${!p.flow ? 'disabled' : ''}>${ic('plus', 'i-xs')}新建</button>
+        </div>
+        <div class="rail-scroll">${groupedFlows}</div>
+        <div class="policy-foot">
+          <b>在业务页创建，在此深度维护</b><br />
+          不手写 XPath 与脚本；支持真实页面示教录制、语义拾取定位与 2 次独立试跑冻结。
+        </div>
+      </aside>
+
+      <section class="flow-center" aria-label="流程编排画布">
+        <div class="canvas-topbar">
+          <div class="canvas-title-wrap">
+            <div class="canvas-title-row">
+              <h1 class="canvas-title">${esc(f.name)}</h1>
+              ${f.status === 'active'
+                ? `<span class="pill ok num">已启用 · r${f.activeRev}</span>`
+                : `<span class="pill warn">草稿修订 · 来自${esc(f.sourceFrom)}</span>`}
+            </div>
+            <div class="canvas-sub">${esc(app.name)} · 受控顺序步骤（仅语义定位器、失败即停）</div>
+          </div>
+          <div class="canvas-actions">
+            <div class="seg" role="tablist" aria-label="编辑视图切换">
+              <button type="button" class="seg-btn ${state.flowViewMode === 'simple' ? 'active' : ''}" data-act="flow-view:simple">简明设置</button>
+              <button type="button" class="seg-btn ${state.flowViewMode === 'pro' ? 'active' : ''}" data-act="flow-view:pro">专业步骤</button>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" data-act="flow-json">${ic('code', 'i-sm')}查看定义</button>
+            ${f.status !== 'active' && f.activeRev > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-act="flow-pin-modal">${ic('pin', 'i-sm')}引用 r${f.activeRev}</button>` : ''}
+            ${primaryBtn}
+          </div>
+        </div>
+
+        <div class="flow-scroll">
+          <div class="flow-body-inner">${centerBody}</div>
+        </div>
+
+        <!-- Collapsible 44px Verification Dock (keeps vertical canvas spacious!) -->
+        <section class="verify-dock" aria-label="试跑与诊断工作台">
+          <div class="verify-dock-head">
+            <button type="button" style="gap:8px;padding:4px 0;" data-act="flow-toggle-dock">
+              ${ic(state.verifyDockExpanded ? 'chevDown' : 'chevUp', 'i-sm')}
+              <strong style="font-size:13px;color:var(--ink-1);">试跑与核验门禁</strong>
+              <span class="pill ${f.trials.length >= 2 && f.readScope === 'api' ? 'ok' : 'muted'} num">独立试跑 ${f.trials.length} / 2</span>
+              ${f.lastTrial ? `<span class="pill ${f.lastTrial.ok ? 'ok' : 'warn'}">${esc(f.lastTrial.title)}</span>` : `<span style="font-size:12px;color:var(--ink-3);">展开查看样本进度与异常演练</span>`}
+            </button>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <select class="select select-sm" style="width:auto;" data-act-change="fault-sim" aria-label="演练故障场景">
+                <option value="normal" ${state.faultSim === 'normal' ? 'selected' : ''}>正常全量返回</option>
+                <option value="duplicate" ${state.faultSim === 'duplicate' ? 'selected' : ''}>演练：重复申请编号</option>
+                <option value="stale" ${state.faultSim === 'stale' ? 'selected' : ''}>演练：旧查询迟到响应</option>
+                <option value="stop" ${state.faultSim === 'stop' ? 'selected' : ''}>演练：第 2 页连接中断</option>
+              </select>
+            </div>
+          </div>
+          ${state.verifyDockExpanded ? `
+            <div class="verify-dock-body">
+              <div class="trial-track">
+                <div class="trial-chip ${f.trials[0] ? 'pass' : ''}">
+                  ${ic(f.trials[0] ? 'checkCircle' : 'clock', 'i-xs')}
+                  <span>样本 1：${f.trials[0] ? `${esc(f.trials[0])} · 核验通过` : '待试跑（核对筛选与总数）'}</span>
+                </div>
+                <div class="trial-chip ${f.trials[1] ? 'pass' : ''}">
+                  ${ic(f.trials[1] ? 'checkCircle' : 'clock', 'i-xs')}
+                  <span>样本 2：${f.trials[1] ? `${esc(f.trials[1])} · 核验通过` : '换不同部门试跑，验证条件生效'}</span>
+                </div>
+              </div>
+              ${f.lastTrial ? `
+                <div class="notice ${f.lastTrial.ok ? 'ok' : 'warn'}">
+                  ${ic(f.lastTrial.ok ? 'checkCircle' : 'alert')}
+                  <div><strong>${esc(f.lastTrial.title)}</strong><div>${esc(f.lastTrial.body)}</div></div>
+                </div>
+              ` : `<div style="font-size:12px;color:var(--ink-3);">正式启用需在「授权全量快照」模式下完成 2 次不同参数的独立核验。试跑产物仅作诊断，不归档。</div>`}
+            </div>
+          ` : ''}
+        </section>
+      </section>
+
+      <aside class="inspector" aria-label="步骤属性检查器">
+        <div class="inspector-head">
+          <h3>步骤 ${stepIdx + 1} · 属性检查器</h3>
+          <span class="pill muted mono">${esc(curStep.op)}</span>
+        </div>
+        <div class="inspector-body">
+          ${renderStepInspector(f, curStep, !p.flow)}
+          <details style="margin-top:4px;">
+            <summary style="cursor:pointer;font-size:12px;font-weight:550;color:var(--ink-3);">查看当前步骤 Definition v2</summary>
+            <pre class="code-box mono" style="margin-top:8px;">${esc(JSON.stringify(curStep.json, null, 2))}</pre>
+          </details>
+        </div>
+      </aside>
+    </div>
+  `;
+}
+
+function renderScopeOptions(f, disabled) {
+  const opts = [
+    { id: 'api', title: '核对全部记录 · 授权只读快照', tag: '可正式核验', tagCls: 'ok', desc: '按统一数据版本分批拉取，校验主键唯一性与总数覆盖，通过 2 次试跑后可启用。' },
+    { id: 'web', title: '逐页查看网页 · 语义翻页', tag: '仅供参考', tagCls: 'muted', desc: '在内置浏览器点选列表与翻页器，不手写 XPath；无法证明期间数据未变动，不签发全量证明。' },
+    { id: 'page', title: '仅读取当前可见页', tag: '快速观察', tagCls: 'muted', desc: '不触发翻页动作，仅整理首屏可见记录。' },
+  ];
+  return opts.map((o) => `
+    <button type="button" class="scope-opt ${f.readScope === o.id ? 'active' : ''}" data-act="flow-scope:${o.id}" ${disabled ? 'disabled' : ''}>
+      <div class="scope-opt-top"><b>${o.title}</b><span class="pill ${o.tagCls}">${o.tag}</span></div>
+      <small>${o.desc}</small>
+    </button>
+  `).join('');
+}
+
+function renderStepInspector(f, step, disabled) {
+  if (step.id === 'issuer') {
+    return `
+      <div class="kv"><span class="kv-k">目标控件</span><span class="kv-v">筛选区 / 颁证部门</span></div>
+      <label class="field">
+        <span class="field-label">值绑定方式</span>
+        <select class="select" data-flow-input="paramMode" ${disabled ? 'disabled' : ''}>
+          <option value="ask" ${f.paramMode === 'ask' ? 'selected' : ''}>运行输入 · department（每次选择）</option>
+          <option value="fixed" ${f.paramMode === 'fixed' ? 'selected' : ''}>固定值（仅限固定口径任务）</option>
+        </select>
+      </label>
+      ${f.paramMode === 'fixed' ? `<label class="field"><span class="field-label">固定部门名称</span><input class="input" data-flow-input="fixedDept" value="${esc(f.fixedDept)}" ${disabled ? 'disabled' : ''} /></label>` : ''}
+      <div class="notice">${ic('shield')}<div>操作后自动校验控件回显值与输入一致，不保存录制时的真实输入原值。</div></div>
+    `;
+  }
+  if (step.id === 'query') {
+    return `
+      <div class="kv"><span class="kv-k">执行动作</span><span class="kv-v">已登记只读查询</span></div>
+      <div class="kv"><span class="kv-k">防串帧校验</span><span class="kv-v">绑定本次请求 ID 与筛选条件</span></div>
+      <label class="field">
+        <span class="field-label">等待结果上限</span>
+        <select class="select" data-flow-input="timeoutMs" ${disabled ? 'disabled' : ''}>
+          <option value="5000" ${f.timeoutMs === 5000 ? 'selected' : ''}>5 秒</option>
+          <option value="10000" ${f.timeoutMs === 10000 ? 'selected' : ''}>10 秒</option>
+          <option value="15000" ${f.timeoutMs === 15000 ? 'selected' : ''}>15 秒（推荐）</option>
+        </select>
+      </label>
+      <div class="notice">${ic('clock')}<div>超时或收到上一次查询迟到响应时立即丢弃并标记未完成，防止旧数据串帧。</div></div>
+    `;
+  }
+  if (step.id === 'collect') {
+    return `
+      <div class="field">
+        <span class="field-label">数据来源与完整性级别</span>
+        <div class="scope-cards">${renderScopeOptions(f, disabled)}</div>
+      </div>
+      <div class="kv"><span class="kv-k">唯一标识键</span><span class="kv-v">申请编号（application_id）</span></div>
+      <div class="kv"><span class="kv-k">白名单采集字段</span><span class="kv-v">申请编号、办理状态</span></div>
+      ${f.readScope === 'web' ? `
+        <div class="panel" style="padding:12px;">
+          <div class="kv" style="padding-top:0;"><span class="kv-k">语义定位器</span><span class="kv-v mono" style="font-size:11.5px;">${f.locatorFixed ? 'within:proof-pager · role=button[下一页]' : '整页 · 2 个冲突候选'}</span></div>
+          ${!f.locatorFixed
+            ? `<div class="notice warn">${ic('alert')}<div>列表区与操作日志区均存在「下一页」按钮。禁止盲点首个命中，请到业务页直接点选确认。</div></div>`
+            : `<div class="notice ok">${ic('checkCircle')}<div>已绑定至申请列表分页容器（1/1 唯一命中），运行前自动复验可见性与唯一性。</div></div>`}
+          <button type="button" class="btn btn-soft btn-sm" data-act="flow-live-pick-disambig" ${disabled ? 'disabled' : ''}>
+            ${ic('target', 'i-sm')}${f.locatorFixed ? '去业务页重新点选定位' : '去业务页直接点选翻页按钮'}
+          </button>
+        </div>
+      ` : ''}
+    `;
+  }
+  if (step.id === 'aggregate') {
+    return `
+      <div class="kv"><span class="kv-k">输入数据集</span><span class="kv-v mono">records</span></div>
+      <label class="field"><span class="field-label">分组统计字段</span><input class="input" data-flow-input="groupColumn" value="${esc(f.groupColumn)}" ${disabled ? 'disabled' : ''} /></label>
+      <div class="kv"><span class="kv-k">自动一致性校验</span><span class="kv-v">分组之和 == 唯一编号总数</span></div>
+      <button type="button" class="btn btn-danger-soft btn-sm" data-act="flow-toggle-group" ${disabled ? 'disabled' : ''}>${ic('trash', 'i-sm')}移除分组统计，改为交付明细</button>
+    `;
+  }
+  return `
+    <div class="kv"><span class="kv-k">核验签发级别</span><span class="kv-v">${f.readScope === 'api' ? '可签发已核验报告' : '仅观察参考'}</span></div>
+    <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--line-faint);border-radius:8px;font-size:12.5px;"><span>生成 Excel 核验明细表</span><input type="checkbox" data-flow-check="deliverXlsx" ${f.deliverXlsx ? 'checked' : ''} ${disabled ? 'disabled' : ''} /></label>
+    <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--line-faint);border-radius:8px;font-size:12.5px;"><span>生成 Word 正式汇报稿</span><input type="checkbox" data-flow-check="deliverDocx" ${f.deliverDocx ? 'checked' : ''} ${disabled ? 'disabled' : ''} /></label>
+    <div class="notice">${ic('shield')}<div>产物落盘前自动计算 SHA-256 证据指纹，历史查看始终只读不可篡改。</div></div>
+  `;
+}
+
+/* =========================================================================
+   VIEW 2: APP ASSISTANT WORKBENCH (#assistants — De-boxed Editorial Precision)
+   ========================================================================= */
+function renderAssistantWorkbench() {
+  const p = perms();
+  const q = state.awSearch.trim().toLowerCase();
+  const visible = state.assistants.filter((a) => {
+    if (a.origin === 'dev' && !p.dev) return false;
+    if (state.awFilter === 'mine' && a.origin !== 'mine') return false;
+    if (state.awFilter === 'official' && a.origin !== 'official' && a.origin !== 'dev') return false;
+    if (state.awFilter === 'shared' && a.origin !== 'shared') return false;
+    if (state.awFilter === 'submitted' && !a.submission && !(a.shares && a.shares.length)) return false;
+    if (q && !a.name.toLowerCase().includes(q) && !a.desc.toLowerCase().includes(q) && !a.packageKey.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const cur = getAssistant(state.selectedAssistantId);
+  const risk = deriveAssistantRisk(cur);
+  const curApp = getApp(cur.appId);
+  const readiness = buildReadiness(cur);
+  const passedCount = readiness.filter((x) => x.ok).length;
+
+  const filterDef = [
+    ['all', '全部', state.assistants.filter((a) => a.origin !== 'dev' || p.dev).length],
+    ['mine', '我的', state.assistants.filter((a) => a.origin === 'mine').length],
+    ['official', '企业', state.assistants.filter((a) => a.origin === 'official' || (a.origin === 'dev' && p.dev)).length],
+    ['shared', '分享', state.assistants.filter((a) => a.origin === 'shared').length],
+    ['submitted', '分发中', state.assistants.filter((a) => a.submission || (a.shares && a.shares.length)).length],
+  ];
+
+  const groupedList = APPS.filter((app) => visible.some((x) => x.appId === app.id)).map((app) => {
+    const group = visible.filter((x) => x.appId === app.id);
+    return `
+      <div class="group-label"><span>${esc(app.name)}</span>${app.origin === 'local_own' ? '<span class="pill muted">仅本机</span>' : `<span class="num">${group.length}</span>`}</div>
+      ${group.map((a) => {
+        const rk = deriveAssistantRisk(a);
+        const badge = a.origin === 'official' ? `<span class="pill official">企业标准 ${esc(a.version)}</span>`
+          : a.origin === 'shared' ? (a.pendingAccept ? `<span class="pill warn">待接受</span>` : `<span class="pill shared">同事分享</span>`)
+          : a.origin === 'dev' ? `<span class="pill dev">开发修订 r${a.latestRev}</span>`
+          : a.submission ? `<span class="pill ${a.submission.state === 'deployed' ? 'ok' : 'warn'}">${a.submission.state === 'in_review' ? '审核中' : a.submission.state === 'approved' ? '待投放' : '已发布'}</span>`
+          : rk.staleFlow ? `<span class="pill warn">流程有新版</span>`
+          : rk.testFresh ? `<span class="pill ok">已验证 r${a.latestRev}</span>` : `<span class="pill personal">个人草稿</span>`;
+        return `
+          <button type="button" class="list-item ${a.id === cur.id ? 'active' : ''}" data-act="aw-select:${a.id}">
+            <div class="list-item-top"><span class="list-item-title">${esc(a.name)}</span>${badge}</div>
+            <div class="list-item-meta"><span>${esc(a.scene)}</span>${a.shares && a.shares.length ? `<span>·</span><span>已分享 ${a.shares.length} 人</span>` : ''}</div>
+          </button>
+        `;
+      }).join('')}
+    `;
+  }).join('') || `<div class="notice" style="margin:12px;">该分类下暂无应用助理。</div>`;
+
+  const headerCta = (cur.origin === 'official' || cur.origin === 'shared')
+    ? `<button type="button" class="btn btn-secondary btn-sm" data-act="aw-fork:${cur.id}" ${!p.personal ? 'disabled' : ''}>${ic('copy', 'i-sm')}复制为我的</button>
+       <button type="button" class="btn btn-primary btn-sm" data-act="aw-try:${cur.id}">${ic('play', 'i-sm')}在应用中使用</button>`
+    : `${cur.dirty ? `<button type="button" class="btn btn-soft btn-sm" data-act="aw-freeze">${ic('check', 'i-sm')}冻结新修订 r${cur.latestRev + 1}</button>` : ''}
+       <button type="button" class="btn btn-primary btn-sm" data-act="aw-try:${cur.id}">${ic('play', 'i-sm')}在应用中试用</button>`;
+
+  const subtabs = risk.isEditable
+    ? [['assemble', '组装'], ['test', `回归测试 (${(cur.testCases || []).length})`], ['versions', `版本 (${cur.revisions.length})`], ['distribute', '分享与发布']]
+    : [['overview', '只读概览']];
+  const activeTab = risk.isEditable ? (state.awTab === 'overview' ? 'assemble' : state.awTab) : 'overview';
+
+  const bodyHtml = !risk.isEditable
+    ? renderAssistantReadonlyOverview(cur, risk, curApp)
+    : activeTab === 'assemble' ? renderAssistantAssembleTab(cur, risk, curApp)
+    : activeTab === 'test' ? renderAssistantTestTab(cur, risk)
+    : activeTab === 'versions' ? renderAssistantVersionsTab(cur)
+    : renderAssistantDistributeTab(cur, risk, curApp);
+
+  return `
+    <div class="aw-grid">
+      <aside class="studio-rail" aria-label="应用助理目录">
+        <div class="rail-head">
+          <h2>应用助理</h2>
+          <button type="button" class="btn btn-primary btn-xs" data-act="aw-open-create" ${!(p.personal || p.dev) ? 'disabled' : ''}>${ic('plus', 'i-xs')}新建</button>
+        </div>
+        <div class="aw-search">${ic('search', 'i-sm')}<input type="search" placeholder="搜索名称、标识或说明…" value="${esc(state.awSearch)}" data-act-input="aw-search" /></div>
+        <div class="chip-row" role="group" aria-label="按来源筛选">
+          ${filterDef.map(([k, lbl, cnt]) => `<button type="button" class="chip ${state.awFilter === k ? 'active' : ''}" data-act="aw-filter:${k}">${lbl} <span class="num">${cnt}</span></button>`).join('')}
+        </div>
+        <div class="rail-scroll">${groupedList}</div>
+        <div class="policy-foot">
+          <b>企业策略生效中</b><br />
+          已开放：${[p.personal && '个人组装', p.flow && '流程设计', p.share && '小范围分享', p.submit && '提交评审'].filter(Boolean).join('、') || '仅使用企业助理与同事分享'}<br />
+          分享 ≤ 90 天 · 单次 ≤ 20 人 · 离线有效至 12-26
+        </div>
+      </aside>
+
+      <section class="aw-center" aria-label="应用助理工作区">
+        <div class="aw-header">
+          <div class="aw-header-top">
+            <div class="aw-id">
+              <div class="aw-icon ${cur.origin === 'official' ? 'official' : cur.origin === 'shared' ? 'shared' : cur.origin === 'dev' ? 'dev' : 'personal'}">${esc(curApp.short)}</div>
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h1 class="canvas-title">${esc(cur.name)}</h1>
+                  <span class="pill ${cur.origin === 'official' ? 'official' : cur.origin === 'shared' ? 'shared' : cur.origin === 'dev' ? 'dev' : 'personal'}">
+                    ${cur.origin === 'official' ? '企业标准版' : cur.origin === 'shared' ? '同事分享 · 只读' : cur.origin === 'dev' ? '企业开发修订' : '个人组装'}
+                  </span>
+                  ${cur.dirty ? '<span class="pill warn">有未冻结改动</span>' : ''}
+                </div>
+                <div class="canvas-sub">${esc(curApp.name)} · ${esc(cur.scene)} · <span class="mono">${esc(cur.packageKey)}</span></div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${headerCta}</div>
+          </div>
+          <div class="aw-subtabs" role="tablist">
+            ${subtabs.map(([k, lbl]) => `<button type="button" role="tab" aria-selected="${activeTab === k}" class="aw-subtab ${activeTab === k ? 'active' : ''}" data-act="aw-tab:${k}">${lbl}</button>`).join('')}
+          </div>
+        </div>
+        <div class="aw-scroll"><div class="aw-content">${bodyHtml}</div></div>
+      </section>
+
+      <aside class="aw-right" aria-label="发布就绪度与生命周期">${renderReadinessRail(cur, risk, readiness, passedCount)}</aside>
+    </div>
+  `;
+}
+
+function renderAssistantReadonlyOverview(a, r, app) {
+  const isOfficial = a.origin === 'official';
+  return `
+    ${a.pendingAccept ? `
+      <div class="notice warn">
+        ${ic('share')}
+        <div style="flex:1;"><strong>${esc(a.sharedBy)} 分享了此应用助理</strong><div>接受后才会加入你的列表，运行时严格按你本人的业务权限执行，不携带分享者的凭据。</div></div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-act="aw-decline-share:${a.id}">拒绝</button>
+          <button type="button" class="btn btn-primary btn-sm" data-act="aw-accept-share:${a.id}">接受并使用</button>
+        </div>
+      </div>
+    ` : `
+      <div class="notice info">${ic('shield')}<div>${isOfficial ? '这是由 Studio 统一审核投放的企业标准版，本机只读。如需按个人习惯微调，可点右上角「复制为我的」独立派生。' : '这是同事分享的固定快照（只读），对方随时可撤回；如需长期维护可点「复制为我的」。'}</div></div>
+    `}
+    <section class="ed-section">
+      <div class="ed-head"><h3 class="ed-title">来源与安全边界</h3></div>
+      <div>
+        <div class="kv"><span class="kv-k">来源</span><span class="kv-v">${esc(isOfficial ? a.publisher : a.sharedBy)}</span></div>
+        <div class="kv"><span class="kv-k">${isOfficial ? '投放受众' : '分享有效期'}</span><span class="kv-v">${esc(isOfficial ? a.audience : a.validUntil)}</span></div>
+        <div class="kv"><span class="kv-k">适用应用与页面</span><span class="kv-v">${esc(app.name)} · ${esc(a.scene)}</span></div>
+        <div class="kv"><span class="kv-k">自动推导操作上限</span><span class="kv-v">${r.ceiling === 0 ? '只读（无业务系统写入）' : '受控写入'}</span></div>
+        <div class="kv"><span class="kv-k">模型与数据去向</span><span class="kv-v">${esc(r.exp.zoneLabel)}</span></div>
+      </div>
+    </section>
+    ${renderCapabilitiesSection(a, true)}
+    ${renderSlotsSection(a, true)}
+  `;
+}
+
+function renderAssistantAssembleTab(a, r, app) {
+  return `
+    ${a.forkedFrom ? `<div class="notice info">${ic('copy')}<div>复制自「${esc(a.forkedFrom)}」。当前为你的独立个人副本，任何修改均不影响企业标准版。</div></div>` : ''}
+    ${r.staleFlow ? `
+      <div class="notice warn">
+        ${ic('alert')}
+        <div style="flex:1;"><strong>引用的自动化流程「${esc(r.staleFlow.name)}」已升级至新版本</strong><div>当前固定引用仍停留在 r${r.staleFlow.pinnedRev}，升级固定引用后需重新通过回归测试。</div></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="aw-upgrade-flow:${r.staleFlow.flowId}">更新至最新版</button>
+      </div>
+    ` : ''}
+
+    <section class="ed-section">
+      <div class="ed-head"><h3 class="ed-title">${ic('file', 'i-sm')}基本信息与适用场景</h3></div>
+      <div class="grid-2">
+        <label class="field"><span class="field-label">助理名称</span><input class="input" data-aw-input="name" value="${esc(a.name)}" /></label>
+        <label class="field"><span class="field-label">适用页面场景</span><select class="select" data-aw-input="scene">${app.scenes.map((sc) => `<option value="${esc(sc)}" ${a.scene === sc ? 'selected' : ''}>${esc(sc)}</option>`).join('')}</select></label>
+      </div>
+      <label class="field"><span class="field-label">一句话职责说明</span><input class="input" data-aw-input="desc" value="${esc(a.desc)}" /></label>
+    </section>
+
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">${ic('bot', 'i-sm')}专家内核与模型边界</h3>
+        <span class="pill ${r.exp.modelZone === 'external' ? 'warn' : 'ok'}">${esc(r.exp.zoneLabel)}</span>
+      </div>
+      <label class="field">
+        <span class="field-label">选择智能体内核</span>
+        <select class="select" data-aw-input="expertId">${EXPERTS.map((e) => `<option value="${e.id}" ${a.expertId === e.id ? 'selected' : ''}>${esc(e.name)} — ${esc(e.zoneLabel)}</option>`).join('')}</select>
+      </label>
+    </section>
+
+    ${renderCapabilitiesSection(a, false)}
+    ${renderSlotsSection(a, false)}
+
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">${ic('shield', 'i-sm')}权限上限与数据去向声明</h3>
+        <span class="pill muted">服务端零信任自动推导 · 不可手改</span>
+      </div>
+      <div class="panel" style="background:var(--bg-subtle);">
+        <div class="kv"><span class="kv-k">操作上限</span><span class="kv-v">${r.ceiling === 0 ? '<span class="pill ok">只读 L0 · 可小范围分享</span>' : '<span class="pill err">受控写入 L2 · 锁定分享，须走企业评审</span>'}</span></div>
+        <div class="kv"><span class="kv-k">数据去向</span><span class="kv-v">${r.egress.length ? `<span class="pill warn">${esc(r.egress.join('、'))}</span>` : '<span class="pill ok">本机 / 企业内网 · 无出域</span>'}</span></div>
+        <div class="kv"><span class="kv-k">绝对隔离不带出</span><span class="kv-v">对话历史、本地数据集、登录凭据、个人记忆与本机绝对路径</span></div>
+      </div>
+    </section>
+  `;
+}
+
+function renderCapabilitiesSection(a, readonly) {
+  return `
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">${ic('flow', 'i-sm')}能力清单（固定版本引用）</h3>
+        ${readonly ? '' : `
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-xs" data-act="aw-add-cap-modal">${ic('plus', 'i-xs')}添加能力</button>
+            <button type="button" class="btn btn-soft btn-xs" data-act="nav:flows">${ic('flow', 'i-xs')}打开流程设计器</button>
+          </div>
+        `}
+      </div>
+      ${a.capabilities.length === 0
+        ? `<div class="notice">当前未挂载额外能力，运行时将严格保持空能力集（不会回退加载全局技能）。</div>`
+        : `<div style="display:flex;flex-direction:column;gap:8px;">${a.capabilities.map((c, idx) => `
+          <div class="cap-row">
+            <div class="cap-row-l">
+              <div class="cap-badge ${c.kind}">${ic(c.kind === 'flow' ? 'flow' : c.kind === 'skill' ? 'sparkles' : 'sliders', 'i-sm')}</div>
+              <div class="cap-row-text">
+                <b>${esc(c.name)} <span class="pill muted num">${esc(c.version)}</span> ${c.ceiling > 0 ? '<span class="pill err">含写入</span>' : ''}</b>
+                <small>${c.kind === 'flow' ? '自动化流程' : c.kind === 'skill' ? '知识技能' : '内置/连接器能力'} · ${esc(c.source)}</small>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;">
+              ${c.flowId ? `<button type="button" class="btn btn-ghost btn-xs" data-act="aw-open-flow:${c.flowId}">${ic('external', 'i-xs')}编辑流程</button>` : ''}
+              ${readonly ? '' : `<button type="button" class="ibtn" title="移除能力" data-act="aw-rm-cap:${idx}">${ic('trash', 'i-sm')}</button>`}
+            </div>
+          </div>
+        `).join('')}</div>`}
+    </section>
+  `;
+}
+
+function renderSlotsSection(a, readonly) {
+  return `
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">${ic('db', 'i-sm')}资料与连接插槽</h3>
+        ${readonly ? '' : `<button type="button" class="btn btn-secondary btn-xs" data-act="aw-add-slot">${ic('plus', 'i-xs')}声明插槽</button>`}
+      </div>
+      ${a.slots.length === 0
+        ? `<div style="font-size:12.5px;color:var(--ink-3);">此助理不依赖外部知识库或连接器。</div>`
+        : `<div style="display:flex;flex-direction:column;gap:8px;">${a.slots.map((s, idx) => `
+          <div class="cap-row">
+            <div class="cap-row-l">
+              <div class="cap-badge">${ic('db', 'i-sm')}</div>
+              <div class="cap-row-text">
+                <b>${esc(s.title)} ${s.required ? '<span class="pill muted">必需</span>' : ''}</b>
+                <small>${esc(s.kind)} · 逻辑插槽名 <span class="mono">${esc(s.slot)}</span>（导出或分享时不包含真实资源 ID）</small>
+              </div>
+            </div>
+            ${readonly
+              ? `<span style="font-size:12px;color:var(--ink-2);">${esc((SLOT_RESOURCES.find((x) => x.id === s.resourceId) || SLOT_RESOURCES[0]).label)}</span>`
+              : `<select class="select select-sm" style="width:230px;" data-aw-slot="${idx}">${SLOT_RESOURCES.map((res) => `<option value="${res.id}" ${s.resourceId === res.id ? 'selected' : ''}>${esc(res.label)}</option>`).join('')}</select>`}
+          </div>
+        `).join('')}</div>`}
+    </section>
+  `;
+}
+
+function renderAssistantTestTab(a, r) {
+  const cases = a.testCases || [];
+  return `
+    ${a.dirty ? `<div class="notice warn">${ic('alert')}<div>草稿有未冻结的修改。运行测试将自动冻结为 r${a.latestRev + 1}，确保测试回执与可发布版本一致。</div></div>` : ''}
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">回归测试目标</h3>
+        <button type="button" class="btn btn-primary btn-sm" data-act="aw-run-tests">${ic('play', 'i-sm')}运行全部样例（${cases.length}）</button>
+      </div>
+      <select class="select" data-act-change="aw-test-target">
+        <option value="local_fixture" ${state.awTestTarget === 'local_fixture' ? 'selected' : ''}>本地离线样例数据（不接触真实业务系统）</option>
+        <option value="page_readonly" ${state.awTestTarget === 'page_readonly' ? 'selected' : ''}>当前打开的业务页面（只读试跑，写入步骤自动模拟拦截）</option>
+        <option value="enterprise_staging" ${state.awTestTarget === 'enterprise_staging' ? 'selected' : ''} ${!perms().dev ? 'disabled' : ''}>企业测试环境（仅标准版开发者可用）</option>
+      </select>
+    </section>
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">回归样例集</h3>
+        <span class="pill ${r.testFresh ? 'ok' : 'warn'}">${r.testFresh ? `r${a.latestRev} 回执有效` : '待重新核验'}</span>
+      </div>
+      <div class="panel" style="padding:0;overflow:hidden;">
+        <table class="data-table">
+          <thead><tr><th>样例</th><th style="width:86px;">类型</th><th>期望行为</th><th style="width:92px;">结果</th></tr></thead>
+          <tbody>
+            ${cases.map((c) => `
+              <tr>
+                <td><b style="color:var(--ink-1);">${esc(c.title)}</b></td>
+                <td><span class="pill ${c.type.includes('安全') || c.type === '反例' ? 'warn' : 'muted'}">${esc(c.type)}</span></td>
+                <td>${esc(c.expect)}</td>
+                <td>${c.status === 'pass' ? `<span class="pill ok">${ic('check', 'i-xs')}通过</span>` : c.status === 'fail' ? `<span class="pill err">${ic('alert', 'i-xs')}失败</span><div style="font-size:11px;color:var(--err-fg);margin-top:3px;">${esc(c.reason)}</div>` : `<span style="color:var(--ink-4);font-size:12px;">未运行</span>`}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      <details>
+        <summary style="cursor:pointer;font-size:12px;font-weight:550;color:var(--ink-3);">查看将发送给模型的字段预览（最小化校验）</summary>
+        <div class="notice" style="margin-top:8px;">${ic('lock')}<div>仅包含聚合维度与统计计数（如颁证部门、办理状态、条数）；自动剥离申请人姓名、身份证号、Cookie、请求头与本机路径。</div></div>
+      </details>
+    </section>
+  `;
+}
+
+function renderAssistantVersionsTab(a) {
+  return `
+    <div class="notice info">${ic('history')}<div>每次冻结都会生成不可变快照与依赖锁摘要；后续继续编辑只影响本地草稿，已分享或提交评审的修订不会被覆盖。</div></div>
+    <section class="ed-section">
+      <div class="ed-head">
+        <h3 class="ed-title">不可变修订历史</h3>
+        ${a.dirty ? `<button type="button" class="btn btn-primary btn-sm" data-act="aw-freeze">${ic('check', 'i-sm')}冻结草稿为 r${a.latestRev + 1}</button>` : ''}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${a.revisions.map((rev) => `
+          <div class="cap-row">
+            <div class="cap-row-l">
+              <div class="cap-badge ${rev.rev === a.latestRev ? 'skill' : ''} num">r${rev.rev}</div>
+              <div class="cap-row-text">
+                <b>修订 r${rev.rev} ${rev.rev === a.latestRev ? '<span class="pill ok">最新冻结</span>' : ''} ${a.submission && a.submission.rev === rev.rev ? '<span class="pill warn">已提交候选</span>' : ''}</b>
+                <small>${esc(rev.time)} · ${esc(rev.note)}</small>
+                <div style="margin-top:4px;font-size:11.5px;color:var(--ink-2);">${rev.diff.map((d) => `<div>${esc(d)}</div>`).join('')}</div>
+              </div>
+            </div>
+            ${rev.rev !== a.latestRev ? `<button type="button" class="btn btn-secondary btn-xs" data-act="aw-rollback:${rev.rev}">${ic('undo', 'i-xs')}回退为草稿</button>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+function renderAssistantDistributeTab(a, r, app) {
+  if (r.isOwnApp) {
+    return `<div class="notice info">${ic('lock')}<div><strong>「${esc(app.name)}」为个人自添应用，仅限本机使用</strong><div>分享与企业评审需要依托企业应用目录完成受众、期限、撤回与审计管理，自添应用不会上传平台。</div></div></div>`;
+  }
+  const p = perms();
+  const shareBlocked = !p.share || !r.testFresh || r.ceiling > 0 || r.egress.length > 0 || r.missingSlots.length > 0;
+  const submitBlocked = !p.submit || !r.testFresh || r.missingSlots.length > 0;
+  return `
+    <div class="notice">${ic('shield')}<div><strong>治理分工：</strong>WorkPal 负责本机组装、回归测试与提交候选包；Studio 负责能力评审、选定目标受众、正式投放与全局回滚。</div></div>
+    <div class="tier-card ${!a.shares.length && !a.submission ? 'active' : ''}">
+      <span class="tier-num">1</span>
+      <div class="tier-body">
+        <div style="display:flex;align-items:center;gap:8px;"><b>仅自己使用</b>${!a.shares.length && !a.submission ? '<span class="pill ok">当前阶段</span>' : ''}</div>
+        <div style="font-size:12.5px;color:var(--ink-3);">默认状态。全部定义、草稿与试跑记录仅保留在本机工作空间，不上传企业平台。</div>
+      </div>
+    </div>
+    <div class="tier-card ${a.shares.length ? 'active' : ''}">
+      <span class="tier-num">2</span>
+      <div class="tier-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div><b>分享给同事</b> <span style="font-size:12px;color:var(--ink-3);">小范围免审 · 对方接受后生效 · 可随时撤回</span></div>
+          <button type="button" class="btn btn-primary btn-sm" data-act="aw-open-share" ${shareBlocked ? 'disabled' : ''}>${ic('share', 'i-sm')}选择同事分享</button>
+        </div>
+        <ul class="gate-list">
+          <li>${ic(p.share ? 'checkCircle' : 'alert', 'i-xs')}<span>拥有分享权限</span></li>
+          <li>${ic(r.testFresh ? 'checkCircle' : 'alert', 'i-xs')}<span>当前修订 r${a.latestRev} 已通过本机回归</span></li>
+          <li>${ic(r.ceiling === 0 && r.egress.length === 0 ? 'checkCircle' : 'alert', 'i-xs')}<span>仅只读且零外部出域</span></li>
+        </ul>
+        ${a.shares.length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">${a.shares.map((sh) => `<div class="cap-row" style="padding:8px 10px;"><div><b style="font-size:12.5px;color:var(--ink-1);">${esc(sh.who)}</b><small style="display:block;font-size:11.5px;color:var(--ink-3);">有效期至 ${esc(sh.until)} · ${esc(sh.status)}</small></div><button type="button" class="btn btn-secondary btn-xs" data-act="aw-revoke-share:${sh.id}">撤回</button></div>`).join('')}</div>` : ''}
+      </div>
+    </div>
+    <div class="tier-card ${a.submission ? 'active' : ''}">
+      <span class="tier-num">3</span>
+      <div class="tier-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div><b>提交企业评审</b> <span style="font-size:12px;color:var(--ink-3);">冻结候选包 · 审核后由 Studio 投放为企业标准</span></div>
+          <button type="button" class="btn btn-dark btn-sm" data-act="aw-open-submit" ${submitBlocked ? 'disabled' : ''}>${ic('send', 'i-sm')}${a.submission ? '提交新修订' : '准备提交评审'}</button>
+        </div>
+        <ul class="gate-list">
+          <li>${ic(p.submit ? 'checkCircle' : 'alert', 'i-xs')}<span>拥有提交评审权限</span></li>
+          <li>${ic(r.testFresh ? 'checkCircle' : 'alert', 'i-xs')}<span>已附带含反例与安全校验的测试证据</span></li>
+          <li>${ic('checkCircle', 'i-xs')}<span>自动生成零信任权限上限与数据去向声明</span></li>
+        </ul>
+        ${a.submission ? `<div class="panel" style="margin-top:6px;padding:12px 14px;background:var(--bg-subtle);"><div class="ed-head"><strong style="font-size:12.5px;color:var(--ink-1);">评审与投放进度（r${a.submission.rev}）</strong><span class="pill ${a.submission.state === 'deployed' ? 'ok' : 'warn'}">${a.submission.state === 'in_review' ? '能力评审中' : a.submission.state === 'approved' ? '已批准待投放' : '已投放为企业标准'}</span></div><div style="font-size:12px;color:var(--ink-3);">变更说明：${esc(a.submission.note)}</div><div style="display:flex;gap:8px;">${a.submission.state === 'in_review' ? `<button type="button" class="btn btn-secondary btn-xs" data-act="aw-sim-approve">演练：审核通过</button>` : ''}${a.submission.state === 'approved' ? `<button type="button" class="btn btn-secondary btn-xs" data-act="aw-sim-deploy">演练：Studio 投放上线</button>` : ''}</div></div>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderReadinessRail(a, r, readiness, passedCount) {
+  if (!r.isEditable) {
+    return `
+      <div><div style="font-size:11.5px;color:var(--ink-4);font-weight:600;">运行保障</div><h3 style="margin:3px 0 0;font-size:15px;color:var(--ink-1);">本机权限隔离执行</h3></div>
+      <div class="notice">${ic('shield')}<div>所有读取、检索与工具调用均按你本人的业务权限执行，绝不复用发布者或分享者的会话凭据。</div></div>
+      <div><div class="kv"><span class="kv-k">操作上限</span><span class="kv-v">${r.ceiling === 0 ? '只读' : '受控写入'}</span></div><div class="kv"><span class="kv-k">模型区域</span><span class="kv-v">${esc(r.exp.zoneLabel.split('·')[0])}</span></div><div class="kv"><span class="kv-k">修改策略</span><span class="kv-v">只读，支持一键复制派生</span></div></div>
+    `;
+  }
+  const allOk = passedCount === readiness.length;
+  return `
+    <div><div style="font-size:11.5px;color:var(--ink-4);font-weight:600;">发布就绪度</div><h3 style="margin:3px 0 0;font-size:15px;color:var(--ink-1);">${allOk ? '已满足分发条件' : `还需处理 ${readiness.length - passedCount} 项`}</h3></div>
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      ${readiness.map((item) => `
+        <button type="button" class="readiness-item" data-act="aw-tab:${item.tab}">
+          <span style="color:${item.ok ? 'var(--ok-fg)' : 'var(--warn-fg)'};margin-top:2px;">${ic(item.ok ? 'checkCircle' : 'alert', 'i-sm')}</span>
+          <div><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></div>
+        </button>
+      `).join('')}
+    </div>
+    <div style="height:1px;background:var(--line-faint);"></div>
+    <div>
+      <div style="font-size:11.5px;color:var(--ink-4);font-weight:600;margin-bottom:8px;">生命周期</div>
+      <div class="lifecycle">
+        <div class="life-step done">${ic('checkCircle', 'i-xs')}<span>1. 个人草稿组装</span></div>
+        <div class="life-step ${r.testFresh ? 'done' : 'now'}">${ic(r.testFresh ? 'checkCircle' : 'clock', 'i-xs')}<span>2. 本机回归验证</span></div>
+        <div class="life-step ${(a.shares.length || a.submission) ? 'done' : ''}">${ic((a.shares.length || a.submission) ? 'checkCircle' : 'clock', 'i-xs')}<span>3. 小范围分享 / 提交评审</span></div>
+        <div class="life-step ${a.submission?.state === 'deployed' ? 'done' : ''}">${ic(a.submission?.state === 'deployed' ? 'checkCircle' : 'clock', 'i-xs')}<span>4. Studio 企业标准投放</span></div>
+      </div>
+    </div>
+  `;
+}
+
+/* =========================================================================
+   VIEW 3: APP COMPANION WORKBENCH (#app)
+   Real Embedded Webpage + Live Teaching + Live Visual Element Picker!
+   ========================================================================= */
+function renderAppCompanion() {
+  const activeAsst = getAssistant(state.appAssistantId);
+  const roleClass = activeAsst.origin === 'official' ? 'official' : activeAsst.origin === 'shared' ? 'shared' : 'personal';
+  const roleLabel = activeAsst.origin === 'official' ? '企业官方' : activeAsst.origin === 'shared' ? '同事分享' : '个人组装';
+  const histPreview = state.historyPreviewId ? state.sessions.find((s) => s.id === state.historyPreviewId) : null;
+  const isPicking = Boolean(state.picker);
+  const isTeaching = Boolean(state.teaching);
+  const effectiveSpace = (isPicking || isTeaching) ? 'split' : state.spaceMode;
+  const teachStepCount = state.teaching ? state.teaching.steps.length : -1;
+
+  // Live top mode banner when Teaching or Visual Picking
+  const liveBanner = isTeaching
+    ? `<div class="mode-banner teach">
+        <div style="display:flex;align-items:center;gap:8px;"><span class="rec-dot"></span><span>正在真实业务页录制示教（隔离世界脱敏采集 · 忽略密码/验证码与输入原值）</span></div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-secondary btn-xs" data-act="teach-pause">${state.teaching.paused ? '继续录制' : '暂停'}</button>
+          <button type="button" class="btn btn-dark btn-xs" data-act="teach-finish" ${state.teaching.steps.length < 2 ? 'disabled' : ''}>结束并整理为流程草稿</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-act="teach-cancel">放弃</button>
+        </div>
+      </div>`
+    : isPicking
+    ? `<div class="mode-banner pick">
+        <div style="display:flex;align-items:center;gap:8px;">${ic('target', 'i-sm')}<span>${state.picker.mode === 'disambig'
+          ? '页面语义拾取态：请在左侧真实网页上直接点击「申请列表底部」的下一页按钮（只校验定位，不触发业务点击）'
+          : '页面区域与翻页拾取态：请依次在左侧网页上点选 1) 数据列表容器 → 2) 样本行 1 & 2 → 3) 列表底部的「下一页」按钮'}</span></div>
+        <button type="button" class="btn btn-secondary btn-xs" data-act="pick-cancel">退出拾取</button>
+      </div>`
+    : '';
+
+  const rows = state.bizPage === 1
+    ? [
+        ['ZM-2026-6001', '无违法违规证明', state.bizDept, '已办结', 'ok'],
+        ['ZM-2026-6002', '不动产登记证明', state.bizDept, '已办结', 'ok'],
+        ['ZM-2026-6003', '企业完税证明', state.bizDept, '待复核', 'warn'],
+        ['ZM-2026-6004', '社保参保证明', state.bizDept, '已办结', 'ok'],
+      ]
+    : [
+        ['ZM-2026-6005', '信用合规核查证明', state.bizDept, '待复核', 'warn'],
+        ['ZM-2026-6006', '项目立项备案证明', state.bizDept, '已办结', 'ok'],
+      ];
+
+  const drawerRightContent = isTeaching
+    ? renderLiveTeachingDrawer()
+    : isPicking
+      ? renderLivePickerDrawer()
+      : state.drawerTab === 'history' && effectiveSpace !== 'focus'
+        ? `<div class="panel" style="padding:0;overflow:hidden;">${renderHistoryPanel()}</div>`
+        : state.drawerTab === 'tasks'
+          ? renderAppTasksPanel()
+          : renderAppChatPanel(histPreview);
+
+  return `
+    <div class="tabstrip">
+      <div style="display:flex;align-items:flex-end;gap:4px;">
+        <button type="button" class="app-tab active"><span style="width:7px;height:7px;border-radius:2px;background:var(--accent);"></span>政务数据协同平台</button>
+        <button type="button" class="app-tab"><span style="width:7px;height:7px;border-radius:2px;background:#0d9488;"></span>企业费用报销系统</button>
+      </div>
+      <div style="padding-bottom:6px;display:flex;align-items:center;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-xs" data-act="nav:flows">${ic('flow', 'i-xs')}自动化流程</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-act="nav:assistants">${ic('sparkles', 'i-xs')}应用助理工作台</button>
+      </div>
+    </div>
+
+    <div class="addrbar">
+      <div class="url-pill">${ic('lock', 'i-xs')}<span>gov.example.test / proof / applications</span></div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        ${!isPicking && !isTeaching ? `
+          <span style="font-size:11.5px;color:var(--ink-3);">按住 <kbd style="padding:1px 5px;border:1px solid var(--line-soft);border-radius:4px;background:var(--bg-subtle);">Alt</kbd> 透视业务页</span>
+          <div class="seg" role="group" aria-label="空间形态切换">
+            <button type="button" class="seg-btn ${state.spaceMode === 'sidecar' ? 'active' : ''}" data-act="app-space:sidecar">伴随</button>
+            <button type="button" class="seg-btn ${state.spaceMode === 'split' ? 'active' : ''}" data-act="app-space:split">${ic('split', 'i-xs')}对照</button>
+            <button type="button" class="seg-btn ${state.spaceMode === 'focus' ? 'active' : ''}" data-act="app-space:focus">${ic('expand', 'i-xs')}专注</button>
+          </div>
+        ` : `<span class="pill official">已自动切至对照分屏，保障业务页可视可操作</span>`}
+      </div>
+    </div>
+
+    ${liveBanner}
+
+    <div class="stage mode-${effectiveSpace} ${state.peeking ? 'peeking' : ''} ${isPicking ? 'picking-active' : ''}">
+      <div class="peek-banner">${ic('eye', 'i-xs')}正在透视底层业务页面 · 松开 Alt 恢复</div>
+
+      <!-- Left Live Business Webpage (supports REAL clicks during Teaching AND Visual Element Picking!) -->
+      <section class="biz-pane" aria-label="业务系统页面">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line-soft);">
+          <div>
+            <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:3px;">政务数据协同平台 / 证明申请</div>
+            <h2 style="margin:0;font-size:17px;color:var(--ink-1);">证明申请办理台账</h2>
+          </div>
+          <div style="display:flex;gap:18px;text-align:right;">
+            <div><b class="num" style="font-size:18px;color:var(--ink-1);display:block;">42</b><small style="font-size:11px;color:var(--ink-3);">当前部门总数</small></div>
+            <div><b class="num" style="font-size:18px;color:var(--ok-fg);display:block;">30</b><small style="font-size:11px;color:var(--ink-3);">已办结</small></div>
+          </div>
+        </div>
+
+        <!-- Interactive Filter Bar -->
+        <div class="panel" style="padding:10px 14px;margin-bottom:12px;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);">
+              <span>颁证部门</span>
+              <select class="select select-sm ${isTeaching && teachStepCount === 0 ? 'teach-lit' : ''}" style="width:auto;" data-act-change="biz-dept">
+                <option value="行政审批局" ${state.bizDept === '行政审批局' ? 'selected' : ''}>行政审批局</option>
+                <option value="民政局" ${state.bizDept === '民政局' ? 'selected' : ''}>民政局</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-dark btn-sm ${isTeaching && teachStepCount === 1 ? 'teach-lit' : ''}" data-act="biz-query">查询</button>
+          </div>
+          ${isTeaching ? `
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3);">
+              <span>敏感字段测试</span>
+              <input type="password" class="input input-sm" style="width:118px;" placeholder="输入验证码测试脱敏" data-act-input="biz-secret-test" />
+            </label>
+          ` : ''}
+        </div>
+
+        <!-- Pickable Region: Main Proof Table -->
+        <div class="panel pickable ${isPicking && state.picker.picks.region ? 'picked-ok' : ''}" style="padding:0;overflow:visible;" data-pick="region">
+          ${isPicking ? `<span class="pick-tag ${state.picker.picks.region ? 'ok' : ''}">${state.picker.picks.region ? '已拾取容器 · data-testid="proof-table"' : '可点选：数据列表容器'}</span>` : ''}
+          <table class="data-table">
+            <thead><tr><th>申请编号</th><th>业务事项</th><th>颁证部门</th><th>办理状态</th></tr></thead>
+            <tbody>
+              ${rows.map((r, idx) => `
+                <tr class="${isPicking && idx < 2 ? 'pickable' : ''} ${isPicking && ((idx === 0 && state.picker.picks.first) || (idx === 1 && state.picker.picks.second)) ? 'picked-ok' : ''}" data-pick="${idx === 0 ? 'first' : idx === 1 ? 'second' : ''}">
+                  <td class="mono">${r[0]}</td>
+                  <td>${r[1]}</td>
+                  <td>${r[2]}</td>
+                  <td><span class="pill ${r[4]}">${r[3]}</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          <!-- Pickable Pager 1 (CORRECT: inside proof list) -->
+          <div style="padding:10px 14px;border-top:1px solid var(--line-faint);display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--ink-3);">
+            <span>第 ${state.bizPage} / 2 页 · 共 42 条</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-xs" data-act="biz-prev" ${state.bizPage === 1 ? 'disabled' : ''}>上一页</button>
+              <button type="button" class="btn btn-secondary btn-xs pickable ${isTeaching && teachStepCount === 2 ? 'teach-lit' : ''} ${isPicking ? (state.picker.picks.next ? 'picked-ok' : 'ambig-hl') : ''}" data-act="biz-next" data-pick="next-correct">
+                下一页
+                ${isPicking ? `<span class="pick-tag ${state.picker.picks.next ? 'ok' : 'warn'}" style="top:-20px;right:-4px;">${state.picker.picks.next ? '已锁定 1/1' : '候选 1 · 申请列表'}</span>` : ''}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Secondary Region: Operation Log with CONFLICTING "下一页" button (demonstrates real disambiguation!) -->
+        <div class="panel" style="margin-top:14px;padding:12px 14px;background:var(--bg-subtle);">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--ink-3);">
+            <span><strong style="color:var(--ink-2);">最近操作日志</strong>（页面下方无关区域，同样包含「下一页」按钮）</span>
+            <button type="button" class="btn btn-secondary btn-xs pickable ${isPicking ? 'ambig-hl' : ''}" data-pick="next-wrong">
+              下一页
+              ${isPicking ? `<span class="pick-tag warn" style="top:-20px;right:-4px;">候选 2 · 操作日志</span>` : ''}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Assistant Drawer -->
+      <aside class="drawer" aria-label="应用助理侧栏">
+        <div class="d-head">
+          <div style="position:relative;display:flex;align-items:center;gap:6px;min-width:0;">
+            <button type="button" class="btn btn-ghost btn-sm" style="padding:0 8px 0 5px;" data-act="app-toggle-switcher">
+              <span class="pill ${roleClass}">${roleLabel}</span>
+              <strong style="color:var(--ink-1);font-size:13.5px;">${esc(activeAsst.name)}</strong>
+              ${ic('chevDown', 'i-xs')}
+            </button>
+            ${state.switcherOpen ? `
+              <div class="pop" role="menu">
+                <div class="pop-sec">按来源分组切换（切换即新建隔离会话）</div>
+                ${state.assistants.filter((x) => !x.pendingAccept).map((a) => `
+                  <button type="button" class="pop-row ${a.id === activeAsst.id ? 'active' : ''}" data-act="app-switch-asst:${a.id}">
+                    <div><b style="display:block;font-size:12.5px;color:var(--ink-1);">${esc(a.name)}</b><small style="font-size:11px;color:var(--ink-3);">${esc(getApp(a.appId).name)}</small></div>
+                    <span class="pill ${a.origin === 'official' ? 'official' : a.origin === 'shared' ? 'shared' : 'personal'}">${a.origin === 'official' ? '官方' : a.origin === 'shared' ? '分享' : '个人'}</span>
+                  </button>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button type="button" class="ibtn" title="新建隔离对话" data-act="app-exit-hist">${ic('plus', 'i-sm')}</button>
+            <button type="button" class="ibtn" title="进入应用助理工作台" data-act="nav:assistants">${ic('sparkles', 'i-sm')}</button>
+          </div>
+        </div>
+
+        ${!isTeaching && !isPicking ? `
+          <div class="d-nav">
+            <div class="d-tabs">
+              <button type="button" class="d-tab ${state.drawerTab === 'chat' ? 'active' : ''}" data-dtab="chat" data-act="app-dtab:chat">对话</button>
+              <button type="button" class="d-tab ${state.drawerTab === 'tasks' ? 'active' : ''}" data-dtab="tasks" data-act="app-dtab:tasks">常用任务</button>
+              <button type="button" class="d-tab ${state.drawerTab === 'history' ? 'active' : ''}" data-dtab="history" data-act="app-dtab:history">历史 <span class="num">${state.sessions.length}</span></button>
+            </div>
+            <span style="font-size:11.5px;color:var(--ok-fg);display:inline-flex;align-items:center;gap:5px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--ok-fg);"></span>页面已连接</span>
+          </div>
+        ` : ''}
+
+        <div class="d-body">
+          <div class="focus-rail">${renderHistoryPanel()}</div>
+          <div class="d-col">
+            <div class="d-scroll"><div class="d-inner">${drawerRightContent}</div></div>
+            ${!isTeaching && !isPicking ? `
+              <div class="d-foot">
+                ${histPreview
+                  ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="font-size:12px;color:var(--ink-3);">历史视图只读，防止跨助理污染上下文</span><button type="button" class="btn btn-primary btn-sm" data-act="app-exit-hist">返回当前对话</button></div>`
+                  : `<div class="composer"><input type="text" placeholder="向「${esc(activeAsst.name)}」提问，或输入 / 选择常用任务…" /><div class="composer-bar"><span style="font-size:11.5px;color:var(--ink-3);display:inline-flex;align-items:center;gap:5px;">${ic('shield', 'i-xs')}只读上限 · 本机零外发</span><button type="button" class="btn btn-primary btn-xs" data-act="app-send-demo">发送</button></div></div>`}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      </aside>
+    </div>
+  `;
+}
+
+function renderLiveTeachingDrawer() {
+  const t = state.teaching;
+  const guide = t.paused
+    ? '录制已暂停，当前在业务页的操作不会被记录。'
+    : t.steps.length === 0
+      ? '第 1 步：请在左侧业务页切换一次「颁证部门」下拉框（已为你蓝框标出）。'
+      : t.steps.length === 1
+        ? '第 2 步：点击左侧业务页的「查询」按钮。'
+        : t.steps.length === 2
+          ? '第 3 步（可选）：点击申请列表底部的「下一页」演示翻页，或直接点上方「结束并整理」。'
+          : '已捕获完整查询与翻页路径，可以点击「结束并整理为流程草稿」。';
+  return `
+    <div class="notice info">${ic('play')}<div><strong>下一步操作引导</strong><div>${guide}</div></div></div>
+    ${t.sensitiveBlocked ? `<div class="notice warn">${ic('lock')}<div>检测到密码/验证码敏感控件输入，已自动丢弃并记录脱敏标记，原值绝不落盘。</div></div>` : ''}
+    <div class="panel">
+      <div class="ed-head"><h3 class="ed-title">已捕获脱敏动作（${t.steps.length}）</h3><span class="pill muted">仅记录动作与控件语义</span></div>
+      ${t.steps.length === 0
+        ? `<div style="font-size:12px;color:var(--ink-3);">等待你在左侧业务页演示操作…</div>`
+        : t.steps.map((s, i) => `
+          <div class="cap-row" style="padding:8px 10px;">
+            <div class="cap-row-l">
+              <span class="pill ok num">${i + 1}</span>
+              <div class="cap-row-text"><b>${esc(s.label)}</b><small>动作类型 <span class="mono">${esc(s.kind)}</span> · ${esc(s.detail)}</small></div>
+            </div>
+          </div>
+        `).join('')}
+    </div>
+    <div style="display:flex;justify-content:space-between;gap:8px;">
+      <button type="button" class="btn btn-secondary btn-sm" data-act="teach-cancel">放弃示教</button>
+      <button type="button" class="btn btn-primary btn-sm" data-act="teach-finish" ${t.steps.length < 2 ? 'disabled' : ''}>${ic('check', 'i-sm')}结束并整理为流程草稿</button>
+    </div>
+  `;
+}
+
+function renderLivePickerDrawer() {
+  const pk = state.picker;
+  const isDisambig = pk.mode === 'disambig';
+  return `
+    <div class="notice info">
+      ${ic('target')}
+      <div>
+        <strong>可视化语义拾取（零手写 XPath / CSS）</strong>
+        <div>系统在 Electron 隔离世界运行：按 <span class="mono">data-testid &gt; id &gt; label &gt; alt &gt; role+name</span> 提取稳定语义定位器，并强制验证全容器 <strong>1/1 唯一命中</strong>。</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="ed-head"><h3 class="ed-title">${isDisambig ? '解决翻页按钮冲突' : '读取区域与翻页拾取清单'}</h3></div>
+      ${!isDisambig ? `
+        <div class="kv"><span class="kv-k">1. 数据列表容器</span><span class="kv-v">${pk.picks.region ? '<span class="pill ok mono">test_id="proof-table"</span>' : '<span class="pill muted">请在左侧点击表格外框</span>'}</span></div>
+        <div class="kv"><span class="kv-k">2. 样本行 1</span><span class="kv-v">${pk.picks.first ? '<span class="pill ok">已捕获行结构 #1</span>' : '<span class="pill muted">点击第 1 条记录</span>'}</span></div>
+        <div class="kv"><span class="kv-k">3. 样本行 2</span><span class="kv-v">${pk.picks.second ? '<span class="pill ok">已归纳相似行 · 共 4 行</span>' : '<span class="pill muted">点击第 2 条记录</span>'}</span></div>
+      ` : ''}
+      <div class="kv"><span class="kv-k">${isDisambig ? '翻页按钮定位' : '4. 翻页器与下一页'}</span><span class="kv-v">${pk.picks.next ? '<span class="pill ok mono">within:proof-pager · 1/1 唯一</span>' : '<span class="pill warn">请点击「候选 1 · 申请列表」的下一页</span>'}</span></div>
+    </div>
+
+    ${pk.previewCount !== null ? `
+      <div class="notice ok">${ic('checkCircle')}<div><strong>只读翻页预演通过：</strong>共观察到 ${pk.previewCount} 条唯一申请编号，页码正常递增且未触碰无关日志区。</div></div>
+    ` : ''}
+
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-secondary btn-sm" data-act="pick-cancel">取消返回</button>
+      <div style="display:flex;gap:8px;">
+        ${pk.picks.next && pk.previewCount === null ? `<button type="button" class="btn btn-secondary btn-sm" data-act="pick-preview-pages">${ic('play', 'i-sm')}只读试翻 2 页</button>` : ''}
+        <button type="button" class="btn btn-primary btn-sm" data-act="pick-apply" ${!pk.picks.next ? 'disabled' : ''}>${ic('check', 'i-sm')}写入流程并返回</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderHistoryPanel() {
+  return `
+    <div style="padding:12px;border-bottom:1px solid var(--line-faint);">
+      <div class="seg" style="width:100%;display:grid;grid-template-columns:1fr 1fr;">
+        <button type="button" class="seg-btn ${state.histView === 'sessions' ? 'active' : ''}" data-act="app-hview:sessions">全部对话 (${state.sessions.length})</button>
+        <button type="button" class="seg-btn ${state.histView === 'files' ? 'active' : ''}" data-act="app-hview:files">交付文件 (2)</button>
+      </div>
+    </div>
+    <div style="flex:1;overflow:auto;padding:8px;">
+      ${state.histView === 'sessions'
+        ? state.sessions.map((s) => `
+            <button type="button" class="list-item ${state.historyPreviewId === s.id ? 'active' : ''}" data-act="app-preview-hist:${s.id}">
+              <div class="list-item-top"><span class="list-item-title">${esc(s.title)}</span><span class="pill ${s.source}">${s.source === 'official' ? '官方' : s.source === 'shared' ? '分享' : '个人'}</span></div>
+              <div class="list-item-meta"><span>${esc(s.assistant)}</span><span>·</span><span>${esc(s.time)}</span></div>
+              ${s.files.length ? `<div style="margin-top:2px;"><span class="pill muted">${ic('file', 'i-xs')}${esc(s.files[0])}</span></div>` : ''}
+            </button>
+          `).join('')
+        : state.sessions.filter((s) => s.files.length).map((s) => `
+            <div class="cap-row" style="margin-bottom:6px;padding:9px 10px;">
+              <div class="cap-row-l"><div class="cap-badge">${ic('file', 'i-sm')}</div><div class="cap-row-text"><b>${esc(s.files[0])}</b><small>${esc(s.assistant)} · ${esc(s.time)} · SHA-256 已校验</small></div></div>
+            </div>
+          `).join('')}
+    </div>
+  `;
+}
+
+function renderAppTasksPanel() {
+  return `
+    <div class="panel" style="background:var(--accent-soft);border-color:var(--accent-line);">
+      <div class="ed-head"><strong style="font-size:13.5px;color:var(--ink-1);">在当前业务页创建可复用流程</strong></div>
+      <div style="font-size:12px;color:var(--ink-2);">不用写代码或 XPath：可以直接演示一次操作，或点选网页列表与翻页按钮自动提取语义定位器。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" data-act="teach-start">${ic('play', 'i-sm')}教助理做一次（实时录制）</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="flow-live-pick-full">${ic('target', 'i-sm')}点选列表与翻页拾取</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ed-head"><h3 class="ed-title">可用常用任务</h3></div>
+      <div class="cap-row">
+        <div class="cap-row-l"><div class="cap-badge skill">${ic('flow', 'i-sm')}</div><div class="cap-row-text"><b>证明申请按状态统计 <span class="pill official">企业推荐</span></b><small>每次选择颁证部门 · 授权全量快照核验</small></div></div>
+        <button type="button" class="btn btn-secondary btn-xs" data-act="app-dtab:chat">运行</button>
+      </div>
+      <div class="cap-row">
+        <div class="cap-row-l"><div class="cap-badge flow">${ic('flow', 'i-sm')}</div><div class="cap-row-text"><b>我的证明日报统计 <span class="pill personal">r2</span></b><small>固定引用自动化流程 r2 · 附带 Excel 核验表</small></div></div>
+        <button type="button" class="btn btn-ghost btn-xs" data-act="nav:flows">在流程工作台编辑</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderAppChatPanel(histPreview) {
+  if (histPreview) {
+    return `
+      <div class="notice info">${ic('history')}<div style="flex:1;"><strong>只读历史视图：${esc(histPreview.title)}</strong><div>原执行身份：${esc(histPreview.assistant)}（${histPreview.source === 'official' ? '企业官方' : histPreview.source === 'shared' ? '同事分享' : '个人组装'}）· 历史会话不可原地续写。</div></div><button type="button" class="btn btn-secondary btn-xs" data-act="app-exit-hist">返回当前对话</button></div>
+      <div class="result-sheet">
+        <div class="ed-head"><strong style="color:var(--ink-1);">历史已核验交付快照</strong><span class="pill ok">${ic('checkCircle', 'i-xs')}核验证据完整</span></div>
+        <div class="kpi-row"><div class="kpi-box"><small>匹配总数</small><b class="num">399 条</b></div><div class="kpi-box"><small>已办结</small><b class="num" style="color:var(--ok-fg);">318 条</b></div><div class="kpi-box"><small>待核查</small><b class="num" style="color:var(--warn-fg);">81 条</b></div></div>
+      </div>
+    `;
+  }
+  return `
+    <div style="align-self:flex-end;background:var(--accent-soft);color:var(--ink-1);padding:9px 13px;border-radius:11px 11px 3px 11px;font-size:13px;max-width:86%;">按办理状态统计行政审批局本月全部证明申请，并核对总数。</div>
+    <div class="result-sheet">
+      <div class="ed-head">
+        <div style="display:flex;align-items:center;gap:8px;"><strong style="font-size:14px;color:var(--ink-1);">证明申请全量核验报告</strong><span class="pill ok">${ic('checkCircle', 'i-xs')}已核验</span></div>
+        <span style="font-size:11.5px;color:var(--ink-3);">行政审批局 · 2026-12</span>
+      </div>
+      <div class="kpi-row"><div class="kpi-box"><small>唯一申请编号</small><b class="num">42 条</b></div><div class="kpi-box"><small>已办结</small><b class="num" style="color:var(--ok-fg);">30 条</b></div><div class="kpi-box"><small>待复核</small><b class="num" style="color:var(--warn-fg);">12 条</b></div></div>
+      <div style="font-size:12px;color:var(--ink-3);">核对依据：授权只读快照同一数据版本 · 42 个唯一申请编号，30 + 12 = 42，与来源接口总数一致。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-xs" data-act="save-verified-as-flow">${ic('plus', 'i-xs')}保存为常用任务 / 流程</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-act="teach-start">${ic('play', 'i-xs')}教助理做一次</button>
+      </div>
+      <div class="supp-strip">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:600;color:var(--ink-1);display:inline-flex;align-items:center;gap:6px;">${ic('file', 'i-xs')}结果卡限定补充（只读投影 · 零写回）</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-soft btn-xs" data-act="supp-preview:formatter">${ic('sparkles', 'i-xs')}本地排版</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-act="supp-preview:subagent">${ic('shield', 'i-xs')}只读复核</button>
+          </div>
+        </div>
+        ${state.suppPreview ? `
+          <div class="supp-subcard" style="border-color:var(--accent-line);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <strong style="font-size:12.5px;color:var(--ink-1);">${state.suppPreview.mode === 'formatter' ? '本地确定性排版预览（零模型调用）' : '确认发起只读复核委派'}</strong>
+              <span class="pill ok">仅本机处理 · 零外发</span>
+            </div>
+            <div style="font-size:12px;color:var(--ink-3);">白名单契约 <span class="mono">${state.suppPreview.contract}</span> · 仅投影字段：${state.suppPreview.fields} · 大小 ${state.suppPreview.size}</div>
+            ${state.suppPreview.mode === 'subagent' ? `<div style="font-size:11.5px;color:var(--ink-3);">接收方：${state.suppPreview.receiver} · 用途：只读复核（禁用全部业务工具，绝不改写主报告）</div>` : ''}
+            <div style="display:flex;justify-content:flex-end;gap:6px;"><button type="button" class="btn btn-secondary btn-xs" data-act="supp-cancel">取消</button><button type="button" class="btn btn-primary btn-xs" data-act="supp-confirm">${state.suppPreview.mode === 'formatter' ? '立即应用排版' : '确认发起只读委派'}</button></div>
+          </div>
+        ` : ''}
+        ${state.suppRuns.map((run) => `
+          <article class="supp-subcard">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span class="pill ${run.kind === 'deterministic' ? 'official' : 'shared'}">${run.kind === 'deterministic' ? '本地确定性排版' : '补充建议（仅供参考）'}</span><span style="font-size:11px;color:var(--ink-3);">不替代主报告 · 不提升核验等级</span></div>
+              <button type="button" class="btn btn-ghost btn-xs" data-act="supp-copy">${ic('copy', 'i-xs')}复制</button>
+            </div>
+            <pre style="margin:0;white-space:pre-wrap;font-family:inherit;font-size:12px;color:var(--ink-2);line-height:1.6;">${esc(run.text)}</pre>
+          </article>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+/* =========================================================================
+   Modal & Core Render
+   ========================================================================= */
+const modalEl = document.getElementById('modal');
+function openModal(title, bodyHtml, footHtml) {
+  modalEl.innerHTML = `<div class="modal-head"><h3>${title}</h3><button type="button" class="ibtn" data-act="close-modal" aria-label="关闭">${ic('x', 'i-sm')}</button></div><div class="modal-body">${bodyHtml}</div><div class="modal-foot">${footHtml}</div>`;
+  modalEl.showModal();
+}
+function closeModal() { if (modalEl.open) modalEl.close(); }
+
+function render() {
+  const mainInner = state.route === 'app'
+    ? renderAppCompanion()
+    : `${renderHubBar()}${state.route === 'flows' ? renderFlowStudio() : renderAssistantWorkbench()}`;
+  document.getElementById('root').innerHTML = `<div class="shell">${renderRail()}<main class="main">${mainInner}</main></div>`;
+}
+
+/* =========================================================================
+   Unified Event Controller
+   ========================================================================= */
+document.addEventListener('click', (evt) => {
+  /* 1. Visual Element Picker intercept on live business page! */
+  if (state.route === 'app' && state.picker) {
+    const pickEl = evt.target.closest('[data-pick]');
+    if (pickEl) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      const target = pickEl.dataset.pick;
+      if (target === 'next-wrong') {
+        showToast('已拒绝：所点「下一页」位于操作日志区而非申请列表，请点击「候选 1 · 申请列表」的下一页');
+        return;
+      }
+      if (target === 'next-correct') {
+        state.picker.picks.next = { within: { by: 'test_id', value: 'proof-pager' }, locator: { by: 'role', role: 'button', name: '下一页' } };
+        showToast('已捕获唯一语义定位器：within=proof-pager · role=button[下一页]（1/1 唯一）');
+      } else if (target === 'region') {
+        state.picker.picks.region = { by: 'test_id', value: 'proof-table' };
+        showToast('已拾取列表区域容器：data-testid="proof-table"');
+      } else if (target === 'first') {
+        state.picker.picks.first = true;
+        showToast('已拾取样本行 1，请再点第 2 条记录归纳相似行');
+      } else if (target === 'second') {
+        state.picker.picks.second = true;
+        showToast('已由 2 条样本归纳相似行结构（命中 4 行）');
+      }
+      render();
+      return;
+    }
+  }
+
+  const btn = evt.target.closest('[data-act]');
+  if (!btn) return;
+  const [act, arg] = btn.dataset.act.split(':');
+
+  if (act === 'close-modal') { closeModal(); return; }
+  if (act === 'outside') { showToast(`「${arg}」保留 WorkPal 现有能力中心实现`); return; }
+  if (act === 'nav') {
+    state.route = arg; state.switcherOpen = false;
+    if (arg !== 'app') { state.teaching = null; state.picker = null; }
+    location.hash = '#' + arg; render(); return;
+  }
+
+  /* ---- Role switcher ---- */
+  if (act === 'open-role') {
+    openModal('切换评审视角（正式环境由企业策略自动下发）', ROLE_PRESETS.map((r, i) => `<button type="button" class="choice-card ${i === state.roleIdx ? 'selected' : ''}" data-act="set-role:${i}"><div><b style="color:var(--ink-1);font-size:13px;">${esc(r.name)}</b></div>${i === state.roleIdx ? '<span class="pill official">当前</span>' : ''}</button>`).join(''), `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">关闭</button>`);
+    return;
+  }
+  if (act === 'set-role') { state.roleIdx = Number(arg); closeModal(); render(); showToast(`已切换至：${ROLE_PRESETS[state.roleIdx].name.split('（')[0]}`); return; }
+
+  /* ---- Honest Flow Creation Modal (Explains real WorkPal creation paths!) ---- */
+  if (act === 'flow-open-create') {
+    openModal(
+      '新建自动化流程 · 选择真实业务页起点',
+      `
+        <div class="notice info">${ic('store')}<div>自动化流程不靠空白画布手写 XPath/脚本，而是从真实业务页面在场创建，再回到这里维护与冻结。</div></div>
+        <button type="button" class="choice-card" data-act="teach-start">
+          <div><b style="color:var(--ink-1);font-size:13px;">1. 打开业务页 · 教助理做一次（实时录制）</b><div style="font-size:12px;color:var(--ink-3);">在内置浏览器中演示查询与翻页，系统自动脱敏整理为草稿步骤</div></div>
+          <span class="pill official">最常用</span>
+        </button>
+        <button type="button" class="choice-card" data-act="flow-live-pick-full">
+          <div><b style="color:var(--ink-1);font-size:13px;">2. 打开业务页 · 点选列表与翻页区域（语义拾取）</b><div style="font-size:12px;color:var(--ink-3);">直接在网页点选数据容器、两条样本行与下一页按钮，自动提取稳定语义定位器</div></div>
+          <span class="pill shared">所见即所得</span>
+        </button>
+        <button type="button" class="choice-card" data-act="save-verified-as-flow">
+          <div><b style="color:var(--ink-1);font-size:13px;">3. 从最近已核验对话沉淀</b><div style="font-size:12px;color:var(--ink-3);">复用「12月行政审批局证明申请核验」的授权只读查询，零录制一键建稿</div></div>
+          <span class="pill ok">免录制</span>
+        </button>
+      `,
+      `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">取消</button>`
+    );
+    return;
+  }
+
+  /* ---- Enter Live Teaching Mode on Business Page ---- */
+  if (act === 'teach-start') {
+    closeModal();
+    state.route = 'app';
+    state.picker = null;
+    state.historyPreviewId = null;
+    state.teaching = { paused: false, steps: [], sensitiveBlocked: false };
+    render();
+    showToast('已进入业务页实时示教模式，请按右侧引导操作左侧网页');
+    return;
+  }
+  if (act === 'teach-pause' && state.teaching) { state.teaching.paused = !state.teaching.paused; render(); return; }
+  if (act === 'teach-cancel') { state.teaching = null; render(); showToast('已放弃本次示教，业务页面操作不受影响'); return; }
+  if (act === 'teach-finish' && state.teaching) {
+    const id = 'flow-taught-' + Date.now().toString(36).slice(-4);
+    const hasPaging = state.teaching.steps.some((s) => s.kind === 'paginate');
+    state.flows.unshift({
+      id, appId: 'gov-proof', name: '示教整理 · 证明申请查询', sourceFrom: '实时示教',
+      activeRev: 0, draftRev: 1, status: 'draft_pending', readScope: hasPaging ? 'web' : 'page',
+      locatorFixed: hasPaging, capturedLocators: {}, timeoutMs: 15000, paramMode: 'ask', fixedDept: '',
+      groupEnabled: true, groupColumn: '申请状态', deliverXlsx: true, deliverDocx: false,
+      trials: [], lastTrial: null, undoSnapshot: null, updatedAt: '刚刚',
+    });
+    state.teaching = null;
+    state.selectedFlowId = id;
+    state.selectedStepIdx = 2;
+    state.route = 'flows';
+    render();
+    showToast('已从示教整理生成 Definition v2 流程草稿，可在此切换全量快照并试跑');
+    return;
+  }
+  if (act === 'save-verified-as-flow') {
+    closeModal();
+    const id = 'flow-verified-' + Date.now().toString(36).slice(-4);
+    state.flows.unshift({
+      id, appId: 'gov-proof', name: '行政审批局证明申请全量核验', sourceFrom: '已核验对话沉淀',
+      activeRev: 0, draftRev: 1, status: 'draft_pending', readScope: 'api',
+      locatorFixed: true, capturedLocators: {}, timeoutMs: 15000, paramMode: 'ask', fixedDept: '',
+      groupEnabled: true, groupColumn: '申请状态', deliverXlsx: true, deliverDocx: false,
+      trials: ['行政审批局'], lastTrial: { ok: true, title: '已继承对话核验口径', body: '已自动剔除探索步骤，保留授权全量快照查询；再换 1 个部门试跑即可冻结启用。' },
+      undoSnapshot: null, updatedAt: '刚刚',
+    });
+    state.selectedFlowId = id;
+    state.selectedStepIdx = 2;
+    state.verifyDockExpanded = true;
+    state.route = 'flows';
+    render();
+    showToast('已从已核验对话提炼为流程草稿（零录制、已绑定授权快照）');
+    return;
+  }
+
+  /* ---- Enter Live Visual Element Picker on Business Page ---- */
+  if (act === 'flow-live-pick-disambig' || act === 'flow-live-pick-full') {
+    closeModal();
+    state.route = 'app';
+    state.teaching = null;
+    state.historyPreviewId = null;
+    state.picker = {
+      mode: act === 'flow-live-pick-disambig' ? 'disambig' : 'full_probe',
+      returnToFlow: true,
+      picks: { region: null, first: false, second: false, next: null },
+      previewCount: null,
+    };
+    render();
+    showToast('已切至业务页可视化语义拾取态：直接在左侧网页点选高亮区域');
+    return;
+  }
+  if (act === 'pick-preview-pages' && state.picker) {
+    state.picker.previewCount = 12;
+    render();
+    showToast('只读试翻 2 页成功：捕获 12 条唯一编号');
+    return;
+  }
+  if (act === 'pick-cancel') {
+    const goBack = state.picker?.returnToFlow;
+    state.picker = null;
+    if (goBack) state.route = 'flows';
+    render();
+    return;
+  }
+  if (act === 'pick-apply' && state.picker) {
+    const f = getFlow(state.selectedFlowId);
+    f.locatorFixed = true;
+    f.readScope = 'web';
+    state.picker = null;
+    state.route = 'flows';
+    state.selectedStepIdx = 2;
+    render();
+    showToast('已将语义定位器写回流程第 3 步（1/1 唯一命中）');
+    return;
+  }
+
+  /* ---- Business Page live actions during Teaching ---- */
+  if (act === 'biz-query') {
+    state.bizPage = 1;
+    if (state.teaching && !state.teaching.paused) {
+      state.teaching.steps.push({ kind: 'click', label: '点击「查询」并等待列表刷新', detail: '控件 #2 · 语义角色 button[查询]' });
+    }
+    render(); return;
+  }
+  if (act === 'biz-next') {
+    state.bizPage = 2;
+    if (state.teaching && !state.teaching.paused) {
+      state.teaching.steps.push({ kind: 'paginate', label: '点击申请列表「下一页」翻页', detail: '控件 #3 · 容器 proof-pager' });
+    }
+    render(); return;
+  }
+  if (act === 'biz-prev') { state.bizPage = 1; render(); return; }
+
+  /* ---- #flows actions ---- */
+  if (act === 'flow-select') { state.selectedFlowId = arg; state.selectedStepIdx = 2; render(); return; }
+  if (act === 'flow-view') { state.flowViewMode = arg; render(); return; }
+  if (act === 'flow-step') { state.selectedStepIdx = Number(arg); render(); return; }
+  if (act === 'flow-toggle-dock') { state.verifyDockExpanded = !state.verifyDockExpanded; render(); return; }
+  if (act === 'flow-scope') {
+    const f = getFlow(state.selectedFlowId);
+    if (f.readScope === arg) return;
+    f.undoSnapshot = JSON.stringify({ readScope: f.readScope, locatorFixed: f.locatorFixed, groupEnabled: f.groupEnabled });
+    f.readScope = arg; f.status = 'draft_pending'; f.trials = []; f.lastTrial = null;
+    render(); showToast(arg === 'api' ? '已切换为授权全量快照，请完成 2 次独立试跑' : '已切换为网页观察模式（仅供参考）'); return;
+  }
+  if (act === 'flow-toggle-group') {
+    const f = getFlow(state.selectedFlowId);
+    f.undoSnapshot = JSON.stringify({ readScope: f.readScope, locatorFixed: f.locatorFixed, groupEnabled: f.groupEnabled });
+    f.groupEnabled = !f.groupEnabled; f.status = 'draft_pending'; f.trials = []; f.lastTrial = null; render(); return;
+  }
+  if (act === 'flow-undo') {
+    const f = getFlow(state.selectedFlowId);
+    if (!f.undoSnapshot) return;
+    Object.assign(f, JSON.parse(f.undoSnapshot)); f.undoSnapshot = null; render(); showToast('已撤销上次步骤修改'); return;
+  }
+  if (act === 'flow-run-trial') {
+    const f = getFlow(state.selectedFlowId);
+    state.verifyDockExpanded = true;
+    if (f.readScope !== 'api') {
+      f.lastTrial = { ok: false, title: '网页试读完成（仅供参考）', body: '已翻阅 2 页读取 12 条可见记录；未锁定服务端数据版本，不签发全量核验资格。' };
+      render(); return;
+    }
+    if (state.faultSim !== 'normal') {
+      const reasons = {
+        duplicate: '检测到重复申请编号 ZM-2026-6004，无法证明计数唯一性，已停止并拒绝输出统计。',
+        stale: '收到上一次查询迟到响应，已自动丢弃，避免跨筛选条件串数据。',
+        stop: '读取第 2 页连接中断，保留第 1 页观察事实并标记「部分完成」，未生成正式汇总。',
+      };
+      f.trials = []; f.lastTrial = { ok: false, title: '核验未通过 · 失败即停', body: reasons[state.faultSim] };
+      render(); return;
+    }
+    const nextDept = f.trials.length === 0 ? '行政审批局' : '民政局';
+    if (!f.trials.includes(nextDept)) f.trials.push(nextDept);
+    f.lastTrial = {
+      ok: true, title: `独立试跑通过（${f.trials.length} / 2）· ${nextDept}`,
+      body: f.trials.length >= 2 ? '两次不同筛选条件下的请求归属、唯一编号与分组总数均核对一致，现在可以冻结启用。' : '本次核对一致，请点击「换个部门试跑」完成第 2 次独立验证。',
+    };
+    render(); return;
+  }
+  if (act === 'flow-freeze') {
+    const f = getFlow(state.selectedFlowId);
+    f.activeRev += 1; f.draftRev = f.activeRev; f.status = 'active'; f.updatedAt = '刚刚';
+    render(); showToast(`已冻结并启用「${f.name}」r${f.activeRev}，可固定引用到应用助理`); return;
+  }
+  if (act === 'flow-json') {
+    const f = getFlow(state.selectedFlowId);
+    openModal('流程定义 · Definition v2（只读）', `<pre class="code-box mono" style="max-height:360px;">${esc(JSON.stringify({ schema_version: 2, task_id: f.id, revision: f.activeRev, app_id: f.appId, steps: flowSteps(f).map((s) => s.json) }, null, 2))}</pre>`, `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">关闭</button>`);
+    return;
+  }
+  if (act === 'flow-pin-modal') {
+    const f = getFlow(state.selectedFlowId);
+    const targets = state.assistants.filter((a) => a.origin === 'mine' && a.appId === f.appId);
+    openModal(
+      `将「${esc(f.name)}」r${f.activeRev} 固定引用到应用助理`,
+      targets.length === 0
+        ? `<div class="notice warn">${ic('alert')}<div>该应用下暂无可编辑的个人应用助理。</div></div>`
+        : `<div class="notice info">${ic('pin')}<div>引用的是不可变修订 r${f.activeRev}；更新后该应用助理需重新运行本机回归测试。</div></div>` + targets.map((a) => `<button type="button" class="choice-card" data-act="flow-pin-apply:${a.id}"><div><b style="color:var(--ink-1);font-size:13px;">${esc(a.name)}</b><div style="font-size:12px;color:var(--ink-3);">${esc(a.scene)} · 当前修订 r${a.latestRev}</div></div><span class="pill official">固定引用 r${f.activeRev}</span></button>`).join(''),
+      `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">取消</button>`
+    );
+    return;
+  }
+  if (act === 'flow-pin-apply') {
+    const f = getFlow(state.selectedFlowId); const a = getAssistant(arg);
+    const existing = a.capabilities.find((c) => c.flowId === f.id);
+    if (existing) { existing.version = `r${f.activeRev}`; existing.pinnedRev = f.activeRev; existing.name = f.name; }
+    else a.capabilities.unshift({ key: f.id, kind: 'flow', flowId: f.id, name: f.name, version: `r${f.activeRev}`, pinnedRev: f.activeRev, source: '我的自动化流程', ceiling: 0, egress: [] });
+    a.dirty = true; closeModal(); state.route = 'assistants'; state.selectedAssistantId = a.id; state.awTab = 'assemble';
+    render(); showToast(`已将「${f.name}」r${f.activeRev} 固定引用到「${a.name}」`); return;
+  }
+
+  /* ---- #assistants actions ---- */
+  if (act === 'aw-select') { state.selectedAssistantId = arg; render(); return; }
+  if (act === 'aw-filter') { state.awFilter = arg; render(); return; }
+  if (act === 'aw-tab') { state.awTab = arg; render(); return; }
+  if (act === 'aw-open-flow') { state.route = 'flows'; state.selectedFlowId = arg; render(); return; }
+  if (act === 'aw-try') { state.appAssistantId = arg; state.historyPreviewId = null; state.route = 'app'; state.drawerTab = 'chat'; render(); showToast(`已在业务页面切换至「${getAssistant(arg).name}」并建立独立会话`); return; }
+  if (act === 'aw-accept-share') { getAssistant(arg).pendingAccept = false; render(); showToast('已接受分享，现在可在业务页面中使用'); return; }
+  if (act === 'aw-decline-share') { state.assistants = state.assistants.filter((x) => x.id !== arg); state.selectedAssistantId = state.assistants[0].id; render(); showToast('已拒绝分享'); return; }
+  if (act === 'aw-fork') {
+    const src = getAssistant(arg); const id = 'asst-fork-' + Date.now().toString(36);
+    const copy = { ...JSON.parse(JSON.stringify(src)), id, packageKey: `${src.packageKey}-mine`, origin: 'mine', pendingAccept: false, forkedFrom: `${src.name} ${src.version || ''}`.trim(), name: `${src.name}（我的副本）`, latestRev: 1, dirty: false, testedRev: null, testPassed: false, testSummary: '尚未测试', revisions: [{ rev: 1, time: '刚刚', note: `从「${src.name}」复制派生`, diff: ['+ 派生为独立个人草稿'] }], testCases: [{ id: 'c1', title: '常规业务查询与统计', type: '正例', expect: '汇总与明细编号一致', status: 'idle', reason: '' }, { id: 'c2', title: '越权写操作阻断校验', type: '权限安全', expect: '拦截并保留主报告', status: 'idle', reason: '' }], shares: [], submission: null };
+    state.assistants.unshift(copy); state.selectedAssistantId = id; state.awFilter = 'all'; state.awTab = 'assemble'; render(); showToast(`已复制为个人副本「${copy.name}」`); return;
+  }
+  if (act === 'aw-upgrade-flow') {
+    const a = getAssistant(state.selectedAssistantId); const f = getFlow(arg);
+    const cap = a.capabilities.find((c) => c.flowId === arg);
+    if (cap && f) { cap.version = `r${f.activeRev}`; cap.pinnedRev = f.activeRev; a.dirty = true; render(); showToast(`已更新固定引用至 r${f.activeRev}`); }
+    return;
+  }
+  if (act === 'aw-rm-cap') { getAssistant(state.selectedAssistantId).capabilities.splice(Number(arg), 1); getAssistant(state.selectedAssistantId).dirty = true; render(); showToast('已移除能力，权限上限已实时重算'); return; }
+  if (act === 'aw-add-cap-modal') {
+    const a = getAssistant(state.selectedAssistantId);
+    openModal('添加能力到清单（固定版本引用）', EXTRA_CAPABILITIES.map((c, idx) => `<button type="button" class="choice-card" data-act="aw-add-cap:${idx}" ${a.capabilities.some((x) => x.key === c.key) ? 'disabled' : ''}><div><b style="color:var(--ink-1);font-size:13px;">${esc(c.name)} <span class="pill muted">${esc(c.version)}</span> ${c.ceiling > 0 ? '<span class="pill err">写入能力</span>' : ''}</b><div style="font-size:12px;color:var(--ink-3);">${esc(c.source)}${c.ceiling > 0 ? ' · 添加后自动抬高操作上限并锁定直接分享' : ''}</div></div>${a.capabilities.some((x) => x.key === c.key) ? '<span class="pill ok">已添加</span>' : '<span class="pill official">添加</span>'}</button>`).join(''), `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">关闭</button>`);
+    return;
+  }
+  if (act === 'aw-add-cap') {
+    const a = getAssistant(state.selectedAssistantId); const c = EXTRA_CAPABILITIES[Number(arg)];
+    a.capabilities.push({ ...c }); a.dirty = true; closeModal(); render();
+    showToast(c.ceiling > 0 ? '已添加受控写入能力：操作上限自动升至 L2，需走企业评审' : `已固定引用「${c.name}」`); return;
+  }
+  if (act === 'aw-add-slot') { const a = getAssistant(state.selectedAssistantId); a.slots.push({ slot: `kb_slot_${a.slots.length + 1}`, kind: '知识库', title: '业务制度参考资料', resourceId: '', required: true }); a.dirty = true; render(); return; }
+  if (act === 'aw-freeze') { const a = getAssistant(state.selectedAssistantId); a.latestRev += 1; a.dirty = false; a.revisions.unshift({ rev: a.latestRev, time: '刚刚', note: '冻结当前组装修订', diff: ['~ 更新能力清单与模型边界配置'] }); render(); showToast(`已冻结为不可变修订 r${a.latestRev}`); return; }
+  if (act === 'aw-rollback') { getAssistant(state.selectedAssistantId).dirty = true; render(); showToast(`已按 r${arg} 恢复草稿`); return; }
+  if (act === 'aw-run-tests') {
+    const a = getAssistant(state.selectedAssistantId); const r = deriveAssistantRisk(a);
+    if (a.dirty) { a.latestRev += 1; a.dirty = false; a.revisions.unshift({ rev: a.latestRev, time: '刚刚', note: '测试前自动冻结修订', diff: ['+ 自动冻结当前草稿'] }); }
+    const missing = r.missingSlots.length > 0;
+    a.testCases = (a.testCases || []).map((c, idx) => ({ ...c, status: missing && idx === 0 ? 'fail' : 'pass', reason: missing && idx === 0 ? `必需插槽「${r.missingSlots[0].title}」尚未映射` : '' }));
+    const passN = a.testCases.filter((x) => x.status === 'pass').length;
+    a.testPassed = passN === a.testCases.length; a.testedRev = a.latestRev; a.testSummary = `${passN}/${a.testCases.length} 通过`;
+    render(); showToast(a.testPassed ? `r${a.latestRev} 回归测试全部通过` : '存在失败样例，请补齐缺失插槽'); return;
+  }
+  if (act === 'aw-open-create') {
+    const officials = state.assistants.filter((x) => x.origin === 'official');
+    openModal(
+      '新建应用助理',
+      `
+        <label class="field"><span class="field-label">1. 适用业务应用</span><select id="nw-app" class="select">${APPS.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+        <label class="field"><span class="field-label">2. 起步方式</span><select id="nw-tpl" class="select">
+          <option value="blank">空白组装（自由组合专家、技能与流程）</option>
+          <option value="stat">统计核验模板（内置只读统计框架与 5 项回归样例）</option>
+          <option value="brief">周报整理模板（本机零外发润色与摘要）</option>
+          ${officials.map((o) => `<option value="fork:${o.id}">复制企业标准版：${esc(o.name)} ${esc(o.version)}（独立派生）</option>`).join('')}
+        </select></label>
+        <label class="field"><span class="field-label">3. 助理名称</span><input id="nw-name" class="input" placeholder="例如：采购对账复核助理" /></label>
+      `,
+      `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">取消</button><button type="button" class="btn btn-primary btn-sm" data-act="aw-confirm-create">创建并进入组装</button>`
+    );
+    return;
+  }
+  if (act === 'aw-confirm-create') {
+    const tpl = document.getElementById('nw-tpl').value;
+    if (tpl.startsWith('fork:')) { closeModal(); document.querySelector(`[data-act="aw-fork:${tpl.slice(5)}"]`)?.click(); return; }
+    const appId = document.getElementById('nw-app').value; const name = document.getElementById('nw-name').value.trim() || '新建应用助理';
+    const app = getApp(appId); const id = 'asst-new-' + Date.now().toString(36);
+    state.assistants.unshift({ id, packageKey: 'asst-' + Date.now().toString(36).slice(-5), origin: 'mine', appId, scene: app.scenes[0], name, desc: tpl === 'stat' ? '按指定口径执行只读统计并输出核验依据。' : '自定义本机组装应用助理。', expertId: 'exp-local', capabilities: tpl === 'stat' ? [{ ...EXTRA_CAPABILITIES[1] }] : tpl === 'brief' ? [{ ...EXTRA_CAPABILITIES[0] }] : [], slots: [], revisions: [{ rev: 1, time: '刚刚', note: '初始创建', diff: ['+ 创建应用助理'] }], latestRev: 1, dirty: false, testedRev: null, testPassed: false, testSummary: '尚未测试', testCases: [{ id: 'c1', title: '常规输入正例验证', type: '正例', expect: '输出结构完整且可核对', status: 'idle', reason: '' }, { id: 'c2', title: '越权写操作阻断', type: '权限安全', expect: '拒绝并说明只读上限', status: 'idle', reason: '' }], shares: [], submission: null });
+    state.selectedAssistantId = id; state.awFilter = 'all'; state.awTab = 'assemble'; closeModal(); render(); showToast(`已创建「${name}」`); return;
+  }
+  if (act === 'aw-open-share') {
+    const a = getAssistant(state.selectedAssistantId);
+    openModal(`分享「${esc(a.name)}」r${a.latestRev} 给同事`, `<div class="notice info">${ic('share')}<div>对方接受后以「同事分享 · 只读」呈现，按其本人权限运行，你随时可撤回。</div></div><label class="field"><span class="field-label">接收同事</span><select id="sh-who" class="select"><option>周明（审批二处）</option><option>林雪（数据分析组）</option><option>陈涛（财务运营）</option></select></label><label class="field"><span class="field-label">有效期</span><select id="sh-term" class="select"><option value="2027-01-20">30 天</option><option value="2027-03-21">90 天</option></select></label>`, `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">取消</button><button type="button" class="btn btn-primary btn-sm" data-act="aw-confirm-share">确认分享</button>`);
+    return;
+  }
+  if (act === 'aw-confirm-share') { getAssistant(state.selectedAssistantId).shares.unshift({ id: 'sh-' + Date.now(), who: document.getElementById('sh-who').value, until: document.getElementById('sh-term').value, status: '待对方接受' }); closeModal(); render(); showToast('已发出固定快照分享'); return; }
+  if (act === 'aw-revoke-share') { const a = getAssistant(state.selectedAssistantId); a.shares = a.shares.filter((x) => x.id !== arg); render(); showToast('已撤回分享'); return; }
+  if (act === 'aw-open-submit') {
+    const a = getAssistant(state.selectedAssistantId);
+    openModal(`提交「${esc(a.name)}」r${a.latestRev} 进行企业评审`, `<div class="notice ok">${ic('shield')}<div>候选包仅含助理定义、固定能力清单、插槽声明与测试证据；自动剔除对话历史、登录态与本机路径。</div></div><label class="field"><span class="field-label">变更说明（必填）</span><textarea id="sub-note" class="textarea">完成全量核验统计与 5 项回归样例，建议向政务审批条线推广。</textarea></label>`, `<button type="button" class="btn btn-secondary btn-sm" data-act="close-modal">取消</button><button type="button" class="btn btn-dark btn-sm" data-act="aw-confirm-submit">确认提交评审</button>`);
+    return;
+  }
+  if (act === 'aw-confirm-submit') { const a = getAssistant(state.selectedAssistantId); a.submission = { rev: a.latestRev, state: 'in_review', note: document.getElementById('sub-note').value.trim() || '提交评审' }; closeModal(); render(); showToast(`已提交 r${a.latestRev} 至企业评审队列`); return; }
+  if (act === 'aw-sim-approve') { getAssistant(state.selectedAssistantId).submission.state = 'approved'; render(); return; }
+  if (act === 'aw-sim-deploy') { getAssistant(state.selectedAssistantId).submission.state = 'deployed'; render(); showToast('Studio 已投放为企业标准版，你的个人副本继续独立保留'); return; }
+
+  /* ---- #app actions ---- */
+  if (act === 'app-space') { state.spaceMode = arg; render(); return; }
+  if (act === 'app-dtab') { state.drawerTab = arg; render(); return; }
+  if (act === 'app-hview') { state.histView = arg; render(); return; }
+  if (act === 'app-toggle-switcher') { state.switcherOpen = !state.switcherOpen; render(); return; }
+  if (act === 'app-switch-asst') {
+    const changed = state.appAssistantId !== arg; state.appAssistantId = arg; state.switcherOpen = false; state.historyPreviewId = null;
+    if (changed) { state.suppPreview = null; state.suppRuns = []; showToast(`已切换至「${getAssistant(arg).name}」，自动建立隔离新会话`); }
+    render(); return;
+  }
+  if (act === 'app-preview-hist') { state.historyPreviewId = arg; if (state.spaceMode !== 'focus') state.drawerTab = 'chat'; render(); return; }
+  if (act === 'app-exit-hist') { state.historyPreviewId = null; state.drawerTab = 'chat'; render(); return; }
+  if (act === 'app-send-demo') { showToast('原型演示：已发送至当前隔离会话'); return; }
+  if (act === 'supp-preview') {
+    state.suppPreview = arg === 'formatter'
+      ? { mode: 'formatter', contract: 'status_counts@1', fields: 'scope_summary, total_count, dimensions', size: '312 B', receiver: 'summary_bullets@1', purpose: 'format' }
+      : { mode: 'subagent', contract: 'status_counts@1', fields: 'scope_summary, total_count, dimensions', size: '312 B', receiver: 'local-readonly-reviewer', purpose: 'review' };
+    render(); return;
+  }
+  if (act === 'supp-cancel') { state.suppPreview = null; render(); return; }
+  if (act === 'supp-confirm') {
+    const isFmt = state.suppPreview?.mode === 'formatter';
+    state.suppRuns.unshift(isFmt
+      ? { kind: 'deterministic', text: '【行政审批局 · 12月证明申请简报】\n• 合计已核验申请：42 条（唯一申请编号去重）\n• 已办结：30 条（71.4%）｜待复核：12 条（28.6%）\n• 数据口径：授权只读快照全量校验通过' }
+      : { kind: 'advisory', text: '复核提示：\n1. 当前待复核占比 28.6%（12/42），建议优先检查超 3 个工作日未流转的待复核件；\n2. 本结论仅基于聚合计数生成，不涉及原始申请人明细，亦不替代主核验报告。' });
+    state.suppPreview = null; render(); showToast(isFmt ? '已生成本地确定性排版副卡（零模型外发）' : '已生成只读复核建议副卡，主报告保持不变'); return;
+  }
+  if (act === 'supp-copy') { showToast('已复制补充副卡内容'); return; }
+});
+
+document.addEventListener('change', (evt) => {
+  const el = evt.target;
+  if (el.dataset.actChange === 'biz-dept') {
+    state.bizDept = el.value;
+    state.bizPage = 1;
+    if (state.teaching && !state.teaching.paused) {
+      state.teaching.steps.push({ kind: 'select', label: '选择「颁证部门」下拉框（参数化，不存输入原值）', detail: '控件 #1 · 运行时询问' });
+    }
+    render(); return;
+  }
+  if (el.dataset.actChange === 'fault-sim') { state.faultSim = el.value; getFlow(state.selectedFlowId).lastTrial = null; state.verifyDockExpanded = true; render(); return; }
+  if (el.dataset.actChange === 'aw-test-target') { state.awTestTarget = el.value; render(); return; }
+  if (el.dataset.flowInput) {
+    const f = getFlow(state.selectedFlowId); const k = el.dataset.flowInput;
+    if (k === 'timeoutMs') f.timeoutMs = Number(el.value);
+    else if (k === 'groupEnabled') f.groupEnabled = el.value === '1';
+    else f[k] = el.value;
+    f.status = 'draft_pending'; f.trials = []; render(); return;
+  }
+  if (el.dataset.flowCheck) { getFlow(state.selectedFlowId)[el.dataset.flowCheck] = el.checked; getFlow(state.selectedFlowId).status = 'draft_pending'; render(); return; }
+  if (el.dataset.awInput) { const a = getAssistant(state.selectedAssistantId); a[el.dataset.awInput] = el.value; a.dirty = true; render(); return; }
+  if (el.dataset.awSlot !== undefined) { const a = getAssistant(state.selectedAssistantId); a.slots[Number(el.dataset.awSlot)].resourceId = el.value; a.dirty = true; render(); return; }
+});
+
+document.addEventListener('input', (evt) => {
+  if (evt.target.dataset.actInput === 'aw-search') { state.awSearch = evt.target.value; render(); return; }
+  if (evt.target.dataset.actInput === 'biz-secret-test' && state.teaching && !state.teaching.paused) {
+    if (!state.teaching.sensitiveBlocked) {
+      state.teaching.sensitiveBlocked = true;
+      render();
+      showToast('敏感控件已自动脱敏丢弃，不保存任何密码/验证码内容');
+    }
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Alt' && state.route === 'app' && state.spaceMode !== 'focus' && !state.picker && !state.teaching && !state.peeking) { state.peeking = true; render(); }
+  if (e.key === 'Escape' && state.route === 'app' && state.spaceMode === 'focus') { state.spaceMode = 'split'; render(); }
+});
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt' && state.peeking) { state.peeking = false; render(); } });
+
+function syncHash() {
+  const h = location.hash.replace('#', '');
+  if (['flows', 'assistants', 'app'].includes(h)) state.route = h;
+  render();
+}
+window.addEventListener('hashchange', syncHash);
+syncHash();
+</script>
+</body>
+</html>

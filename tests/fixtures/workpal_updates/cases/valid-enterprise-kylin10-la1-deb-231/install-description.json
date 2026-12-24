@@ -1,0 +1,25 @@
+{
+  "app_id": "workpal-enterprise-example",
+  "build_no": 231,
+  "deb_arch": "loongarch64",
+  "display_version": "0.2.10",
+  "edition": "enterprise",
+  "install_scope": "machine",
+  "native_arch_tag": "loongarch64",
+  "native_version": "0.2.10-231",
+  "os_profile": "kylin-desktop-v10-sp1-2403-abi1",
+  "package_arch": "loongarch64",
+  "package_type": "deb",
+  "product": "workpal",
+  "profile_id": "kylin10-la1-deb",
+  "schema_version": 1,
+  "series": "regular",
+  "source_ref": "fixture-build-231",
+  "target_key": "wp-enterprise-kylin10-la1-deb",
+  "update_method": "package_manager",
+  "update_source": {
+    "source_id": "workpal-official",
+    "trust_domain": "workpal-test",
+    "trust_root_ref": "trust.json"
+  }
+}

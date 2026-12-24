@@ -1,0 +1,39 @@
+{
+  "artifact": {
+    "bytes": 1494,
+    "filename": "workpal_enterprise_0.2.10-231_loongarch64.deb",
+    "package_type": "deb",
+    "sha256": "775cd03ca425184e85f48a32df10d4131c0618b8fd21bee00e3e1594cc49bc12"
+  },
+  "build_no": 231,
+  "display_version": "0.2.10",
+  "edition": "enterprise",
+  "fixture": true,
+  "install_description": {
+    "bytes": 723,
+    "filename": "install-description.json",
+    "sha256": "465f8b6168814612ece5bb8998f41d001d3f10c5fcad989eff9c6d09351d87d5",
+    "signature_filename": "install-description.sig.json",
+    "signature_sha256": "286157b7e64e7da37c20e82bc07f3776d5edb49ac32c55a5eea9a3a07fe120e3"
+  },
+  "native_version": "0.2.10-231",
+  "product": "workpal",
+  "schema_version": 1,
+  "series": "regular",
+  "target": {
+    "app_id": "workpal-enterprise-example",
+    "deb_arch": "loongarch64",
+    "install_scope": "machine",
+    "native_arch_tag": "loongarch64",
+    "os_profile": "kylin-desktop-v10-sp1-2403-abi1",
+    "package_arch": "loongarch64",
+    "package_type": "deb",
+    "profile_id": "kylin10-la1-deb",
+    "update_method": "package_manager"
+  },
+  "target_key": "wp-enterprise-kylin10-la1-deb",
+  "trust": {
+    "filename": "trust.json",
+    "sha256": "9c80907940f255fcd001bbe5cd3ff2a9113d312697ede49232e3bd856706cb25"
+  }
+}

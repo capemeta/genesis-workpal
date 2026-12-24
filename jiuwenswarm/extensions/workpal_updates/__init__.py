@@ -1,0 +1,1 @@
+"""WorkPal-specific extension hooks."""

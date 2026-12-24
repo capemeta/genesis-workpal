@@ -725,6 +725,14 @@ def _dispatch() -> int | None:
         from jiuwenswarm.channels.desktop.gateway_entry import main as gateway_main
         gateway_main()
         return None
+    if len(sys.argv) >= 2 and sys.argv[1] == "--workpal-update-helper":
+        from jiuwenswarm.genesis_updates.helper_cli import main as update_helper_main
+
+        return update_helper_main(sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "--workpal-apt-probe":
+        from jiuwenswarm.genesis_linux.apt_probe import main as apt_probe_main
+
+        return apt_probe_main(sys.argv[2:])
     if _DESKTOP_INSTALL_UPDATE in sys.argv:
         from jiuwenswarm.channels.desktop.desktop_app import main as desktop_main
         desktop_main()

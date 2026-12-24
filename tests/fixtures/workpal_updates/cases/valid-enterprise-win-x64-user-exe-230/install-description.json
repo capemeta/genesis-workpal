@@ -1,0 +1,24 @@
+{
+  "app_id": "workpal-enterprise-example",
+  "build_no": 230,
+  "display_version": "0.2.10",
+  "edition": "enterprise",
+  "install_scope": "user",
+  "native_arch_tag": "x64",
+  "native_version": "0.2.10.230",
+  "os_profile": "windows-x64-desktop",
+  "package_arch": "x86_64",
+  "package_type": "exe",
+  "product": "workpal",
+  "profile_id": "win-x64-user-exe",
+  "schema_version": 1,
+  "series": "regular",
+  "source_ref": "fixture-build-230",
+  "target_key": "wp-enterprise-win-x64-user-exe",
+  "update_method": "direct",
+  "update_source": {
+    "source_id": "workpal-official",
+    "trust_domain": "workpal-test",
+    "trust_root_ref": "trust.json"
+  }
+}

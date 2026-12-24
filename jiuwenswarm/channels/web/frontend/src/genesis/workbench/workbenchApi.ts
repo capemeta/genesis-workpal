@@ -2,6 +2,7 @@
  * HTTP client for /api/genesis/workbench/* endpoints.
  */
 
+import i18n from '../../i18n';
 import { getApiBase } from '../../utils/env';
 import type { LocalFilePick } from '../../features/workspace/localFilePicker';
 import type {
@@ -13,17 +14,20 @@ import type {
   WorkbenchAgentOption,
   WorkbenchApp,
   WorkbenchAssistantMessage,
+  WorkbenchBindingSource,
   WorkbenchCatalogResponse,
   WorkbenchCompiledSkill,
-  WorkbenchCompiledSkillDetail,
+  WorkbenchDeliverablesPageResponse,
   WorkbenchExcelArtifact,
   WorkbenchExecMode,
   WorkbenchExpertDraft,
+  WorkbenchObservedRecipe,
+  WorkbenchObservedRecipeCandidate,
   WorkbenchParsedAttachment,
   WorkbenchPreferences,
-  WorkbenchRecordedSkill,
   WorkbenchReportRef,
   WorkbenchSessionDetailResponse,
+  WorkbenchSessionsPageResponse,
   WorkbenchSessionSummary,
   WorkbenchSkillCreatorHandoffResponse,
   WorkbenchSkillDraft,
@@ -60,42 +64,100 @@ export function resolveWorkbenchIconUrl(filename: string): string {
   return buildWorkbenchUrl(`/icons/${encodeURIComponent(filename)}`);
 }
 
-async function requestFullUrlJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const hasBody = init?.body !== undefined && init?.body !== null;
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+const PLATFORM_CATALOG_TIMEOUT_MS = 12_000;
+
+async function requestFullUrlJson<T>(
+  url: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
+  const { timeoutMs, signal: externalSignal, ...fetchInit } = init ?? {};
+  const hasBody = fetchInit.body !== undefined && fetchInit.body !== null;
+  let controller: AbortController | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let onExternalAbort: (() => void) | null = null;
+  let effectiveSignal: AbortSignal | undefined = externalSignal ?? undefined;
+
+  if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+    controller = new AbortController();
+    effectiveSignal = controller.signal;
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        onExternalAbort = () => controller?.abort();
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, timeoutMs);
+  }
+
+  let response: Response;
   let body: Record<string, unknown> = {};
   try {
-    body = (await response.json()) as Record<string, unknown>;
-  } catch {
-    body = {};
+    response = await fetch(url, {
+      ...fetchInit,
+      signal: effectiveSignal,
+      headers: {
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+        ...(fetchInit.headers ?? {}),
+      },
+    });
+    try {
+      body = (await response.json()) as Record<string, unknown>;
+    } catch (parseError) {
+      if (timedOut) throw parseError;
+      body = {};
+    }
+  } catch (error) {
+    if (timedOut) {
+      const timeoutMsg = i18n.exists('workbenchAssistants.errors.serviceUnavailable')
+        ? i18n.t('workbenchAssistants.errors.serviceUnavailable')
+        : '请求响应超时，请稍后重试';
+      throw new WorkbenchApiError(408, 'REQUEST_TIMEOUT', timeoutMsg);
+    }
+    throw error;
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
   if (!response.ok) {
-    const errObj = body.error as { code?: string; message?: string } | undefined;
+    const errObj = body.error as { code?: string; message?: string; detail_key?: string } | undefined;
+    const key = errObj?.detail_key;
+    const localized = typeof key === 'string' && i18n.exists(key) ? i18n.t(key) : '';
     throw new WorkbenchApiError(
       response.status,
       errObj?.code || `HTTP_${response.status}`,
-      errObj?.message || `请求失败（HTTP ${response.status}）`,
+      localized || errObj?.message || `请求失败（HTTP ${response.status}）`,
     );
   }
   return body as T;
 }
 
-async function requestJson<T>(subpath: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(
+  subpath: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
   return requestFullUrlJson<T>(buildWorkbenchUrl(subpath), init);
 }
 
-async function requestAutomationJson<T>(subpath: string, init?: RequestInit): Promise<T> {
+async function requestAutomationJson<T>(
+  subpath: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
   return requestFullUrlJson<T>(buildAutomationUrl(subpath), init);
 }
 
 export async function fetchWorkbenchCatalog(): Promise<WorkbenchCatalogResponse> {
-  return requestJson<WorkbenchCatalogResponse>('/catalog', { method: 'GET' });
+  return requestJson<WorkbenchCatalogResponse>('/catalog', {
+    method: 'GET',
+    timeoutMs: PLATFORM_CATALOG_TIMEOUT_MS,
+  });
 }
 
 export async function prepareWorkbenchReportHandoff(sessionId: string, reports: WorkbenchReportRef[]) {
@@ -105,15 +167,12 @@ export async function prepareWorkbenchReportHandoff(sessionId: string, reports: 
   });
 }
 
-export async function saveWorkbenchReportSkill(sessionId: string, datasetId: string) {
-  return requestJson<{ skill: { name: string; skill_id: string } }>('/runtime/save-reconciliation-skill', {
-    method: 'POST',
-    body: JSON.stringify({ wb_session_id: sessionId, dataset_id: datasetId }),
-  });
-}
-
 export async function refreshWorkbenchPlatformCatalog(): Promise<WorkbenchCatalogResponse> {
-  return requestJson<WorkbenchCatalogResponse>('/platform/refresh', { method: 'POST', body: '{}' });
+  return requestJson<WorkbenchCatalogResponse>('/platform/refresh', {
+    method: 'POST',
+    body: '{}',
+    timeoutMs: PLATFORM_CATALOG_TIMEOUT_MS,
+  });
 }
 
 export async function createPersonalWorkbenchApp(
@@ -200,7 +259,7 @@ export async function fetchWorkbenchAgents(): Promise<{
 export async function parseWorkbenchUploadedFile(
   filename: string,
   contentBase64: string,
-  options?: { wbSessionId?: string; appId?: string; signal?: AbortSignal },
+  options?: { wbSessionId?: string; appId?: string; sessionInstanceId?: string; signal?: AbortSignal },
 ): Promise<{ attachment: WorkbenchParsedAttachment }> {
   return requestJson<{ attachment: WorkbenchParsedAttachment }>('/assistant/parse-file', {
     method: 'POST',
@@ -210,20 +269,77 @@ export async function parseWorkbenchUploadedFile(
       content_base64: contentBase64,
       defer_image_ocr: true,
       ...(options?.wbSessionId ? { wb_session_id: options.wbSessionId } : {}),
+      ...(options?.sessionInstanceId ? { session_instance_id: options.sessionInstanceId } : {}),
       ...(options?.appId ? { app_id: options.appId } : {}),
     }),
   });
 }
 
+export interface FetchWorkbenchSessionsOptions {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  bindingSource?: WorkbenchBindingSource | '';
+  hasFiles?: boolean;
+  signal?: AbortSignal;
+}
+
 export async function fetchWorkbenchSessionsApi(
   appId: string,
-  limit = 5,
+  limitOrOptions: number | FetchWorkbenchSessionsOptions = 20,
   signal?: AbortSignal,
-): Promise<{ app_id: string; max_sessions: number; sessions: WorkbenchSessionSummary[] }> {
-  const qs = new URLSearchParams({ app_id: appId, limit: String(limit) });
-  return requestJson<{ app_id: string; max_sessions: number; sessions: WorkbenchSessionSummary[] }>(
+): Promise<WorkbenchSessionsPageResponse> {
+  const opts: FetchWorkbenchSessionsOptions =
+    typeof limitOrOptions === 'number'
+      ? { limit: limitOrOptions, signal }
+      : { ...limitOrOptions, signal: limitOrOptions.signal ?? signal };
+  const qs = new URLSearchParams({
+    app_id: appId,
+    limit: String(opts.limit ?? 20),
+    offset: String(opts.offset ?? 0),
+  });
+  if (opts.q && opts.q.trim()) qs.set('q', opts.q.trim());
+  if (opts.bindingSource) qs.set('binding_source', opts.bindingSource);
+  if (opts.hasFiles) qs.set('has_files', 'true');
+  return requestJson<WorkbenchSessionsPageResponse>(
     `/sessions?${qs.toString()}`,
-    { method: 'GET', signal },
+    { method: 'GET', signal: opts.signal },
+  );
+}
+
+export async function fetchWorkbenchDeliverablesApi(
+  appId: string,
+  options: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+    bindingSource?: WorkbenchBindingSource | '';
+    signal?: AbortSignal;
+  } = {},
+): Promise<WorkbenchDeliverablesPageResponse> {
+  const qs = new URLSearchParams({
+    app_id: appId,
+    limit: String(options.limit ?? 50),
+    offset: String(options.offset ?? 0),
+  });
+  if (options.q && options.q.trim()) qs.set('q', options.q.trim());
+  if (options.bindingSource) qs.set('binding_source', options.bindingSource);
+  return requestJson<WorkbenchDeliverablesPageResponse>(
+    `/sessions/deliverables?${qs.toString()}`,
+    { method: 'GET', signal: options.signal },
+  );
+}
+
+export async function updateWorkbenchSessionMetaApi(
+  wbSessionId: string,
+  payload: { title?: string; pinned?: boolean },
+): Promise<{ session: WorkbenchSessionSummary }> {
+  return requestJson<{ session: WorkbenchSessionSummary }>(
+    `/sessions/${encodeURIComponent(wbSessionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
   );
 }
 
@@ -247,9 +363,10 @@ export async function saveWorkbenchSessionSnapshotApi(
     title?: string;
     referenced_apps?: Array<{ app_id: string; title: string }>;
     messages: WorkbenchAssistantMessage[];
+    session_instance_id?: string;
   },
-): Promise<WorkbenchSessionDetailResponse & { pruned_session_ids?: string[] }> {
-  return requestJson<WorkbenchSessionDetailResponse & { pruned_session_ids?: string[] }>(
+): Promise<WorkbenchSessionDetailResponse> {
+  return requestJson<WorkbenchSessionDetailResponse>(
     `/sessions/${encodeURIComponent(wbSessionId)}`,
     {
       method: 'PUT',
@@ -270,7 +387,7 @@ export async function deleteWorkbenchSessionApi(
 export async function parseWorkbenchLocalFile(
   localPath: string,
   source: 'library' | 'download' = 'download',
-  options?: { wbSessionId?: string; appId?: string; signal?: AbortSignal },
+  options?: { wbSessionId?: string; appId?: string; sessionInstanceId?: string; signal?: AbortSignal },
 ): Promise<{ attachment: WorkbenchParsedAttachment }> {
   return requestJson<{ attachment: WorkbenchParsedAttachment }>('/assistant/parse-file', {
     method: 'POST',
@@ -280,15 +397,11 @@ export async function parseWorkbenchLocalFile(
       source,
       defer_image_ocr: true,
       ...(options?.wbSessionId ? { wb_session_id: options.wbSessionId } : {}),
+      ...(options?.sessionInstanceId ? { session_instance_id: options.sessionInstanceId } : {}),
       ...(options?.appId ? { app_id: options.appId } : {}),
     }),
   });
 }
-
-export async function fetchWorkbenchSkills(): Promise<{ skills: WorkbenchRecordedSkill[] }> {
-  return requestJson<{ skills: WorkbenchRecordedSkill[] }>('/skills', { method: 'GET' });
-}
-
 
 export async function recordWorkbenchAuditLog(payload: {
   action:
@@ -340,18 +453,6 @@ export async function exportAutomationExcelApi(payload: {
   });
 }
 
-export async function fetchCompiledAutomationSkillsApi(): Promise<{ skills: WorkbenchCompiledSkill[] }> {
-  return requestAutomationJson<{ skills: WorkbenchCompiledSkill[] }>('/skills', { method: 'GET' });
-}
-
-export async function fetchCompiledSkillDetailApi(
-  slug: string,
-): Promise<{ skill: WorkbenchCompiledSkillDetail }> {
-  return requestAutomationJson<{ skill: WorkbenchCompiledSkillDetail }>(`/skills/${encodeURIComponent(slug)}`, {
-    method: 'GET',
-  });
-}
-
 export async function applySkillLocatorPatchApi(
   slug: string,
   patch: Record<string, Record<string, unknown>>,
@@ -377,38 +478,6 @@ export async function rollbackSkillLocatorsApi(
   });
 }
 
-export async function updateCompiledSkillApi(
-  slug: string,
-  payload: {
-    name?: string;
-    description?: string;
-    enabled_for_chat?: boolean;
-    steps?: Array<Record<string, unknown>>;
-    locators_patch?: Record<string, Record<string, unknown>>;
-  },
-): Promise<{
-  skill: {
-    slug: string;
-    manifest: WorkbenchCompiledSkill;
-    steps: Array<Record<string, unknown>>;
-    locators: Record<string, Record<string, unknown>>;
-    backup_available: boolean;
-  };
-}> {
-  return requestAutomationJson(`/skills/${encodeURIComponent(slug)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function deleteCompiledSkillApi(
-  slug: string,
-): Promise<{ slug: string; deleted: boolean }> {
-  return requestAutomationJson(`/skills/${encodeURIComponent(slug)}`, {
-    method: 'DELETE',
-  });
-}
-
 export async function healAutomationStepApi(payload: {
   skill_slug: string;
   step: Record<string, unknown>;
@@ -421,7 +490,7 @@ export async function healAutomationStepApi(payload: {
 }
 
 export interface RefineAutomationSkillPayload {
-  source_type: 'chat_trace' | 'recording';
+  source_type: 'chat_trace';
   user_intent?: string;
   app_id?: string;
   app_name?: string;
@@ -584,7 +653,7 @@ export async function streamRefineAutomationSkillApi(
 }
 
 export async function prepareSkillCreatorHandoffApi(payload: {
-  source_type?: 'recording' | 'chat_trace';
+  source_type?: 'chat_trace';
   app_id?: string;
   app_name?: string;
   page_title?: string;
@@ -626,7 +695,7 @@ export async function compileAutomationSkillApi(payload: {
   skill_md_body?: string;
   trigger_policy?: 'auto' | 'manual_only';
   scope_policy?: 'workbench_auto_main_explicit' | 'global_auto';
-  source_type?: 'recording' | 'chat_trace';
+  source_type?: 'chat_trace';
   params_schema?: WorkbenchSkillParamSchema[];
   app_id?: string;
   app_name?: string;
@@ -686,9 +755,716 @@ export function buildAutomationArtifactDownloadUrl(filePath: string): string {
   return buildAutomationUrl(`/download-artifact?${qs.toString()}`);
 }
 
+export function appendInlinePreviewParam(rawUrl: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  const hashIdx = clean.indexOf('#');
+  const hash = hashIdx >= 0 ? clean.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? clean.slice(0, hashIdx) : clean;
+  const queryIdx = withoutHash.indexOf('?');
+  const pathPart = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+  const params = new URLSearchParams(queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : '');
+  params.set('inline', '1');
+  return `${pathPart}?${params.toString()}${hash}`;
+}
+
 export interface WorkbenchRuntimeSseFrame {
   event: string;
   data: Record<string, unknown>;
+}
+
+export interface WorkbenchExecutionContext {
+  wb_session_id: string;
+  app_id: string;
+  context_tab_id: string;
+  agent_id: string;
+  mode: WorkbenchExecMode;
+  binding_source?: 'official' | 'shared' | 'personal';
+  binding_id?: string;
+  app_instance_id?: string;
+  environment?: string;
+  scene_key?: string;
+  assistant_ref?: {
+    package_key: string;
+    revision_no: number;
+    content_digest: string;
+  };
+}
+
+export interface WorkbenchRunSnapshot {
+  run_id: string;
+  state_version: number;
+  status: 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'aborted' | 'waiting_human' | 'waiting_auth';
+  step_index: number;
+  reason_key: string | null;
+  observed_rows: number | null;
+  verification: 'unknown' | 'verified';
+  intent_digest?: string | null;
+  goal_count?: number;
+  actions: Array<'stop' | 'resume'>;
+}
+
+type BoundContext = WorkbenchExecutionContext & { session_instance_id: string };
+
+export type VerifiedInput = BoundContext & {
+  run_id: string;
+  original: string;
+  intent: import('./verification').TaskPlan['intent'];
+  contract: import('./verification').TaskContract;
+  entryKey?: string;
+};
+export type DraftTrial = { draft_id: string; flow_ref: FlowRef; activation_id?: string;
+  entry_id?: string; entry_key?: string; values: Record<string, string | number | boolean> };
+export type Teaching = {
+  version: 2 | 3;
+  steps: import('../../types/electron').TeachingStep[];
+  gaps: import('../../types/electron').TeachingGap[];
+  page_path?: string;
+  controls?: Record<string, import('../../types/electron').RecordedControlHint>;
+};
+
+export type TeachingNote = {
+  draft_id: string;
+  status: 'needs_review';
+  runnable: false;
+  summary: { version: 2 | 3; name: string; teaching: Teaching };
+};
+
+export type AutomationTargetSpec = {
+  label: string;
+  cardinality: 'one' | 'many';
+  frame_chain?: unknown[];
+  within_ref?: string;
+  strategies: import('../../types/electron').TargetLocatorStrategy[];
+  in_table?: boolean;
+  column_header?: string;
+};
+
+export type AutomationReviewItem = {
+  step_id: string;
+  target_ref: string;
+  code: string;
+  message: string;
+};
+
+export type AutomationColumnSpec = {
+  by: 'header_match' | 'col_index';
+  header?: string;
+  index?: number;
+  is_key?: boolean;
+};
+
+export type AutomationCatalog = {
+  entry_page?: { path_prefix?: string };
+  targets: Record<string, AutomationTargetSpec>;
+  columns?: Record<string, AutomationColumnSpec>;
+  step_labels: Record<string, string>;
+  input_meta: Record<string, { label?: string; required?: boolean }>;
+  review_items: AutomationReviewItem[];
+  source_teaching_id?: string;
+  compile_mode?: 'direct' | 'ai';
+};
+
+export type AutomationLedgerRow = {
+  seq: number;
+  page_index?: number;
+  row_key_hash?: string;
+  display_label?: string;
+  outcome?: string;
+  filter_result?: string;
+  post_assert?: string;
+  error_code?: string | null;
+  duration_ms?: number;
+};
+
+export type AutomationPreflightResult = {
+  draft_id: string;
+  name: string;
+  revision: number;
+  definition_digest: string;
+  risk_tier: 'readonly' | 'prefill' | 'write_batch';
+  max_pages: number;
+  max_rows: number;
+  expected_origin?: string | null;
+  confirmation_token: string;
+  expires_in_seconds: number;
+  trial_evidence?: {
+    dry_run_count: number;
+    sample_trial_count: number;
+    last_dry_run?: { run_id: string; recorded_at: string; matched: number } | null;
+    last_sample_trial?: { run_id: string; recorded_at: string; succeeded: number } | null;
+  } | null;
+};
+
+export type AutomationHealCandidate = {
+  index: number;
+  tag: string;
+  role: string;
+  maskedText: string;
+  stableClasses: string[];
+  score: number;
+};
+
+export type AutomationActiveHeal = {
+  step_id: string;
+  target_ref: string;
+  target_label: string;
+  ticket?: string;
+  candidates: AutomationHealCandidate[];
+};
+
+export type AutomationDatasetMeta = {
+  dataset_id: string;
+  filename: string;
+  headers: string[];
+  row_count: number;
+  truncated: boolean;
+  preview_rows?: Record<string, string>[];
+};
+
+export type AutomationRunResult = {
+  run_id: string;
+  status: string;
+  execution_mode: 'dry_run' | 'sample_trial' | 'execute';
+  single_step_id?: string | null;
+  stop_reason: string | null;
+  human_instruction?: string | null;
+  active_heal?: AutomationActiveHeal | null;
+  replayed?: boolean;
+  llm_calls: number;
+  counters: {
+    pages_scanned: number;
+    rows_seen: number;
+    matched: number;
+    succeeded: number;
+    skipped_condition: number;
+    skipped_already_done: number;
+    failed: number;
+    uncertain: number;
+    unknown_outcome: number;
+    extracted?: number;
+    downloaded?: number;
+  };
+  ledger_preview: AutomationLedgerRow[];
+  ledger_total: number;
+};
+
+export function saveTeaching(data: Teaching & {
+  name: string; app_id: string; mode: WorkbenchExecMode; agent_id: string;
+  scope: string; base_id?: string; read_only: boolean;
+}) {
+  return requestJson<TaskDraft | TeachingNote>('/runtime/task-drafts/teaching', {
+    method: 'POST', body: JSON.stringify(data),
+  });
+}
+
+export function deleteTeachingNote(scope: CatalogScope, draftId: string) {
+  const query = new URLSearchParams(scope);
+  return requestJson<{ deleted: boolean; draft_id: string }>(
+    `/runtime/task-drafts/teaching/${encodeURIComponent(draftId)}?${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function compileTeachingNote(
+  scope: CatalogScope,
+  draftId: string,
+  options?: { compile_mode?: 'direct' | 'ai'; name?: string },
+) {
+  return requestJson<TaskDraft>(
+    `/runtime/task-drafts/teaching/${encodeURIComponent(draftId)}/compile`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...scope,
+        compile_mode: options?.compile_mode ?? 'direct',
+        ...(options?.name ? { name: options.name } : {}),
+      }),
+    },
+  );
+}
+
+export function deleteAutomationDraft(scope: CatalogScope, draftId: string) {
+  const query = new URLSearchParams(scope);
+  return requestJson<{ deleted: boolean; draft_id: string }>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}?${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function reviseAutomationDraft(
+  scope: CatalogScope,
+  draftId: string,
+  expectedEditVersion: string,
+  action:
+    | 'update_target'
+    | 'upgrade_batch'
+    | 'upgrade_dataset_batch'
+    | 'insert_if'
+    | 'insert_human_pause'
+    | 'insert_extract_fields'
+    | 'insert_download'
+    | 'convert_pause_to_click'
+    | 'insert_picked_click'
+    | 'delete_step'
+    | 'update_step'
+    | 'set_ai_callable',
+  payload: Record<string, unknown>,
+) {
+  return requestJson<TaskDraft>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/revise`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...scope,
+        expected_edit_version: expectedEditVersion,
+        action,
+        payload,
+      }),
+    },
+  );
+}
+
+export function preflightAutomationDraft(
+  scope: CatalogScope,
+  draftId: string,
+  options: { tab_id: string; expected_origin?: string; inputs?: Record<string, unknown> },
+) {
+  return requestJson<AutomationPreflightResult>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/preflight`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...scope, ...options }),
+    },
+  );
+}
+
+export function runAutomationDraft(
+  scope: CatalogScope,
+  draftId: string,
+  options: {
+    tab_id: string;
+    expected_origin?: string;
+    execution_mode: 'dry_run' | 'sample_trial' | 'execute';
+    sample_limit?: number;
+    confirmation_token?: string;
+    request_id?: string;
+    resume_from_human?: boolean;
+    dataset_id?: string;
+    single_step_id?: string;
+    inputs?: Record<string, unknown>;
+    resume_run_id?: string;
+  },
+) {
+  return requestJson<AutomationRunResult>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/run`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...scope, ...options }),
+    },
+  );
+}
+
+export function resolveAutomationUnknownRow(
+  scope: CatalogScope,
+  runId: string,
+  rowKeyHash: string,
+  resolution: 'mark_succeeded' | 'retry_once',
+) {
+  return requestJson<{
+    run_id: string;
+    row_key_hash: string;
+    resolution: string;
+    outcome: string;
+    counters: AutomationRunResult['counters'];
+  }>(
+    `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/resolve-row`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...scope, row_key_hash: rowKeyHash, resolution }),
+    },
+  );
+}
+
+export function automationLedgerExportUrl(scope: CatalogScope, runId: string) {
+  const query = new URLSearchParams(scope);
+  return buildWorkbenchUrl(`/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/ledger/export?${query}`);
+}
+
+export function automationExtractedExportUrl(scope: CatalogScope, runId: string) {
+  const query = new URLSearchParams(scope);
+  return buildWorkbenchUrl(`/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/extracted/export?${query}`);
+}
+
+export function uploadAutomationDataset(
+  scope: CatalogScope,
+  payload: { filename: string; content_base64: string; max_rows?: number },
+) {
+  return requestJson<AutomationDatasetMeta>('/runtime/task-drafts/automation/datasets/upload', {
+    method: 'POST',
+    body: JSON.stringify({ ...scope, ...payload }),
+  });
+}
+
+export function confirmAutomationHeal(
+  scope: CatalogScope,
+  runId: string,
+  payload: {
+    action: 'confirm_heal' | 'reject_heal';
+    candidate_index?: number;
+    save_patch_as_draft?: boolean;
+    draft_id?: string;
+    expected_edit_version?: string;
+  },
+) {
+  return requestJson<{
+    run_id: string;
+    action: string;
+    target_ref: string;
+    status: string;
+    heal_count?: number;
+    saved_draft?: TaskDraft | null;
+  }>(
+    `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/heal`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...scope, ...payload }),
+    },
+  );
+}
+
+type Activation = {
+  status: 'testing' | 'ready' | 'active' | 'invalid' | 'unavailable';
+  passed: number;
+  version?: string;
+  activation_id?: string | null;
+  variable?: boolean;
+};
+
+export type SkillMethod = { slug: string; revision: string; action: 'assistant'; runnable: false };
+export type TaskEntry = {
+  key: string; name: string; entry_id: string; activation_id: string; draft_id: string; flow_ref: FlowRef;
+  prompt: string; fields: TaskDraft['summary']['parameters']; favorite: boolean;
+};
+export type TaskCatalog = {
+  repair: { host: string; revision: string } | null;
+  access: { design: boolean; favorite: boolean };
+  entries: TaskEntry[];
+  unavailable: string[];
+  scope: string; drafts: (TaskDraft | TeachingNote)[]; methods: SkillMethod[];
+};
+export type CatalogScope = { app_id: string; agent_id: string; mode: WorkbenchExecMode };
+
+export function switchTaskRevision(data: CatalogScope & {
+  draft_id: string; flow_ref: FlowRef; version: string; edit_version: string; enable: boolean; request_id: string;
+}) {
+  return requestJson<Activation>('/runtime/task-drafts/activation', { method: 'POST', body: JSON.stringify(data) });
+}
+
+export type FlowRef = { namespace: string; task_id: string; revision: number; definition_digest: string };
+
+export type RelativePeriod = 'previous_month' | 'previous_day';
+
+export type TaskDraft = {
+  flow_ref: FlowRef;
+  purpose?: 'verified' | 'automation';
+  definition: { schema_version: 2; purpose: 'verified' | 'automation'; steps: unknown[]; policy?: Record<string, unknown> };
+  catalog?: AutomationCatalog;
+  edit_version: string;
+  pending: TaskDraft['definition'] | null;
+  pending_summary: TaskDraft['summary'] | null;
+  editable: boolean;
+  activation?: Activation;
+  draft_id: string;
+  status: 'draft';
+  runnable: false;
+  prompt: string;
+  summary: {
+    destination: 'local';
+    teaching?: Teaching;
+    detail_schema?: string;
+    name: string;
+    risk_tier?: 'readonly' | 'prefill' | 'write_batch';
+    ai_callable?: boolean;
+    ai_description?: string;
+    parameters: { target: string; type: 'integer' | 'string' | 'boolean' | 'date'; mode: 'ask' | 'fixed' | 'relative_date';
+      label?: string; period?: RelativePeriod; choices?: (string | number | boolean)[]; value?: string | number | boolean }[];
+    time_zone?: string;
+    timeout_ms?: number;
+    goals: { kind: string; metric?: Record<string, string>; comparisons?: Record<string, string>[] }[];
+    context: string[];
+    exclusions: string[];
+    sources: { kind: string; app_id: string; server?: string; tool?: string; grain: string; key_path: string }[];
+  };
+};
+
+export type TaskSettings = {
+  timeout_ms?: number | null; groups?: Record<string, string | null>; append?: 'count' | 'docx' | 'xlsx';
+  remove?: string; fixed?: Record<string, string | boolean | number | null>;
+};
+
+export function reviseTask(scope: CatalogScope, row: TaskDraft, action: 'configure' | 'freeze' | 'discard', settings?: TaskSettings) {
+  return requestJson<TaskDraft>('/runtime/task-drafts/revisions', {
+    method: 'POST', body: JSON.stringify({ ...scope, draft_id: row.draft_id, version: row.edit_version, action, settings }),
+  });
+}
+
+export function requestRepair({ app_id, agent_id, mode, scope, provider_revision }: CatalogScope & {
+  scope: string; provider_revision: string;
+},
+  candidates: import('../../types/electron').WorkbenchPagerCandidate[]) {
+  return requestJson<{ advisory: true; index: number }>('/runtime/task-drafts/repair', {
+    method: 'POST', body: JSON.stringify({ app_id, agent_id, mode, scope, provider_revision, approved: true,
+      candidates: candidates.map(({ relation, symbol }) => ({ relation, symbol })) }),
+  });
+}
+
+export function favoriteTask(scope: CatalogScope, namespace: string, key: string, enabled: boolean) {
+  return requestJson<{ key: string; enabled: boolean }>('/runtime/task-drafts/favorites', {
+    method: 'POST', body: JSON.stringify({ ...scope, scope: namespace, key, enabled }),
+  });
+}
+
+export function saveTaskDraft(data: VerifiedInput & {
+  name: string; fixed: string[]; relative_dates?: Record<string, RelativePeriod>; time_zone?: string;
+}) {
+  return requestJson<TaskDraft>('/runtime/task-drafts', {
+    method: 'POST', body: JSON.stringify({ ...data, request_id: data.wb_session_id }),
+  });
+}
+
+export function fetchTaskDrafts(
+  app_id: string,
+  agent_id: string,
+  mode: WorkbenchExecMode,
+  options?: { refresh?: boolean },
+) {
+  const params: Record<string, string> = { app_id, agent_id, mode };
+  if (options?.refresh) {
+    params.refresh = 'true';
+  }
+  const query = new URLSearchParams(params);
+  return requestJson<TaskCatalog>(`/runtime/task-drafts?${query}`, { method: 'GET' });
+}
+
+export function fetchObservedRecipes(app_id: string) {
+  const query = new URLSearchParams({ app_id });
+  return requestJson<{ recipes: WorkbenchObservedRecipe[] }>(`/runtime/observed-recipes?${query}`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+}
+
+export function saveObservedRecipe(
+  candidate: WorkbenchObservedRecipeCandidate,
+  name: string,
+) {
+  const { suggested_name: _ignored, metric_labels: _labels, ...rest } = candidate;
+  return requestJson<WorkbenchObservedRecipe>('/runtime/observed-recipes', {
+    method: 'POST',
+    body: JSON.stringify({ ...rest, name: name.trim() }),
+  });
+}
+
+export function deleteObservedRecipe(recipe_id: string, app_id: string) {
+  const query = new URLSearchParams({ app_id });
+  return requestJson<{ ok: boolean; recipe_id: string }>(
+    `/runtime/observed-recipes/${encodeURIComponent(recipe_id)}?${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function toggleObservedRecipeCallable(
+  recipe_id: string,
+  app_id: string,
+  ai_callable: boolean,
+  ai_description?: string,
+) {
+  return requestJson<WorkbenchObservedRecipe>(
+    `/runtime/observed-recipes/${encodeURIComponent(recipe_id)}/callable`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        app_id,
+        ai_callable,
+        ...(ai_description !== undefined ? { ai_description } : {}),
+      }),
+    },
+  );
+}
+
+export interface CallableFlowProposalExecResult {
+  ok: boolean;
+  proposal_id: string;
+  mode: 'single' | 'batch_from_dataset';
+  execution_mode?: 'sample_trial' | 'execute';
+  status: string;
+  total_rows: number;
+  processed_rows: number;
+  succeeded_rows: number;
+  failed_rows: number;
+  waiting_human?: boolean;
+  stop_reason?: string | null;
+  human_instruction?: string | null;
+}
+
+export function executeCallableFlowProposal(payload: {
+  wb_session_id: string;
+  proposal_id: string;
+  agent_id: string;
+  mode: 'read_only' | 'guided_auto';
+  execution_mode: 'sample_trial' | 'execute';
+  sample_limit?: number;
+  tab_id?: string;
+  expected_origin?: string;
+}) {
+  return requestJson<CallableFlowProposalExecResult>('/runtime/callable-flows/execute-proposal', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function bindWorkbenchExecution(context: WorkbenchExecutionContext, signal?: AbortSignal) {
+  return requestJson<{
+    session_instance_id: string;
+    binding_ref?: {
+      source: 'official' | 'shared' | 'personal';
+      id: string;
+      revision: string;
+      app_instance_id?: string;
+      scene_key?: string;
+      assistant_ref?: { package_key: string; revision_no: number; content_digest: string };
+    };
+  }>('/runtime/sessions', {
+    method: 'POST', body: JSON.stringify({ ...context, request_id: context.wb_session_id }), signal,
+  });
+}
+
+// ── P6.3 / P6.4 Bounded Extensions & Read-Only Delegation APIs ───────────────
+
+export interface ExtensionPreviewRecord {
+  preview_id: string;
+  preview_digest: string;
+  ext_session_id: string;
+  extension_id: string;
+  slot: string;
+  source_run_ref: {
+    source_session_id: string;
+    source_run_id: string;
+    source_run_digest: string;
+    source_state_version: number;
+  };
+  receiver: {
+    kind: 'local_formatter' | 'local_skill' | 'local_subagent';
+    id: string;
+    revision_digest: string;
+    purpose: 'format' | 'review';
+    model_egress_zone: string;
+    allowed_tools: string[];
+  };
+  input_contract: string;
+  projected_fields: Record<string, unknown>;
+  projected_field_names: string[];
+  byte_size: number;
+  max_bytes: number;
+  destination_egress: string[];
+  confirmation_mode: 'inline_quick_apply' | 'explicit_consent_card';
+  expires_at: string;
+}
+
+export interface ExtensionRunRecord {
+  ext_run_id: string;
+  source: 'extension';
+  extension_id: string;
+  slot: string;
+  input_contract: string;
+  status: 'running' | 'completed' | 'blocked' | 'failed' | 'cancelled';
+  result_kind: 'deterministic_format' | 'advisory_supplement';
+  output: {
+    result_kind: 'deterministic_format' | 'advisory_supplement';
+    can_upgrade_main_verification: false;
+    summary?: string;
+    highlights?: string[];
+    caveats?: string[];
+    formatted_markdown?: string;
+    model_egress_zone?: string;
+  } | null;
+  error: {
+    code: string;
+    message: string;
+    detail_key?: string | null;
+  } | null;
+  main_report_preserved: boolean;
+  main_verification_mutated: boolean;
+  parent_completion_allowed: boolean;
+  parent_block_reason_key: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export function createExtensionPreviewApi(payload: {
+  source_session_id: string;
+  source_run_id: string;
+  extension_id: string;
+  slot: string;
+  input_contract: string;
+  receiver_kind: 'local_formatter' | 'local_skill' | 'local_subagent';
+  receiver_id: string;
+  receiver_revision_digest: string;
+  purpose?: 'format' | 'review';
+  model_egress_zone?: string;
+}): Promise<{ preview: ExtensionPreviewRecord }> {
+  return requestJson('/runtime/extensions/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function confirmExtensionRunApi(payload: {
+  request_id: string;
+  preview_id: string;
+  preview_digest: string;
+  expected_source_state_version: number;
+  required_by_parent_request?: boolean;
+}): Promise<{ run: ExtensionRunRecord }> {
+  return requestJson('/runtime/extensions/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchExtensionDelegateConfigApi(): Promise<{
+  delegate_config: {
+    enabled: boolean;
+    allow_intranet_when_no_external: boolean;
+    default_budget: { max_steps: number; max_output_bytes: number; timeout_ms: number; max_depth: number };
+  };
+}> {
+  return requestJson('/runtime/extensions/delegate-config', { method: 'GET' });
+}
+
+function executionQuery(context: BoundContext) {
+  return new URLSearchParams({
+    wb_session_id: context.wb_session_id, session_instance_id: context.session_instance_id,
+  });
+}
+
+export function getWorkbenchRun(context: BoundContext, runId: string, signal?: AbortSignal) {
+  return requestJson<WorkbenchRunSnapshot>(
+    `/runtime/runs/${encodeURIComponent(runId)}?${executionQuery(context)}`, { signal },
+  );
+}
+
+export function verifiedHistoryArtifactUrl(sessionId: string, turnId: string, artifactRef?: string) {
+  if (!artifactRef) return '';
+  const query = new URLSearchParams({ wb_session_id: sessionId, turn_id: turnId, artifact_ref: artifactRef });
+  return buildWorkbenchUrl(`/runtime/history-artifact?${query}`);
+}
+
+export function updateWorkbenchRun(context: BoundContext, run: WorkbenchRunSnapshot, action: 'cancel' | 'resume') {
+  return requestJson<WorkbenchRunSnapshot>(`/runtime/runs/${encodeURIComponent(run.run_id)}/${action}`, {
+    method: 'POST', body: JSON.stringify({ ...context, expected_state_version: run.state_version }),
+  });
 }
 
 /**
@@ -698,16 +1474,26 @@ export interface WorkbenchRuntimeSseFrame {
 export async function streamWorkbenchRuntimeTurnApi(
   payload: {
     wb_session_id: string;
+    session_instance_id: string;
+    turn_request_id: string;
+    continue_from_session_id?: string;
+    draft_trial?: DraftTrial;
+    plan_token?: string;
+    intent_digest?: string;
+    task_contract?: import('./verification').TaskContract;
     context_tab_id?: string;
     app_id: string;
     app_name: string;
     agent_id: string;
     mode: WorkbenchExecMode;
     user_prompt: string;
+    resume_on_current_page?: boolean;
+    observed_recipe_id?: string;
     explicit_skill_slug?: string;
+    method_revision?: string;
     page_snapshot?: ElectronWorkbenchPageSnapshot | null;
     captured_apis?: ElectronWorkbenchCapturedApiSummary[];
-    referenced_tabs?: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot }>;
+    referenced_tabs?: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot; apis?: ElectronWorkbenchCapturedApiSummary[] }>;
     mentioned_apps?: Array<{ app_id: string; title: string }>;
     open_tabs?: Array<{ app_id: string; title: string; url: string }>;
     attachments?: WorkbenchParsedAttachment[];
@@ -805,4 +1591,45 @@ export async function cancelWorkbenchRuntimeTurnApi(wb_session_id: string, turn_
     method: 'POST',
     body: JSON.stringify({ wb_session_id, turn_id }),
   });
+}
+
+
+export interface SessionStorageUsage {
+  preview: string;
+  total_bytes: number;
+  limit_bytes: number;
+  datasets_bytes: number;
+  checkpoints_bytes: number;
+  artifacts_bytes: number;
+  uploads_bytes: number;
+  history_bytes: number;
+  reclaimable_bytes: number;
+  reclaimable_count: number;
+  removed_bytes: number;
+  removed_count: number;
+}
+
+export function fetchSessionStorage(sessionId: string, preview?: string) {
+  return requestJson<SessionStorageUsage>(
+    '/sessions/' + encodeURIComponent(sessionId) + '/storage',
+    preview ? { method: 'POST', body: JSON.stringify({ action: 'cleanup_expired', preview }) } : { cache: 'no-store' },
+  );
+}
+
+
+export type StoragePolicy = { auto_cleanup: boolean; limit_gib: number; retention_days: number | null };
+export type StorageOverview = {
+  revision: string;
+  policy: StoragePolicy;
+  sessions: Array<SessionStorageUsage & { id: string; app: string; updated: number }>;
+  total_bytes: number;
+  reclaimable_bytes: number;
+  removed_bytes?: number;
+};
+
+export function manageStorage(command?: { action: 'cleanup'; revision: string } |
+  ({ action: 'configure'; revision: string } & StoragePolicy)) {
+  return requestJson<StorageOverview>('/storage', command
+    ? { method: 'POST', body: JSON.stringify(command) }
+    : { cache: 'no-store' });
 }

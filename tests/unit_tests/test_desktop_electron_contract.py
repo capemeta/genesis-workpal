@@ -303,6 +303,10 @@ def _frontend_direct_usages() -> set[str]:
 # loading/诊断 HTML 轮询使用(前端 SPA 不调用, 已核实); Electron 的 loading/
 # 失败页由主进程渲染, 不需要该桥接。新增豁免必须在此给出理由。
 PYWEBVIEW_API_PYTHON_ONLY = {"get_startup_status"}
+# WorkPal P0-1 removed the legacy installer-path update IPC (and its openPath
+# fallback) from both desktops; the old UpdatePanel keeps its local fallback
+# branch only for legacy shells that still inject it at runtime.
+REMOVED_LEGACY_DESKTOP_APIS = {"install_update"}
 
 
 def test_pywebview_api_surface_matches_electron_preload() -> None:
@@ -332,7 +336,7 @@ def test_frontend_used_api_available_on_both_desktops() -> None:
     assert declared <= shared, (
         f"vite-env.d.ts 声明了某侧桌面缺失的 API: {sorted(declared - shared)}"
     )
-    for usage in sorted(_frontend_direct_usages()):
+    for usage in sorted(_frontend_direct_usages() - REMOVED_LEGACY_DESKTOP_APIS):
         assert usage in shared, f"前端直接调用 pywebview?.api?.{usage}, 但两侧桌面未同时提供"
 
 
@@ -698,8 +702,8 @@ def test_windows_electron_signs_payload_installer_and_uninstaller() -> None:
         "--set-version-string ProductName $BuildDisplayName",
         "--set-version-string InternalName $ShellExeName",
         "--set-version-string OriginalFilename $ShellExeName",
-        "--set-file-version $BuildVersion",
-        "--set-product-version $BuildVersion",
+        "--set-file-version $EffectiveNativeVersion",
+        "--set-product-version $EffectiveNativeVersion",
     ):
         assert argument in rcedit_command
     assert "Copy-Item -LiteralPath $RceditTemp -Destination $ShellExePath" in source

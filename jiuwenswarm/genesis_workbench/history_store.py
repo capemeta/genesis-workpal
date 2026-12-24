@@ -14,7 +14,8 @@ import re
 import shutil
 import threading
 import time
-from typing import Any, Iterator
+from uuid import uuid4
+from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
 import portalocker
@@ -25,10 +26,14 @@ from jiuwenswarm.genesis_auth.oidc import get_genesis_auth_service
 from jiuwenswarm.genesis_library.storage import get_library_root
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.file_parser import get_default_downloads_dirs
+from jiuwenswarm.genesis_workbench.session_storage import check_storage_growth, session_storage_summary
 
 logger = logging.getLogger(__name__)
 
 MAX_SESSIONS_PER_APP = 5
+DEFAULT_SESSIONS_PAGE_SIZE = 20
+MAX_SESSIONS_PAGE_SIZE = 100
+MAX_DELIVERABLES_PER_SESSION_PREVIEW = 4
 MAX_MESSAGES_PER_SESSION = 80
 MAX_UPLOAD_FILE_BYTES = 8 * 1024 * 1024
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
@@ -65,6 +70,11 @@ def resolve_active_owner_key() -> str:
     return sha256(identity.encode("utf-8")).hexdigest()
 
 
+def assert_active_owner(owner: str) -> None:
+    if not owner or resolve_active_owner_key() != owner:
+        raise WorkbenchError(409, "WORKBENCH_PERMISSION_CHANGED", "Owner changed")
+
+
 def _sessions_root(base_dir: Path | None = None) -> Path:
     root = (base_dir if base_dir is not None else (get_workspace_root_dir() / "workbench_sessions")).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -99,6 +109,31 @@ def claim_session_activity(wb_session_id: str, *, base_dir: Path | None = None) 
         lock.release()
 
 
+@contextmanager
+def claim_desktop(root: Path | None = None) -> Iterator[None]:
+    """Keep one active Workbench executor per desktop workspace, across server processes."""
+    base = _sessions_root(root)
+    directory = base / ".leases"
+    directory.mkdir(exist_ok=True)
+    lock = portalocker.Lock(str(directory / "desktop.lock"), mode="a", timeout=0, fail_when_locked=True)
+    try:
+        lock.acquire()
+    except portalocker.exceptions.LockException as exc:
+        raise WorkbenchError(409, "WORKBENCH_DESKTOP_BUSY", "Another assistant is active",
+                             detail={"detail_key": "workbenchStorage.busy"}) from exc
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def claim_execution(session_id: str, *, base_dir: Path | None = None) -> Iterator[None]:
+    """Preserve session-level duplicate lookup before acquiring the shared execution slot."""
+    with claim_session_activity(session_id, base_dir=base_dir), claim_desktop(base_dir):
+        yield
+
+
 def _sanitize_stored_filename(raw_name: str, fallback: str = "file") -> str:
     leaf = Path(str(raw_name or "").strip()).name
     if not leaf:
@@ -120,13 +155,25 @@ def _resolve_session_dir(
     if directory.parent != root:
         raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
     if create:
+        if (root / ".leases" / f"{session_id}.binding.deleted").exists():
+            raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "此工作台会话已删除")
         directory.mkdir(parents=True, exist_ok=True)
     if directory.exists() and directory.resolve() != directory:
         raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
     return directory
 
 
-def _read_binding(session_dir: Path) -> dict[str, str] | None:
+_BINDING_V2_STR_FIELDS: tuple[str, ...] = (
+    "app_instance_id",
+    "environment",
+    "scene_key",
+    "binding_source",
+    "binding_id",
+)
+_VALID_BINDING_SOURCES: frozenset[str] = frozenset({"official", "shared", "personal"})
+
+
+def _read_binding(session_dir: Path) -> dict[str, Any] | None:
     binding_path = session_dir / "binding.json"
     try:
         if not binding_path.exists() or binding_path.resolve(strict=True) != binding_path:
@@ -138,9 +185,44 @@ def _read_binding(session_dir: Path) -> dict[str, str] | None:
         app_id = str(parsed.get("app_id") or "").strip()
         if not owner or not app_id:
             return None
-        return {"owner": owner, "app_id": app_id}
+        binding: dict[str, Any] = {"owner": owner, "app_id": app_id}
+        if "session_instance_id" in parsed:
+            fields = ("session_instance_id", "context_tab_id", "agent_id", "mode", "policy_digest")
+            if any(not isinstance(parsed.get(key), str) or not parsed[key] for key in fields):
+                return None
+            binding.update({key: parsed[key] for key in fields})
+        if parsed.get("schema_version") == 2:
+            binding["schema_version"] = 2
+        for key in _BINDING_V2_STR_FIELDS:
+            val = parsed.get(key)
+            if isinstance(val, str) and val.strip():
+                if key == "binding_source" and val.strip() not in _VALID_BINDING_SOURCES:
+                    return None
+                binding[key] = val.strip()
+        assistant_ref = parsed.get("assistant_ref")
+        if isinstance(assistant_ref, dict) and assistant_ref.get("package_key"):
+            binding["assistant_ref"] = {
+                "package_key": str(assistant_ref["package_key"]),
+                "revision_no": int(assistant_ref.get("revision_no") or 0),
+                "content_digest": str(assistant_ref.get("content_digest") or ""),
+            }
+        return binding
     except (OSError, ValueError, TypeError, RuntimeError):
         return None
+
+
+def _binding_identity_summary(binding: dict[str, Any]) -> dict[str, Any]:
+    """Extract read-only execution identity metadata for historical session display (P6-10)."""
+    return {
+        "schema_version": int(binding.get("schema_version") or 1),
+        "binding_source": str(binding.get("binding_source") or "personal"),
+        "binding_id": str(binding.get("binding_id") or binding.get("agent_id") or ""),
+        "app_instance_id": binding.get("app_instance_id"),
+        "environment": binding.get("environment"),
+        "scene_key": binding.get("scene_key"),
+        "assistant_ref": binding.get("assistant_ref"),
+        "read_only_history": True,
+    }
 
 
 def ensure_session_binding(
@@ -148,22 +230,42 @@ def ensure_session_binding(
     *,
     app_id: str,
     owner_key: str,
+    runtime_binding: dict[str, Any] | None = None,
 ) -> None:
     clean_app = str(app_id or "").strip()
     if not clean_app:
         raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
     binding_path = session_dir / "binding.json"
-    expected = {"app_id": clean_app, "owner": owner_key}
+    expected: dict[str, Any] = {"app_id": clean_app, "owner": owner_key}
     lock_path = _session_lock_path(session_dir.parent, session_dir.name, "binding")
     try:
         with portalocker.Lock(str(lock_path), mode="a", timeout=0, fail_when_locked=True):
+            if lock_path.with_suffix(".deleted").exists():
+                raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "此工作台会话已删除")
             if binding_path.exists():
-                if _read_binding(session_dir) != expected:
+                current = _read_binding(session_dir)
+                if current is None or any(current.get(key) != value for key, value in expected.items()):
                     raise WorkbenchError(403, "WORKBENCH_SESSION_FORBIDDEN", "该工作台会话属于其他账号或应用")
-            else:
-                if (session_dir / "turns.jsonl").exists() or (session_dir / "work" / "datasets").exists():
-                    raise WorkbenchError(403, "WORKBENCH_SESSION_FORBIDDEN", "历史工作台会话缺少归属绑定")
-                atomic_write(binding_path, json.dumps(expected, ensure_ascii=False).encode("utf-8"))
+                if runtime_binding is None:
+                    return
+                if current.get("session_instance_id"):
+                    if any(current.get(key) != value for key, value in runtime_binding.items()):
+                        raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定已变化，请新建对话")
+                    v2_keys = (*_BINDING_V2_STR_FIELDS, "assistant_ref")
+                    if current.get("schema_version") == 2 or any(k in runtime_binding for k in v2_keys):
+                        for key in v2_keys:
+                            if current.get(key) != runtime_binding.get(key):
+                                raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定已变化，请新建对话")
+                    return
+            has_history = any((session_dir / name).exists() for name in ("turns.jsonl", "work/datasets", "messages.json"))
+            if (runtime_binding is not None or not binding_path.exists()) and has_history:
+                raise WorkbenchError(409, "WORKBENCH_LEGACY_SESSION", "历史会话可供查询，请新建对话后执行")
+            if runtime_binding is not None:
+                has_v2 = any(k in runtime_binding for k in (*_BINDING_V2_STR_FIELDS, "assistant_ref"))
+                expected.update(runtime_binding, session_instance_id=f"wbi_{uuid4().hex}")
+                if has_v2:
+                    expected["schema_version"] = 2
+            atomic_write(binding_path, json.dumps(expected, ensure_ascii=False).encode("utf-8"))
     except portalocker.exceptions.LockException as exc:
         raise WorkbenchError(409, "WORKBENCH_TURN_BUSY", "当前会话正在初始化，请稍后重试。") from exc
 
@@ -179,6 +281,55 @@ def _require_owned_session_dir(
     if binding is None or binding["owner"] != owner_key:
         raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "找不到当前账号的工作台会话记录")
     return session_dir, binding
+
+
+def bind_runtime_session(
+    session_id: str, owner: str, app_id: str, context: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind one empty draft to an immutable execution instance."""
+    with claim_session_activity(session_id):
+        directory = _resolve_session_dir(session_id, create=True)
+        ensure_session_binding(directory, app_id=app_id, owner_key=owner, runtime_binding=context)
+        return _require_owned_session_dir(session_id, owner_key=owner)[1]
+
+
+def read_runtime_session(
+    session_id: str, owner: str, instance_id: str, *, base_dir: Path | None = None,
+) -> tuple[Path, dict[str, str]]:
+    directory, binding = _require_owned_session_dir(session_id, owner_key=owner, base_dir=base_dir)
+    if not instance_id or binding.get("session_instance_id") != instance_id:
+        raise WorkbenchError(409, "WORKBENCH_SESSION_INSTANCE_CHANGED", "会话执行实例已变化")
+    return directory, binding
+
+
+def read_owned_binding(session_id: str, owner: str) -> dict[str, str]:
+    """Resolve metadata for a session owned by the current subject."""
+    return _require_owned_session_dir(session_id, owner_key=owner)[1]
+
+
+def _tombstone_session(session_dir: Path) -> None:
+    binding = _read_binding(session_dir)
+    if binding and binding.get("session_instance_id"):
+        path = _session_lock_path(session_dir.parent, session_dir.name, "binding").with_suffix(".deleted")
+        payload = json.dumps(
+            {"deleted": True, "owner": str(binding.get("owner") or "")},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        atomic_write(path, payload)
+
+
+@contextmanager
+def _claim_session_assets(session_id: str, base_dir: Path | None) -> Iterator[None]:
+    lock_path = _session_lock_path(_sessions_root(base_dir), session_id, "assets")
+    lock = portalocker.Lock(str(lock_path), mode="a", timeout=2)
+    try:
+        lock.acquire()
+    except portalocker.exceptions.LockException as exc:
+        raise WorkbenchError(409, "WORKBENCH_SESSION_BUSY", "工作台会话文件正在更新") from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def build_session_file_url(wb_session_id: str, category: str, filename: str) -> str:
@@ -204,20 +355,22 @@ def save_session_upload(
     raw_bytes: bytes,
     owner_key: str | None = None,
     base_dir: Path | None = None,
+    session_instance_id: str | None = None,
 ) -> dict[str, str]:
     """Persist an uploaded attachment into <session_dir>/uploads/ for history retention."""
     if len(raw_bytes) > MAX_UPLOAD_FILE_BYTES:
         raise WorkbenchError(413, "FILE_TOO_LARGE", "单个附件大小超出限制")
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
     stored_name = session_upload_filename(attachment_id, filename)
-    with _HISTORY_LOCK:
-        session_dir = _resolve_session_dir(wb_session_id, base_dir=base_dir, create=True)
-        ensure_session_binding(session_dir, app_id=app_id, owner_key=owner)
+    with _HISTORY_LOCK, _claim_session_assets(wb_session_id, base_dir):
+        session_dir = _resolve_session_dir(wb_session_id, base_dir=base_dir, create=not session_instance_id)
+        _check_session_write(session_dir, app_id, owner, session_instance_id)
         uploads_dir = session_dir / "uploads"
         uploads_dir.mkdir(parents=True, exist_ok=True)
         target = uploads_dir / stored_name
-        if target.parent.resolve() != uploads_dir.resolve():
+        if target.resolve() != target or target.parent.resolve() != uploads_dir:
             raise WorkbenchError(403, "INVALID_FILE_PATH", "附件存储路径无效")
+        check_storage_growth(session_dir, len(raw_bytes) - (target.stat().st_size if target.is_file() else 0))
         atomic_write(target, raw_bytes)
     return {
         "stored_name": stored_name,
@@ -235,6 +388,7 @@ def _externalize_screenshots(
     """Extract inline base64 screenshots to PNG/JPEG/WebP files under <session_dir>/screenshots/."""
     screenshots_dir = session_dir / "screenshots"
     total_screenshots = 0
+    remaining = None
     sanitized_messages: list[dict[str, Any]] = []
 
     for msg in messages:
@@ -251,6 +405,8 @@ def _externalize_screenshots(
                 data_url = str(shot_copy.get("dataUrl") or "").strip()
                 match = _DATA_IMAGE_RE.match(data_url)
                 if match:
+                    # A failed write must never move a large inline image into messages.json.
+                    shot_copy.pop("dataUrl", None)
                     fmt = match.group(1).lower()
                     ext = ".jpg" if fmt in {"jpeg", "jpg"} else f".{fmt}"
                     b64_payload = re.sub(r"\s+", "", match.group(2))
@@ -263,14 +419,30 @@ def _externalize_screenshots(
                         stored_name = f"shot_{digest}{ext}"
                         screenshots_dir.mkdir(parents=True, exist_ok=True)
                         target = screenshots_dir / stored_name
+                        if target.resolve() != target:
+                            continue
                         if not target.exists():
+                            if remaining is None:
+                                try:
+                                    from .storage_manager import check_growth
+
+                                    summary = session_storage_summary(session_dir)
+                                    remaining = min(summary["limit_bytes"] - summary["total_bytes"], check_growth(session_dir))
+                                except (WorkbenchError, OSError, ValueError):
+                                    # Resource conflicts can withhold media, never the terminal message.
+                                    remaining = 0
+                            if len(raw) > remaining:
+                                continue
                             atomic_write(target, raw)
+                            remaining -= len(raw)
                         shot_copy["dataUrl"] = build_session_file_url(
                             wb_session_id,
                             "screenshots",
                             stored_name,
                         )
                         shot_copy["stored_path"] = str(target.resolve())
+                elif data_url.lower().startswith("data:"):
+                    continue
                 if shot_copy.get("dataUrl"):
                     next_shots.append(shot_copy)
                     total_screenshots += 1
@@ -283,6 +455,16 @@ def _derive_session_title(messages: list[dict[str, Any]], fallback_title: str = 
     explicit = str(fallback_title or "").strip()
     if explicit:
         return explicit[:60]
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "user" and not msg.get("continuedFromSessionId"):
+            recipe_run = msg.get("observedRecipeRun")
+            if isinstance(recipe_run, dict):
+                rname = re.sub(r"\s+", " ", str(recipe_run.get("name") or "").strip())
+                if rname:
+                    return rname[:48] + ("…" if len(rname) > 48 else "")
+            content = re.sub(r"\s+", " ", str(msg.get("content") or "").strip())
+            if content:
+                return content[:48] + ("…" if len(content) > 48 else "")
     for msg in messages:
         if isinstance(msg, dict) and msg.get("role") == "user":
             content = re.sub(r"\s+", " ", str(msg.get("content") or "").strip())
@@ -297,11 +479,11 @@ def _derive_session_title(messages: list[dict[str, Any]], fallback_title: str = 
 
 
 def _count_session_assets(messages: list[dict[str, Any]]) -> tuple[int, int]:
-    """Return (attachment_count, artifact_count) across all messages in a session."""
+    """Return (attachment_count, artifact_count) across this session's own messages."""
     attachments = 0
     artifacts = 0
     for msg in messages:
-        if not isinstance(msg, dict):
+        if not isinstance(msg, dict) or msg.get("continuedFromSessionId"):
             continue
         atts = msg.get("attachments")
         if isinstance(atts, list):
@@ -312,6 +494,103 @@ def _count_session_assets(messages: list[dict[str, Any]]) -> tuple[int, int]:
         if isinstance(msg.get("excelArtifact"), dict):
             artifacts += 1
     return attachments, artifacts
+
+
+def _safe_relative_download_url(raw: Any) -> str:
+    url = str(raw or "").strip()
+    if url.startswith("/api/genesis/workbench/"):
+        return url[:512]
+    return ""
+
+
+def _extract_session_deliverables(
+    messages: list[dict[str, Any]],
+    *,
+    max_items: int | None = None,
+) -> list[dict[str, Any]]:
+    """Extract safe deliverable and attachment summaries without exposing host absolute paths."""
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("continuedFromSessionId"):
+            continue
+        turn_id = str(msg.get("runtimeTurnId") or "").strip()[:120]
+        msg_ts = int(msg.get("createdAt") or 0)
+
+        def _append(filename: Any, kind: str, size_bytes: Any = None, download_url: Any = None) -> None:
+            name = Path(str(filename or "").strip()).name[:160]
+            if not name:
+                return
+            key = (kind, name)
+            if key in seen:
+                return
+            seen.add(key)
+            entry: dict[str, Any] = {"filename": name, "kind": kind}
+            if isinstance(size_bytes, int) and size_bytes >= 0:
+                entry["size_bytes"] = size_bytes
+            safe_url = _safe_relative_download_url(download_url)
+            if safe_url:
+                entry["download_url"] = safe_url
+            if turn_id:
+                entry["turn_id"] = turn_id
+            if msg_ts > 0:
+                entry["created_at"] = msg_ts
+            items.append(entry)
+
+        excel_art = msg.get("excelArtifact")
+        if isinstance(excel_art, dict):
+            _append(
+                excel_art.get("filename"),
+                "artifact",
+                excel_art.get("size_bytes"),
+                excel_art.get("download_url"),
+            )
+        arts = msg.get("artifacts")
+        if isinstance(arts, list):
+            for art in arts:
+                if isinstance(art, dict):
+                    _append(
+                        art.get("filename"),
+                        "artifact",
+                        art.get("size_bytes"),
+                        art.get("download_url"),
+                    )
+        atts = msg.get("attachments")
+        if isinstance(atts, list):
+            for att in atts:
+                if isinstance(att, dict):
+                    _append(
+                        att.get("filename"),
+                        "attachment",
+                        att.get("size_bytes"),
+                        att.get("download_url"),
+                    )
+        if max_items is not None and len(items) >= max_items:
+            break
+    return items[:max_items] if max_items is not None else items
+
+
+def _read_session_deliverables(session_dir: Path, meta: dict[str, Any], *, max_items: int | None = None) -> list[dict[str, Any]]:
+    cached = meta.get("deliverable_previews")
+    if isinstance(cached, list):
+        valid = [item for item in cached if isinstance(item, dict) and item.get("filename")]
+        expected_total = int(meta.get("artifact_count") or 0) + int(meta.get("attachment_count") or 0)
+        cache_is_bounded_preview = max_items is not None and max_items <= MAX_DELIVERABLES_PER_SESSION_PREVIEW
+        cache_is_complete = (
+            len(valid) < MAX_DELIVERABLES_PER_SESSION_PREVIEW and len(valid) >= expected_total
+        )
+        if (cache_is_bounded_preview or cache_is_complete) and (valid or expected_total == 0):
+            return valid[:max_items] if max_items is not None else valid
+    messages_path = session_dir / "messages.json"
+    try:
+        if not messages_path.is_file() or messages_path.resolve(strict=True) != messages_path:
+            return []
+        raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
+        return []
+    if not isinstance(raw_messages, list):
+        return []
+    return _extract_session_deliverables(raw_messages, max_items=max_items)
 
 
 def _normalize_referenced_apps(raw: Any) -> list[dict[str, str]]:
@@ -342,62 +621,6 @@ def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
         return None
 
 
-def _prune_app_sessions_unlocked(
-    *,
-    owner_key: str,
-    app_id: str,
-    keep_limit: int = MAX_SESSIONS_PER_APP,
-    protect_session_id: str = "",
-    base_dir: Path | None = None,
-) -> list[str]:
-    """Keep at most `keep_limit` most recently updated sessions for (owner_key, app_id)."""
-    root = _sessions_root(base_dir)
-    matching: list[tuple[int, str, Path]] = []
-    for child in root.iterdir():
-        if not child.is_dir():
-            continue
-        binding = _read_binding(child)
-        if binding is None or binding["owner"] != owner_key or binding["app_id"] != app_id:
-            continue
-        meta = _read_session_meta(child)
-        if meta is None:
-            # Skip uninitialized runtime directories without saved messages unless stale.
-            continue
-        updated_at = int(meta.get("updated_at") or 0)
-        matching.append((updated_at, child.name, child))
-
-    matching.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    kept: list[tuple[int, str, Path]] = []
-    evicted: list[Path] = []
-    for item in matching:
-        if len(kept) < keep_limit or item[1] == protect_session_id:
-            kept.append(item)
-        else:
-            evicted.append(item[2])
-    # If protecting a session pushed kept above limit, drop the oldest non-protected entry.
-    while len(kept) > keep_limit:
-        drop_idx = next(
-            (idx for idx in range(len(kept) - 1, -1, -1) if kept[idx][1] != protect_session_id),
-            None,
-        )
-        if drop_idx is None:
-            break
-        evicted.append(kept.pop(drop_idx)[2])
-
-    removed_ids: list[str] = []
-    for stale_dir in evicted:
-        try:
-            with claim_session_activity(stale_dir.name, base_dir=root):
-                if stale_dir.parent.resolve() == root and stale_dir.resolve() == stale_dir:
-                    shutil.rmtree(stale_dir, ignore_errors=False)
-                    removed_ids.append(stale_dir.name)
-        except WorkbenchError as exc:
-            logger.debug("[workbench_history] Kept session %s (%s)", stale_dir.name, exc.code)
-        except OSError as exc:
-            logger.debug("[workbench_history] Failed to prune stale session %s (%s)", stale_dir.name, exc)
-    return removed_ids
-
-
 def save_session_snapshot(
     *,
     wb_session_id: str,
@@ -410,25 +633,29 @@ def save_session_snapshot(
     referenced_apps: list[dict[str, Any]] | None = None,
     owner_key: str | None = None,
     base_dir: Path | None = None,
-    keep_limit: int = MAX_SESSIONS_PER_APP,
+    session_instance_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist messages and metadata for a workbench session and enforce per-app retention."""
+    """Persist messages and metadata for a workbench session without deleting evidence beyond the recent list."""
     session_id = validate_session_id(wb_session_id)
     clean_app_id = str(app_id or "").strip()
     if not clean_app_id:
         raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
     if not isinstance(messages, list):
         raise WorkbenchError(400, "INVALID_MESSAGES", "消息列表格式无效")
-    bounded_messages = [m for m in messages if isinstance(m, dict)][-MAX_MESSAGES_PER_SESSION:]
+    transient = {"taskPlan", "verifiedInput", "verificationCandidate"}
+    bounded_messages = [
+        {k: v for k, v in m.items() if k not in transient}
+        for m in messages[-MAX_MESSAGES_PER_SESSION:] if isinstance(m, dict)
+    ]
     if not bounded_messages:
         raise WorkbenchError(400, "EMPTY_SESSION", "空会话无需持久化")
 
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
     now_ms = int(time.time() * 1000)
 
-    with _HISTORY_LOCK:
-        session_dir = _resolve_session_dir(session_id, base_dir=base_dir, create=True)
-        ensure_session_binding(session_dir, app_id=clean_app_id, owner_key=owner)
+    with _HISTORY_LOCK, _claim_session_assets(session_id, base_dir):
+        session_dir = _resolve_session_dir(session_id, base_dir=base_dir, create=not session_instance_id)
+        _check_session_write(session_dir, clean_app_id, owner, session_instance_id)
         previous_meta = _read_session_meta(session_dir) or {}
         sanitized_messages, screenshot_count = _externalize_screenshots(
             bounded_messages,
@@ -436,6 +663,10 @@ def save_session_snapshot(
             session_dir=session_dir,
         )
         attachment_count, artifact_count = _count_session_assets(sanitized_messages)
+        deliverable_previews = _extract_session_deliverables(
+            sanitized_messages,
+            max_items=MAX_DELIVERABLES_PER_SESSION_PREVIEW,
+        )
 
         prev_refs = _normalize_referenced_apps(previous_meta.get("referenced_apps"))
         next_refs = _normalize_referenced_apps(referenced_apps)
@@ -446,17 +677,38 @@ def save_session_snapshot(
 
         first_msg_ts = int(sanitized_messages[0].get("createdAt") or now_ms)
         created_at = int(previous_meta.get("created_at") or first_msg_ts)
+        prev_title_custom = bool(previous_meta.get("title_custom"))
+        prev_pinned = bool(previous_meta.get("pinned"))
+        prev_pinned_at = previous_meta.get("pinned_at") if prev_pinned else None
+        explicit_title = str(title or "").strip()
+        if explicit_title:
+            resolved_title = explicit_title[:120]
+            title_custom = True
+        elif prev_title_custom and str(previous_meta.get("title") or "").strip():
+            resolved_title = str(previous_meta.get("title") or "").strip()[:120]
+            title_custom = True
+        else:
+            resolved_title = _derive_session_title(
+                sanitized_messages,
+                fallback_title=str(previous_meta.get("title") or ""),
+            )
+            title_custom = False
+
         meta: dict[str, Any] = {
             "wb_session_id": session_id,
             "app_id": clean_app_id,
             "app_name": str(app_name or previous_meta.get("app_name") or clean_app_id).strip()[:120],
             "agent_id": str(agent_id or previous_meta.get("agent_id") or "default-general").strip()[:80],
             "agent_name": str(agent_name or previous_meta.get("agent_name") or "").strip()[:120],
-            "title": _derive_session_title(sanitized_messages, fallback_title=title or str(previous_meta.get("title") or "")),
+            "title": resolved_title,
+            "title_custom": title_custom,
+            "pinned": prev_pinned,
+            "pinned_at": int(prev_pinned_at) if isinstance(prev_pinned_at, int) else None,
             "message_count": len(sanitized_messages),
             "attachment_count": attachment_count,
             "artifact_count": artifact_count,
             "screenshot_count": screenshot_count,
+            "deliverable_previews": deliverable_previews,
             "referenced_apps": merged_refs,
             "created_at": created_at,
             "updated_at": now_ms,
@@ -470,33 +722,147 @@ def save_session_snapshot(
             session_dir / "session_meta.json",
             json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
         )
-        pruned_ids = _prune_app_sessions_unlocked(
-            owner_key=owner,
-            app_id=clean_app_id,
-            keep_limit=max(1, min(keep_limit, MAX_SESSIONS_PER_APP)),
-            protect_session_id=session_id,
-            base_dir=base_dir,
+    return {"session": meta, "messages": sanitized_messages}
+
+
+def _enrich_session_summary(child: Path, meta: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
+    enriched_meta = dict(meta)
+    enriched_meta["pinned"] = bool(enriched_meta.get("pinned"))
+    enriched_meta["pinned_at"] = (
+        int(enriched_meta["pinned_at"])
+        if enriched_meta["pinned"] and isinstance(enriched_meta.get("pinned_at"), int)
+        else None
+    )
+    enriched_meta["title_custom"] = bool(enriched_meta.get("title_custom"))
+    enriched_meta["deliverable_previews"] = _read_session_deliverables(
+        child,
+        enriched_meta,
+        max_items=MAX_DELIVERABLES_PER_SESSION_PREVIEW,
+    )
+    enriched_meta["binding_identity"] = _binding_identity_summary(binding)
+    return enriched_meta
+
+
+def _matches_session_filters(
+    item: dict[str, Any],
+    *,
+    query_lower: str,
+    binding_source: str | None,
+    has_files: bool,
+) -> bool:
+    if binding_source:
+        actual_source = str((item.get("binding_identity") or {}).get("binding_source") or "personal")
+        if actual_source != binding_source:
+            return False
+    if has_files:
+        total_files = (
+            int(item.get("attachment_count") or 0)
+            + int(item.get("artifact_count") or 0)
+            + int(item.get("screenshot_count") or 0)
         )
+        if total_files <= 0:
+            return False
+    if query_lower:
+        deliverable_names = " ".join(
+            str(entry.get("filename") or "")
+            for entry in (item.get("deliverable_previews") or [])
+            if isinstance(entry, dict)
+        )
+        haystack = " ".join(
+            [
+                str(item.get("title") or ""),
+                str(item.get("agent_name") or ""),
+                str(item.get("app_name") or ""),
+                deliverable_names,
+            ]
+        ).lower()
+        if query_lower not in haystack:
+            return False
+    return True
 
-    return {"session": meta, "messages": sanitized_messages, "pruned_session_ids": pruned_ids}
+
+def _session_sort_key(item: dict[str, Any]) -> tuple[int, int, int, str]:
+    pinned = 1 if item.get("pinned") else 0
+    pinned_at = int(item.get("pinned_at") or 0) if pinned else 0
+    return (
+        pinned,
+        pinned_at,
+        int(item.get("updated_at") or 0),
+        str(item.get("wb_session_id") or ""),
+    )
 
 
-def list_app_sessions(
+def update_session_meta(
+    wb_session_id: str,
+    *,
+    title: str | None = None,
+    pinned: bool | None = None,
+    owner_key: str | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Update user-editable metadata (title, pinned) without altering updated_at or binding evidence."""
+    session_id = validate_session_id(wb_session_id)
+    if title is None and pinned is None:
+        raise WorkbenchError(400, "INVALID_SESSION_UPDATE", "请提供需要更新的标题或置顶状态")
+
+    clean_title: str | None = None
+    if title is not None:
+        if not isinstance(title, str):
+            raise WorkbenchError(400, "INVALID_SESSION_TITLE", "会话标题必须为字符串")
+        clean_title = re.sub(r"\s+", " ", title).strip()
+        if not clean_title or len(clean_title) > 120:
+            raise WorkbenchError(400, "INVALID_SESSION_TITLE", "会话标题长度需在 1 至 120 个字符之间")
+
+    if pinned is not None and type(pinned) is not bool:
+        raise WorkbenchError(400, "INVALID_SESSION_PIN", "置顶状态必须为布尔值")
+
+    owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    with _HISTORY_LOCK, _claim_session_assets(session_id, base_dir):
+        session_dir, binding = _require_owned_session_dir(session_id, owner_key=owner, base_dir=base_dir)
+        meta = _read_session_meta(session_dir)
+        if meta is None or not (session_dir / "messages.json").is_file():
+            raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "找不到对应的工作台历史记录")
+        updated_meta = dict(meta)
+        if clean_title is not None:
+            updated_meta["title"] = clean_title
+            updated_meta["title_custom"] = True
+        if pinned is not None:
+            updated_meta["pinned"] = pinned
+            updated_meta["pinned_at"] = int(time.time() * 1000) if pinned else None
+        atomic_write(
+            session_dir / "session_meta.json",
+            json.dumps(updated_meta, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+        return _enrich_session_summary(session_dir, updated_meta, binding)
+
+
+def list_app_sessions_page(
     app_id: str,
     *,
     owner_key: str | None = None,
-    limit: int = MAX_SESSIONS_PER_APP,
+    limit: int = DEFAULT_SESSIONS_PAGE_SIZE,
+    offset: int = 0,
+    query: str = "",
+    binding_source: str | None = None,
+    has_files: bool = False,
     base_dir: Path | None = None,
-) -> list[dict[str, Any]]:
-    """List up to `limit` most recently updated persisted sessions for (owner, app_id)."""
+) -> dict[str, Any]:
+    """List paginated persisted sessions for (owner, app_id) with search, filtering, and storage summary."""
     clean_app_id = str(app_id or "").strip()
     if not clean_app_id:
         raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
+    clean_source = str(binding_source or "").strip().lower() or None
+    if clean_source is not None and clean_source not in _VALID_BINDING_SOURCES:
+        raise WorkbenchError(400, "INVALID_BINDING_SOURCE", "历史来源筛选参数无效")
+
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
-    bounded_limit = max(1, min(int(limit or MAX_SESSIONS_PER_APP), MAX_SESSIONS_PER_APP))
+    bounded_limit = max(1, min(int(limit or DEFAULT_SESSIONS_PAGE_SIZE), MAX_SESSIONS_PAGE_SIZE))
+    bounded_offset = max(0, int(offset or 0))
+    query_lower = str(query or "").strip().lower()
 
     root = _sessions_root(base_dir)
-    items: list[dict[str, Any]] = []
+    all_app_dirs: list[Path] = []
+    matched: list[dict[str, Any]] = []
     try:
         children = list(root.iterdir())
     except OSError:
@@ -510,9 +876,152 @@ def list_app_sessions(
         meta = _read_session_meta(child)
         if meta is None or not (child / "messages.json").is_file():
             continue
-        items.append(meta)
-    items.sort(key=lambda item: (int(item.get("updated_at") or 0), str(item.get("wb_session_id") or "")), reverse=True)
-    return items[:bounded_limit]
+        all_app_dirs.append(child)
+        enriched = _enrich_session_summary(child, meta, binding)
+        if _matches_session_filters(
+            enriched,
+            query_lower=query_lower,
+            binding_source=clean_source,
+            has_files=bool(has_files),
+        ):
+            matched.append(enriched)
+
+    matched.sort(key=_session_sort_key, reverse=True)
+    total = len(matched)
+    page_items = matched[bounded_offset : bounded_offset + bounded_limit]
+    next_offset = bounded_offset + len(page_items)
+    has_more = next_offset < total
+
+    app_total_bytes = 0
+    retention_days: int | None = None
+    try:
+        from .session_storage import _inventory
+        from .storage_manager import _policy
+
+        for directory in all_app_dirs:
+            try:
+                app_total_bytes += int(_inventory(directory).get("total_bytes") or 0)
+            except (OSError, WorkbenchError):
+                continue
+        retention_days = _policy(root, owner).get("retention_days")
+    except Exception:
+        pass
+
+    return {
+        "app_id": clean_app_id,
+        "sessions": page_items,
+        "total": total,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "max_sessions": MAX_SESSIONS_PAGE_SIZE,
+        "storage_summary": {
+            "app_total_bytes": app_total_bytes,
+            "retention_days": retention_days,
+        },
+    }
+
+
+def list_app_sessions(
+    app_id: str,
+    *,
+    owner_key: str | None = None,
+    limit: int = DEFAULT_SESSIONS_PAGE_SIZE,
+    offset: int = 0,
+    query: str = "",
+    binding_source: str | None = None,
+    has_files: bool = False,
+    base_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """List paginated persisted sessions for (owner, app_id)."""
+    return list_app_sessions_page(
+        app_id,
+        owner_key=owner_key,
+        limit=limit,
+        offset=offset,
+        query=query,
+        binding_source=binding_source,
+        has_files=has_files,
+        base_dir=base_dir,
+    )["sessions"]
+
+
+def list_app_deliverables(
+    app_id: str,
+    *,
+    owner_key: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    query: str = "",
+    binding_source: str | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate deliverable files and attachments across all owned sessions for an app."""
+    clean_app_id = str(app_id or "").strip()
+    if not clean_app_id:
+        raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
+    clean_source = str(binding_source or "").strip().lower() or None
+    if clean_source is not None and clean_source not in _VALID_BINDING_SOURCES:
+        raise WorkbenchError(400, "INVALID_BINDING_SOURCE", "历史来源筛选参数无效")
+
+    owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    bounded_limit = max(1, min(int(limit or 50), MAX_SESSIONS_PAGE_SIZE))
+    bounded_offset = max(0, int(offset or 0))
+    query_lower = str(query or "").strip().lower()
+
+    root = _sessions_root(base_dir)
+    deliverables: list[dict[str, Any]] = []
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        children = []
+    for child in children:
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        binding = _read_binding(child)
+        if binding is None or binding["owner"] != owner or binding["app_id"] != clean_app_id:
+            continue
+        meta = _read_session_meta(child)
+        if meta is None or not (child / "messages.json").is_file():
+            continue
+        identity = _binding_identity_summary(binding)
+        source_val = str(identity.get("binding_source") or "personal")
+        if clean_source and source_val != clean_source:
+            continue
+        entries = _read_session_deliverables(child, meta, max_items=None)
+        for entry in entries:
+            item = {
+                "wb_session_id": str(meta.get("wb_session_id") or child.name),
+                "session_title": str(meta.get("title") or ""),
+                "agent_name": str(meta.get("agent_name") or ""),
+                "binding_source": source_val,
+                "pinned": bool(meta.get("pinned")),
+                "filename": str(entry.get("filename") or ""),
+                "kind": str(entry.get("kind") or "artifact"),
+                "size_bytes": entry.get("size_bytes"),
+                "download_url": entry.get("download_url") or "",
+                "turn_id": entry.get("turn_id") or "",
+                "updated_at": int(entry.get("created_at") or meta.get("updated_at") or 0),
+            }
+            if query_lower:
+                hay = f"{item['filename']} {item['session_title']} {item['agent_name']}".lower()
+                if query_lower not in hay:
+                    continue
+            deliverables.append(item)
+
+    deliverables.sort(
+        key=lambda d: (int(d.get("updated_at") or 0), str(d.get("wb_session_id") or ""), str(d.get("filename") or "")),
+        reverse=True,
+    )
+    total = len(deliverables)
+    page_items = deliverables[bounded_offset : bounded_offset + bounded_limit]
+    next_offset = bounded_offset + len(page_items)
+    return {
+        "app_id": clean_app_id,
+        "deliverables": page_items,
+        "total": total,
+        "has_more": next_offset < total,
+        "next_offset": next_offset,
+    }
 
 
 def _allowed_asset_roots(session_dir: Path) -> list[Path]:
@@ -628,6 +1137,246 @@ def _annotate_message_file_availability(
     return annotated
 
 
+def _check_session_write(directory: Path, app_id: str, owner: str, instance_id: str | None) -> None:
+    binding = _read_binding(directory)
+    if instance_id or (binding and binding.get("session_instance_id")):
+        _, binding = read_runtime_session(directory.name, owner, instance_id or "", base_dir=directory.parent)
+        if binding["app_id"] != app_id:
+            raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定已变化")
+    else:
+        ensure_session_binding(directory, app_id=app_id, owner_key=owner)
+
+
+def requires_delivery_receipt(relative: Path) -> bool:
+    """Recognize checked report paths and intermediate data owned by the runtime."""
+    parts = relative.parts
+    return (parts[:1] == ("outputs",) or parts[:2] == ("work", "datasets")) or (
+        len(parts) == 4
+        and parts[0] == "artifacts"
+        and re.fullmatch(r"run_[a-f0-9]{10}", parts[1]) is not None
+        and ((parts[2] == "artifacts" and relative.suffix.lower() == ".xlsx")
+             or parts[2:] == ("data", "raw_records.json"))
+    )
+
+
+def snapshot_artifact_evidence(session_dir: Path, artifacts: list[dict[str, Any]]) -> dict[str, str]:
+    """Record bounded content digests for local delivery files owned by this session."""
+    evidence = {}
+    for artifact in artifacts[:24]:
+        path = Path(str(artifact.get("file_path") or ""))
+        try:
+            relative = path.relative_to(session_dir)
+            if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= 16 * 1024 * 1024:
+                continue
+            with path.open("rb") as file:
+                data = file.read(16 * 1024 * 1024 + 1)
+            if 0 < len(data) <= 16 * 1024 * 1024:
+                digest = sha256(data).hexdigest()
+                if artifact.get("delivery_sha256", digest) == digest:
+                    evidence[relative.as_posix()] = digest
+        except (ValueError, OSError, RuntimeError):
+            continue
+    return evidence
+
+
+def _valid_publication(event: dict[str, Any]) -> bool:
+    sources = event.get("delivery_sources")
+    return (
+        event.get("event") == "artifact.published" and event.get("source_policy_version") == 2
+        and isinstance(sources, dict) and all(
+            app and isinstance(origins, list) and origins
+            and all(isinstance(origin, str) and origin for origin in origins)
+            for app, origins in sources.items()
+        )
+    )
+
+
+def _load_turn_journal_evidence(
+    session_dir: Path,
+) -> tuple[dict[str, dict[str, Any]], set[tuple[str, str]], dict[str, dict[str, str]]]:
+    terminal_events: dict[str, dict[str, Any]] = {}
+    outdated_sources: set[tuple[str, str]] = set()
+    published_files: dict[str, dict[str, str]] = {}
+    try:
+        with (session_dir / "turns.jsonl").open(encoding="utf-8") as journal:
+            for line in journal:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and isinstance(event.get("turn_id"), str):
+                    turn_id = event["turn_id"]
+                    if event.get("event") == "artifact.published":
+                        digests = event.get("artifact_digests")
+                        if isinstance(digests, dict):
+                            for ref, digest in digests.items():
+                                if _valid_publication(event):
+                                    outdated_sources.discard((turn_id, ref))
+                                    published_files.setdefault(turn_id, {})[ref] = digest
+                                else:
+                                    outdated_sources.add((turn_id, ref))
+                    else:
+                        terminal_events[turn_id] = event
+    except OSError:
+        pass
+    return terminal_events, outdated_sources, published_files
+
+
+def _annotate_history_evidence(
+    messages: list[dict[str, Any]],
+    session_dir: Path,
+    *,
+    owner_key: str | None = None,
+) -> list[dict[str, Any]]:
+    # Browser-provided completion, coverage and file flags are presentation data.
+    terminal_events, outdated_sources, published_files = _load_turn_journal_evidence(session_dir)
+    source_evidence_cache: dict[
+        str,
+        tuple[Path, dict[str, dict[str, Any]], set[tuple[str, str]], dict[str, dict[str, str]]] | None,
+    ] = {}
+
+    def _resolve_source_evidence(
+        source_session_id: str,
+    ) -> tuple[Path, dict[str, dict[str, Any]], set[tuple[str, str]], dict[str, dict[str, str]]] | None:
+        if not owner_key or not source_session_id or source_session_id == session_dir.name:
+            return None
+        if source_session_id in source_evidence_cache:
+            return source_evidence_cache[source_session_id]
+        try:
+            src_dir, _ = _require_owned_session_dir(
+                source_session_id,
+                owner_key=owner_key,
+                base_dir=session_dir.parent,
+            )
+        except WorkbenchError:
+            source_evidence_cache[source_session_id] = None
+            return None
+        loaded = (src_dir, *_load_turn_journal_evidence(src_dir))
+        source_evidence_cache[source_session_id] = loaded
+        return loaded
+
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        turn_id = message.get("runtimeTurnId")
+        continued_from = str(message.get("continuedFromSessionId") or "").strip()
+        evidence_dir = session_dir
+        msg_terminals = terminal_events
+        msg_outdated = outdated_sources
+        msg_published = published_files
+        if continued_from and continued_from != session_dir.name:
+            resolved_src = _resolve_source_evidence(continued_from)
+            if resolved_src is not None:
+                evidence_dir, msg_terminals, msg_outdated, msg_published = resolved_src
+            else:
+                msg_terminals, msg_outdated, msg_published = {}, set(), {}
+        terminal = msg_terminals.get(turn_id, {}) if isinstance(turn_id, str) else {}
+        recorded = terminal.get("event")
+        message.pop("verification", None)
+        message.pop("verificationCandidate", None)
+        message.pop("taskPlan", None)
+        message.pop("verifiedInput", None)
+        message.pop("recipeCandidate", None)
+        message["historyVerification"] = "unknown"
+        message["historyExecution"] = {
+            "turn.done": "ended", "turn.incomplete": "incomplete", "turn.blocked": "blocked",
+            "turn.error": "failed", "turn.cancelled": "cancelled", "turn.disconnected": "disconnected",
+        }.get(recorded, "unknown")
+        message["turnOutcome"] = {
+            "turn.error": "failed", "turn.cancelled": "cancelled", "turn.blocked": "blocked",
+        }.get(recorded, "incomplete")
+        message["canCompileSkill"] = False
+        collections = message.get("collections")
+        if isinstance(collections, list):
+            for item in collections:
+                if isinstance(item, dict) and isinstance(item.get("coverage"), dict):
+                    if item["coverage"].get("status") == "complete":
+                        item["coverage"].update(status="unknown", reason="HISTORICAL_COLLECTION")
+        for key in ("charts", "chart", "pageTrend", "analysisCharts"):
+            charts = message.get(key)
+            for chart in charts if isinstance(charts, list) else [charts]:
+                if isinstance(chart, dict) and isinstance(chart.get("chart"), dict):
+                    chart = chart["chart"]
+                if isinstance(chart, dict) and isinstance(chart.get("coverage"), dict):
+                    if chart["coverage"].get("status") == "complete":
+                        chart["coverage"]["status"] = "unknown"
+        saved_evidence = dict(msg_published.get(turn_id, {})) if isinstance(turn_id, str) else {}
+        terminal_evidence = terminal.get("artifact_digests")
+        if isinstance(terminal_evidence, dict):
+            saved_evidence = {**terminal_evidence, **saved_evidence}
+        artifacts = message.get("artifacts")
+        files = [a for a in artifacts if isinstance(a, dict)] if isinstance(artifacts, list) else []
+        if isinstance(message.get("excelArtifact"), dict):
+            files.append(message["excelArtifact"])
+        current_evidence = snapshot_artifact_evidence(evidence_dir, files) if saved_evidence else {}
+        for artifact in files:
+            artifact["historyIntegrity"] = "unknown"
+            artifact.pop("historyArtifactRef", None)
+            try:
+                relative = Path(str(artifact.get("file_path") or "")).relative_to(evidence_dir).as_posix()
+            except ValueError:
+                continue
+            if requires_delivery_receipt(Path(relative)) and relative not in msg_published.get(turn_id, {}):
+                artifact["file_exists"] = False
+                continue
+            if (turn_id, relative) in msg_outdated:
+                continue
+            if relative in saved_evidence:
+                unchanged = saved_evidence[relative] == current_evidence.get(relative)
+                artifact["historyIntegrity"] = "unchanged" if unchanged else "changed"
+                if not unchanged:
+                    artifact["file_exists"] = False
+                else:
+                    artifact["historyArtifactRef"] = relative
+    return messages
+
+
+def read_verified_history_artifact(
+    session_id: str, owner: str, turn_id: str, artifact_ref: str,
+    *, validate_sources: Callable[[dict[str, list[str]]], None] | None = None,
+) -> tuple[bytes, str]:
+    """Recheck the saved digest and return those same bytes for historical download."""
+    directory, _ = _require_owned_session_dir(session_id, owner_key=owner)
+    relative = Path(artifact_ref)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts or len(artifact_ref) > 512:
+        raise WorkbenchError(404, "FILE_NOT_FOUND", "未找到可核验的历史文件")
+    path = directory / relative
+    expected = None
+    sources = {}
+    legacy_source_policy = requires_delivery_receipt(relative)
+    published_digest = None
+    try:
+        with (directory / "turns.jsonl").open(encoding="utf-8") as journal:
+            for line in journal:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("turn_id") == turn_id:
+                    digests = event.get("artifact_digests")
+                    if isinstance(digests, dict) and isinstance(digests.get(relative.as_posix()), str):
+                        expected = digests[relative.as_posix()]
+                        if event.get("event") == "artifact.published":
+                            sources = event.get("delivery_sources", {})
+                            legacy_source_policy = not _valid_publication(event)
+                            published_digest = expected
+        if published_digest is not None and published_digest != expected:
+            raise WorkbenchError(409, "WORKBENCH_ARTIFACT_CHANGED", "历史文件凭据不一致")
+        if legacy_source_policy:
+            raise WorkbenchError(409, "WORKBENCH_REPORT_REVALIDATION_REQUIRED", "旧报表的来源权限记录不完整，请从原数据集重新生成")
+        if not isinstance(expected, str) or path.resolve() != path or not path.is_file():
+            raise WorkbenchError(404, "FILE_NOT_FOUND", "未找到可核验的历史文件")
+        with path.open("rb") as file:
+            data = file.read(16 * 1024 * 1024 + 1)
+    except (OSError, RuntimeError) as exc:
+        raise WorkbenchError(404, "FILE_NOT_FOUND", "未找到可核验的历史文件") from exc
+    if not 0 < len(data) <= 16 * 1024 * 1024 or sha256(data).hexdigest() != expected:
+        raise WorkbenchError(409, "WORKBENCH_ARTIFACT_CHANGED", "历史文件内容已变化")
+    if validate_sources is not None and sources:
+        validate_sources(sources)
+    return data, path.name
+
+
 def get_session_detail(
     wb_session_id: str,
     *,
@@ -637,7 +1386,7 @@ def get_session_detail(
     """Load persisted session metadata and messages for an owned session."""
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
     with _HISTORY_LOCK:
-        session_dir, _binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
+        session_dir, binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
         meta = _read_session_meta(session_dir)
         messages_path = session_dir / "messages.json"
         if meta is None or not messages_path.is_file():
@@ -646,11 +1395,12 @@ def get_session_detail(
             raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败") from exc
+    enriched_meta = _enrich_session_summary(session_dir, meta, binding)
     messages = _annotate_message_file_availability(
         raw_messages if isinstance(raw_messages, list) else [],
         session_dir=session_dir,
     )
-    return {"session": meta, "messages": messages}
+    return {"session": enriched_meta, "messages": _annotate_history_evidence(messages, session_dir, owner_key=owner)}
 
 
 def delete_session(
@@ -666,8 +1416,9 @@ def delete_session(
         session_dir, binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
         if session_dir.parent.resolve() != root or session_dir.resolve() != session_dir:
             raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
-    with claim_session_activity(wb_session_id, base_dir=root):
+    with claim_session_activity(wb_session_id, base_dir=root), _claim_session_assets(wb_session_id, root):
         if session_dir.exists():
+            _tombstone_session(session_dir)
             shutil.rmtree(session_dir)
     return {"deleted": True, "wb_session_id": wb_session_id, "app_id": binding["app_id"]}
 
@@ -740,7 +1491,12 @@ def _summarize_step_trace(raw_trace: Any, *, max_steps: int = 6) -> str:
     return summary
 
 
-def load_recent_history_turns(session_dir: Path, *, limit: int = 12) -> list[dict[str, Any]]:
+def load_recent_history_turns(
+    session_dir: Path,
+    *,
+    limit: int = 12,
+    include_file_paths: bool = True,
+) -> list[dict[str, Any]]:
     """Read compact recent messages from disk so a cold-restarted DeepAgent can resume seamlessly."""
     messages_path = session_dir / "messages.json"
     try:
@@ -759,25 +1515,60 @@ def load_recent_history_turns(session_dir: Path, *, limit: int = 12) -> list[dic
         if role not in {"user", "assistant"}:
             continue
         content = str(msg.get("content") or "").strip()[:_MAX_HISTORY_CONTENT_CHARS]
+        is_continued = bool(msg.get("continuedFromSessionId"))
+        emit_paths = include_file_paths and not is_continued
         files: list[str] = []
         for att in msg.get("attachments") or []:
             if isinstance(att, dict) and att.get("filename"):
                 files.append(f"附件:{att['filename']}")
         for art in msg.get("artifacts") or []:
             if isinstance(art, dict) and art.get("filename"):
-                fp = str(art.get("file_path") or "")
+                fp = str(art.get("file_path") or "") if emit_paths else ""
                 files.append(f"产物:{art['filename']}({fp})" if fp else f"产物:{art['filename']}")
         excel_art = msg.get("excelArtifact")
         if isinstance(excel_art, dict) and excel_art.get("filename"):
-            fp = str(excel_art.get("file_path") or "")
+            fp = str(excel_art.get("file_path") or "") if emit_paths else ""
             files.append(f"Excel:{excel_art['filename']}({fp})" if fp else f"Excel:{excel_art['filename']}")
         steps = _summarize_step_trace(msg.get("stepTrace")) if role == "assistant" else ""
         if content or files or steps:
             turn: dict[str, Any] = {"role": role, "content": content, "files": files}
             if steps:
                 turn["steps"] = steps
+            if is_continued:
+                turn["continued"] = True
             turns.append(turn)
     return turns
+
+
+def load_owned_continuation_history_turns(
+    source_session_id: str,
+    *,
+    owner_key: str,
+    app_id: str,
+    limit: int = 12,
+    base_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Authorize and load read-only historical turns to seed a newly forked continuation session.
+
+    Enforces owner and app_id boundaries on disk and strips source-session file paths so a
+    forked session inherits conversational intent without gaining cross-session filesystem paths.
+    """
+    clean_id = validate_session_id(source_session_id)
+    clean_app_id = str(app_id or "").strip()
+    if not clean_app_id:
+        raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
+    with _HISTORY_LOCK:
+        source_dir = _resolve_session_dir(clean_id, base_dir=base_dir, create=False)
+        if not source_dir.exists():
+            return []
+        binding = _read_binding(source_dir)
+        if binding is None or binding["owner"] != owner_key:
+            raise WorkbenchError(403, "WORKBENCH_CONTINUATION_FORBIDDEN", "无权承接该历史会话")
+        meta = _read_session_meta(source_dir) or {}
+        source_app_id = str(binding.get("app_id") or meta.get("app_id") or "").strip()
+        if source_app_id != clean_app_id:
+            raise WorkbenchError(403, "WORKBENCH_CONTINUATION_FORBIDDEN", "不能跨应用承接历史会话")
+        return load_recent_history_turns(source_dir, limit=limit, include_file_paths=False)
 
 
 def resolve_mentioned_open_tabs(
@@ -867,3 +1658,22 @@ def resolve_mentioned_open_tabs(
             merged_by_id[tab["app_id"]]["mentioned_by_at"] = True
 
     return list(merged_by_id.values())[:MAX_REFERENCED_TABS], mentioned
+
+
+def session_storage_for_owner(
+    session_id: str, *, cleanup: bool, preview: str | None = None,
+) -> dict[str, int | str]:
+    """Resolve and recheck ownership, including when a preview predates an account switch."""
+    from .session_storage import cleanup_session_storage, preview_storage
+
+    owner = resolve_active_owner_key()
+    directory, _ = _require_owned_session_dir(session_id, owner_key=owner)
+    if cleanup:
+        if not isinstance(preview, str) or not preview:
+            raise WorkbenchError(409, "STORAGE_CHANGED", "Refresh the inventory")
+        with claim_desktop(directory.parent):
+            result = cleanup_session_storage(directory, expected=preview, owner=owner)
+    else:
+        result = preview_storage(directory)
+    assert_active_owner(owner)
+    return result

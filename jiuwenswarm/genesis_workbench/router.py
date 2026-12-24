@@ -16,6 +16,7 @@ from jiuwenswarm.genesis_workbench.assistant import (
     append_audit_event,
     archive_workbench_download,
 )
+from jiuwenswarm.genesis_workbench.assistants.router import dispatch_assistant_workbench_request
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.file_parser import (
     decode_uploaded_file_bytes,
@@ -23,21 +24,21 @@ from jiuwenswarm.genesis_workbench.file_parser import (
     read_local_allowed_file,
 )
 from jiuwenswarm.genesis_workbench.history_store import (
-    MAX_SESSIONS_PER_APP,
+    DEFAULT_SESSIONS_PAGE_SIZE,
     delete_session,
     get_session_detail,
-    list_app_sessions,
+    list_app_deliverables,
+    list_app_sessions_page,
     resolve_session_file,
     save_session_snapshot,
     save_session_upload,
+    session_storage_for_owner,
+    update_session_meta,
 )
 from jiuwenswarm.genesis_workbench.models import MAX_DOCK_ITEMS
 from jiuwenswarm.genesis_workbench.platform_client import (
     WorkbenchPlatformClient,
     get_workbench_platform_client,
-)
-from jiuwenswarm.genesis_workbench.skills_recorder import (
-    list_recorded_workbench_skills,
 )
 from jiuwenswarm.genesis_workbench.store import WorkbenchStore, get_workbench_store
 from jiuwenswarm.genesis_workbench.url_inspector import inspect_url_metadata
@@ -47,6 +48,7 @@ logger = logging.getLogger(__name__)
 GENESIS_WORKBENCH_PREFIX = "/api/genesis/workbench"
 _MAX_JSON_BODY_BYTES = 6 * 1024 * 1024
 _MAX_FILE_PARSE_BODY_BYTES = 12 * 1024 * 1024
+_MAX_ASSISTANT_PACKAGE_BODY_BYTES = 28 * 1024 * 1024
 
 
 def _is_same_origin(handler: Any) -> bool:
@@ -144,6 +146,23 @@ def dispatch_genesis_workbench_request(
         return True
 
     try:
+        # /api/genesis/workbench/assistants/* (P6/P7 isolated assistant assembly & distribution router)
+        assistant_body_limit = (
+            _MAX_ASSISTANT_PACKAGE_BODY_BYTES
+            if subpath.startswith("/assistants/packages/")
+            else _MAX_JSON_BODY_BYTES
+        )
+        if dispatch_assistant_workbench_request(
+            method=method,
+            subpath=subpath,
+            parsed=parsed,
+            read_json_body=lambda: _read_json_body(handler, max_bytes=assistant_body_limit),
+            write_json=lambda status, payload: _write_json(handler, status, payload),
+            wb_store=wb_store,
+            wb_platform=wb_platform,
+        ):
+            return True
+
         # GET /api/genesis/workbench/catalog
         if method == "GET" and subpath == "/catalog":
             _write_json(handler, 200, _build_merged_catalog(wb_store, wb_platform, force_refresh=False))
@@ -296,6 +315,7 @@ def dispatch_genesis_workbench_request(
                 stored = save_session_upload(
                     wb_session_id=wb_session_id, app_id=app_id, attachment_id=attachment["attachment_id"],
                     filename=filename, raw_bytes=raw_bytes,
+                    session_instance_id=body.get("session_instance_id"),
                 )
                 attachment["local_path"] = stored["local_path"]
                 attachment["download_url"] = stored["download_url"]
@@ -304,39 +324,96 @@ def dispatch_genesis_workbench_request(
             _write_json(handler, 200, {"attachment": attachment})
             return True
 
-        # GET /api/genesis/workbench/sessions?app_id=<app_id>&limit=5
+        if subpath == "/storage" and method in {"GET", "POST"}:
+            from .storage_manager import manage
+
+            _write_json(handler, 200, manage(_read_json_body(handler) if method == "POST" else None))
+            return True
+
+        # GET /api/genesis/workbench/sessions?app_id=<app_id>&limit=20&offset=0&q=&binding_source=&has_files=
         if method == "GET" and subpath == "/sessions":
             qs = parse_qs(parsed.query or "")
             app_id = str((qs.get("app_id") or [""])[0] or "").strip()
-            raw_limit = str((qs.get("limit") or [str(MAX_SESSIONS_PER_APP)])[0] or "").strip()
+            raw_limit = str((qs.get("limit") or [str(DEFAULT_SESSIONS_PAGE_SIZE)])[0] or "").strip()
+            raw_offset = str((qs.get("offset") or ["0"])[0] or "").strip()
+            query_text = str((qs.get("q") or [""])[0] or "")
+            binding_source = str((qs.get("binding_source") or [""])[0] or "").strip() or None
+            raw_has_files = str((qs.get("has_files") or [""])[0] or "").strip().lower()
+            has_files = raw_has_files in {"1", "true", "yes"}
             try:
                 limit = int(raw_limit)
             except ValueError:
-                limit = MAX_SESSIONS_PER_APP
-            sessions = list_app_sessions(app_id, limit=limit)
-            _write_json(
-                handler,
-                200,
-                {
-                    "app_id": app_id,
-                    "max_sessions": MAX_SESSIONS_PER_APP,
-                    "sessions": sessions,
-                },
+                limit = DEFAULT_SESSIONS_PAGE_SIZE
+            try:
+                offset = int(raw_offset)
+            except ValueError:
+                offset = 0
+            page = list_app_sessions_page(
+                app_id,
+                limit=limit,
+                offset=offset,
+                query=query_text,
+                binding_source=binding_source,
+                has_files=has_files,
             )
+            _write_json(handler, 200, page)
+            return True
+
+        # GET /api/genesis/workbench/sessions/deliverables?app_id=<app_id>&limit=50&offset=0&q=&binding_source=
+        if method == "GET" and subpath == "/sessions/deliverables":
+            qs = parse_qs(parsed.query or "")
+            app_id = str((qs.get("app_id") or [""])[0] or "").strip()
+            raw_limit = str((qs.get("limit") or ["50"])[0] or "").strip()
+            raw_offset = str((qs.get("offset") or ["0"])[0] or "").strip()
+            query_text = str((qs.get("q") or [""])[0] or "")
+            binding_source = str((qs.get("binding_source") or [""])[0] or "").strip() or None
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                limit = 50
+            try:
+                offset = int(raw_offset)
+            except ValueError:
+                offset = 0
+            result = list_app_deliverables(
+                app_id,
+                limit=limit,
+                offset=offset,
+                query=query_text,
+                binding_source=binding_source,
+            )
+            _write_json(handler, 200, result)
             return True
 
         # /api/genesis/workbench/sessions/<wb_session_id>[/files/<category>/<filename>]
         if subpath.startswith("/sessions/"):
             rest = subpath[len("/sessions/"):]
             parts = [unquote(part) for part in rest.split("/") if part]
+            if len(parts) == 2 and parts[1] == "storage" and method in {"GET", "POST"}:
+                body = _read_json_body(handler) if method == "POST" else {}
+                if method == "POST" and (body.get("action") != "cleanup_expired" or set(body) - {"action", "preview"}):
+                    raise WorkbenchError(400, "INVALID_STORAGE_ACTION", "请明确选择清理过期暂存")
+                _write_json(handler, 200, session_storage_for_owner(
+                    parts[0], cleanup=method == "POST", preview=body.get("preview"),
+                ))
+                return True
             if len(parts) == 4 and parts[1] == "files" and method in {"GET", "HEAD"}:
                 session_id, _files_kw, category, filename = parts
+                qs = parse_qs(parsed.query or "")
+                inline_mode = str((qs.get("inline") or [""])[0] or "").strip().lower() in {"1", "true", "yes"}
                 file_path, mime = resolve_session_file(session_id, category, filename)
                 raw = file_path.read_bytes()
                 handler.send_response(200)
                 handler.send_header("Content-Type", mime)
                 handler.send_header("X-Content-Type-Options", "nosniff")
-                handler.send_header("Content-Security-Policy", "sandbox")
+                if inline_mode:
+                    if mime in {"text/html", "application/xhtml+xml", "image/svg+xml"}:
+                        handler.send_header(
+                            "Content-Security-Policy",
+                            "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+                        )
+                else:
+                    handler.send_header("Content-Security-Policy", "sandbox")
                 handler.send_header("Cache-Control", "private, max-age=3600")
                 handler.send_header("Content-Length", str(len(raw)))
                 handler.end_headers()
@@ -360,8 +437,20 @@ def dispatch_genesis_workbench_request(
                         agent_name=str(body.get("agent_name") or ""),
                         title=str(body.get("title") or ""),
                         referenced_apps=body.get("referenced_apps") if isinstance(body.get("referenced_apps"), list) else None,
+                        session_instance_id=body.get("session_instance_id"),
                     )
                     _write_json(handler, 200, saved)
+                    return True
+                if method == "PATCH":
+                    body = _read_json_body(handler)
+                    if set(body) - {"title", "pinned"}:
+                        raise WorkbenchError(400, "INVALID_SESSION_UPDATE", "仅支持修改标题或置顶状态")
+                    updated = update_session_meta(
+                        session_id,
+                        title=body.get("title") if "title" in body else None,
+                        pinned=body.get("pinned") if "pinned" in body else None,
+                    )
+                    _write_json(handler, 200, {"session": updated})
                     return True
                 if method == "DELETE":
                     deleted = delete_session(session_id)
@@ -404,13 +493,6 @@ def dispatch_genesis_workbench_request(
             )
             _write_json(handler, 201, {"item": item})
             return True
-
-        # GET /api/genesis/workbench/skills
-        if method == "GET" and subpath == "/skills":
-            skills = list_recorded_workbench_skills()
-            _write_json(handler, 200, {"skills": skills})
-            return True
-
 
         _write_json(handler, 404, WorkbenchError(404, "NOT_FOUND", "未找到对应的工作台接口").to_dict())
         return True

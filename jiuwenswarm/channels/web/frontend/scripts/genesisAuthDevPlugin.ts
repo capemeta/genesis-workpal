@@ -141,13 +141,18 @@ export function genesisAuthDevPlugin(repoRoot: string): Plugin {
           if (automationRefine) {
             proxyReq.setTimeout(360_000);
           }
-          if (workbenchRuntime || automationRefine) {
-            res.once('close', () => {
-              if (!res.writableEnded) proxyReq.destroy();
-            });
-          }
+          // Always abort the upstream local bridge request when the browser cancels or times out
+          // so aborted requests never linger and tie up backend threads.
+          let clientAborted = false;
+          res.once('close', () => {
+            if (!res.writableEnded) {
+              clientAborted = true;
+              proxyReq.destroy();
+            }
+          });
 
           proxyReq.on('error', (err) => {
+            if (clientAborted) return;
             readyPromise = null;
             if (!res.headersSent) {
               res.statusCode = 502;

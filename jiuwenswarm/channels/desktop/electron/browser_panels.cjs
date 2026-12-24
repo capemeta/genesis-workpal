@@ -35,7 +35,7 @@ function evictionCandidates(views, preserveId, activeId, isAlive = processAlive)
     .sort(([, a], [, b]) => a.lastActive - b.lastActive);
 }
 
-function createTargetHandler({ token, ensureView, getView, changed }) {
+function createTargetHandler({ token, ensureView, getView, changed, handleAutomation }) {
   return async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -43,13 +43,32 @@ function createTargetHandler({ token, ensureView, getView, changed }) {
       res.statusCode = status;
       res.end(JSON.stringify(body));
     };
-    // This endpoint is for local MCP clients, never browser-origin requests.
+    // This endpoint is for local MCP / automation runtime clients, never browser-origin requests.
     if (req.headers.origin || req.headers.authorization !== `Bearer ${token}`) {
       reply(403, { error: 'browser target authorization required' });
       return;
     }
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname.startsWith('/automation/')) {
+        if (req.method !== 'POST') return reply(405, { error: 'POST required' });
+        if (typeof handleAutomation !== 'function') return reply(404, { error: 'automation bridge disabled' });
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > 512 * 1024) return reply(413, { error: 'payload too large' });
+          chunks.push(chunk);
+        }
+        let body = {};
+        try {
+          body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        } catch {
+          return reply(400, { error: 'invalid json body' });
+        }
+        const out = await handleAutomation(url.pathname, body);
+        return reply(out?.statusCode || 200, out?.body ?? out);
+      }
       const sessionId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
       if (!sessionId) return reply(400, { error: 'session id required' });
       const identity = panelIdentity(sessionId, url.searchParams.get('member'), url.searchParams.get('label'));

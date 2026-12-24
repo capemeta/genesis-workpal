@@ -1,0 +1,166 @@
+{
+  "vocab_version": "1.1-workpal-claim",
+  "platform_compat_version": "1.0",
+  "status": "proposed_claim",
+  "description": "WorkPal 本机认领的能力词汇表。derived.egress 仅记录离开组织/应用受管边界的数据外发目标；模型位置另以 derived.model_zone 显式呈现，不将同租户受管内网网关误判为外部外发。未登记工具、动作或模型去向一律按 unknown_ceiling 与 unknown_destination 兜底拦截。",
+  "unknown_ceiling": 2,
+  "unknown_egress": "unknown_destination",
+  "model_egress_zones": {
+    "local": {
+      "ceiling": 0,
+      "egress_tags": [],
+      "leaves_device": false,
+      "leaves_org_boundary": false,
+      "description": "本机推理模型，数据不离开当前设备"
+    },
+    "intranet": {
+      "ceiling": 0,
+      "egress_tags": [],
+      "leaves_device": true,
+      "leaves_org_boundary": false,
+      "description": "企业受管内网模型网关：数据在同租户组织边界内处理，不触发无外发分享拦截，但在 UI 与 P6.4 严格本地委派中显式区分"
+    },
+    "external": {
+      "ceiling": 0,
+      "egress_tags": ["model:external_cloud"],
+      "leaves_device": true,
+      "leaves_org_boundary": true,
+      "description": "外部云端模型：数据离开组织受管边界，计入 derived.egress 并阻断无外发分享"
+    },
+    "unknown": {
+      "ceiling": 0,
+      "egress_tags": ["model:unknown_destination"],
+      "leaves_device": true,
+      "leaves_org_boundary": true,
+      "description": "未声明或无法核实归属的模型端点，零信任按外部外发处理"
+    }
+  },
+  "capabilities": [
+    {
+      "id": "page.read",
+      "ceiling": 0,
+      "egress": false,
+      "needs": [],
+      "platform_synced": true,
+      "description": "读取页面内容、截图、切换视图，不改变业务系统",
+      "maps": {
+        "builtin_tools": [
+          "inspect_page",
+          "scroll",
+          "wait",
+          "go_back",
+          "switch_tab",
+          "capture_screenshot",
+          "read_attachment"
+        ],
+        "flow_ops_v2": [],
+        "legacy_flow_ops": ["switch_tab", "wait_for", "capture_screenshot", "human_checkpoint"]
+      }
+    },
+    {
+      "id": "page.api_read",
+      "ceiling": 0,
+      "egress": false,
+      "needs": [],
+      "platform_synced": true,
+      "description": "通过受控页面接口或受权来源读取数据与表格",
+      "maps": {
+        "builtin_tools": ["list_apis", "read_api_data", "fetch_paginated"],
+        "flow_ops_v2": ["data.collect"],
+        "legacy_flow_ops": ["capture_api", "read_api_data", "fetch_paginated", "extract_table"]
+      }
+    },
+    {
+      "id": "data.compute",
+      "ceiling": 0,
+      "egress": false,
+      "needs": [],
+      "platform_synced": false,
+      "platform_fallback_id": "page.api_read",
+      "description": "本机确定性统计、聚合与双来源对账，不外发数据",
+      "maps": {
+        "builtin_tools": [],
+        "flow_ops_v2": ["data.aggregate", "data.compare"],
+        "legacy_flow_ops": []
+      }
+    },
+    {
+      "id": "page.read_query",
+      "ceiling": 0,
+      "egress": false,
+      "needs": [],
+      "platform_synced": false,
+      "description": "Definition v2 编译期已证明仅用于只读查询的受控筛选填写、选择与查询点击（严禁提交或保存）",
+      "maps": {
+        "builtin_tools": [],
+        "flow_ops_v2": ["browser.fill", "browser.select", "browser.click"],
+        "legacy_flow_ops": []
+      }
+    },
+    {
+      "id": "page.interact",
+      "ceiling": 1,
+      "egress": false,
+      "needs": [],
+      "platform_synced": true,
+      "description": "通用页面点击、导航、填写或选择，逐次需要用户确认",
+      "maps": {
+        "builtin_tools": ["click", "navigate", "fill", "select"],
+        "flow_ops_v2": [],
+        "legacy_flow_ops": ["navigate", "click"]
+      }
+    },
+    {
+      "id": "file.export_local",
+      "ceiling": 0,
+      "egress": false,
+      "needs": ["file.write_local"],
+      "platform_synced": true,
+      "description": "将已核验计算结果渲染并写入本机受控目录（Word/Excel/PPT）",
+      "maps": {
+        "builtin_tools": ["export_excel"],
+        "flow_ops_v2": ["artifact.render"],
+        "legacy_flow_ops": ["run_transform"]
+      }
+    },
+    {
+      "id": "business.write",
+      "ceiling": 2,
+      "egress": false,
+      "needs": [],
+      "platform_synced": true,
+      "description": "向业务系统提交写入、批量修改或高风险操作（禁止同事分享，须企业评审）",
+      "maps": {
+        "builtin_tools": [],
+        "flow_ops_v2": [],
+        "legacy_flow_ops": ["fill", "select", "foreach_row"]
+      }
+    },
+    {
+      "id": "desktop.robot",
+      "ceiling": 2,
+      "egress": false,
+      "needs": ["desktop.robot"],
+      "platform_synced": true,
+      "description": "桌面机器人步骤，用于无接口旧客户端（P8 按需验证，禁止同事分享）",
+      "maps": {
+        "builtin_tools": [],
+        "flow_ops_v2": [],
+        "legacy_flow_ops": []
+      }
+    },
+    {
+      "id": "connector.call",
+      "ceiling": 1,
+      "egress": true,
+      "needs": [],
+      "platform_synced": true,
+      "description": "调用受管连接器（MCP 工具），数据离开当前页面应用边界",
+      "maps": {
+        "builtin_tools": [],
+        "flow_ops_v2": [],
+        "legacy_flow_ops": []
+      }
+    }
+  ]
+}

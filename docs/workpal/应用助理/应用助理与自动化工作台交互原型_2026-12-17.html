@@ -225,9 +225,9 @@ function flowPage(){
  return `<div class="hub between"><div class="row"><h2>能力中心</h2>${['智能体','技能','连接器'].map(t=>B('outside:'+t,t,'','link hide-xs')).join('')}${B('go:1','自动化流程','workflow','tint')}</div>${B('backtasks','返回应用助理','arrow-left','secondary mini')}</div>${studio()}`
 }
 function guide(){
- modal('原型导览',N('仅供评审切换产品视角。正式 WorkPal 不提供 Studio 管理入口。所有数据、试跑和发布均为本页模拟，刷新后重置。')+[
+ modal('原型导览','<a href="应用助理工作台与分享发布交互原型_2026-12-19.html#app">新版 WorkPal · 示教与常用任务</a><a href="应用助理工作台与分享发布交互原型_2026-12-19.html#flows">新版 WorkPal · 专业流程编辑</a>'+N('仅供评审切换产品视角。正式 WorkPal 不提供 Studio 管理入口。所有数据、试跑和发布均为本页模拟，刷新后重置。')+[
  ['go:0','WorkPal · 应用中心','点专员名称切换个人助理，或点增强添加个人能力。','store'],
- ['go:1','WorkPal · 能力中心','调试个人流程，添加 RPA 归档并核对回执。','workflow'],
+ ['go:1','WorkPal · 能力中心','远期示意 · 机器人归档与回执。当前流程编辑请打开新版。','workflow'],
  ['adminDemo:0','启元AI Studio · 企业管理员','设置 → 平台治理 → 工作台应用 → 应用助理。','building-2'],
  ['adminDemo:1','启元AI Studio · 受托 IT 团队','选用已发布专家、技能与知识库，交企业复核。','users-round']
  ].map(([a,t,s,i])=>`<button class="choice" data-a="${a}">${M(i,'bot')}<span class="grow"><b>${t}</b><small>${s}</small></span>${I('chevron-right')}</button>`).join('')+B('restart','重置全部演示数据','rotate-ccw','link'))

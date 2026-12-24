@@ -1,0 +1,65 @@
+'use strict';
+
+const { ALLOWED_ACTIONS, ALLOWED_DIRECT_ACTIONS, createWorkpalUpdates, normalizeConfiguredUrl, readLocalState, writeLocalState } = require('./service.cjs');
+const {
+  CANCEL_CHANNEL,
+  CHECK_CHANNEL,
+  DEFER_CHANNEL,
+  DOWNLOAD_CHANNEL,
+  GET_STATE_CHANNEL,
+  INSTALL_CHANNEL,
+  OPEN_PORTAL_CHANNEL,
+  OPEN_RECOVERY_CHANNEL,
+  SET_ACCOUNT_CHANNEL,
+  registerWorkpalUpdatesIpc,
+} = require('./ipc.cjs');
+const { detectPlatform } = require('./platform.cjs');
+const verification = require('./verification.cjs');
+const {
+  INSTALL_DESCRIPTION_FILENAME,
+  INSTALL_DESCRIPTION_SIGNATURE_FILENAME,
+  TARGET_PROFILES,
+  TRUST_FILENAME,
+  baseIdentity,
+  deriveNativeVersion,
+  loadInstallIdentity,
+  profileForTargetKey,
+  validateDescription,
+  verifyDetachedSignature,
+} = require('./identity.cjs');
+
+module.exports = {
+  ALLOWED_ACTIONS,
+  ALLOWED_DIRECT_ACTIONS,
+  CANCEL_CHANNEL,
+  CHECK_CHANNEL,
+  DEFER_CHANNEL,
+  DOWNLOAD_CHANNEL,
+  GET_STATE_CHANNEL,
+  INSTALL_CHANNEL,
+  INSTALL_DESCRIPTION_FILENAME,
+  INSTALL_DESCRIPTION_SIGNATURE_FILENAME,
+  OPEN_PORTAL_CHANNEL,
+  OPEN_RECOVERY_CHANNEL,
+  SET_ACCOUNT_CHANNEL,
+  TARGET_PROFILES,
+  TRUST_FILENAME,
+  baseIdentity,
+  createWorkpalUpdates,
+  deriveNativeVersion,
+  detectPlatform,
+  loadInstallIdentity,
+  normalizeConfiguredUrl,
+  profileForTargetKey,
+  readLocalState,
+  registerWorkpalUpdatesIpc,
+  validateDescription,
+  verification,
+  assessManualInstall: verification.assessManualInstall,
+  readDebControl: verification.readDebControl,
+  verifyLoongsonDeb: verification.verifyLoongsonDeb,
+  verifyReleaseManifest: verification.verifyReleaseManifest,
+  verifyWindowsInstaller: verification.verifyWindowsInstaller,
+  verifyDetachedSignature,
+  writeLocalState,
+};

@@ -23,8 +23,17 @@ DEFAULT_ASSISTANT_WEB_URL = "http://127.0.0.1:8101/genesis-assistant"
 DEFAULT_STUDIO_WEB_URL = "http://127.0.0.1:8100/genesis-studio"
 DEFAULT_CLIENT_ID = "genesis-workpal-native"
 _LEGACY_WORKPAL_CLIENT_ID = "genesis-worker-native"
-DEFAULT_SCOPES = "openid profile offline_access platform.models.invoke platform.skills.read"
+ASSIST_SCOPE = "platform.assist.use"
+DEFAULT_SCOPES = (
+    "openid profile offline_access platform.models.invoke "
+    "platform.skills.read platform.assist.use"
+)
 DEFAULT_HTTP_TIMEOUT_SECONDS = 10.0
+
+
+def has_assist_scope(scopes: str | None) -> bool:
+    """Return True if the space-delimited OAuth scope string includes platform.assist.use."""
+    return ASSIST_SCOPE in str(scopes or "").split()
 
 _CONFIG_LOCK = threading.Lock()
 

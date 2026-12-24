@@ -118,6 +118,8 @@ ELECTRON_SHELL_FILES=(
     cdp_port.cjs
     browser_panels.cjs
     workbench_views.cjs
+    workbench_targets.cjs
+    workbench_recording.cjs
     workbench_session_preload.cjs
     app_market_windows.cjs
     app_market_resources.cjs
@@ -136,6 +138,24 @@ ELECTRON_SHELL_FILES=(
 for f in "${ELECTRON_SHELL_FILES[@]}"; do
     cp "${DESKTOP_DIR}/${f}" "${APP_DIR}/${f}"
 done
+
+# WorkPal isolated desktop update module (identity / recovery state; P0 phase).
+if [[ ! -d "${DESKTOP_DIR}/workpal_updates" ]]; then
+    echo "ERROR: WorkPal desktop update module is missing: ${DESKTOP_DIR}/workpal_updates" >&2
+    exit 1
+fi
+cp -a "${DESKTOP_DIR}/workpal_updates" "${APP_DIR}/workpal_updates"
+
+if [[ -n "${WORKPAL_INSTALL_DESCRIPTION_DIR:-}" ]]; then
+    mkdir -p "${APP_DIR}/workpal-update"
+    for update_file in install-description.json install-description.sig.json trust.json; do
+        if [[ ! -f "${WORKPAL_INSTALL_DESCRIPTION_DIR}/${update_file}" ]]; then
+            echo "ERROR: WorkPal install description input missing: ${WORKPAL_INSTALL_DESCRIPTION_DIR}/${update_file}" >&2
+            exit 1
+        fi
+        cp "${WORKPAL_INSTALL_DESCRIPTION_DIR}/${update_file}" "${APP_DIR}/workpal-update/${update_file}"
+    done
+fi
 
 # Copy icons & loading logo
 cp "${PUBLIC_GENESIS_DIR}/logo@128x128.png" "${APP_DIR}/logo.png"
@@ -211,8 +231,17 @@ REQUIRED_PAYLOAD_PATHS=(
     "resources/app/main.cjs"
     "resources/app/browser_panels.cjs"
     "resources/app/workbench_views.cjs"
+    "resources/app/workbench_targets.cjs"
+    "resources/app/workbench_recording.cjs"
     "resources/app/preload.cjs"
     "resources/app/package.json"
+    "resources/app/workpal_updates/index.cjs"
+    "resources/app/workpal_updates/identity.cjs"
+    "resources/app/workpal_updates/service.cjs"
+    "resources/app/workpal_updates/platform.cjs"
+    "resources/app/workpal_updates/verification.cjs"
+    "resources/app/workpal_updates/ipc.cjs"
+    "resources/app/workpal_updates/package.json"
     "resources/app/logo.png"
     "resources/app/dist/index.html"
     "resources/backend/${BUILD_EXECUTABLE_NAME}"
@@ -224,5 +253,13 @@ for rel in "${REQUIRED_PAYLOAD_PATHS[@]}"; do
         exit 1
     fi
 done
+if [[ -n "${WORKPAL_INSTALL_DESCRIPTION_DIR:-}" ]]; then
+    for rel in         "resources/app/workpal-update/install-description.json"         "resources/app/workpal-update/install-description.sig.json"         "resources/app/workpal-update/trust.json"; do
+        if [[ ! -e "${PAYLOAD_DIR}/${rel}" ]]; then
+            echo "ERROR: required release payload path missing: ${PAYLOAD_DIR}/${rel}" >&2
+            exit 1
+        fi
+    done
+fi
 
 echo "==> [Stage 1] Payload ready: ${PAYLOAD_DIR} ($(du -sh "${PAYLOAD_DIR}" | awk '{print $1}'))"

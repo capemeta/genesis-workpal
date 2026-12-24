@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -17,7 +18,8 @@ from jiuwenswarm.genesis_workbench.workbench_context_rail import WorkbenchContex
 from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
 
 
-async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path):
+@pytest.mark.parametrize("include_scope", [False, True])
+async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path, include_scope):
     """End-to-end flow: SPA list API capture -> status aggregation -> auto donut/hbar chart -> Word report."""
     records = [
         {"申请编号": f"CERT-{i:03d}", "状态": status, "金额": amount}
@@ -44,7 +46,7 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
                 "cross_origin_frame_count": 0,
                 "tables": [{"frame_id": "main", "table_index": 1, "kind": "html_table", "headers": ["申请编号", "状态", "金额"], "row_count": 4}],
                 "pagination": {"kind": "js_button", "frame_id": "main", "current_page": 1, "total_rows": 8},
-                "apis": [{"reqId": "cdp-api-1", "method": "POST", "urlPath": "/api/cert/apply/list", "itemsPath": "rows", "itemCount": 4, "totalCount": 8, "detectedPageParam": "pageNum", "paginatable": True}],
+                "apis": [{"reqId": "cdp-api-1", "method": "GET", "urlPath": "/api/cert/apply/list", "itemsPath": "rows", "itemCount": 4, "totalCount": 8, "detectedPageParam": "pageNum", "paginatable": True}],
             })
         if tool_name == "workbench_capture_api":
             return True, json.dumps({
@@ -55,6 +57,18 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
                 "pages_fetched": 2,
                 "total_count": 8,
                 "items_path": "rows",
+                "collection": {
+                    "protocol": "snapshot_v1", "scope_fields": [], "items_path": "rows",
+                    **({"scope_values": {}} if include_scope else {}),
+                    "scope_digest": sha256(json.dumps([
+                        "https://cloudcertify.example.test", "/api/cert/apply/list", "rows", [],
+                    ], separators=(",", ":")).encode()).hexdigest(),
+                    "snapshot_digest": "b" * 64, "key_path": "申请编号", "grain": "application",
+                    "page_rows": [4, 4], "received_rows": 8, "terminated": True,
+                    "key_digest": sha256(json.dumps(
+                        [row["申请编号"] for row in records], separators=(",", ":"),
+                    ).encode()).hexdigest(),
+                },
                 "coverage": {
                     "status": "complete",
                     "channel": "api_capture",
@@ -83,11 +97,17 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
     assert profile["ok"] is True
     assert profile["apis"][0]["reqId"] == "cdp-api-1"
 
-    captured = json.loads(await tools["workbench_capture_api_dataset"].invoke({
+    query = {
         "req_id": "cdp-api-1",
         "dataset_name": "证明申请全量记录",
         "fetch_all_pages": True,
-    }))
+        "scope_filters": {},
+    }
+    captured = json.loads(await tools["workbench_capture_api_dataset"].invoke(query))
+    if not include_scope:
+        assert not captured["ok"] and captured["code"] == "COLLECTION_SCOPE_MISMATCH"
+        assert not list(tmp_path.rglob("ds_*/metadata.json"))
+        return
     assert captured["ok"] is True
     assert captured["source_kind"] == "api_capture"
     assert captured["total_records"] == 8
@@ -137,7 +157,7 @@ async def test_api_first_full_pagination_status_analysis_and_auto_chart(tmp_path
     assert word_res["ok"] is True
     word_event = next(payload for kind, payload in events if kind == "ui.artifact")
     doc = Document(word_event["file_path"])
-    assert any("完整覆盖" in p.text for p in doc.paragraphs)
+    assert any("来源查询范围内已核对" in p.text for p in doc.paragraphs)
 
     # Excel export from api_capture dataset preserves source_channel="api".
     excel_res = json.loads(await tools["workbench_export_excel"].invoke({
@@ -213,8 +233,8 @@ def test_categorical_chart_auto_selects_horizontal_bar_for_many_or_long_labels(t
 
 def test_analyze_dataset_quarter_bucket_and_validation_errors(tmp_path):
     records = [
-        {"日期": "2026-01-15", "金额": "1,200.50"},
-        {"日期": "2026-03-20", "金额": "¥800.50"},
+        {"日期": "2026-01-15", "金额": "1200.50"},
+        {"日期": "2026-03-20", "金额": "800.50"},
         {"日期": "2026-04-02", "金额": "500"},
     ]
     saved, _, _ = datasets.save_dataset(
@@ -320,8 +340,9 @@ async def test_same_origin_iframe_navigation_and_batch_table_collection(tmp_path
                 "url": "https://legacy.example.test/cert/list.jsp",
             })
         if tool_name == "workbench_collect_paginated_table":
+            assert args["next_target"] == {"locator": {"by": "id", "value": "pageForward"}}
             return True, json.dumps({
-                "ok": True,
+                "ok": True, "frame_id": "frame_1",
                 "records": [
                     {"编号": "1", "状态": "已核发"},
                     {"编号": "2", "状态": "待补正"},
@@ -360,6 +381,7 @@ async def test_same_origin_iframe_navigation_and_batch_table_collection(tmp_path
     assert clicked["ok"] is True
 
     collected = json.loads(await tools["workbench_capture_visible_table"].invoke({
+        "next_target": {"locator": {"by": "id", "value": "pageForward"}},
         "dataset_name": "JSP全量证明申请",
         "frame_id": "frame_1",
         "collect_all_pages": True,
@@ -368,7 +390,67 @@ async def test_same_origin_iframe_navigation_and_batch_table_collection(tmp_path
     assert collected["ok"] is True
     assert collected["pages_fetched"] == 2
     assert collected["total_records"] == 3
-    assert collected["coverage"]["status"] == "complete"
+    assert collected["coverage"]["status"] == "unknown"
+    assert collector.unverified_full_capture is True
+
+
+async def test_capture_requires_exact_target_for_page_assertions_and_saves_observed_scope(tmp_path):
+    origin = "https://inventory.example.test"
+    expected = origin + "/warehouse?bin=A"
+    calls = []
+
+    async def read_browser(tool, args):
+        calls.append((tool, args))
+        if args.get("expected_url") != expected:
+            return False, json.dumps({"error": "WORKBENCH_PAGE_MISMATCH"})
+        return True, json.dumps({"source_url": origin + "/warehouse", "records": [{"SKU": "001"}]})
+
+    tab_id = "tab_" + "a" * 32
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="stocks", app_name="Warehouse", exec_mode="read_only",
+        allowed_origins=[origin], read_targets={"stocks": [origin]}, read_target_tabs={tab_id: "stocks"},
+        context_tab_id=tab_id, browser_snapshot_available=True, read_registered_browser=read_browser,
+    )
+    capture = next(tool for tool in build_workbench_host_tools(collector) if tool.card.name == "workbench_capture_visible_table")
+    args = {"dataset_name": "Warehouse A", "expected_url": expected, "expected_row": {"column": "SKU", "value": "001"}}
+    wrong_tab = json.loads(await capture.invoke({**args, "tab_id": "tab_" + "b" * 32}))
+    assert wrong_tab["code"] == "TARGET_NOT_AUTHORIZED"
+    assert calls == []
+    wrong_page = json.loads(await capture.invoke({**args, "expected_url": origin + "/other"}))
+    assert wrong_page["code"] == "WORKBENCH_PAGE_MISMATCH"
+    assert "dataset_id" not in wrong_page
+    observed = json.loads(await capture.invoke(args))
+    assert observed["ok"] is True
+    assert observed["total_records"] == 1
+    assert observed["source_tab_id"] == tab_id
+    assert observed["coverage"]["reason"] == "VISIBLE_VIEW_ONLY"
+    assert observed["coverage"]["status"] == "unknown"
+    assert calls[-1][1]["expected_row"] == args["expected_row"]
+
+
+async def test_uncertain_full_capture_preserves_dataset_but_blocks_formal_delivery(tmp_path):
+    origin = "https://orders.example.test"
+
+    async def read_browser(tool, args):
+        assert tool == "workbench_capture_api"
+        return True, json.dumps({
+            "ok": True, "source_url": origin + "/orders", "records": [{"id": "001"}],
+            "coverage": {"status": "unknown", "captured_rows": 1, "expected_rows": 1},
+        })
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="orders", app_name="Orders", exec_mode="guided_auto",
+        allowed_origins=[origin], browser_snapshot_available=True, read_registered_browser=read_browser,
+    )
+    tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
+    result = json.loads(await tools["workbench_capture_api_dataset"].invoke({
+        "req_id": "req1", "dataset_name": "Orders", "fetch_all_pages": True,
+    }))
+    assert result["total_records"] == 1
+    assert result["coverage"]["status"] == "unknown"
+    export = json.loads(await tools["workbench_export_excel"].invoke({"dataset_id": result["dataset_id"]}))
+    assert export["code"] == "WORKBENCH_FULL_SCOPE_UNVERIFIED"
+    assert collector.delivered_artifacts == []
 
 
 async def test_visual_inspect_understand_extract_and_cross_origin_block(tmp_path, monkeypatch):
@@ -467,7 +549,8 @@ async def test_import_downloaded_file_csv_xlsx_json_and_security_guards(tmp_path
     assert imported["ok"] is True
     assert imported["source_kind"] == "exported_file"
     assert imported["total_records"] == 1
-    assert imported["coverage"]["status"] == "complete"
+    assert imported["coverage"]["status"] == "unknown"
+    assert imported["coverage"]["reason"] == "FILE_SCOPE_ONLY"
 
     # Forbidden executable & outside-root path
     bad_exe = session_dir / "payload.exe"
@@ -532,3 +615,158 @@ def test_vision_ocr_extract_json_array_parses_fenced_json():
         vision_caller=lambda _msgs: '```json\n[{"状态":"已通过","条数":5}]\n```',
     )
     assert res["records"] == [{"状态": "已通过", "条数": 5}]
+
+
+@pytest.mark.parametrize("mode", ["count", "detail", "project"])
+@pytest.mark.parametrize("pages,rows,reason", [
+    (200, 200, "PAGE_LIMIT_REACHED"), (5, 10000, "ROW_LIMIT_REACHED"),
+])
+async def test_dom_boundary_ignores_prompt_and_browser_verdict(tmp_path, mode, pages, rows, reason):
+    origin = "https://legacy.example.test"
+    events = []
+
+    async def read_browser(tool, args):
+        return True, json.dumps({
+            "ok": True, "mode": mode, "source_url": origin + "/report", "pages_fetched": pages,
+            "records": [] if mode == "count" else [{"id": str(i)} for i in range(rows)],
+            "coverage": {"status": "complete", "captured_rows": rows, "expected_rows": rows, "captured_pages": pages},
+        })
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="legacy", app_name="JSP", exec_mode="guided_auto",
+        allowed_origins=[origin], browser_snapshot_available=True, read_registered_browser=read_browser,
+        read_targets={"legacy": [origin]}, emit=lambda event, data: events.append((event, data)),
+    )
+    tools = {x.card.name: x for x in build_workbench_host_tools(collector)}
+    result = json.loads(await tools["workbench_capture_visible_table"].invoke({
+        "dataset_name": "orders", "collect_all_pages": True, "mode": mode,
+        **({"columns": ["id"]} if mode == "project" else {}),
+    }))
+    assert collector.full_scope_unverified and result["ok"] is False
+    coverage = next(data["coverage"] for event, data in events if event == "ui.collection")
+    assert coverage["status"] == "partial" and coverage["reason"] == reason
+    assert coverage["recovery"] == "split" and coverage["limits"] == {"pages": 200, "rows": 10000}
+    assert not datasets.list_datasets(tmp_path)
+
+
+async def test_hundred_pages_are_one_host_job(tmp_path):
+    calls = []
+
+    async def read_browser(tool, args):
+        calls.append((tool, args))
+        return True, json.dumps({
+            "ok": True, "source_url": "https://legacy.example.test/list.jsp",
+            "pages_fetched": 100, "records": [{"id": str(i)} for i in range(100)],
+            "coverage": {"status": "unknown", "reason": "FULL_SCOPE_UNVERIFIED",
+                         "captured_rows": 100, "captured_pages": 100, "channel": "url_pagination"},
+        })
+
+    origin = "https://legacy.example.test"
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="legacy", app_name="JSP", exec_mode="guided_auto",
+        allowed_origins=[origin], browser_snapshot_available=True,
+        read_registered_browser=read_browser, read_targets={"legacy": [origin]},
+    )
+    tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
+    result = json.loads(await tools["workbench_capture_visible_table"].invoke({
+        "dataset_name": "orders", "collect_all_pages": True, "record_key": "id",
+    }))
+    assert len(calls) == 1 and calls[0][1]["max_pages"] >= 100
+    assert result["pages_fetched"] == 100 and result["total_records"] == 100
+    assert result["coverage"]["status"] == "unknown" and collector.full_scope_unverified
+
+
+@pytest.mark.parametrize("mode", ["count", "page_total", "project"])
+async def test_table_retains_only_required_data(tmp_path, mode):
+    origin = "https://legacy.example.test"
+
+    async def read_browser(tool, args):
+        if mode == "page_total":
+            assert tool == "workbench_read_visible_table" and args == {"total_only": True}
+        else:
+            assert args["mode"] == mode
+        rows = [{"id": "1", "dept": "East"}] if mode == "project" else []
+        return True, json.dumps({
+            "ok": True, "mode": mode, "source_url": origin + "/list.jsp",
+            "pages_fetched": 1, "records": rows,
+            "coverage": {"status": "unknown", "reason": "FULL_SCOPE_UNVERIFIED",
+                         "captured_rows": 0 if mode == "page_total" else 1, "captured_pages": 1,
+                         "expected_rows": 1, "channel": "url_pagination"},
+        })
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="legacy", app_name="JSP", exec_mode="guided_auto",
+        allowed_origins=[origin], browser_snapshot_available=True,
+        read_registered_browser=read_browser, read_targets={"legacy": [origin]},
+    )
+    if mode == "page_total":
+        collector.exec_mode = "read_only"
+    tool = next(x for x in build_workbench_host_tools(collector) if x.card.name == "workbench_capture_visible_table")
+    result = json.loads(await tool.invoke({
+        "dataset_name": "orders", "collect_all_pages": True, "record_key": "id", "mode": mode,
+        **({"columns": ["dept"]} if mode == "project" else {}),
+    }))
+    assert result["ok"] and result["coverage"]["status"] == "unknown"
+    if mode == "project":
+        assert datasets.load_dataset(tmp_path, result["dataset_id"])[1] == [{"id": "1", "dept": "East"}]
+    else:
+        assert result["retained_records"] == 0 and not datasets.list_datasets(tmp_path)
+
+
+def test_page_vision_cannot_implicitly_send_to_gateway(monkeypatch):
+    monkeypatch.delenv("WORKPAL_PAGE_VISION", raising=False)
+    monkeypatch.setattr(vision_ocr, "_resolve_local_vision_endpoint", lambda *, explicit: ("https://remote.invalid", "", "v"))
+    monkeypatch.setattr(vision_ocr, "_call_enterprise_vision", lambda _: pytest.fail("implicit fallback"))
+    with pytest.raises(vision_ocr.WorkbenchError, match="视觉"):
+        vision_ocr._page_vision_caller([])
+
+
+async def test_dom_bulk_permission_change_cancels_running_job(tmp_path):
+    import asyncio
+
+    checks = []
+    stopped = asyncio.Event()
+
+    async def verify():
+        checks.append(True)
+        if len(checks) > 1:
+            raise vision_ocr.WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "permission changed")
+
+    async def read_browser(tool, args):
+        try:
+            await asyncio.sleep(10)
+            pytest.fail("The revoked read completed")
+        finally:
+            stopped.set()
+
+    origin = "https://legacy.example.test"
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path, app_id="legacy", app_name="JSP", exec_mode="guided_auto",
+        allowed_origins=[origin], browser_snapshot_available=True, check_runtime_access=verify,
+        runtime_permissions=frozenset(["fetch_paginated"]), read_registered_browser=read_browser,
+        read_targets={"legacy": [origin]},
+    )
+    tool = next(x for x in build_workbench_host_tools(collector) if x.card.name == "workbench_capture_visible_table")
+    with pytest.raises(vision_ocr.WorkbenchError) as error:
+        await tool.invoke({"dataset_name": "orders", "collect_all_pages": True, "mode": "count"})
+    assert error.value.code == "WORKBENCH_PERMISSION_CHANGED" and stopped.is_set()
+    assert not datasets.list_datasets(tmp_path)
+
+
+@pytest.mark.parametrize("choice", ["", "not-in-catalog"])
+def test_page_vision_requires_exact_enterprise_model(monkeypatch, choice):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("WORKPAL_PAGE_VISION", "enterprise")
+    monkeypatch.setenv("WORKPAL_PAGE_VISION_MODEL", choice)
+    monkeypatch.setattr(vision_ocr, "get_genesis_auth_service", lambda: SimpleNamespace(
+        get_config=lambda: SimpleNamespace(platform_base_url="https://enterprise.invalid"),
+        get_valid_session=lambda: SimpleNamespace(access_token="fixture"),
+    ))
+    monkeypatch.setattr(vision_ocr, "get_genesis_model_catalog_service", lambda: SimpleNamespace(
+        get_catalog=lambda allow_network: {"models": [{"id": "guess-vision", "is_default": True}]},
+    ))
+    monkeypatch.setattr(vision_ocr.httpx.Client, "post", lambda *args, **kwargs: pytest.fail("unexpected upload"))
+    with pytest.raises(vision_ocr.WorkbenchError) as failure:
+        vision_ocr._page_vision_caller([])
+    assert failure.value.code == "VISION_UNAVAILABLE"

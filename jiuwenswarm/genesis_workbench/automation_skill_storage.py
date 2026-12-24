@@ -1,9 +1,9 @@
-"""Workbench compiled skill locations and compatibility lookup for old bundles."""
+"""Workspace-local storage for WorkPal compiled workflows."""
 
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.paths import get_agent_skills_dir, get_workspace_root_dir
+from jiuwenswarm.common.paths import get_workspace_root_dir
 from jiuwenswarm.genesis_automation.compiler import list_compiled_skills
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
@@ -15,22 +15,22 @@ def workbench_compiled_skills_dir() -> Path:
     return root
 
 
-def compiled_skill_root(slug: str, legacy_root: Path | None = None) -> Path:
-    """Resolve new bundles locally and older bundles through their existing directory."""
-    if legacy_root is not None:
-        return legacy_root
-    local_root = workbench_compiled_skills_dir().resolve()
-    if slug and not any(part in slug for part in ("..", "/", "\\")):
-        candidate = local_root / slug
-        if candidate.resolve() == candidate and candidate.is_dir():
-            return local_root
-    return get_agent_skills_dir()
+def compiled_skill_root(override: Path | None = None) -> Path:
+    return override.resolve() if override is not None else workbench_compiled_skills_dir()
 
 
-def list_workbench_compiled_skills(legacy_root: Path | None = None) -> list[dict[str, Any]]:
-    legacy = list_compiled_skills(skills_dir=legacy_root)
-    if legacy_root is not None:
-        return legacy
-    local = list_compiled_skills(skills_dir=workbench_compiled_skills_dir())
-    skills = {skill["slug"]: skill for skill in [*legacy, *local] if skill.get("slug")}
-    return sorted(skills.values(), key=lambda skill: str(skill.get("updated_at", "")), reverse=True)
+def require_current_workflow(loaded: dict[str, Any]) -> None:
+    manifest = loaded["manifest"]
+    if not loaded.get("inputs_match") or not isinstance(manifest, dict) or not isinstance(loaded["steps"], list):
+        raise WorkbenchError(422, "WORKBENCH_DEFINITION_INVALID", "Workflow inputs changed")
+    if (manifest.get("schema_version") != 2 or manifest.get("admission_version") != 1
+            or type(manifest.get("enabled_for_chat")) is not bool
+            or manifest.get("trigger_policy") not in ("auto", "manual_only")
+            or manifest.get("source") != "workbench-automation" or manifest.get("slug") != loaded["slug"]
+            or manifest.get("source_type") or manifest.get("has_transform_script") is not False
+            or loaded.get("transform_path") or manifest.get("step_count") != len(loaded["steps"])):
+        raise WorkbenchError(409, "WORKBENCH_ACTIVATION_CHANGED", "Workflow requires review")
+
+
+def list_workbench_compiled_skills(override: Path | None = None) -> list[dict[str, Any]]:
+    return list_compiled_skills(skills_dir=compiled_skill_root(override))

@@ -145,6 +145,9 @@ class WorkbenchApp:
     default_recommended_favorite: bool = False
     default_recommended_dock: bool = False
     sort_order: int = 100
+    app_instance_id: str | None = None
+    app_key: str | None = None
+    scenes: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
 
@@ -203,6 +206,17 @@ class WorkbenchApp:
         badge_text = str(raw_badge_text).strip()[:16] if isinstance(raw_badge_text, str) and raw_badge_text.strip() else None
         raw_order = data.get("sort_order")
         sort_order = int(raw_order) if isinstance(raw_order, int) else 100
+        raw_instance_id = data.get("app_instance_id")
+        if isinstance(raw_instance_id, str) and raw_instance_id.strip():
+            app_instance_id: str | None = raw_instance_id.strip()
+        elif source == "personal":
+            app_instance_id = f"local:{app_id}"
+        else:
+            app_instance_id = None
+        raw_app_key = data.get("app_key")
+        app_key = str(raw_app_key).strip() if isinstance(raw_app_key, str) and raw_app_key.strip() else None
+        raw_scenes = data.get("scenes")
+        scenes = [dict(s) for s in raw_scenes if isinstance(s, dict)] if isinstance(raw_scenes, list) else []
 
         return cls(
             app_id=app_id,
@@ -225,12 +239,15 @@ class WorkbenchApp:
             default_recommended_favorite=bool(data.get("default_recommended_favorite", False)),
             default_recommended_dock=bool(data.get("default_recommended_dock", False)),
             sort_order=sort_order,
+            app_instance_id=app_instance_id,
+            app_key=app_key,
+            scenes=scenes,
             created_at=str(data.get("created_at") or utc_now_iso()),
             updated_at=str(data.get("updated_at") or utc_now_iso()),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "app_id": self.app_id,
             "name": self.name,
             "short_name": self.short_name,
@@ -254,6 +271,13 @@ class WorkbenchApp:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.app_instance_id is not None:
+            payload["app_instance_id"] = self.app_instance_id
+        if self.app_key is not None:
+            payload["app_key"] = self.app_key
+        if self.scenes:
+            payload["scenes"] = [dict(scene) for scene in self.scenes]
+        return payload
 
 
 @dataclass

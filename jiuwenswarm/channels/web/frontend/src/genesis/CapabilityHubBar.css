@@ -1,23 +1,22 @@
 /* ==========================================================================
    Genesis Capability Center Top Aggregation Bar
-   Aligns Agents / Skills / Extensions / Apps into a unified Genesis AI
-   header rhythm without modifying any underlying panel business logic.
+   100% semantic theme tokens (zero hard-coded hex/rgb), Chrome 107 compatible.
    ========================================================================== */
 
 .genesis-capability-bar {
   flex: 0 0 auto;
   width: 100%;
-  background: var(--color-surface-content, #ffffff);
-  border-bottom: 1px solid var(--color-border-default, #e6ecf5);
-  padding: 0 32px;
+  background: var(--color-surface-content);
+  border-bottom: 1px solid var(--color-border-default);
+  padding: 0 24px;
   box-sizing: border-box;
 }
 
 .genesis-capability-bar__inner {
   display: flex;
   align-items: center;
-  gap: 16px;
-  height: 52px;
+  gap: 14px;
+  height: 50px;
 }
 
 .genesis-capability-bar__eyebrow {
@@ -25,26 +24,28 @@
   align-items: center;
   padding: 3px 10px;
   border-radius: 9999px;
-  background: #eaf1ff;
-  color: #2563eb;
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
 .genesis-capability-bar__divider {
   width: 1px;
   height: 16px;
-  background: #dce5f2;
+  background: var(--color-border-default);
   flex-shrink: 0;
 }
 
 .genesis-capability-bar__tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -58,39 +59,99 @@
   display: inline-flex;
   align-items: center;
   height: 100%;
-  padding: 0 14px;
+  padding: 0 13px;
   border: 0;
   background: transparent;
-  color: #64748b;
-  font-size: 15px;
+  color: var(--color-text-secondary);
+  font-size: 14px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms ease;
+  transition: color 140ms ease;
 }
 
 .genesis-capability-bar__tab:hover {
-  color: #0f172a;
+  color: var(--color-text-strong);
 }
 
 .genesis-capability-bar__tab.is-active {
-  color: #0f172a;
-  font-weight: 700;
+  color: var(--color-text-strong);
+  font-weight: 650;
 }
 
 .genesis-capability-bar__tab.is-active::after {
   content: '';
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 10px;
+  right: 10px;
   bottom: 0;
-  height: 2.5px;
+  height: 2px;
   border-radius: 9999px 9999px 0 0;
-  background: #2563eb;
+  background: var(--color-action-primary);
 }
 
 .genesis-capability-bar__tab:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--color-border-focus);
   outline-offset: -4px;
   border-radius: 6px;
+}
+
+.genesis-capability-bar__actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.genesis-capability-bar__return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 248px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid rgba(var(--color-action-primary-rgb), 0.28);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.genesis-capability-bar__return-icon,
+.genesis-capability-bar__return-arrow {
+  flex-shrink: 0;
+}
+
+.genesis-capability-bar__return-arrow {
+  transition: transform 150ms ease;
+}
+
+.genesis-capability-bar__return-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genesis-capability-bar__return-btn:hover {
+  background: rgba(var(--color-action-primary-rgb), 0.16);
+  border-color: var(--color-border-accent);
+  color: var(--color-action-primary-hover);
+  box-shadow: 0 1px 4px var(--color-action-primary-glow);
+}
+
+.genesis-capability-bar__return-btn:hover .genesis-capability-bar__return-arrow {
+  transform: translate(1.5px, -1.5px);
+}
+
+.genesis-capability-bar__return-btn:active {
+  background: rgba(var(--color-action-primary-rgb), 0.22);
+  box-shadow: none;
+}
+
+.genesis-capability-bar__return-btn:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }

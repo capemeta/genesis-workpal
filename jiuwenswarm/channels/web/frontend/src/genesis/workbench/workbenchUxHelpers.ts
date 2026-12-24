@@ -16,7 +16,7 @@ export function resolveWorkbenchTurnOutcome(
 ): WorkbenchTurnOutcome {
   if (message.turnOutcome) return message.turnOutcome;
   if (message.errorCode === 'TURN_CANCELLED') return 'cancelled';
-  return message.error ? 'failed' : 'completed';
+  return message.error ? 'failed' : 'reply';
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
@@ -159,6 +159,54 @@ export function resolveThinkingStatusLabel(elapsedSec: number): string {
   return '正在思考…';
 }
 
+export type WorkbenchStageRailKey = 'prepare' | 'plan' | 'execute' | 'deliver';
+
+export interface WorkbenchStageRailState {
+  segments: readonly WorkbenchStageRailKey[];
+  activeIndex: number;
+}
+
+const STAGE_RAIL_SEGMENTS: readonly WorkbenchStageRailKey[] = ['prepare', 'plan', 'execute', 'deliver'];
+
+const STAGE_ID_TO_RAIL_INDEX: Record<string, number> = {
+  preparing: 0,
+  planning: 1,
+  navigating: 2,
+  discovering: 2,
+  binding: 2,
+  collecting: 2,
+  analyzing: 3,
+  delivering: 3,
+};
+
+/**
+ * Map observed chronological execution spans to a 4-segment macro progress rail
+ * (prepare -> plan -> execute -> deliver) so users always see where a long turn stands.
+ */
+export function resolveLiveStageRail(
+  spans: ReadonlyArray<{ kind: string; stageId?: string; status?: string }> | undefined,
+): WorkbenchStageRailState {
+  if (!spans || spans.length === 0) {
+    return { segments: STAGE_RAIL_SEGMENTS, activeIndex: 0 };
+  }
+  let highestIndex = 0;
+  let runningIndex: number | null = null;
+  for (const span of spans) {
+    if (span.kind === 'stage' && span.stageId && span.stageId in STAGE_ID_TO_RAIL_INDEX) {
+      const idx = STAGE_ID_TO_RAIL_INDEX[span.stageId];
+      if (idx > highestIndex) highestIndex = idx;
+      if (span.status === 'running') runningIndex = idx;
+    } else if (span.kind === 'tool') {
+      if (highestIndex < 2) highestIndex = 2;
+      if (span.status === 'running' && runningIndex === null) runningIndex = 2;
+    }
+  }
+  return {
+    segments: STAGE_RAIL_SEGMENTS,
+    activeIndex: runningIndex !== null ? runningIndex : highestIndex,
+  };
+}
+
 export type WorkbenchReviewNoticeLevel = 'caution' | 'subtle';
 
 export type WorkbenchReviewNoticeReason =
@@ -222,6 +270,8 @@ export function resolveWorkbenchReviewNotice(
     | 'role'
     | 'content'
     | 'turnOutcome'
+    | 'historyVerification'
+    | 'historyExecution'
     | 'error'
     | 'errorCode'
     | 'usedVisualFallback'
@@ -239,7 +289,7 @@ export function resolveWorkbenchReviewNotice(
   if (message.role !== 'assistant') return null;
 
   const outcome = resolveWorkbenchTurnOutcome(message);
-  if (outcome === 'failed' || outcome === 'cancelled') return null;
+  if (outcome === 'failed' || outcome === 'cancelled' || outcome === 'blocked') return null;
 
   const charts = [
     ...(message.pageTrend ? [message.pageTrend] : []),
@@ -259,7 +309,8 @@ export function resolveWorkbenchReviewNotice(
   const cautionReasons: WorkbenchReviewNoticeReason[] = [];
   let partialCoverage: WorkbenchReviewNotice['partialCoverage'];
 
-  if (outcome === 'incomplete') {
+  const isEndedHistory = message.historyVerification === 'unknown' && message.historyExecution === 'ended';
+  if (outcome === 'incomplete' && !isEndedHistory) {
     cautionReasons.push('incomplete_turn');
   }
 

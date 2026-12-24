@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import i18n from '../../i18n';
+import { contractDigest, matchesDraftTrial, parseTaskPlan, verificationSummary, type TaskContract, type TaskPlan } from './verification';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { dispatchLibraryToChat } from '../library/libraryChatBridge';
 import { resolveWorkbenchStepChannel } from './stepChannel';
@@ -21,18 +22,18 @@ import type {
   ElectronWorkbenchCapturedApiSummary,
   ElectronWorkbenchDownloadCompleted,
   ElectronWorkbenchPageSnapshot,
-  ElectronWorkbenchRecordedStep,
   ElectronWorkbenchSelectionAction,
   ElectronWorkbenchTabState,
 } from '../../types/electron';
 import type {
+  AiDrawerSpaceMode,
   AppUserOverride,
   PersonalAppPayload,
   WorkbenchAgentOption,
   WorkbenchApp,
   WorkbenchAssistantMessage,
   WorkbenchAutomationRunState,
-  WorkbenchCompiledSkill,
+  WorkbenchBindingSource,
   WorkbenchExcelArtifact,
   WorkbenchExecMode,
   WorkbenchExecutionSpan,
@@ -46,31 +47,30 @@ import type {
   WorkbenchPendingAttachment,
   WorkbenchPreferences,
   WorkbenchRecentDownload,
-  WorkbenchRecordedSkill,
   WorkbenchScreenshotDeliverable,
   WorkbenchSessionDetailResponse,
+  WorkbenchSessionsStorageSummary,
   WorkbenchSessionSummary,
   WorkbenchSkillLiveStatus,
   WorkbenchSkillParamSchema,
   WorkbenchStepAction,
   WorkbenchStepTraceItem,
   WorkbenchTabAuthStatus,
+  WorkbenchTurnOutcome,
 } from './types';
 import {
   archiveWorkbenchDownloadToLibrary,
+  bindWorkbenchExecution,
   cancelWorkbenchRuntimeTurnApi,
   compileAutomationSkillApi,
   createPersonalWorkbenchApp,
   createWorkbenchExpertApi,
-  deleteCompiledSkillApi,
   deletePersonalWorkbenchApp,
   deleteWorkbenchSessionApi,
-  fetchCompiledAutomationSkillsApi,
   fetchWorkbenchAgents,
   fetchWorkbenchCatalog,
   fetchWorkbenchSessionDetailApi,
   fetchWorkbenchSessionsApi,
-  fetchWorkbenchSkills,
   importWorkbenchBookmarks,
   parseWorkbenchLocalFile,
   parseWorkbenchUploadedFile,
@@ -81,13 +81,13 @@ import {
   streamWorkbenchRuntimeTurnApi,
   submitWorkbenchTabOpenApi,
   submitWorkbenchRuntimeApprovalApi,
-  updateCompiledSkillApi,
   updatePersonalWorkbenchApp,
   updateWorkbenchPreferences,
+  updateWorkbenchSessionMetaApi,
   WorkbenchApiError,
 } from './workbenchApi';
 
-type RuntimeDelivery = Pick<WorkbenchAssistantMessage, 'artifacts' | 'analysisCharts' | 'excelArtifact' | 'screenshots'>;
+type RuntimeDelivery = Pick<WorkbenchAssistantMessage, 'artifacts' | 'analysisCharts' | 'excelArtifact' | 'screenshots' | 'runtimeRun' | 'collections' | 'flowProposals'>;
 type RuntimeStream = {
   controller: AbortController;
   wbSessionId: string;
@@ -100,18 +100,23 @@ const activeAttachmentUploads = new Map<string, AbortController>();
 const activeSessionDetailLoads = new Map<string, { sessionId: string; controller: AbortController }>();
 const recentSessionDetails = new Map<string, { detail: WorkbenchSessionDetailResponse; expiresAt: number }>();
 const pendingUploadFileByTempId = new Map<string, File>();
-const runtimeSessionByTab = new Map<string, { agentId: string; sessionId: string }>();
+const runtimeSessionByTab = new Map<
+  string,
+  { agentId: string; sessionId: string; instanceId?: string; bindingSource?: string; bindingId?: string }
+>();
 const sessionLoadNonceByTab = new Map<string, number>();
 const historyListNonceByTab = new Map<string, number>();
 const historyListRequests = new Map<string, {
   controller: AbortController;
   promise: ReturnType<typeof fetchWorkbenchSessionsApi>;
 }>();
+let inFlightCatalogRequest: { generation: number; promise: ReturnType<typeof fetchWorkbenchCatalog> } | null = null;
 const explicitNewSessionTabs = new Set<string>();
 const historySaveQueue = new Map<string, ReturnType<typeof saveWorkbenchSessionSnapshotApi>>();
 let historyOwnerGeneration = 0;
 const RUNTIME_SESSION_STORAGE_PREFIX = 'workpal.workbench.last-session.';
-export const WORKBENCH_HISTORY_LIMIT = 5;
+export const WORKBENCH_HISTORY_LIMIT = 20;
+const WORKBENCH_SESSION_DETAIL_CACHE_MAX = 12;
 const MAX_ATTACHMENTS_PER_TAB = 5;
 const SESSION_HISTORY_TIMEOUT_MS = 15_000;
 const SESSION_DETAIL_RETRY_AFTER_MS = 3_000;
@@ -191,7 +196,7 @@ function rememberSessionDetail(detail: WorkbenchSessionDetailResponse): void {
   recentSessionDetails.delete(sessionId);
   recentSessionDetails.set(sessionId, { detail, expiresAt: Date.now() + SESSION_DETAIL_CACHE_TTL_MS });
   for (const id of recentSessionDetails.keys()) {
-    if (recentSessionDetails.size <= WORKBENCH_HISTORY_LIMIT) break;
+    if (recentSessionDetails.size <= WORKBENCH_SESSION_DETAIL_CACHE_MAX) break;
     recentSessionDetails.delete(id);
   }
 }
@@ -232,17 +237,63 @@ function bumpHistoryListNonce(tabId: string): number {
   return next;
 }
 
-function fetchAppHistoryList(appId: string): ReturnType<typeof fetchWorkbenchSessionsApi> {
-  const existing = historyListRequests.get(appId);
-  if (existing) return existing.promise;
+function sortWorkbenchSessions(sessions: WorkbenchSessionSummary[]): WorkbenchSessionSummary[] {
+  return [...sessions].sort((a, b) => {
+    const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pinDiff !== 0) return pinDiff;
+    if (a.pinned && b.pinned) {
+      const pinAtDiff = (b.pinned_at || 0) - (a.pinned_at || 0);
+      if (pinAtDiff !== 0) return pinAtDiff;
+    }
+    const updDiff = (b.updated_at || 0) - (a.updated_at || 0);
+    if (updDiff !== 0) return updDiff;
+    return String(b.wb_session_id || '').localeCompare(String(a.wb_session_id || ''));
+  });
+}
+
+function fetchAppHistoryList(
+  appId: string,
+  options?: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+    bindingSource?: WorkbenchBindingSource | '';
+    hasFiles?: boolean;
+  },
+): ReturnType<typeof fetchWorkbenchSessionsApi> {
+  const isDefaultFirstPage =
+    !options ||
+    ((options.offset ?? 0) === 0 &&
+      !options.q?.trim() &&
+      !options.bindingSource &&
+      !options.hasFiles &&
+      (options.limit ?? WORKBENCH_HISTORY_LIMIT) === WORKBENCH_HISTORY_LIMIT);
+  if (isDefaultFirstPage) {
+    const existing = historyListRequests.get(appId);
+    if (existing) return existing.promise;
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), SESSION_HISTORY_TIMEOUT_MS);
-  const promise = fetchWorkbenchSessionsApi(appId, WORKBENCH_HISTORY_LIMIT, controller.signal).finally(() => {
+  const promise = fetchWorkbenchSessionsApi(
+    appId,
+    {
+      limit: options?.limit ?? WORKBENCH_HISTORY_LIMIT,
+      offset: options?.offset ?? 0,
+      q: options?.q,
+      bindingSource: options?.bindingSource,
+      hasFiles: options?.hasFiles,
+      signal: controller.signal,
+    },
+  ).finally(() => {
     clearTimeout(timeout);
-    if (historyListRequests.get(appId)?.controller === controller) historyListRequests.delete(appId);
+    if (isDefaultFirstPage && historyListRequests.get(appId)?.controller === controller) {
+      historyListRequests.delete(appId);
+    }
   });
-  historyListRequests.set(appId, { controller, promise });
+  if (isDefaultFirstPage) {
+    historyListRequests.set(appId, { controller, promise });
+  }
   return promise;
 }
 
@@ -262,6 +313,11 @@ function generateWorkbenchSessionId(): string {
       ? crypto.randomUUID()
       : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 14)}`;
   return `wb_${rawUuid}`;
+}
+
+export function getLiveRunSession(tabId: string, sessionId: string) {
+  const session = runtimeSessionByTab.get(tabId);
+  return session?.sessionId === sessionId ? session.instanceId : undefined;
 }
 
 function loadRuntimeSession(tabId: string, agentId: string): string | null {
@@ -389,13 +445,14 @@ export function resolveEffectiveExecMode(
     'execModeByTab' | 'selectedAgentByTab' | 'preferences' | 'agents'
   >,
 ): WorkbenchExecMode {
-  const explicit = state.execModeByTab[tabId];
-  if (explicit) return explicit;
   const activeAgentId =
     state.selectedAgentByTab[tabId] ||
     (app ? resolveEffectiveAgentId(app, state.preferences) : null) ||
     DEFAULT_WORKBENCH_AGENT_ID;
   const agent = state.agents.find((a) => a.agent_id === activeAgentId);
+  if (agent?.kind && agent.kind !== 'default' && agent.default_exec_mode === 'read_only') return 'read_only';
+  const explicit = state.execModeByTab[tabId];
+  if (explicit) return explicit;
   if (agent?.default_exec_mode) return agent.default_exec_mode;
   return DEFAULT_WORKBENCH_EXEC_MODE;
 }
@@ -420,6 +477,7 @@ interface WorkbenchStoreState {
   activeTabId: string | null;
   ssoUnsupportedAppIds: Record<string, true>;
   overlayCount: number;
+  liveViewportOwner: 'workbench' | 'studio' | null;
   thumbnailByTabId: Record<string, string>;
 
   // Phase 2: Right-side AI Assistant, Agent Reuse, Autofill & Download-to-Library
@@ -429,7 +487,11 @@ interface WorkbenchStoreState {
   aiDrawerOpen: boolean;
   aiDrawerWide: boolean;
   aiDrawerLayoutMode: 'overlay' | 'split';
+  aiDrawerSpaceMode: AiDrawerSpaceMode;
+  aiDrawerLastNonFocusMode: 'sidecar' | 'split';
   aiDrawerWidth: number;
+  aiDrawerSplitPct: number;
+  focusHistoryRailCollapsed: boolean;
   aiDrawerAutoHide: boolean;
   aiDrawerPeek: boolean;
   aiDrawerAutoYieldOnRun: boolean;
@@ -437,22 +499,42 @@ interface WorkbenchStoreState {
   aiEdgeHandleTopPct: number;
   execModeByTab: Record<string, WorkbenchExecMode>;
   selectedAgentByTab: Record<string, string>;
+  selectionGenerationByTab: Record<string, number>;
+  activeBindingMetaByTab: Record<
+    string,
+    {
+      binding_source: 'official' | 'shared' | 'personal';
+      binding_id: string;
+      app_instance_id?: string;
+      scene_key?: string;
+      assistant_ref?: { package_key: string; revision_no: number; content_digest: string };
+    }
+  >;
   activeSessionIdByTab: Record<string, string | null>;
   sessionHistoryByApp: Record<string, WorkbenchSessionSummary[]>;
+  sessionHistoryTotalByApp: Record<string, number>;
+  sessionHistoryHasMoreByApp: Record<string, boolean>;
+  sessionHistoryNextOffsetByApp: Record<string, number>;
+  sessionHistoryStorageByApp: Record<string, WorkbenchSessionsStorageSummary | undefined>;
   sessionHistoryLoadingByApp: Record<string, boolean>;
   sessionDetailLoadingByTab: Record<string, boolean>;
   sessionDetailErrorByTab: Record<string, string | null>;
+  failedSessionDetailIdByTab: Record<string, string | null>;
   deletingSessionIds: Record<string, boolean>;
   previewHistorySessionByTab: Record<
     string,
     { session: WorkbenchSessionSummary; messages: WorkbenchAssistantMessage[] } | null
   >;
+  continuedFromSessionIdByTab: Record<string, string | null>;
+  pendingForkSessionIdByTab: Record<string, string | null>;
   messagesByTab: Record<string, WorkbenchAssistantMessage[]>;
   attachmentsByTab: Record<string, WorkbenchParsedAttachment[]>;
   pendingAttachmentsByTab: Record<string, WorkbenchPendingAttachment[]>;
   attachmentPreviewUrlById: Record<string, string>;
   undoAvailableByTab: Record<string, boolean>;
   analyzingByTab: Record<string, boolean>;
+  desktopQueue: string[];
+  waitForDesktop: (tabId: string, wait: boolean) => void;
   automationRunByTab: Record<string, WorkbenchAutomationRunState>;
   recentDownload: WorkbenchRecentDownload | null;
   archivingDownload: boolean;
@@ -460,18 +542,12 @@ interface WorkbenchStoreState {
   // Phase 3: Cross-tab transfer, Skill Recorder, Quick Launcher, Library Bridge
   referencedTabsByTab: Record<string, string[]>;
   skillRunBannerByTab: Record<string, WorkbenchSkillLiveStatus | null>;
-  recordingByTab: Record<string, boolean>;
-  recordedSkills: WorkbenchRecordedSkill[];
-  compiledSkills: WorkbenchCompiledSkill[];
+  recordingByTab: Record<string, import('./TeachingPanel').TeachingEditor | undefined>;
   quickLauncherOpen: boolean;
   pendingLibraryFile: { path: string; filename: string } | null;
 
   loadCatalog: (silent?: boolean) => Promise<void>;
   loadAgents: (force?: boolean) => Promise<void>;
-  loadRecordedSkills: () => Promise<void>;
-  renameCompiledSkill: (slug: string, name: string) => Promise<boolean>;
-  toggleCompiledSkillForChat: (slug: string, enabled: boolean) => Promise<boolean>;
-  deleteCompiledSkill: (slug: string) => Promise<boolean>;
   createDedicatedExpertForApp: (
     payload: {
       name: string;
@@ -490,12 +566,6 @@ interface WorkbenchStoreState {
   toggleReferencedTab: (tabId: string, refTabId: string) => void;
   setSkillRunBanner: (tabId: string, status: WorkbenchSkillLiveStatus | null) => void;
   abortTabSkillRun: (tabId: string) => void;
-  startTabRecording: (tabId: string) => Promise<boolean>;
-  stopTabRecording: (tabId: string) => Promise<{
-    steps: ElectronWorkbenchRecordedStep[];
-    pageUrl: string;
-    pageTitle: string;
-  } | null>;
   sendLibraryFileToWorkbench: (localPath: string, filename: string) => Promise<void>;
   escalateTabToFullTask: (tabId: string, app: WorkbenchApp | null, extraSelection?: string) => void;
   handoffArtifactToTaskSpace: (artifact: WorkbenchExcelArtifact, appName?: string) => Promise<void>;
@@ -515,8 +585,12 @@ interface WorkbenchStoreState {
   toggleAiDrawerWide: () => void;
   setAiDrawerLayoutMode: (mode: 'overlay' | 'split') => void;
   toggleAiDrawerLayoutMode: () => void;
+  setAiDrawerSpaceMode: (mode: AiDrawerSpaceMode) => void;
+  exitFocusModeIfActive: (fallbackMode?: 'sidecar' | 'split') => void;
   setAiDrawerWidth: (width: number) => void;
+  setAiDrawerSplitPct: (pct: number) => void;
   resetAiDrawerWidth: () => void;
+  toggleFocusHistoryRail: () => void;
   toggleAiDrawerAutoHide: () => void;
   setAiDrawerAutoHide: (enabled: boolean) => void;
   setAiDrawerPeek: (peeking: boolean) => void;
@@ -525,7 +599,17 @@ interface WorkbenchStoreState {
   setAiDrawerYieldedForRun: (yielded: boolean) => void;
   setAiEdgeHandleTopPct: (pct: number) => void;
   setTabExecMode: (tabId: string, mode: WorkbenchExecMode, app?: WorkbenchApp | null) => void;
-  setTabAgent: (tabId: string, agentId: string) => void;
+  setTabAgent: (
+    tabId: string,
+    agentId: string,
+    bindingMeta?: {
+      binding_source: 'official' | 'shared' | 'personal';
+      binding_id: string;
+      app_instance_id?: string;
+      scene_key?: string;
+      assistant_ref?: { package_key: string; revision_no: number; content_digest: string };
+    },
+  ) => void;
   bindDefaultAgentForApp: (app: WorkbenchApp, agentId: string) => Promise<void>;
   attachUploadedFiles: (tabId: string, files: File[]) => Promise<void>;
   attachLocalFile: (tabId: string, localPath: string, source?: 'library' | 'download') => Promise<void>;
@@ -533,8 +617,23 @@ interface WorkbenchStoreState {
   retryPendingAttachment: (tabId: string, tempId: string) => Promise<void>;
   removeAttachment: (tabId: string, attachmentId: string) => void;
   clearTabMessages: (tabId: string) => void;
-  loadAppSessionHistory: (tabId: string, options?: { autoLoadLatest?: boolean }) => Promise<void>;
+  loadAppSessionHistory: (
+    tabId: string,
+    options?: {
+      autoLoadLatest?: boolean;
+      q?: string;
+      bindingSource?: WorkbenchBindingSource | '';
+      hasFiles?: boolean;
+      append?: boolean;
+    },
+  ) => Promise<void>;
+  patchAppSessionMeta: (
+    tabId: string,
+    wbSessionId: string,
+    payload: { title?: string; pinned?: boolean },
+  ) => Promise<boolean>;
   selectAppSession: (tabId: string, wbSessionId: string, options?: { silent?: boolean }) => Promise<void>;
+  retryAppSessionLoad: (tabId: string) => Promise<void>;
   clearHistoryPreview: (tabId: string) => void;
   clearSessionDetailError: (tabId: string) => void;
   startNewAppSession: (tabId: string) => void;
@@ -544,7 +643,21 @@ interface WorkbenchStoreState {
     tabId: string,
     app: WorkbenchApp | null,
     userPrompt: string,
-    options?: { explicitSkill?: WorkbenchExplicitSkillSelection | null; mentionTabIds?: string[]; mentionAppIds?: string[] },
+    options?: {
+      draftTrial?: import('./workbenchApi').DraftTrial;
+      taskPlan?: TaskPlan;
+      taskContract?: TaskContract;
+      explicitSkill?: WorkbenchExplicitSkillSelection | null;
+      mentionTabIds?: string[];
+      mentionAppIds?: string[];
+      resumeOnCurrentPage?: boolean;
+      observedRecipeId?: string;
+      observedRecipeMeta?: {
+        name: string;
+        menuPath?: string[];
+        metricLabels?: string[];
+      };
+    },
   ) => Promise<void>;
   saveCompiledSkillFromPreview: (
     tabId: string,
@@ -559,10 +672,9 @@ interface WorkbenchStoreState {
       agent_description?: string;
       skill_md_body?: string;
       slug_base?: string;
-      overwrite_slug?: string;
       trigger_policy?: 'auto' | 'manual_only';
       scope_policy?: 'workbench_auto_main_explicit' | 'global_auto';
-      source_type?: 'recording' | 'chat_trace';
+      source_type?: 'chat_trace';
       params_schema?: WorkbenchSkillParamSchema[];
       steps: Array<Record<string, unknown>>;
       page_url?: string;
@@ -608,27 +720,34 @@ interface WorkbenchStoreState {
   closeTab: (tabId: string) => Promise<void>;
   popoutTab: (appId: string) => Promise<void>;
   dockTab: (appId: string) => Promise<void>;
+  setTabAlwaysOnTop: (tabId: string, pinned: boolean) => Promise<void>;
   reloadTab: (appId: string) => Promise<void>;
   goBackTab: (appId: string) => Promise<void>;
   goForwardTab: (appId: string) => Promise<void>;
   hideAllEmbeddedViews: () => Promise<void>;
-  pushOverlay: () => Promise<void>;
+  claimLiveViewport: (owner: 'workbench' | 'studio') => void;
+  releaseLiveViewport: (owner: 'workbench' | 'studio') => Promise<void>;
+  pushOverlay: (options?: { skipThumbnail?: boolean }) => Promise<void>;
   popOverlay: () => void;
 
   applyElectronTabState: (tabState: ElectronWorkbenchTabState) => void;
-  handleAuthChanged: (authenticated: boolean, options?: { preservePartitionData?: boolean }) => Promise<void>;
+  handleAuthChanged: (authenticated: boolean) => Promise<void>;
 }
 
 const WB_DRAWER_PREFS_STORAGE_KEY_LEGACY = 'genesis_workpal_workbench_drawer_prefs_v1';
 const WB_DRAWER_PREFS_STORAGE_KEY = 'genesis_workpal_workbench_drawer_prefs_v2';
-const DEFAULT_AI_DRAWER_WIDTH = 390;
+const DEFAULT_AI_DRAWER_WIDTH = 410;
 const MIN_AI_DRAWER_WIDTH = 340;
 const MAX_AI_DRAWER_WIDTH = 560;
+const DEFAULT_AI_DRAWER_SPLIT_PCT = 50;
+const MIN_AI_DRAWER_SPLIT_PCT = 36;
+const MAX_AI_DRAWER_SPLIT_PCT = 66;
 const DEFAULT_EDGE_HANDLE_TOP_PCT = 48;
 
 interface PersistedDrawerPrefs {
   layoutMode: 'overlay' | 'split';
   width: number;
+  splitPct?: number;
   autoHide: boolean;
   autoYieldOnRun: boolean;
   edgeHandleTopPct: number;
@@ -637,6 +756,11 @@ interface PersistedDrawerPrefs {
 function clampDrawerWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_AI_DRAWER_WIDTH;
   return Math.max(MIN_AI_DRAWER_WIDTH, Math.min(MAX_AI_DRAWER_WIDTH, Math.round(width)));
+}
+
+function clampDrawerSplitPct(pct: number): number {
+  if (!Number.isFinite(pct)) return DEFAULT_AI_DRAWER_SPLIT_PCT;
+  return Math.max(MIN_AI_DRAWER_SPLIT_PCT, Math.min(MAX_AI_DRAWER_SPLIT_PCT, Math.round(pct)));
 }
 
 function clampEdgeHandleTopPct(pct: number): number {
@@ -660,6 +784,7 @@ function readPersistedDrawerPrefs(): PersistedDrawerPrefs {
       return {
         layoutMode: parsed.layoutMode === 'split' ? 'split' : 'overlay',
         width: clampDrawerWidth(Number(parsed.width ?? defaults.width)),
+        splitPct: clampDrawerSplitPct(Number(parsed.splitPct ?? DEFAULT_AI_DRAWER_SPLIT_PCT)),
         autoHide: Boolean(parsed.autoHide),
         autoYieldOnRun: parsed.autoYieldOnRun === true,
         edgeHandleTopPct: clampEdgeHandleTopPct(Number(parsed.edgeHandleTopPct ?? defaults.edgeHandleTopPct)),
@@ -728,6 +853,50 @@ function bindElectronListener(
   electronListenerBound = true;
 }
 
+export function prepareContinuedHistoryMessages(
+  sourceSessionId: string,
+  sourceTitle: string,
+  sourceMessages: WorkbenchAssistantMessage[],
+): WorkbenchAssistantMessage[] {
+  return sourceMessages.map((msg, idx) => {
+    const {
+      taskPlan: _plan,
+      verifiedInput: _verified,
+      verificationCandidate: _candidate,
+      recipeCandidate: _recipe,
+      recovery: _recovery,
+      runtimeRun: _run,
+      ...rest
+    } = msg;
+    const artifacts = rest.artifacts?.map((art) =>
+      art.historyArtifactRef
+        ? { ...art, receiptSessionId: art.receiptSessionId || sourceSessionId }
+        : art,
+    );
+    const excelArtifact =
+      rest.excelArtifact && rest.excelArtifact.historyArtifactRef
+        ? {
+            ...rest.excelArtifact,
+            receiptSessionId: rest.excelArtifact.receiptSessionId || sourceSessionId,
+          }
+        : rest.excelArtifact;
+    return {
+      ...rest,
+      id: rest.id || `hist-${idx}-${sourceSessionId}`,
+      continuedFromSessionId: rest.continuedFromSessionId || sourceSessionId,
+      continuedFromTitle: rest.continuedFromTitle || sourceTitle,
+      ...(rest.role === 'assistant'
+        ? {
+            historyVerification: 'unknown' as const,
+            canCompileSkill: false,
+          }
+        : {}),
+      ...(artifacts ? { artifacts } : {}),
+      ...(excelArtifact !== undefined ? { excelArtifact } : {}),
+    };
+  });
+}
+
 function purgeTabAiState(
   state: WorkbenchStoreState,
   tabId: string,
@@ -737,7 +906,10 @@ function purgeTabAiState(
   const nextSessionIds = { ...state.activeSessionIdByTab };
   const nextDetailLoading = { ...state.sessionDetailLoadingByTab };
   const nextDetailError = { ...state.sessionDetailErrorByTab };
+  const nextFailedDetailId = { ...state.failedSessionDetailIdByTab };
   const nextPreviewHistory = { ...state.previewHistorySessionByTab };
+  const nextContinuedFrom = { ...state.continuedFromSessionIdByTab };
+  const nextPendingFork = { ...state.pendingForkSessionIdByTab };
   const nextMsgs = { ...state.messagesByTab };
   const nextAtts = { ...state.attachmentsByTab };
   const nextPendingAtts = { ...state.pendingAttachmentsByTab };
@@ -767,7 +939,10 @@ function purgeTabAiState(
   delete nextSessionIds[tabId];
   delete nextDetailLoading[tabId];
   delete nextDetailError[tabId];
+  delete nextFailedDetailId[tabId];
   delete nextPreviewHistory[tabId];
+  delete nextContinuedFrom[tabId];
+  delete nextPendingFork[tabId];
   delete nextMsgs[tabId];
   delete nextAtts[tabId];
   delete nextPendingAtts[tabId];
@@ -788,18 +963,29 @@ function purgeTabAiState(
     activeSessionIdByTab: nextSessionIds,
     sessionDetailLoadingByTab: nextDetailLoading,
     sessionDetailErrorByTab: nextDetailError,
+    failedSessionDetailIdByTab: nextFailedDetailId,
     previewHistorySessionByTab: nextPreviewHistory,
+    continuedFromSessionIdByTab: nextContinuedFrom,
+    pendingForkSessionIdByTab: nextPendingFork,
     messagesByTab: nextMsgs,
     attachmentsByTab: nextAtts,
     pendingAttachmentsByTab: nextPendingAtts,
     attachmentPreviewUrlById: nextPreviewUrls,
     undoAvailableByTab: nextUndo,
     analyzingByTab: nextBusy,
+    desktopQueue: state.desktopQueue.filter(id => id !== tabId),
     automationRunByTab: nextRun,
     referencedTabsByTab: nextRefs,
     skillRunBannerByTab: nextSkillBanner,
     recordingByTab: nextRec,
   };
+}
+
+// Only reserve a turn in line. Never queue authorization, captured data or commands.
+export function desktopOccupied(state: WorkbenchStoreState, tabId: string) {
+  return Object.entries(state.analyzingByTab).some(([id, busy]) => id !== tabId && busy)
+    || Object.entries(state.recordingByTab).some(([id, editor]) => id !== tabId && (editor?.live || editor?.busy))
+    || Boolean(state.desktopQueue.length && state.desktopQueue[0] !== tabId);
 }
 
 export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
@@ -822,6 +1008,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   activeTabId: null,
   ssoUnsupportedAppIds: {},
   overlayCount: 0,
+  liveViewportOwner: null,
   thumbnailByTabId: {},
 
   agents: [],
@@ -830,7 +1017,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   aiDrawerOpen: false,
   aiDrawerWide: false,
   aiDrawerLayoutMode: INITIAL_DRAWER_PREFS.layoutMode,
+  aiDrawerSpaceMode: INITIAL_DRAWER_PREFS.layoutMode === 'split' ? 'split' : 'sidecar',
+  aiDrawerLastNonFocusMode: INITIAL_DRAWER_PREFS.layoutMode === 'split' ? 'split' : 'sidecar',
   aiDrawerWidth: INITIAL_DRAWER_PREFS.width,
+  aiDrawerSplitPct: clampDrawerSplitPct(INITIAL_DRAWER_PREFS.splitPct ?? DEFAULT_AI_DRAWER_SPLIT_PCT),
+  focusHistoryRailCollapsed: false,
   aiDrawerAutoHide: INITIAL_DRAWER_PREFS.autoHide,
   aiDrawerPeek: false,
   aiDrawerAutoYieldOnRun: INITIAL_DRAWER_PREFS.autoYieldOnRun,
@@ -838,13 +1029,22 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   aiEdgeHandleTopPct: INITIAL_DRAWER_PREFS.edgeHandleTopPct,
   execModeByTab: {},
   selectedAgentByTab: {},
+  selectionGenerationByTab: {},
+  activeBindingMetaByTab: {},
   activeSessionIdByTab: {},
   sessionHistoryByApp: {},
+  sessionHistoryTotalByApp: {},
+  sessionHistoryHasMoreByApp: {},
+  sessionHistoryNextOffsetByApp: {},
+  sessionHistoryStorageByApp: {},
   sessionHistoryLoadingByApp: {},
   sessionDetailLoadingByTab: {},
   sessionDetailErrorByTab: {},
+  failedSessionDetailIdByTab: {},
   deletingSessionIds: {},
   previewHistorySessionByTab: {},
+  continuedFromSessionIdByTab: {},
+  pendingForkSessionIdByTab: {},
   messagesByTab: {},
   attachmentsByTab: {},
   pendingAttachmentsByTab: {},
@@ -858,8 +1058,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   referencedTabsByTab: {},
   skillRunBannerByTab: {},
   recordingByTab: {},
-  recordedSkills: [],
-  compiledSkills: [],
+  desktopQueue: [],
+  waitForDesktop: (tabId, wait) => set(state => ({
+    desktopQueue: wait
+      ? [...new Set([...state.desktopQueue, tabId])]
+      : state.desktopQueue.filter(id => id !== tabId),
+  })),
   quickLauncherOpen: false,
   pendingLibraryFile: null,
 
@@ -875,7 +1079,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       set({ loading: true });
     }
     try {
-      const data = await fetchWorkbenchCatalog();
+      const generation = historyOwnerGeneration;
+      let catalogPromise: ReturnType<typeof fetchWorkbenchCatalog>;
+      if (inFlightCatalogRequest && inFlightCatalogRequest.generation === generation) {
+        catalogPromise = inFlightCatalogRequest.promise;
+      } else {
+        const created = fetchWorkbenchCatalog().finally(() => {
+          if (inFlightCatalogRequest?.promise === created) {
+            inFlightCatalogRequest = null;
+          }
+        });
+        inFlightCatalogRequest = { generation, promise: created };
+        catalogPromise = created;
+      }
+      const data = await catalogPromise;
+      if (generation !== historyOwnerGeneration) return;
       set((state) => {
         const orgChanged = state.orgId !== data.org_id || state.authenticated !== data.authenticated;
         return {
@@ -912,7 +1130,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   loadAgents: async (force = false) => {
     if (get().agentsLoaded && !force) return;
     try {
+      const generation = historyOwnerGeneration;
       const res = await fetchWorkbenchAgents();
+      if (generation !== historyOwnerGeneration) return;
       set({
         agents: res.agents || [],
         defaultExpertSkillIds: Array.isArray(res.default_expert_skill_ids) ? res.default_expert_skill_ids : [],
@@ -921,75 +1141,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     } catch {
       // Non-fatal: fallback UI still allows using default general assistant.
       set({ agentsLoaded: true });
-    }
-  },
-
-  loadRecordedSkills: async () => {
-    try {
-      const [recRes, compRes] = await Promise.allSettled([
-        fetchWorkbenchSkills(),
-        fetchCompiledAutomationSkillsApi(),
-      ]);
-      set({
-        ...(recRes.status === 'fulfilled' ? { recordedSkills: recRes.value.skills || [] } : {}),
-        ...(compRes.status === 'fulfilled' ? { compiledSkills: compRes.value.skills || [] } : {}),
-      });
-    } catch {
-      // Non-fatal in offline states.
-    }
-  },
-
-  renameCompiledSkill: async (slug, name) => {
-    const trimmed = name.trim();
-    if (!trimmed) return false;
-    try {
-      const res = await updateCompiledSkillApi(slug, { name: trimmed });
-      set((state) => ({
-        compiledSkills: state.compiledSkills.map((sk) => (sk.slug === slug ? res.skill.manifest : sk)),
-      }));
-      toast.open({ content: `已重命名为「${trimmed}」`, variant: 'success' });
-      return true;
-    } catch (error) {
-      toast.open({ content: error instanceof Error ? error.message : '重命名技能失败', variant: 'error' });
-      return false;
-    }
-  },
-
-  toggleCompiledSkillForChat: async (slug, enabled) => {
-    const prevList = get().compiledSkills;
-    set((state) => ({
-      compiledSkills: state.compiledSkills.map((sk) =>
-        sk.slug === slug ? { ...sk, enabled_for_chat: enabled } : sk,
-      ),
-    }));
-    try {
-      const res = await updateCompiledSkillApi(slug, { enabled_for_chat: enabled });
-      set((state) => ({
-        compiledSkills: state.compiledSkills.map((sk) => (sk.slug === slug ? res.skill.manifest : sk)),
-      }));
-      toast.open({
-        content: enabled ? '已开启：当前系统对话助手将自动参考该技能' : '已停用自动挂载（仍可手动运行技能）',
-        variant: 'info',
-      });
-      return true;
-    } catch (error) {
-      set({ compiledSkills: prevList });
-      toast.open({ content: error instanceof Error ? error.message : '更新技能开关失败', variant: 'error' });
-      return false;
-    }
-  },
-
-  deleteCompiledSkill: async (slug) => {
-    try {
-      await deleteCompiledSkillApi(slug);
-      set((state) => ({
-        compiledSkills: state.compiledSkills.filter((sk) => sk.slug !== slug),
-      }));
-      toast.open({ content: '已删除该技能', variant: 'success' });
-      return true;
-    } catch (error) {
-      toast.open({ content: error instanceof Error ? error.message : '删除技能失败', variant: 'error' });
-      return false;
     }
   },
 
@@ -1019,7 +1170,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({ quickLauncherOpen: open });
     if (open) {
       void get().loadCatalog(true);
-      void get().loadRecordedSkills();
     }
   },
 
@@ -1060,46 +1210,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         [tabId]: null,
       },
     }));
-  },
-
-  startTabRecording: async (tabId) => {
-    const wb = window.jiuwenDesktop?.workbench;
-    if (!wb?.startRecording) {
-      toast.open({ content: '操作录制需在桌面客户端内置标签中运行', variant: 'warning' });
-      return false;
-    }
-    try {
-      await wb.startRecording(tabId);
-      set((state) => ({
-        recordingByTab: { ...state.recordingByTab, [tabId]: true },
-      }));
-      toast.open({ content: '🔴 已开始录制页面操作（密码字段自动跳过），完成后点击停止即可沉淀为 Skill', variant: 'info' });
-      return true;
-    } catch (error) {
-      toast.open({
-        content: error instanceof Error ? error.message : '启动录制失败',
-        variant: 'error',
-      });
-      return false;
-    }
-  },
-
-  stopTabRecording: async (tabId) => {
-    const wb = window.jiuwenDesktop?.workbench;
-    set((state) => ({
-      recordingByTab: { ...state.recordingByTab, [tabId]: false },
-    }));
-    if (!wb?.stopRecording) return null;
-    try {
-      const res = await wb.stopRecording(tabId);
-      return { steps: res.steps || [], pageUrl: res.pageUrl || '', pageTitle: res.pageTitle || '' };
-    } catch (error) {
-      toast.open({
-        content: error instanceof Error ? error.message : '停止录制失败',
-        variant: 'error',
-      });
-      return null;
-    }
   },
 
   sendLibraryFileToWorkbench: async (localPath, filename) => {
@@ -1749,6 +1859,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           sandbox: Boolean(options.sandbox),
           source: app.source,
         });
+        if (tabState.loadError) {
+          toast.open({
+            content: tabState.loadError,
+            variant: 'warning',
+          });
+        }
         if (isCancelRequested()) {
           if (placeholderInserted) {
             removePlaceholder();
@@ -1792,7 +1908,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           }
         }
         if (embedded) {
-          void get().loadAppSessionHistory(tabId, { autoLoadLatest: !alreadyOpenTab && !pending && !options.newTab });
+          // Open-and-ready: load full history index for recent quick-resume cards without locking into read-only preview.
+          void get().loadAppSessionHistory(tabId, { autoLoadLatest: false });
         }
         if (pending && embedded) {
           set((state) => ({
@@ -1928,6 +2045,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   closeTab: async (tabId) => {
+    const editor = get().recordingByTab[tabId];
+    if (editor && !editor.saved && (editor.busy || !window.confirm(i18n.t('workbenchTeaching.close')))) return;
     const pendingOpen = pendingWorkbenchTabOpens.get(tabId);
     if (pendingOpen) pendingOpen.cancelRequested = true;
     try {
@@ -1974,22 +2093,35 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   toggleAiDrawerWide: () => {
-    set((state) => ({ aiDrawerWide: !state.aiDrawerWide }));
+    const current = get().aiDrawerSpaceMode;
+    get().setAiDrawerSpaceMode(current === 'focus' ? get().aiDrawerLastNonFocusMode : 'focus');
   },
 
-  setAiDrawerLayoutMode: (mode) => {
+  setAiDrawerSpaceMode: (mode) => {
     set((state) => {
-      const nextAutoHide = mode === 'split' ? false : state.aiDrawerAutoHide;
-      const nextPrefs: PersistedDrawerPrefs = {
-        layoutMode: mode,
-        width: state.aiDrawerWidth,
-        autoHide: nextAutoHide,
-        autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
-        edgeHandleTopPct: state.aiEdgeHandleTopPct,
-      };
-      writePersistedDrawerPrefs(nextPrefs);
+      const nextLastNonFocus =
+        mode === 'focus'
+          ? state.aiDrawerSpaceMode === 'focus'
+            ? state.aiDrawerLastNonFocusMode
+            : state.aiDrawerSpaceMode
+          : mode;
+      const nextLayoutMode: 'overlay' | 'split' = mode === 'split' ? 'split' : 'overlay';
+      const nextAutoHide = mode === 'sidecar' ? state.aiDrawerAutoHide : false;
+      if (mode !== 'focus') {
+        writePersistedDrawerPrefs({
+          layoutMode: nextLayoutMode,
+          width: state.aiDrawerWidth,
+          splitPct: state.aiDrawerSplitPct,
+          autoHide: nextAutoHide,
+          autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
+          edgeHandleTopPct: state.aiEdgeHandleTopPct,
+        });
+      }
       return {
-        aiDrawerLayoutMode: mode,
+        aiDrawerSpaceMode: mode,
+        aiDrawerLastNonFocusMode: nextLastNonFocus,
+        aiDrawerLayoutMode: nextLayoutMode,
+        aiDrawerWide: mode === 'focus',
         aiDrawerAutoHide: nextAutoHide,
         aiDrawerPeek: false,
         aiDrawerYieldedForRun: false,
@@ -1997,9 +2129,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     });
   },
 
+  exitFocusModeIfActive: (fallbackMode) => {
+    const state = get();
+    if (state.aiDrawerSpaceMode !== 'focus') return;
+    get().setAiDrawerSpaceMode(fallbackMode ?? state.aiDrawerLastNonFocusMode ?? 'sidecar');
+  },
+
+  setAiDrawerLayoutMode: (mode) => {
+    get().setAiDrawerSpaceMode(mode === 'split' ? 'split' : 'sidecar');
+  },
+
   toggleAiDrawerLayoutMode: () => {
-    const current = get().aiDrawerLayoutMode;
-    get().setAiDrawerLayoutMode(current === 'overlay' ? 'split' : 'overlay');
+    const current = get().aiDrawerSpaceMode;
+    get().setAiDrawerSpaceMode(current === 'split' ? 'sidecar' : 'split');
   },
 
   setAiDrawerWidth: (width) => {
@@ -2009,6 +2151,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       writePersistedDrawerPrefs({
         layoutMode: state.aiDrawerLayoutMode,
         width: nextWidth,
+        splitPct: state.aiDrawerSplitPct,
         autoHide: state.aiDrawerAutoHide,
         autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
         edgeHandleTopPct: state.aiEdgeHandleTopPct,
@@ -2017,21 +2160,53 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     });
   },
 
+  setAiDrawerSplitPct: (pct) => {
+    const nextPct = clampDrawerSplitPct(pct);
+    set((state) => {
+      if (state.aiDrawerSplitPct === nextPct) return state;
+      writePersistedDrawerPrefs({
+        layoutMode: state.aiDrawerLayoutMode,
+        width: state.aiDrawerWidth,
+        splitPct: nextPct,
+        autoHide: state.aiDrawerAutoHide,
+        autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
+        edgeHandleTopPct: state.aiEdgeHandleTopPct,
+      });
+      return { aiDrawerSplitPct: nextPct };
+    });
+  },
+
   resetAiDrawerWidth: () => {
-    get().setAiDrawerWidth(DEFAULT_AI_DRAWER_WIDTH);
+    const mode = get().aiDrawerSpaceMode;
+    if (mode === 'split') {
+      get().setAiDrawerSplitPct(DEFAULT_AI_DRAWER_SPLIT_PCT);
+    } else {
+      get().setAiDrawerWidth(DEFAULT_AI_DRAWER_WIDTH);
+    }
+  },
+
+  toggleFocusHistoryRail: () => {
+    set((state) => ({ focusHistoryRailCollapsed: !state.focusHistoryRailCollapsed }));
   },
 
   setAiDrawerAutoHide: (enabled) => {
     set((state) => {
       const nextMode = enabled ? 'overlay' : state.aiDrawerLayoutMode;
+      const nextSpaceMode = enabled ? 'sidecar' : state.aiDrawerSpaceMode;
       writePersistedDrawerPrefs({
         layoutMode: nextMode,
         width: state.aiDrawerWidth,
+        splitPct: state.aiDrawerSplitPct,
         autoHide: enabled,
         autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
         edgeHandleTopPct: state.aiEdgeHandleTopPct,
       });
-      return { aiDrawerAutoHide: enabled, aiDrawerLayoutMode: nextMode };
+      return {
+        aiDrawerAutoHide: enabled,
+        aiDrawerLayoutMode: nextMode,
+        aiDrawerSpaceMode: nextSpaceMode,
+        ...(enabled ? { aiDrawerLastNonFocusMode: 'sidecar' as const, aiDrawerWide: false } : {}),
+      };
     });
   },
 
@@ -2041,7 +2216,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   setAiDrawerPeek: (peeking) => {
     set((state) => {
-      if (!state.aiDrawerOpen || state.aiDrawerLayoutMode !== 'overlay') {
+      if (!state.aiDrawerOpen || state.aiDrawerSpaceMode !== 'sidecar') {
         return state.aiDrawerPeek ? { aiDrawerPeek: false } : state;
       }
       return { aiDrawerPeek: peeking };
@@ -2050,7 +2225,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   toggleAiDrawerPeek: () => {
     const state = get();
-    if (!state.aiDrawerOpen || state.aiDrawerLayoutMode !== 'overlay') return;
+    if (!state.aiDrawerOpen || state.aiDrawerSpaceMode !== 'sidecar') return;
     set({ aiDrawerPeek: !state.aiDrawerPeek });
   },
 
@@ -2059,6 +2234,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       writePersistedDrawerPrefs({
         layoutMode: state.aiDrawerLayoutMode,
         width: state.aiDrawerWidth,
+        splitPct: state.aiDrawerSplitPct,
         autoHide: state.aiDrawerAutoHide,
         autoYieldOnRun: enabled,
         edgeHandleTopPct: state.aiEdgeHandleTopPct,
@@ -2080,6 +2256,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       writePersistedDrawerPrefs({
         layoutMode: state.aiDrawerLayoutMode,
         width: state.aiDrawerWidth,
+        splitPct: state.aiDrawerSplitPct,
         autoHide: state.aiDrawerAutoHide,
         autoYieldOnRun: state.aiDrawerAutoYieldOnRun,
         edgeHandleTopPct: nextPct,
@@ -2090,6 +2267,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   setTabExecMode: (tabId, mode, app) => {
     if (get().analyzingByTab[tabId]) return;
+    if (resolveEffectiveExecMode(tabId, app ?? null, get()) === mode) return;
+    if (runtimeSessionByTab.get(tabId)?.instanceId) get().startNewAppSession(tabId);
     set((state) => ({
       execModeByTab: { ...state.execModeByTab, [tabId]: mode },
     }));
@@ -2108,11 +2287,28 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }).catch(() => {});
   },
 
-  setTabAgent: (tabId, agentId) => {
+  setTabAgent: (tabId, agentId, bindingMeta) => {
     if (get().analyzingByTab[tabId]) return;
+    const live = runtimeSessionByTab.get(tabId);
+    const nextSource = bindingMeta?.binding_source || 'personal';
+    const nextBindingId = bindingMeta?.binding_id || agentId;
+    const bindingChanged =
+      Boolean(live?.instanceId) &&
+      (live?.agentId !== agentId ||
+        (live?.bindingSource && live.bindingSource !== nextSource) ||
+        (live?.bindingId && live.bindingId !== nextBindingId));
+    if (bindingChanged) get().startNewAppSession(tabId);
     const matchedAgent = get().agents.find((a) => a.agent_id === agentId);
     set((state) => ({
       selectedAgentByTab: { ...state.selectedAgentByTab, [tabId]: agentId },
+      selectionGenerationByTab: {
+        ...state.selectionGenerationByTab,
+        [tabId]: (state.selectionGenerationByTab[tabId] || 0) + 1,
+      },
+      activeBindingMetaByTab: {
+        ...state.activeBindingMetaByTab,
+        [tabId]: bindingMeta ?? { binding_source: 'personal', binding_id: agentId },
+      },
       ...(matchedAgent?.default_exec_mode
         ? { execModeByTab: { ...state.execModeByTab, [tabId]: matchedAgent.default_exec_mode } }
         : {}),
@@ -2142,15 +2338,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
       }));
     }
-    let wbSessionId =
-      get().activeSessionIdByTab[tabId] ||
-      runtimeSessionByTab.get(tabId)?.sessionId ||
-      null;
+    const isPreviewingHistory = Boolean(get().previewHistorySessionByTab[tabId]);
+    let wbSessionId: string | null = isPreviewingHistory
+      ? (get().pendingForkSessionIdByTab[tabId] || null)
+      : (
+          get().activeSessionIdByTab[tabId] ||
+          runtimeSessionByTab.get(tabId)?.sessionId ||
+          null
+        );
     if (!wbSessionId) {
       wbSessionId = generateWorkbenchSessionId();
-      set((state) => ({
-        activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
-      }));
+      if (isPreviewingHistory) {
+        set((state) => ({
+          pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: wbSessionId },
+        }));
+      } else {
+        set((state) => ({
+          activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
+        }));
+      }
     }
 
     const existingReady = (get().attachmentsByTab[tabId] || []).length;
@@ -2270,6 +2476,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
         const res = await parseWorkbenchUploadedFile(file.name, dataUrl, {
           wbSessionId: wbSessionId || undefined,
+          sessionInstanceId: isPreviewingHistory ? undefined : runtimeSessionByTab.get(tabId)?.instanceId,
           appId: historyAppId(get().openTabs, tabId),
           signal: controller.signal,
         });
@@ -2359,8 +2566,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       return;
     }
 
-    const wbSessionId = get().activeSessionIdByTab[tabId] || runtimeSessionByTab.get(tabId)?.sessionId
-      || generateWorkbenchSessionId();
+    const isPreviewingHistory = Boolean(get().previewHistorySessionByTab[tabId]);
+    const wbSessionId = isPreviewingHistory
+      ? (get().pendingForkSessionIdByTab[tabId] || generateWorkbenchSessionId())
+      : (get().activeSessionIdByTab[tabId] || runtimeSessionByTab.get(tabId)?.sessionId || generateWorkbenchSessionId());
     const tempId = createTempAttachmentId();
     const filename = extractFilenameFromPath(cleanPath);
     const controller = new AbortController();
@@ -2379,7 +2588,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set((state) => {
       if (!state.openTabs.some((t) => t.tabId === tabId)) return state;
       return {
-        activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
+        ...(isPreviewingHistory
+          ? { pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: wbSessionId } }
+          : { activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId } }),
         pendingAttachmentsByTab: {
           ...state.pendingAttachmentsByTab,
           [tabId]: [...(state.pendingAttachmentsByTab[tabId] || []), pending],
@@ -2390,6 +2601,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     try {
       const res = await parseWorkbenchLocalFile(cleanPath, source, {
         wbSessionId,
+        sessionInstanceId: isPreviewingHistory ? undefined : runtimeSessionByTab.get(tabId)?.instanceId,
         appId: historyAppId(get().openTabs, tabId),
         signal: controller.signal,
       });
@@ -2493,29 +2705,55 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const listNonce = bumpHistoryListNonce(tabId);
     const sessionNonceSnapshot = sessionLoadNonceByTab.get(tabId) || 0;
     const ownerGeneration = historyOwnerGeneration;
+    const isAppend = Boolean(options.append);
+    const offset = isAppend ? (get().sessionHistoryNextOffsetByApp[tabId] || 0) : 0;
     set((state) => ({
       sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: true },
     }));
     try {
-      const res = await fetchAppHistoryList(appId);
+      const res = await fetchAppHistoryList(appId, {
+        limit: WORKBENCH_HISTORY_LIMIT,
+        offset,
+        q: options.q,
+        bindingSource: options.bindingSource,
+        hasFiles: options.hasFiles,
+      });
       if (ownerGeneration !== historyOwnerGeneration || historyListNonceByTab.get(tabId) !== listNonce) return;
-      const sessions = Array.isArray(res.sessions) ? res.sessions : [];
-      for (const [id, { detail }] of recentSessionDetails) {
-        if (
-          detail.session.app_id === appId &&
-          !sessions.some((session) => session.wb_session_id === id && session.updated_at === detail.session.updated_at)
-        ) {
-          recentSessionDetails.delete(id);
+      const incoming = Array.isArray(res.sessions) ? res.sessions : [];
+      const existing = isAppend ? (get().sessionHistoryByApp[tabId] || []) : [];
+      const mergedMap = new Map<string, WorkbenchSessionSummary>();
+      for (const item of existing) mergedMap.set(item.wb_session_id, item);
+      for (const item of incoming) mergedMap.set(item.wb_session_id, item);
+      const sessions = isAppend ? Array.from(mergedMap.values()) : incoming;
+      if (!isAppend && !options.q && !options.bindingSource && !options.hasFiles) {
+        for (const [id, { detail }] of recentSessionDetails) {
+          if (
+            detail.session.app_id === appId &&
+            !sessions.some((session) => session.wb_session_id === id && session.updated_at === detail.session.updated_at)
+          ) {
+            recentSessionDetails.delete(id);
+          }
         }
       }
+      const total = typeof res.total === 'number' ? res.total : sessions.length;
+      const nextOffset = typeof res.next_offset === 'number' ? res.next_offset : sessions.length;
+      const hasMore = typeof res.has_more === 'boolean' ? res.has_more : nextOffset < total;
       set((state) => ({
         sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: sessions },
+        sessionHistoryTotalByApp: { ...state.sessionHistoryTotalByApp, [tabId]: total },
+        sessionHistoryHasMoreByApp: { ...state.sessionHistoryHasMoreByApp, [tabId]: hasMore },
+        sessionHistoryNextOffsetByApp: { ...state.sessionHistoryNextOffsetByApp, [tabId]: nextOffset },
+        sessionHistoryStorageByApp: {
+          ...state.sessionHistoryStorageByApp,
+          [tabId]: res.storage_summary ?? state.sessionHistoryStorageByApp[tabId],
+        },
         sessionHistoryLoadingByApp: { ...state.sessionHistoryLoadingByApp, [tabId]: false },
       }));
       const latest = sessions[0];
       const currentState = get();
       const shouldAutoLoad =
-        options.autoLoadLatest !== false &&
+        options.autoLoadLatest === true &&
+        !isAppend &&
         latest &&
         !explicitNewSessionTabs.has(tabId) &&
         !currentState.analyzingByTab[tabId] &&
@@ -2536,21 +2774,93 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
   },
 
+  patchAppSessionMeta: async (tabId, wbSessionId, payload) => {
+    if (!tabId || !wbSessionId) return false;
+    try {
+      const res = await updateWorkbenchSessionMetaApi(wbSessionId, payload);
+      const updated = res.session;
+      recentSessionDetails.delete(wbSessionId);
+      set((state) => {
+        const list = state.sessionHistoryByApp[tabId] || [];
+        const nextList = sortWorkbenchSessions(
+          list.map((item) => (item.wb_session_id === wbSessionId ? { ...item, ...updated } : item)),
+        );
+        const currentPreview = state.previewHistorySessionByTab[tabId];
+        return {
+          sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: nextList },
+          ...(currentPreview && currentPreview.session.wb_session_id === wbSessionId
+            ? {
+                previewHistorySessionByTab: {
+                  ...state.previewHistorySessionByTab,
+                  [tabId]: {
+                    ...currentPreview,
+                    session: { ...currentPreview.session, ...updated },
+                  },
+                },
+              }
+            : {}),
+        };
+      });
+      return true;
+    } catch (error) {
+      toast.open({
+        content: error instanceof Error ? error.message : i18n.t('workbenchHistory.updateFailed'),
+        variant: 'error',
+      });
+      return false;
+    }
+  },
+
   clearHistoryPreview: (tabId) => {
     if (!tabId) return;
     bumpSessionNonce(tabId);
-    set((state) => ({
-      sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
-      previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
-      sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
-    }));
+    set((state) => {
+      const forkSessionId = state.pendingForkSessionIdByTab[tabId];
+      const existingAtts = state.attachmentsByTab[tabId] || [];
+      const retainedAtts = forkSessionId
+        ? existingAtts.filter((att) => !att.download_url?.includes(forkSessionId))
+        : existingAtts;
+      const removedAtts = forkSessionId
+        ? existingAtts.filter((att) => Boolean(att.download_url?.includes(forkSessionId)))
+        : [];
+      const removedPending = forkSessionId ? (state.pendingAttachmentsByTab[tabId] || []) : [];
+      const nextPreviewUrls =
+        removedAtts.length > 0 || removedPending.length > 0
+          ? cleanupTabPendingAttachments(removedPending, removedAtts, state.attachmentPreviewUrlById)
+          : state.attachmentPreviewUrlById;
+      return {
+        sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
+        previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+        pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
+        sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+        failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
+        ...(forkSessionId
+          ? {
+              attachmentsByTab: { ...state.attachmentsByTab, [tabId]: retainedAtts },
+              pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
+              attachmentPreviewUrlById: nextPreviewUrls,
+            }
+          : {}),
+      };
+    });
   },
 
   clearSessionDetailError: (tabId) => {
     if (!tabId) return;
     set((state) => ({
       sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+      failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
     }));
+  },
+
+  retryAppSessionLoad: async (tabId) => {
+    if (!tabId) return;
+    const failedSessionId = get().failedSessionDetailIdByTab[tabId];
+    if (!failedSessionId) {
+      get().clearSessionDetailError(tabId);
+      return;
+    }
+    await get().selectAppSession(tabId, failedSessionId);
   },
 
   selectAppSession: async (tabId, wbSessionId, options = {}) => {
@@ -2565,6 +2875,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
         previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
         sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+        failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
       }));
       return;
     }
@@ -2627,6 +2938,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       set((state) => ({
         sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: true },
         sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+        failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
       }));
     }
 
@@ -2637,52 +2949,40 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       controller?.signal.throwIfAborted();
       if (!detail || !isCurrentLoad() || !get().openTabs.some((t) => t.tabId === tabId)) return;
       if (controller) rememberSessionDetail(detail);
-      const stillRunning = Boolean(get().analyzingByTab[tabId]);
-      if (stillRunning) {
-        // Show historical session in non-destructive read-only preview while background run continues.
-        set((state) => ({
-          sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
-          sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
-          previewHistorySessionByTab: {
-            ...state.previewHistorySessionByTab,
-            [tabId]: {
-              session: detail.session,
-              messages: detail.messages || [],
-            },
-          },
-        }));
-        return;
-      }
-      const agentId = detail.session.agent_id || DEFAULT_WORKBENCH_AGENT_ID;
-      runtimeSessionByTab.set(tabId, { agentId, sessionId: detail.session.wb_session_id });
-      saveRuntimeSession(tabId, agentId, detail.session.wb_session_id);
       set((state) => {
-        const nextHistory = [
-          detail.session,
-          ...(state.sessionHistoryByApp[tabId] || []).filter(
-            (s) => s.wb_session_id !== detail.session.wb_session_id,
-          ),
-        ]
-          .sort((a, b) => b.updated_at - a.updated_at)
-          .slice(0, WORKBENCH_HISTORY_LIMIT);
-        const nextPreviews = cleanupTabPendingAttachments(
-          state.pendingAttachmentsByTab[tabId],
-          state.attachmentsByTab[tabId],
-          state.attachmentPreviewUrlById,
-        );
+        const prevPreviewId = state.previewHistorySessionByTab[tabId]?.session.wb_session_id;
+        const forkSessionId =
+          prevPreviewId && prevPreviewId !== detail.session.wb_session_id
+            ? state.pendingForkSessionIdByTab[tabId]
+            : null;
+        const existingAtts = state.attachmentsByTab[tabId] || [];
+        const retainedAtts = forkSessionId
+          ? existingAtts.filter((att) => !att.download_url?.includes(forkSessionId))
+          : existingAtts;
+        const removedAtts = forkSessionId
+          ? existingAtts.filter((att) => Boolean(att.download_url?.includes(forkSessionId)))
+          : [];
+        const removedPending = forkSessionId ? (state.pendingAttachmentsByTab[tabId] || []) : [];
+        const nextPreviewUrls =
+          removedAtts.length > 0 || removedPending.length > 0
+            ? cleanupTabPendingAttachments(removedPending, removedAtts, state.attachmentPreviewUrlById)
+            : state.attachmentPreviewUrlById;
         return {
           sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
           sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
-          previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
-          activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: detail.session.wb_session_id },
-          messagesByTab: { ...state.messagesByTab, [tabId]: detail.messages || [] },
-          attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
-          pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
-          attachmentPreviewUrlById: nextPreviews,
-          selectedAgentByTab: detail.session.agent_id
-            ? { ...state.selectedAgentByTab, [tabId]: detail.session.agent_id }
-            : state.selectedAgentByTab,
-          sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: nextHistory },
+          failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
+          previewHistorySessionByTab: {
+            ...state.previewHistorySessionByTab,
+            [tabId]: { session: detail.session, messages: detail.messages || [] },
+          },
+          ...(forkSessionId
+            ? {
+                pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
+                attachmentsByTab: { ...state.attachmentsByTab, [tabId]: retainedAtts },
+                pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
+                attachmentPreviewUrlById: nextPreviewUrls,
+              }
+            : {}),
         };
       });
     } catch (error) {
@@ -2693,6 +2993,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       set((state) => ({
         sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
         sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: options.silent ? null : errMsg },
+        failedSessionDetailIdByTab: {
+          ...state.failedSessionDetailIdByTab,
+          [tabId]: options.silent ? null : wbSessionId,
+        },
       }));
       if (!options.silent) {
         toast.open({
@@ -2735,7 +3039,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: null },
         sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
         previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+        continuedFromSessionIdByTab: { ...state.continuedFromSessionIdByTab, [tabId]: null },
+        pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
         sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
+        failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
         messagesByTab: { ...state.messagesByTab, [tabId]: [] },
         attachmentsByTab: { ...state.attachmentsByTab, [tabId]: [] },
         pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
@@ -2767,24 +3074,70 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         (item) => item.wb_session_id !== wbSessionId,
       );
       const wasPreviewing = get().previewHistorySessionByTab[tabId]?.session.wb_session_id === wbSessionId;
+      const prevTotal = get().sessionHistoryTotalByApp[tabId] ?? remaining.length + 1;
+      const nextTotal = Math.max(remaining.length, prevTotal - 1);
       set((state) => {
         const nextDeleting = { ...state.deletingSessionIds };
         delete nextDeleting[wbSessionId];
+        let clearedFailedError = false;
+        const nextDetailError = { ...state.sessionDetailErrorByTab };
+        const nextFailedDetailId = { ...state.failedSessionDetailIdByTab };
+        for (const [errTabId, failedId] of Object.entries(nextFailedDetailId)) {
+          if (failedId === wbSessionId) {
+            nextDetailError[errTabId] = null;
+            nextFailedDetailId[errTabId] = null;
+            clearedFailedError = true;
+          }
+        }
+        const forkSessionId = wasPreviewing ? state.pendingForkSessionIdByTab[tabId] : null;
+        const existingAtts = state.attachmentsByTab[tabId] || [];
+        const retainedAtts = forkSessionId
+          ? existingAtts.filter((att) => !att.download_url?.includes(forkSessionId))
+          : existingAtts;
+        const removedAtts = forkSessionId
+          ? existingAtts.filter((att) => Boolean(att.download_url?.includes(forkSessionId)))
+          : [];
+        const removedPending = forkSessionId ? (state.pendingAttachmentsByTab[tabId] || []) : [];
+        const nextPreviewUrls =
+          removedAtts.length > 0 || removedPending.length > 0
+            ? cleanupTabPendingAttachments(removedPending, removedAtts, state.attachmentPreviewUrlById)
+            : state.attachmentPreviewUrlById;
         return {
           deletingSessionIds: nextDeleting,
+          ...(clearedFailedError
+            ? {
+                sessionDetailErrorByTab: nextDetailError,
+                failedSessionDetailIdByTab: nextFailedDetailId,
+              }
+            : {}),
           sessionHistoryByApp: { ...state.sessionHistoryByApp, [tabId]: remaining },
+          sessionHistoryTotalByApp: { ...state.sessionHistoryTotalByApp, [tabId]: nextTotal },
+          sessionHistoryNextOffsetByApp: {
+            ...state.sessionHistoryNextOffsetByApp,
+            [tabId]: remaining.length,
+          },
+          sessionHistoryHasMoreByApp: {
+            ...state.sessionHistoryHasMoreByApp,
+            [tabId]: remaining.length < nextTotal,
+          },
           ...(wasPreviewing
-            ? { previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null } }
+            ? {
+                previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+                pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
+                ...(forkSessionId
+                  ? {
+                      attachmentsByTab: { ...state.attachmentsByTab, [tabId]: retainedAtts },
+                      pendingAttachmentsByTab: { ...state.pendingAttachmentsByTab, [tabId]: [] },
+                      attachmentPreviewUrlById: nextPreviewUrls,
+                    }
+                  : {}),
+              }
             : {}),
         };
       });
       toast.open({ content: '已删除该条聊天记录及对应会话文件', variant: 'success' });
       if (isCurrent) {
-        if (remaining.length > 0) {
-          void get().selectAppSession(tabId, remaining[0].wb_session_id, { silent: true });
-        } else {
-          get().startNewAppSession(tabId);
-        }
+        get().startNewAppSession(tabId);
       }
     } catch (error) {
       set((state) => {
@@ -2830,6 +3183,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const currentSessionId = wbSessionId;
     const ownerGeneration = historyOwnerGeneration;
     const previousSave = historySaveQueue.get(currentSessionId);
+    const sessionInstanceId = runtimeSessionByTab.get(tabId)?.instanceId;
     const save = Promise.resolve(previousSave).catch(() => undefined).then(() => {
       if (ownerGeneration !== historyOwnerGeneration) throw new Error('Workbench history owner changed');
       return saveWorkbenchSessionSnapshotApi(currentSessionId, {
@@ -2838,7 +3192,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         agent_id: agentId,
         agent_name: agentName,
         referenced_apps: referencedApps,
-        messages,
+        messages: messages.map(({ taskPlan: _plan, verifiedInput: _input, verificationCandidate: _candidate, ...message }) => message),
+        session_instance_id: sessionInstanceId,
       });
     });
     historySaveQueue.set(currentSessionId, save);
@@ -2847,23 +3202,31 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (ownerGeneration === historyOwnerGeneration) recentSessionDetails.delete(currentSessionId);
       set((prev) => {
         if (ownerGeneration !== historyOwnerGeneration || !prev.openTabs.some((openTab) => openTab.tabId === tabId)) return prev;
-        const nextHistory = [
+        const prevList = prev.sessionHistoryByApp[tabId] || [];
+        const isExisting = prevList.some((s) => s.wb_session_id === saved.session.wb_session_id);
+        const nextHistory = sortWorkbenchSessions([
           saved.session,
-          ...(prev.sessionHistoryByApp[tabId] || []).filter(
-            (s) => s.wb_session_id !== saved.session.wb_session_id,
-          ),
-        ]
-          .sort((a, b) => b.updated_at - a.updated_at)
-          .slice(0, WORKBENCH_HISTORY_LIMIT);
+          ...prevList.filter((s) => s.wb_session_id !== saved.session.wb_session_id),
+        ]);
+        const prevTotal = prev.sessionHistoryTotalByApp[tabId] ?? prevList.length;
+        const nextTotal = isExisting ? Math.max(prevTotal, nextHistory.length) : prevTotal + 1;
         const sameSession =
           prev.activeSessionIdByTab[tabId] === currentSessionId && prev.messagesByTab[tabId] === messages;
         return {
           sessionHistoryByApp: { ...prev.sessionHistoryByApp, [tabId]: nextHistory },
+          sessionHistoryTotalByApp: { ...prev.sessionHistoryTotalByApp, [tabId]: nextTotal },
+          ...(prev.activeSessionIdByTab[tabId] === currentSessionId
+            ? { continuedFromSessionIdByTab: { ...prev.continuedFromSessionIdByTab, [tabId]: null } }
+            : {}),
           ...(sameSession
             ? {
                 messagesByTab: {
                   ...prev.messagesByTab,
-                  [tabId]: saved.messages,
+                  [tabId]: saved.messages.map((message) => {
+                    const original = messages.find((item) => item.id === message.id);
+                    return { ...message, taskPlan: original?.taskPlan, verifiedInput: original?.verifiedInput,
+                      verificationCandidate: original?.verificationCandidate };
+                  }),
                 },
               }
             : {}),
@@ -2889,7 +3252,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         agent_description: payload.agent_description?.trim(),
         ...(payload.skill_md_body?.trim() ? { skill_md_body: payload.skill_md_body.trim() } : {}),
         slug_base: payload.slug_base?.trim(),
-        ...(payload.overwrite_slug ? { overwrite_slug: payload.overwrite_slug } : {}),
         trigger_policy: payload.trigger_policy,
         scope_policy: payload.scope_policy,
         source_type: payload.source_type,
@@ -2901,8 +3263,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         ...(payload.export_config ? { export_config: payload.export_config } : {}),
       });
       const slug = res.skill.slug;
+      const manifest = res.skill.manifest;
+      if (!slug || manifest.slug !== slug || manifest.app_id !== historyAppId(get().openTabs, tabId) ||
+        manifest.source_type !== 'chat_trace' || manifest.enabled_for_chat !== false) throw Error();
       set((state) => ({
-        compiledSkills: [res.skill.manifest, ...state.compiledSkills.filter((s) => s.slug !== slug)],
         ...(sourceMessageId
           ? {
               messagesByTab: {
@@ -2914,12 +3278,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             }
           : {}),
       }));
-      toast.open({ content: `已保存为标准可复用技能「${res.skill.manifest.name}」`, variant: 'success' });
+      toast.open({ content: i18n.t('workbenchSkills.trace'), variant: 'success' });
       void get().persistTabSession(tabId, app);
       return slug;
-    } catch (error) {
+    } catch {
       toast.open({
-        content: error instanceof Error ? error.message : '保存标准技能失败',
+        content: i18n.t('workbenchSkills.traceFailed'),
         variant: 'error',
       });
       return null;
@@ -2928,15 +3292,23 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   runAiAnalysis: async (tabId, app, userPrompt, options) => {
     const explicitSkill = options?.explicitSkill ?? null;
+    if (desktopOccupied(get(), tabId)) {
+      toast.open({ content: i18n.t('workbenchStorage.busy'), variant: 'warning' });
+      return;
+    }
     const trimmed = userPrompt.trim();
     if (!trimmed && !explicitSkill) return;
     const state = get();
     if (
       state.analyzingByTab[tabId] ||
       state.sessionDetailLoadingByTab[tabId] ||
-      state.sessionDetailErrorByTab[tabId] ||
-      state.previewHistorySessionByTab[tabId]
+      state.sessionDetailErrorByTab[tabId]
     ) {
+      return;
+    }
+
+    const previewSource = state.previewHistorySessionByTab[tabId] ?? null;
+    if (previewSource && (options?.draftTrial || options?.taskContract || options?.taskPlan)) {
       return;
     }
 
@@ -2954,21 +3326,54 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const mentionedOpenTabs = extractMentionedOpenTabs(effectivePrompt, get().openTabs, tabId);
     const refIds = Array.from(new Set([
       ...(options?.mentionTabIds ?? []),
-      ...(get().referencedTabsByTab[tabId] ?? []),
+      ...(options?.taskContract ? [] : get().referencedTabsByTab[tabId] ?? []),
       ...mentionedOpenTabs.map((item) => item.tabId),
     ])).slice(0, 4);
-    const prevMessages = get().messagesByTab[tabId] || [];
+    if ([tabId, ...refIds].some((id) => state.recordingByTab[id]?.live || state.recordingByTab[id]?.busy)) {
+      toast.open({ content: i18n.t('workbenchTeaching.stopFirst'), variant: 'warning' });
+      return;
+    }
 
     const agentId =
       get().selectedAgentByTab[tabId] ||
       (app ? resolveEffectiveAgentId(app, get().preferences) : null) ||
       DEFAULT_WORKBENCH_AGENT_ID;
-    const previousSession = runtimeSessionByTab.get(tabId);
-    const wbSessionId =
-      get().activeSessionIdByTab[tabId] ||
-      (previousSession?.agentId === agentId ? previousSession.sessionId : null) ||
-      (!isNewSession ? loadRuntimeSession(tabId, agentId) : null) ||
-      generateWorkbenchSessionId();
+
+    let prevMessages: WorkbenchAssistantMessage[];
+    let wbSessionId: string;
+    let continueFromSessionId: string | undefined;
+    let previousSession = runtimeSessionByTab.get(tabId);
+
+    if (previewSource && options?.observedRecipeId) {
+      // Launching a standalone observed recipe while viewing history starts a clean live session.
+      prevMessages = [];
+      wbSessionId = generateWorkbenchSessionId();
+      continueFromSessionId = undefined;
+      runtimeSessionByTab.delete(tabId);
+      saveRuntimeSession(tabId, agentId, null);
+      previousSession = undefined;
+    } else if (previewSource) {
+      // Plan A fork: create a brand-new isolated live session while preserving the
+      // historical messages above a read-only divider and seeding context server-side.
+      prevMessages = prepareContinuedHistoryMessages(
+        previewSource.session.wb_session_id,
+        previewSource.session.title,
+        previewSource.messages,
+      );
+      wbSessionId = state.pendingForkSessionIdByTab[tabId] || generateWorkbenchSessionId();
+      continueFromSessionId = previewSource.session.wb_session_id;
+      runtimeSessionByTab.delete(tabId);
+      saveRuntimeSession(tabId, agentId, null);
+      previousSession = undefined;
+    } else {
+      prevMessages = get().messagesByTab[tabId] || [];
+      wbSessionId =
+        get().activeSessionIdByTab[tabId] ||
+        (previousSession?.agentId === agentId ? previousSession.sessionId : null) ||
+        (!isNewSession ? loadRuntimeSession(tabId, agentId) : null) ||
+        generateWorkbenchSessionId();
+      continueFromSessionId = state.continuedFromSessionIdByTab[tabId] || undefined;
+    }
 
     const userMsg: WorkbenchAssistantMessage = {
       id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2977,6 +3382,16 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       createdAt: Date.now(),
       mode,
       explicitSkill: explicitSkill ? { slug: explicitSkill.slug, name: explicitSkill.name } : null,
+      ...(options?.observedRecipeId && options.observedRecipeMeta
+        ? {
+            observedRecipeRun: {
+              recipeId: options.observedRecipeId,
+              name: options.observedRecipeMeta.name,
+              menuPath: options.observedRecipeMeta.menuPath,
+              metricLabels: options.observedRecipeMeta.metricLabels,
+            },
+          }
+        : {}),
       attachments: attachments.map((a) => ({
         attachment_id: a.attachment_id,
         filename: a.filename,
@@ -2991,6 +3406,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       activeSessionIdByTab: { ...state.activeSessionIdByTab, [tabId]: wbSessionId },
       sessionDetailLoadingByTab: { ...state.sessionDetailLoadingByTab, [tabId]: false },
       previewHistorySessionByTab: { ...state.previewHistorySessionByTab, [tabId]: null },
+      continuedFromSessionIdByTab: {
+        ...state.continuedFromSessionIdByTab,
+        [tabId]: continueFromSessionId ?? null,
+      },
+      pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
       sessionDetailErrorByTab: { ...state.sessionDetailErrorByTab, [tabId]: null },
       messagesByTab: {
         ...state.messagesByTab,
@@ -3022,11 +3442,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       },
     }));
 
-    runtimeSessionByTab.set(tabId, { agentId, sessionId: wbSessionId });
+    runtimeSessionByTab.set(tabId, {
+      agentId, sessionId: wbSessionId,
+      instanceId: previousSession?.sessionId === wbSessionId ? previousSession.instanceId : undefined,
+    });
     const controller = new AbortController();
     const streamEntry: RuntimeStream = { controller, wbSessionId };
     activeRuntimeStreams.set(tabId, streamEntry);
-    set((state) => ({ analyzingByTab: { ...state.analyzingByTab, [tabId]: true } }));
+    set((state) => ({
+      analyzingByTab: { ...state.analyzingByTab, [tabId]: true },
+      desktopQueue: state.desktopQueue.filter(id => id !== tabId),
+    }));
 
     const wb = window.jiuwenDesktop?.workbench;
     let pageSnapshot: ElectronWorkbenchPageSnapshot | null = null;
@@ -3043,7 +3469,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       // Proceed with minimal page context when desktop inspect is unavailable.
     }
 
-    const referencedTabs: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot }> = [];
+    const referencedTabs: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot; apis?: ElectronWorkbenchCapturedApiSummary[] }> = [];
     for (const refId of refIds) {
       if (controller.signal.aborted) return;
       const refTab = get().openTabs.find((t) => t.tabId === refId);
@@ -3052,7 +3478,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (refTab.tabId.startsWith('tab_')) reference.tab_id = refTab.tabId;
       try {
         const snap = await wb?.inspectPage?.(refId, { disableAutoVisual: true, sameOriginOnly: true });
-        if (snap) reference.snapshot = snap;
+        if (snap) {
+          reference.snapshot = snap;
+          reference.apis = (await wb?.listApis?.(refId))?.apis?.slice(0, 12);
+        }
       } catch {
         // Keep the user's selected target. The host verifies whether it can be read.
       }
@@ -3065,65 +3494,28 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let streamedText = '';
     const streamTimeline: WorkbenchExecutionSpan[] = [];
     let hasStructuredToolSpans = false;
-    let noteSpanSeq = 0;
-    const closeActiveReasoningSpans = () => {
-      const now = Date.now();
-      for (const span of streamTimeline) {
-        if (span.kind === 'reasoning' && span.status === 'running') {
-          span.status = 'done';
-          if (span.startedAt) span.durationMs = Math.max(0, now - span.startedAt);
-        }
-      }
-    };
-    let streamTextTimer: ReturnType<typeof setTimeout> | null = null;
-    const flushStreamedTextToUi = (forceImmediate = false) => {
-      const commit = () => {
-        streamTextTimer = null;
-        if (controller.signal.aborted || streamDone || streamError) return;
-        const snapshotText = streamedText;
-        const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
-        set((state) => {
-          const cur = state.automationRunByTab[tabId];
-          if (!cur || cur.status === 'stopping') return state;
-          const activeReasoning = snapshotTimeline.some((s) => s.kind === 'reasoning' && s.status === 'running');
-          return {
-            automationRunByTab: {
-              ...state.automationRunByTab,
-              [tabId]: {
-                ...cur,
-                streamingText: snapshotText,
-                timeline: snapshotTimeline,
-                ...(cur.status === 'running' && cur.phase === 'thinking'
-                  ? snapshotText.trim()
-                    ? { phase: 'responding', currentLabel: '正在回复…' }
-                    : activeReasoning
-                      ? { currentLabel: '深度思考中…' }
-                      : {}
-                  : {}),
-              },
-            },
-          };
-        });
-      };
-      if (forceImmediate) {
-        if (streamTextTimer !== null) {
-          clearTimeout(streamTextTimer);
-          streamTextTimer = null;
-        }
-        commit();
-        return;
-      }
-      if (streamTextTimer === null) {
-        streamTextTimer = setTimeout(commit, 50);
-      }
-    };
+    // Never publish model deltas, private reasoning, or intermediate claims as task progress.
+    let pendingReply = '';
+    let usedVisualFallback = false;
+    let receiptCheck: Promise<boolean> | undefined;
+    const checkedFiles = new Map<string, string>();
+    let artifactCount = 0;
     let streamStarted = false;
     let streamDone = false;
     let streamError = '';
     let streamErrorCode = '';
+    let streamDetailKey = '';
     let incompleteNotice = '';
+    let preflightBlocked = false;
+    let turnRecovery: WorkbenchAssistantMessage['recovery'];
+    let verifiedInput: WorkbenchAssistantMessage['verifiedInput'];
+    let dataRunId: string | undefined;
+    let taskPlan: TaskPlan | undefined;
+    let pendingReview = false;
+    let verdict: ReturnType<typeof verificationSummary> | undefined;
     let browserUnavailable = false;
     let canCompileSkill: boolean | undefined;
+    let recipeCandidate: import('./types').WorkbenchObservedRecipeCandidate | undefined;
     let pendingActivateTabId: string | null = null;
     let pendingActivateLabel = '';
     let resolvedAgentName = get().agents.find((a) => a.agent_id === agentId)?.name || '通用 AI 助手 · WorkPal';
@@ -3135,25 +3527,71 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const streamArtifacts = new Map<string, WorkbenchGenericArtifact>();
     const streamShots: WorkbenchScreenshotDeliverable[] = [];
     const streamCharts = new Map<string, NonNullable<WorkbenchAssistantMessage['pageTrend']>>();
+    let runtimeRun: WorkbenchAssistantMessage['runtimeRun'];
+    const collections: NonNullable<WorkbenchAssistantMessage['collections']> = [];
+    const flowProposals: NonNullable<WorkbenchAssistantMessage['flowProposals']> = [];
     streamEntry.getDelivery = () => ({
       excelArtifact: streamExcel,
       artifacts: streamArtifacts.size > 0 ? [...streamArtifacts.values()] : undefined,
       screenshots: streamShots.length > 0 ? streamShots : undefined,
       analysisCharts: [...streamCharts].map(([datasetId, chart]) => ({ datasetId, chart })),
+      runtimeRun,
+      collections: collections.length ? [...collections] : undefined,
+      flowProposals: flowProposals.length ? [...flowProposals] : undefined,
     });
+
+    const turnSelectionGen = get().selectionGenerationByTab[tabId] || 0;
 
     try {
       const currentTab = get().openTabs.find((tab) => tab.tabId === tabId);
+      const activeMeta = get().activeBindingMetaByTab[tabId];
+      const context = {
+        wb_session_id: wbSessionId,
+        context_tab_id: currentTab?.tabId || tabId,
+        app_id: historyAppId(get().openTabs, tabId),
+        agent_id: agentId,
+        mode,
+        ...(activeMeta
+          ? {
+              binding_source: activeMeta.binding_source,
+              binding_id: activeMeta.binding_id,
+              ...(activeMeta.app_instance_id ? { app_instance_id: activeMeta.app_instance_id } : {}),
+              ...(activeMeta.scene_key ? { scene_key: activeMeta.scene_key } : {}),
+              ...(activeMeta.assistant_ref ? { assistant_ref: activeMeta.assistant_ref } : {}),
+            }
+          : {}),
+      };
+      const digest = options?.taskContract ? await contractDigest(options.taskContract) : undefined;
+      const binding = await bindWorkbenchExecution(context, controller.signal);
+      if (
+        activeRuntimeStreams.get(tabId) !== streamEntry ||
+        controller.signal.aborted ||
+        (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen
+      ) {
+        return;
+      }
+      runtimeSessionByTab.set(tabId, {
+        agentId,
+        sessionId: wbSessionId,
+        instanceId: binding.session_instance_id,
+        bindingSource: activeMeta?.binding_source || 'personal',
+        bindingId: activeMeta?.binding_id || agentId,
+      });
       await streamWorkbenchRuntimeTurnApi(
         {
-          wb_session_id: wbSessionId,
-          ...(currentTab?.tabId.startsWith('tab_') ? { context_tab_id: currentTab.tabId } : {}),
-          app_id: historyAppId(get().openTabs, tabId),
+          ...context,
+          session_instance_id: binding.session_instance_id,
+          turn_request_id: userMsg.id,
+          ...(continueFromSessionId ? { continue_from_session_id: continueFromSessionId } : {}),
+          draft_trial: options?.draftTrial,
+          task_contract: options?.taskContract,
+          plan_token: options?.taskPlan?.token,
+          intent_digest: options?.taskPlan?.intent_digest,
           app_name: app?.name || get().openTabs.find((t) => t.tabId === tabId)?.title || tabId,
-          agent_id: agentId,
-          mode,
           user_prompt: effectivePrompt,
-          ...(explicitSkill?.slug ? { explicit_skill_slug: explicitSkill.slug } : {}),
+          ...(options?.resumeOnCurrentPage ? { resume_on_current_page: true } : {}),
+          ...(options?.observedRecipeId ? { observed_recipe_id: options.observedRecipeId } : {}),
+          ...(explicitSkill?.slug ? { explicit_skill_slug: explicitSkill.slug, method_revision: explicitSkill.revision } : {}),
           page_snapshot: pageSnapshot,
           captured_apis: capturedApis,
           referenced_tabs: referencedTabs,
@@ -3161,8 +3599,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           attachments,
         },
         (frame) => {
-          if (controller.signal.aborted || streamDone || streamError) return;
+          if (
+            controller.signal.aborted ||
+            streamDone ||
+            streamError ||
+            (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen
+          ) {
+            return;
+          }
           if (frame.event === 'turn.started') {
+            if (streamEntry.turnId) {
+              streamError = i18n.t('workbenchVerification.unmet');
+              return;
+            }
             streamStarted = true;
             browserUnavailable = frame.data.browser_unavailable === true;
             saveRuntimeSession(tabId, agentId, wbSessionId);
@@ -3170,43 +3619,159 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             if (typeof frame.data.agent_name === 'string' && frame.data.agent_name) {
               resolvedAgentName = frame.data.agent_name;
             }
-          } else if (frame.event === 'reasoning.delta') {
+          } else if (frame.event === 'turn.stage') {
             streamStarted = true;
-            const delta = String(frame.data.delta || '');
-            const spanId = String(frame.data.span_id || 'reason_1');
-            if (delta) {
-              let target = streamTimeline.find((s) => s.id === spanId && s.kind === 'reasoning');
-              if (!target) {
-                closeActiveReasoningSpans();
-                target = {
-                  id: spanId,
-                  kind: 'reasoning',
-                  status: 'running',
-                  content: '',
-                  startedAt: Date.now(),
+            const stageId = String(frame.data.stage_id || `stage_${streamTimeline.length + 1}`);
+            const rawStatus = String(frame.data.status || 'running');
+            const stageStatus: WorkbenchExecutionSpan['status'] =
+              rawStatus === 'done'
+                ? 'done'
+                : rawStatus === 'error'
+                  ? 'error'
+                  : rawStatus === 'blocked'
+                    ? 'skipped'
+                    : 'running';
+            const label = String(frame.data.label || stageId);
+            const detail = typeof frame.data.detail === 'string' ? frame.data.detail : undefined;
+            const durationMs = typeof frame.data.duration_ms === 'number' ? frame.data.duration_ms : undefined;
+            const existing = [...streamTimeline].reverse().find(
+              (s) => s.kind === 'stage' && s.stageId === stageId,
+            );
+            if (existing && existing.status === 'running' && stageStatus === 'running') {
+              if (label) existing.label = label;
+              if (detail) existing.resultPreview = detail;
+            } else if (existing && stageStatus !== 'running') {
+              existing.status = stageStatus;
+              existing.label = label || existing.label;
+              if (detail) existing.resultPreview = detail;
+              if (durationMs !== undefined) existing.durationMs = durationMs;
+              else if (existing.startedAt) existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
+            } else {
+              for (const prev of streamTimeline) {
+                if (prev.kind === 'stage' && prev.status === 'running') {
+                  prev.status = 'done';
+                  if (prev.startedAt) prev.durationMs = Math.max(0, Date.now() - prev.startedAt);
+                }
+              }
+              streamTimeline.push({
+                id: `stage_${stageId}_${streamTimeline.length + 1}`,
+                kind: 'stage',
+                stageId,
+                status: stageStatus,
+                label,
+                resultPreview: detail,
+                startedAt: Date.now(),
+                durationMs,
+              });
+            }
+            const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
+            const nextPhase =
+              stageId === 'planning' || stageId === 'binding'
+                ? 'planning'
+                : stageId === 'preparing' || stageId === 'discovering'
+                  ? 'inspecting'
+                  : 'acting';
+            set((state) => {
+              const cur = state.automationRunByTab[tabId];
+              if (!cur || cur.status === 'stopping') return state;
+              return {
+                automationRunByTab: {
+                  ...state.automationRunByTab,
+                  [tabId]: {
+                    ...cur,
+                    currentLabel: label,
+                    phase: nextPhase,
+                    phaseDetail: detail,
+                    hasPageActivity: cur.hasPageActivity || stageId === 'navigating' || stageId === 'collecting',
+                    timeline: snapshotTimeline,
+                  },
+                },
+              };
+            });
+          } else if (frame.event === 'ui.data_progress') {
+            const rows = Number(frame.data.rows);
+            const limit = Number(frame.data.row_limit);
+            if (Number.isSafeInteger(rows) && Number.isSafeInteger(limit) && rows > 0 && rows <= limit) {
+              const progressLabel = i18n.t('workbenchCollection.inProgress', { rows, limit });
+              const activeCollect = [...streamTimeline]
+                .reverse()
+                .find((s) => s.kind === 'stage' && s.stageId === 'collecting' && s.status === 'running');
+              if (activeCollect) {
+                activeCollect.resultPreview = progressLabel;
+              }
+              const snapshotTimeline = activeCollect ? streamTimeline.map((s) => ({ ...s })) : undefined;
+              set((state) => {
+                const current = state.automationRunByTab[tabId];
+                if (!current || current.status !== 'running') return state;
+                return {
+                  automationRunByTab: {
+                    ...state.automationRunByTab,
+                    [tabId]: {
+                      ...current,
+                      currentLabel: progressLabel,
+                      ...(snapshotTimeline ? { timeline: snapshotTimeline } : {}),
+                    },
+                  },
                 };
-                streamTimeline.push(target);
+              });
+            }
+          } else if (frame.event === 'ui.vision') {
+            usedVisualFallback = true;
+          } else if (frame.event === 'ui.task_plan') {
+            taskPlan = parseTaskPlan(frame.data, effectivePrompt);
+            if (!matchesDraftTrial(taskPlan, options?.draftTrial)) {
+              taskPlan = undefined;
+              streamError = i18n.t('workbenchPlan.draftInvalid');
+            }
+          } else if (frame.event === 'ui.collection') {
+            const coverage = frame.data.coverage as NonNullable<WorkbenchAssistantMessage['collections']>[number]['coverage'];
+            if (coverage && ['complete', 'partial', 'unknown'].includes(coverage.status)) {
+              const incomingId = typeof frame.data.dataset_id === 'string' ? frame.data.dataset_id : undefined;
+              const existingIdx = incomingId ? collections.findIndex((item) => item.dataset_id === incomingId) : -1;
+              if (existingIdx >= 0) {
+                const existing = collections[existingIdx];
+                // Keep richer preview card if a later notification for the same dataset omits preview.
+                if (existing.coverage?.preview && !coverage.preview) {
+                  // No-op: preserve the richer preview card without duplicating.
+                } else {
+                  collections.splice(existingIdx, 1, {
+                    coverage,
+                    ...(incomingId ? { dataset_id: incomingId } : {}),
+                    ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
+                  });
+                }
+              } else {
+                collections.push({
+                  coverage,
+                  ...(incomingId ? { dataset_id: incomingId } : {}),
+                  ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
+                });
+                if (collections.length > 12) collections.shift();
               }
-              if ((target.content || '').length < 4000) {
-                target.content = ((target.content || '') + delta).slice(0, 4000);
+            }
+          } else if (frame.event === 'ui.flow_proposal') {
+            const p = frame.data as unknown as NonNullable<WorkbenchAssistantMessage['flowProposals']>[number];
+            if (p && typeof p.proposal_id === 'string' && typeof p.flow_name === 'string') {
+              const existingIdx = flowProposals.findIndex((item) => item.proposal_id === p.proposal_id);
+              if (existingIdx >= 0) {
+                flowProposals.splice(existingIdx, 1, p);
+              } else {
+                flowProposals.push(p);
+                if (flowProposals.length > 6) flowProposals.shift();
               }
-              flushStreamedTextToUi(false);
+            }
+          } else if (frame.event === 'ui.run') {
+            const runId = frame.data.run_id;
+            const taskId = frame.data.task_id;
+            if (frame.data.kind === 'data' && typeof runId === 'string' && /^run_req_[a-f0-9]{32}$/.test(runId)) {
+              dataRunId = runId;
+            }
+            if (typeof runId === 'string' && typeof taskId === 'string') {
+              runtimeRun = { runId, taskId, sessionId: wbSessionId };
             }
           } else if (frame.event === 'tool.start') {
             streamStarted = true;
             hasStructuredToolSpans = true;
-            closeActiveReasoningSpans();
-            const pendingNote = streamedText.trim();
-            if (pendingNote) {
-              noteSpanSeq += 1;
-              streamTimeline.push({
-                id: `note_${noteSpanSeq}`,
-                kind: 'note',
-                status: 'done',
-                content: pendingNote.slice(0, 1200),
-              });
-              streamedText = '';
-            }
             const spanId = String(frame.data.span_id || `tool_${streamTimeline.length + 1}`);
             const toolName = String(frame.data.tool_name || '').trim();
             const toolKindRaw = String(frame.data.kind || 'tool').trim();
@@ -3229,10 +3794,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               startedAt: Date.now(),
             });
             const snapshotTimeline = streamTimeline.map((s) => ({ ...s }));
-            if (streamTextTimer !== null) {
-              clearTimeout(streamTextTimer);
-              streamTextTimer = null;
-            }
             set((state) => {
               const cur = state.automationRunByTab[tabId];
               if (!cur || cur.status === 'stopping') return state;
@@ -3268,22 +3829,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               if (resultPreview) target.resultPreview = resultPreview;
               if (result) target.result = result;
             }
-            flushStreamedTextToUi(true);
-          } else if (frame.event === 'text.delta') {
-            streamStarted = true;
-            const delta = String(frame.data.delta || '');
-            if (delta) {
-              closeActiveReasoningSpans();
-              streamedText += delta;
-              flushStreamedTextToUi(false);
-            }
+            const snapshot = streamTimeline.map((span) => ({ ...span }));
+            set((state) => {
+              const run = state.automationRunByTab[tabId];
+              if (!run || run.status === 'stopping') return state;
+              return { automationRunByTab: { ...state.automationRunByTab, [tabId]: { ...run, timeline: snapshot } } };
+            });
           } else if (frame.event === 'text.final') {
             streamStarted = true;
-            closeActiveReasoningSpans();
-            if (typeof frame.data.text === 'string') {
-              streamedText = frame.data.text;
-              flushStreamedTextToUi(true);
-            }
+            pendingReply = typeof frame.data.text === 'string' ? frame.data.text : '';
           } else if (frame.event === 'step.trace') {
             streamStarted = true;
             const traceType = String(frame.data.type || '').trim();
@@ -3300,18 +3854,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             };
             streamTrace.push(item);
             if (!hasStructuredToolSpans) {
-              closeActiveReasoningSpans();
-              const pendingNote = streamedText.trim();
-              if (pendingNote) {
-                noteSpanSeq += 1;
-                streamTimeline.push({
-                  id: `note_${noteSpanSeq}`,
-                  kind: 'note',
-                  status: 'done',
-                  content: pendingNote.slice(0, 1200),
-                });
-                streamedText = '';
-              }
               streamTimeline.push({
                 id: `step_${item.step}_${streamTimeline.length + 1}`,
                 kind: 'tool',
@@ -3369,11 +3911,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               streamCharts.set(frame.data.dataset_id, chart);
             }
           } else if (frame.event === 'ui.artifact') {
+            artifactCount += 1;
+            if (frame.data.checked_output === true && typeof frame.data.checked_artifact_ref === 'string' &&
+                typeof frame.data.delivery_sha256 === 'string') {
+              checkedFiles.set(frame.data.checked_artifact_ref, frame.data.delivery_sha256);
+            }
             streamStarted = true;
             const excel = frame.data.excel_artifact as WorkbenchExcelArtifact | undefined;
             const path = typeof frame.data.file_path === 'string' ? frame.data.file_path : excel?.file_path;
+            const receipt = typeof frame.data.checked_artifact_ref === 'string'
+              ? { receiptSessionId: wbSessionId, historyArtifactRef: frame.data.checked_artifact_ref }
+              : {};
             if (excel && path && !streamExcel) {
-              streamExcel = excel;
+              streamExcel = { ...excel, ...receipt };
               streamArtifacts.delete(path);
             } else if (path && path !== streamExcel?.file_path) {
               const ref = frame.data.report_ref as { dataset_id?: unknown; format?: unknown } | undefined;
@@ -3392,6 +3942,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                 summary: typeof frame.data.summary === 'string' ? frame.data.summary : undefined,
                 can_archive: frame.data.can_archive !== false,
                 report_ref: reportRef,
+                ...receipt,
               });
             }
           } else if (frame.event === 'browser.open.requested') {
@@ -3516,13 +4067,108 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             });
           } else if (frame.event === 'turn.done') {
             streamDone = true;
+            if (options?.draftTrial) {
+              streamError = i18n.t('workbenchPlan.draftInvalid');
+              return;
+            }
+            const sameTurn = frame.data.turn_id === streamEntry.turnId && frame.data.wb_session_id === wbSessionId &&
+              frame.data.artifact_count === artifactCount && !streamTimeline.some((span) => span.kind !== 'stage' && span.status === 'running');
+            const receipt = frame.data.verification;
+            const bound = sameTurn && receipt && typeof receipt === 'object' && 'request_id' in receipt &&
+              receipt.request_id === userMsg.id;
+            if (bound) {
+              const plan = options?.taskPlan ?? taskPlan;
+              receiptCheck = Promise.all([contractDigest(receipt), plan?.pin && contractDigest(plan.pin)]).then(
+                ([value, pin]) => value === frame.data.receipt_digest &&
+                  (!plan || ('intent_digest' in receipt && receipt.intent_digest === plan.intent_digest)) &&
+                  (pin ? 'flow_pin_digest' in receipt && receipt.flow_pin_digest === pin : !('flow_pin_digest' in receipt)),
+                () => false,
+              );
+            }
+            verdict = verificationSummary(bound ? receipt : null, pendingReply, options?.taskContract, {
+              turnId: streamEntry.turnId, digest, files: checkedFiles, charts: [...streamCharts.keys()],
+              hasActivity: !!(streamTimeline.some((span) => span.kind !== 'stage') || collections.length || flowProposals.length || runtimeRun || streamFillPlan.length),
+              artifactCount,
+            });
+            if (verdict.outcome === 'completed' && options?.taskPlan && options.taskContract && dataRunId &&
+                (!options.taskPlan.draft_id || options.taskPlan.pin?.entry_id)) {
+              verifiedInput = { ...context, session_instance_id: binding.session_instance_id, run_id: dataRunId,
+                intent: options.taskPlan.intent, original: options.taskPlan.original, contract: options.taskContract,
+                entryKey: options.taskPlan.pin?.entry_id ? options.taskPlan.pin.entry_digest : undefined };
+            }
+            streamedText = verdict.outcome === 'incomplete' ? '' : verdict.text;
+            if (verdict.outcome === 'incomplete') incompleteNotice = verdict.text;
             if (typeof frame.data.can_compile_skill === 'boolean') canCompileSkill = frame.data.can_compile_skill;
+            if (frame.data.recipe_candidate && typeof frame.data.recipe_candidate === 'object') {
+              recipeCandidate = frame.data.recipe_candidate as import('./types').WorkbenchObservedRecipeCandidate;
+            }
           } else if (frame.event === 'turn.incomplete') {
             streamDone = true;
-            incompleteNotice = String(frame.data.message || '本轮未全部完成，可在当前会话继续。');
+            streamedText = '';
+            if (typeof frame.data.turn_id === 'string' && frame.data.turn_id && !streamEntry.turnId) {
+              streamEntry.turnId = frame.data.turn_id;
+            }
+            if (typeof frame.data.code === 'string' && frame.data.code && !streamErrorCode) {
+              streamErrorCode = frame.data.code;
+            }
+            if (typeof frame.data.detail_key === 'string' && frame.data.detail_key) {
+              streamDetailKey = frame.data.detail_key;
+            }
+            if (frame.data.phase === 'preflight') {
+              preflightBlocked = true;
+            }
+            if (frame.data.recovery && typeof frame.data.recovery === 'object') {
+              const rawRec = frame.data.recovery as Record<string, unknown>;
+              const action = String(rawRec.action || '');
+              if (['continue_on_current_page', 'switch_guided_mode', 'edit_prompt', 'retry'].includes(action)) {
+                turnRecovery = {
+                  action: action as NonNullable<WorkbenchAssistantMessage['recovery']>['action'],
+                  ...(Array.isArray(rawRec.target_menu)
+                    ? { target_menu: rawRec.target_menu.filter((v): v is string => typeof v === 'string').slice(0, 5) }
+                    : {}),
+                  ...(typeof rawRec.original_prompt === 'string' ? { original_prompt: rawRec.original_prompt } : {}),
+                  ...(typeof rawRec.blocked_url === 'string' ? { blocked_url: rawRec.blocked_url } : {}),
+                };
+              }
+            }
+            pendingReview = Boolean(taskPlan?.draft_id && taskPlan.read_contract &&
+              frame.data.detail_key === 'workbenchPlan.reviewDraft') || taskPlan?.intent.sources[0]?.kind === 'mcp' && frame.data.detail_key ===
+              (taskPlan.read_contract ? 'workbenchPlan.reviewSnapshot' : 'workbenchPlan.review');
+            if (options?.draftTrial && !pendingReview && ['workbenchPlan.reviewDraft', 'workbenchPlan.reviewSnapshot',
+              'workbenchPlan.review'].includes(String(frame.data.detail_key))) {
+              streamError = i18n.t('workbenchPlan.draftInvalid');
+              return;
+            }
+            const extraHint = typeof frame.data.question === 'string' && frame.data.question.trim()
+              ? frame.data.question.trim()
+              : '';
+            const showExtraHint = Boolean(
+              extraHint && [
+                'workbenchPlan.clarify',
+                'workbenchPlan.navigationRequired',
+                'workbenchPlan.navigationBlocked',
+                'workbenchPlan.sourceNotFound',
+                'workbenchPlan.sourceMultiple',
+                'workbenchPlan.sourceFieldUnresolved',
+              ].includes(String(frame.data.detail_key || '')),
+            );
+            incompleteNotice = frame.data.verification
+              ? verificationSummary(frame.data.verification, '').text
+              : typeof frame.data.detail_key === 'string'
+                ? i18n.t(frame.data.detail_key) + (showExtraHint ? '\n' + extraHint : '')
+                : String(frame.data.message || i18n.t('workbenchVerification.unmet'));
           } else if (frame.event === 'turn.error') {
+            if (frame.data.discard_summary === true) streamedText = '';
+            if (typeof frame.data.turn_id === 'string' && frame.data.turn_id && !streamEntry.turnId) {
+              streamEntry.turnId = frame.data.turn_id;
+            }
             streamErrorCode = String(frame.data.code || '');
-            streamError = String(frame.data.message || '应用中心协同执行失败');
+            if (typeof frame.data.detail_key === 'string' && frame.data.detail_key) {
+              streamDetailKey = frame.data.detail_key;
+            }
+            streamError = typeof frame.data.detail_key === 'string'
+              ? i18n.t(frame.data.detail_key)
+              : String(frame.data.message || '应用中心协同执行失败');
           }
         },
         controller.signal,
@@ -3533,28 +4179,43 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         streamError = err instanceof Error ? err.message : '应用中心协同执行中断';
       }
     } finally {
-      if (streamTextTimer !== null) {
-        clearTimeout(streamTextTimer);
-        streamTextTimer = null;
+      if (taskPlan && await contractDigest([taskPlan.original, taskPlan.intent]).catch(() => '') !== taskPlan.intent_digest) {
+        taskPlan = undefined;
+        pendingReview = false;
+        receiptCheck = Promise.resolve(false);
+      }
+      if (receiptCheck && !(await receiptCheck)) {
+        verdict = undefined;
+        streamedText = '';
+        incompleteNotice = i18n.t('workbenchVerification.unmet');
       }
       if (activeRuntimeStreams.get(tabId)?.controller === controller) activeRuntimeStreams.delete(tabId);
     }
-    if (controller.signal.aborted) return;
-    const sessionUnavailable = !streamStarted && streamErrorCode === 'WORKBENCH_SESSION_UNAVAILABLE';
+    if (controller.signal.aborted || (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen) return;
+    const sessionUnavailable = !streamStarted && [
+      'WORKBENCH_SESSION_UNAVAILABLE', 'WORKBENCH_SESSION_NOT_FOUND', 'WORKBENCH_SESSION_TARGET_CHANGED',
+      'WORKBENCH_SESSION_INSTANCE_CHANGED', 'WORKBENCH_PERMISSION_CHANGED', 'WORKBENCH_LEGACY_SESSION',
+    ].includes(streamErrorCode);
     if (sessionUnavailable) {
       runtimeSessionByTab.delete(tabId);
       saveRuntimeSession(tabId, agentId, null);
     }
     const failure = streamError || (!streamDone ? '应用中心协同执行中断' : '');
     const terminalNotice = failure || incompleteNotice;
-    const turnOutcome = streamErrorCode === 'TURN_CANCELLED' ? 'cancelled'
-      : failure ? 'failed' : incompleteNotice ? 'incomplete' : 'completed';
+    const turnOutcome: WorkbenchTurnOutcome = streamErrorCode === 'TURN_CANCELLED' ? 'cancelled'
+      : failure ? 'failed'
+      : incompleteNotice ? (preflightBlocked && !pendingReview ? 'blocked' : 'incomplete')
+      : verdict?.outcome ?? 'incomplete';
     const resultText = [
       browserUnavailable ? i18n.t('workbenchTrace.browserUnavailable') : '',
-      streamedText.trim(),
+      failure ? '' : streamedText.trim(),
       terminalNotice,
     ].filter(Boolean).join('\n\n');
-    const finalizedTimeline: WorkbenchExecutionSpan[] = streamTimeline.map((span) => {
+    const hasNonStageSpans = streamTimeline.some((span) => span.kind !== 'stage');
+    const finalizedTimeline: WorkbenchExecutionSpan[] = streamTimeline.filter(
+      (span) => (span.kind !== 'note' || turnOutcome === 'reply')
+        && !(span.kind === 'stage' && turnOutcome === 'reply' && !hasNonStageSpans),
+    ).map((span) => {
       if (span.status !== 'running') return { ...span };
       const now = Date.now();
       return {
@@ -3566,10 +4227,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const assistantMsg: WorkbenchAssistantMessage = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'assistant',
-      content: resultText || '已完成当前应用中心协同任务。',
+      runtimeTurnId: streamEntry.turnId || undefined,
+      runtimeRequestId: userMsg.id,
+      content: resultText || i18n.t('workbenchVerification.unmet'),
+      usedVisualFallback,
+      verifiedInput: turnOutcome === 'completed' && !terminalNotice ? verifiedInput : undefined,
+      recipeCandidate: turnOutcome === 'observed' && !terminalNotice ? recipeCandidate : undefined,
+      taskPlan: !failure && (pendingReview || (!terminalNotice && verdict?.candidate)) ? taskPlan : undefined,
+      verificationCandidate: terminalNotice ? undefined : verdict?.candidate,
       error: Boolean(failure),
       errorCode: streamErrorCode || undefined,
+      errorDetailKey: streamDetailKey || undefined,
       turnOutcome,
+      ...(turnRecovery ? { recovery: turnRecovery } : {}),
       createdAt: Date.now(),
       mode,
       agentName: resolvedAgentName,
@@ -3607,9 +4277,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (!sessionUnavailable) void get().persistTabSession(tabId, app);
     if (resultHidden) {
       toast.open({
-        content: i18n.t(`workbenchTrace.completion.${turnOutcome}`),
+        content: i18n.t(pendingReview ? 'workbenchPlan.pending' : `workbenchTrace.completion.${turnOutcome}`),
         variant: turnOutcome === 'failed' ? 'error' : turnOutcome === 'incomplete' ? 'warning'
-          : turnOutcome === 'cancelled' ? 'info' : 'success',
+          : turnOutcome === 'completed' ? 'success' : 'info',
         duration: turnOutcome === 'completed' ? 3 : 5,
         testId: 'workbench-turn-completion-toast',
         dataVariant: turnOutcome,
@@ -3627,7 +4297,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (
       pendingActivateTabId
       && streamDone
-      && !failure
+      && !terminalNotice
       && get().activeTabId === tabId
       && get().openTabs.some((item) => item.tabId === pendingActivateTabId)
     ) {
@@ -3912,8 +4582,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (!wb) return;
     await wb.dock(tabId);
     set((state) => ({
-      openTabs: state.openTabs.map((t) => (t.tabId === tabId ? { ...t, embedded: true } : t)),
+      openTabs: state.openTabs.map((t) => (t.tabId === tabId ? { ...t, embedded: true, alwaysOnTop: false } : t)),
       activeTabId: tabId,
+    }));
+  },
+
+  setTabAlwaysOnTop: async (tabId, pinned) => {
+    const wb = window.jiuwenDesktop?.workbench;
+    if (!wb?.setAlwaysOnTop) return;
+    const applied = await wb.setAlwaysOnTop(tabId, pinned);
+    set((state) => ({
+      openTabs: state.openTabs.map((t) => (t.tabId === tabId ? { ...t, alwaysOnTop: Boolean(applied) } : t)),
     }));
   },
 
@@ -3930,6 +4609,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   hideAllEmbeddedViews: async () => {
+    set({ liveViewportOwner: null });
     try {
       await window.jiuwenDesktop?.workbench?.hideAll();
     } catch {
@@ -3937,8 +4617,36 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
   },
 
-  pushOverlay: async () => {
+  claimLiveViewport: (owner) => {
+    if (get().liveViewportOwner !== owner) {
+      set({ liveViewportOwner: owner });
+    }
+  },
+
+  releaseLiveViewport: async (owner) => {
+    const current = get().liveViewportOwner;
+    if (current !== null && current !== owner) {
+      return;
+    }
+    if (current === owner) {
+      set({ liveViewportOwner: null });
+    }
+    try {
+      await window.jiuwenDesktop?.workbench?.hideAll();
+    } catch {
+      // Ignore if desktop host is absent.
+    }
+  },
+
+  pushOverlay: async (options) => {
     const { overlayCount, activeTabId } = get();
+    if (options?.skipThumbnail) {
+      set((state) => ({ overlayCount: state.overlayCount + 1 }));
+      if (overlayCount === 0 && isElectronWorkbenchAvailable()) {
+        await window.jiuwenDesktop?.workbench?.hideAll().catch(() => {});
+      }
+      return;
+    }
     const nextCount = overlayCount + 1;
     if (overlayCount === 0 && activeTabId && isElectronWorkbenchAvailable()) {
       const wb = window.jiuwenDesktop?.workbench;
@@ -3990,20 +4698,39 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         };
       }
       const prevTab = state.openTabs.find((t) => t.tabId === tabState.tabId);
-      const urlChanged = Boolean(prevTab && tabState.url && prevTab.url && prevTab.url !== tabState.url);
+      if (!prevTab) return state;
+      const nextTitle = tabState.title || prevTab.title;
+      const nextUrl = sanitizeDisplayTabUrl(tabState.url, prevTab.url);
+      const nextPinnedOrigin = tabState.pinnedOrigin !== undefined ? tabState.pinnedOrigin : prevTab.pinnedOrigin;
+      const urlChanged = Boolean(nextUrl && prevTab.url && prevTab.url !== nextUrl);
+      if (
+        !urlChanged &&
+        prevTab.title === nextTitle &&
+        prevTab.url === nextUrl &&
+        prevTab.loading === tabState.loading &&
+        prevTab.embedded === tabState.embedded &&
+        Boolean(prevTab.alwaysOnTop) === Boolean(tabState.alwaysOnTop) &&
+        prevTab.hibernated === tabState.hibernated &&
+        prevTab.canGoBack === tabState.canGoBack &&
+        prevTab.canGoForward === tabState.canGoForward &&
+        prevTab.pinnedOrigin === nextPinnedOrigin
+      ) {
+        return state;
+      }
       return {
         openTabs: state.openTabs.map((t) =>
           t.tabId === tabState.tabId
             ? {
                 ...t,
-                title: tabState.title || t.title,
-                url: sanitizeDisplayTabUrl(tabState.url, t.url),
+                title: nextTitle,
+                url: nextUrl,
                 loading: tabState.loading,
                 embedded: tabState.embedded,
+                alwaysOnTop: Boolean(tabState.alwaysOnTop),
                 hibernated: tabState.hibernated,
                 canGoBack: tabState.canGoBack,
                 canGoForward: tabState.canGoForward,
-                pinnedOrigin: tabState.pinnedOrigin !== undefined ? tabState.pinnedOrigin : t.pinnedOrigin,
+                pinnedOrigin: nextPinnedOrigin,
               }
             : t,
         ),
@@ -4016,7 +4743,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     });
   },
 
-  handleAuthChanged: async (authenticated, options) => {
+  handleAuthChanged: async (authenticated) => {
     ssoEndpointDisabledForOrgKey = null;
     legacyBootstrapDoneForOrgKey = null;
     for (const tabKey of activeSessionDetailLoads.keys()) abortSessionDetailLoad(tabKey);
@@ -4024,41 +4751,77 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     historyListNonceByTab.clear();
     for (const request of historyListRequests.values()) request.controller.abort();
     historyListRequests.clear();
+    inFlightCatalogRequest = null;
+    const recordingSessions = Object.entries(get().recordingByTab);
+    set({ recordingByTab: {}, desktopQueue: [] });
+    for (const [tabId, editor] of recordingSessions) {
+      if (editor?.live) {
+        void window.jiuwenDesktop?.workbench?.stopRecording?.(tabId, editor.live.recordingId).catch(() => {});
+      }
+    }
     historyOwnerGeneration += 1;
     historySaveQueue.clear();
     recentSessionDetails.clear();
     explicitNewSessionTabs.clear();
     set({
       sessionHistoryByApp: {},
+      sessionHistoryTotalByApp: {},
+      sessionHistoryHasMoreByApp: {},
+      sessionHistoryNextOffsetByApp: {},
+      sessionHistoryStorageByApp: {},
       sessionHistoryLoadingByApp: {},
       sessionDetailLoadingByTab: {},
       sessionDetailErrorByTab: {},
+      failedSessionDetailIdByTab: {},
       deletingSessionIds: {},
       previewHistorySessionByTab: {},
+      continuedFromSessionIdByTab: {},
+      pendingForkSessionIdByTab: {},
       activeSessionIdByTab: {},
       ssoUnsupportedAppIds: {},
     });
     if (!authenticated) {
       for (const tabKey of activeRuntimeStreams.keys()) stopRuntimeStream(tabKey);
       runtimeSessionByTab.clear();
-      if (!options?.preservePartitionData) {
-        try {
-          await window.jiuwenDesktop?.workbench?.clearSessionData();
-        } catch {
-          // Ignore when not running in Electron.
+      for (const { tabId } of get().openTabs) set(state => purgeTabAiState(state, tabId));
+      try {
+        const storage = window.localStorage;
+        for (let i = storage.length - 1; i >= 0; i--) {
+          const key = storage.key(i);
+          if (key?.startsWith(RUNTIME_SESSION_STORAGE_PREFIX)) storage.removeItem(key);
         }
+      } catch {
+        // Session handles are reauthorized by the server even if storage is unavailable.
       }
-      set((state) => {
-        const remaining = state.openTabs.filter((t) => t.source !== 'org');
-        const activeStillValid = remaining.some((t) => t.tabId === state.activeTabId);
-        return {
-          openTabs: remaining,
-          activeTabId: activeStillValid ? state.activeTabId : null,
-          automationRunByTab: {},
-          analyzingByTab: {},
-        };
+      set({
+        openTabs: [], activeTabId: null, thumbnailByTabId: {}, activeBindingMetaByTab: {},
+        agents: [], agentsLoaded: false, defaultExpertSkillIds: [], selectedAgentByTab: {},
+        messagesByTab: {}, attachmentsByTab: {}, pendingAttachmentsByTab: {}, attachmentPreviewUrlById: {},
+        recentDownload: null, pendingLibraryFile: null, automationRunByTab: {}, analyzingByTab: {},
+        skillRunBannerByTab: {}, referencedTabsByTab: {}, undoAvailableByTab: {}, aiDrawerOpen: false,
+        orgApps: [], personalApps: [], orgId: null, orgName: null, authenticated: false,
       });
+      try {
+        await window.jiuwenDesktop?.workbench?.clearSessionData();
+      } catch {
+        // Electron keeps the partition blocked until a successful reset.
+        toast.open({ content: i18n.t('workbenchStorage.resetFailed'), variant: 'error' });
+        return;
+      }
     }
     await get().loadCatalog(true);
   },
 }));
+
+
+// An abandoned reservation must not block other tabs indefinitely.
+let reservation: string | undefined;
+let expiry: ReturnType<typeof setTimeout> | undefined;
+useWorkbenchStore.subscribe(state => {
+  const first = state.desktopQueue[0];
+  const next = first && !desktopOccupied(state, first) && !state.analyzingByTab[first] ? first : undefined;
+  if (next === reservation) return;
+  reservation = next;
+  if (expiry) clearTimeout(expiry);
+  if (next) expiry = setTimeout(() => useWorkbenchStore.getState().waitForDesktop(next, false), 60_000);
+});

@@ -27,7 +27,6 @@ export interface WorkbenchAgentOption {
   bound_app_ids?: string[];
   default_exec_mode?: WorkbenchExecMode | null;
   template_library_path?: string;
-  loaded_skill_names?: string[];
   suggested_prompts?: string[];
   source?: string;
   editable?: boolean;
@@ -136,6 +135,9 @@ export interface WorkbenchExcelArtifact {
   };
   preview_rows: Array<Record<string, unknown>>;
   file_exists?: boolean;
+  historyArtifactRef?: string;
+  historyIntegrity?: 'unchanged' | 'changed' | 'unknown';
+  receiptSessionId?: string;
 }
 
 export interface WorkbenchSkillParamSchema {
@@ -196,13 +198,9 @@ export interface WorkbenchSkillCreatorHandoffResponse {
 }
 
 export interface WorkbenchExplicitSkillSelection {
+  revision: string;
   slug: string;
   name: string;
-  description: string;
-  kind: 'compiled' | 'recorded' | 'general';
-  app_name?: string;
-  params_schema?: WorkbenchSkillParamSchema[];
-  has_write_steps?: boolean;
 }
 
 export interface WorkbenchReportRef {
@@ -218,21 +216,14 @@ export interface WorkbenchGenericArtifact {
   summary?: string;
   can_archive?: boolean;
   file_exists?: boolean;
+  historyArtifactRef?: string;
+  historyIntegrity?: 'unchanged' | 'changed' | 'unknown';
+  receiptSessionId?: string;
   report_ref?: WorkbenchReportRef & { session_id: string };
 }
 
-export interface WorkbenchRecordedSkill {
-  slug: string;
-  name: string;
-  description: string;
-  app_id: string;
-  app_name: string;
-  step_count: number;
-  created_at?: string;
-  updated_at?: string;
-}
-
 export interface WorkbenchCompiledSkill {
+  source_type: 'chat_trace';
   slug: string;
   name: string;
   display_name_zh?: string;
@@ -265,28 +256,9 @@ export interface WorkbenchExpertDraft {
   allowed_origins: string[];
 }
 
-export interface WorkbenchCompiledSkillDetail {
-  slug: string;
-  skill_dir: string;
-  manifest: WorkbenchCompiledSkill & {
-    integrity?: { steps_sha256?: string; locators_sha256?: string };
-    params_schema?: Array<{
-      name: string;
-      label: string;
-      type: string;
-      required: boolean;
-      default?: string;
-    }>;
-  };
-  steps: Array<Record<string, unknown>>;
-  locators: Record<string, Record<string, unknown>>;
-  skill_md: string;
-  transform_path: string | null;
-}
-
 export type WorkbenchStepChannel = 'UI' | 'API' | 'Python';
 
-export type WorkbenchExecutionSpanKind = 'reasoning' | 'note' | 'tool';
+export type WorkbenchExecutionSpanKind = 'reasoning' | 'note' | 'tool' | 'stage';
 
 export interface WorkbenchExecutionSpan {
   id: string;
@@ -295,6 +267,7 @@ export interface WorkbenchExecutionSpan {
   content?: string;
   toolName?: string;
   toolKind?: 'browser' | 'mcp' | 'tool';
+  stageId?: string;
   label?: string;
   channel?: WorkbenchStepChannel;
   argsPreview?: string;
@@ -397,6 +370,48 @@ export interface WorkbenchMessageAttachmentRef {
   file_exists?: boolean;
 }
 
+export type WorkbenchBindingSource = 'official' | 'shared' | 'personal';
+
+export interface WorkbenchBindingIdentity {
+  schema_version?: number;
+  binding_source: WorkbenchBindingSource;
+  binding_id: string;
+  app_instance_id?: string | null;
+  environment?: string | null;
+  scene_key?: string | null;
+  assistant_ref?: {
+    package_key: string;
+    revision_no: number;
+    content_digest: string;
+  } | null;
+  read_only_history?: boolean;
+}
+
+export type AiDrawerSpaceMode = 'sidecar' | 'split' | 'focus';
+
+export interface WorkbenchDeliverablePreview {
+  filename: string;
+  kind: 'artifact' | 'attachment';
+  size_bytes?: number;
+  download_url?: string;
+  turn_id?: string;
+  created_at?: number;
+}
+
+export interface WorkbenchSessionDeliverableItem {
+  wb_session_id: string;
+  session_title: string;
+  agent_name: string;
+  binding_source: WorkbenchBindingSource;
+  pinned?: boolean;
+  filename: string;
+  kind: 'artifact' | 'attachment';
+  size_bytes?: number;
+  download_url?: string;
+  turn_id?: string;
+  updated_at: number;
+}
+
 export interface WorkbenchSessionSummary {
   wb_session_id: string;
   app_id: string;
@@ -404,13 +419,41 @@ export interface WorkbenchSessionSummary {
   agent_id: string;
   agent_name: string;
   title: string;
+  title_custom?: boolean;
+  pinned?: boolean;
+  pinned_at?: number | null;
   message_count: number;
   attachment_count: number;
   artifact_count: number;
   screenshot_count: number;
+  deliverable_previews?: WorkbenchDeliverablePreview[];
   referenced_apps: Array<{ app_id: string; title: string }>;
   created_at: number;
   updated_at: number;
+  binding_identity?: WorkbenchBindingIdentity;
+}
+
+export interface WorkbenchSessionsStorageSummary {
+  app_total_bytes: number;
+  retention_days: number | null;
+}
+
+export interface WorkbenchSessionsPageResponse {
+  app_id: string;
+  max_sessions: number;
+  sessions: WorkbenchSessionSummary[];
+  total: number;
+  has_more: boolean;
+  next_offset: number;
+  storage_summary?: WorkbenchSessionsStorageSummary;
+}
+
+export interface WorkbenchDeliverablesPageResponse {
+  app_id: string;
+  deliverables: WorkbenchSessionDeliverableItem[];
+  total: number;
+  has_more: boolean;
+  next_offset: number;
 }
 
 export interface WorkbenchSessionDetailResponse {
@@ -418,11 +461,159 @@ export interface WorkbenchSessionDetailResponse {
   messages: WorkbenchAssistantMessage[];
 }
 
-export type WorkbenchTurnOutcome = 'completed' | 'incomplete' | 'failed' | 'cancelled';
+export type WorkbenchTurnOutcome =
+  | 'reply'
+  | 'observed'
+  | 'completed'
+  | 'blocked'
+  | 'incomplete'
+  | 'failed'
+  | 'cancelled';
+
+export interface WorkbenchObservedRecipeCandidate {
+  suggested_name: string;
+  app_id: string;
+  app_name: string;
+  original_prompt: string;
+  menu_path: string[];
+  target_url_path: string;
+  api_url_path: string;
+  items_path: string;
+  page_param?: string | null;
+  full_scope: boolean;
+  metrics: Array<Record<string, unknown>>;
+  deliverables: Array<'chart' | 'docx' | 'xlsx'>;
+  field_labels: Record<string, string>;
+  exclusions: string[];
+  metric_labels: string[];
+  replace_recipe_id?: string;
+  ai_callable?: boolean;
+  ai_description?: string;
+}
+
+export interface WorkbenchObservedRecipe {
+  version: 1;
+  recipe_id: string;
+  name: string;
+  app_id: string;
+  app_name: string;
+  original_prompt: string;
+  menu_path: string[];
+  target_url_path: string;
+  api_url_path: string;
+  items_path: string;
+  page_param?: string | null;
+  full_scope: boolean;
+  metrics: Array<Record<string, unknown>>;
+  deliverables: Array<'chart' | 'docx' | 'xlsx' | 'pptx'>;
+  field_labels: Record<string, string>;
+  exclusions: string[];
+  ai_callable?: boolean;
+  ai_description?: string;
+  metric_labels: string[];
+  reliability_tier: 'observed';
+  created_at: string;
+  updated_at: string;
+  last_run_at?: string | null;
+  run_count: number;
+}
+
+export interface WorkbenchFlowProposal {
+  proposal_id: string;
+  flow_id: string;
+  draft_id: string;
+  task_id: string;
+  flow_name: string;
+  app_id: string;
+  app_name: string;
+  tab_id: string;
+  risk_tier: 'readonly' | 'prefill' | 'write_batch' | string;
+  has_batch_loop: boolean;
+  mode: 'single' | 'batch_from_dataset';
+  input_display: Array<{ ref: string; label: string; value_preview: string }>;
+  source_dataset_id?: string | null;
+  source_app_name?: string;
+  source_row_count: number;
+  mapping_display: Array<{ target_ref: string; target_label: string; source_column: string }>;
+  sample_preview: Array<Record<string, string>>;
+  created_at?: string;
+}
+
+export interface WorkbenchTurnRecovery {
+  action: 'continue_on_current_page' | 'switch_guided_mode' | 'edit_prompt' | 'retry';
+  target_menu?: string[];
+  original_prompt?: string;
+  blocked_url?: string;
+}
 
 export interface WorkbenchAssistantMessage {
+  collections?: Array<{
+    dataset_id?: string;
+    name?: string;
+    coverage: {
+      status: 'complete' | 'partial' | 'unknown';
+      captured_rows?: number;
+      captured_pages?: number;
+      channel?: string;
+      snapshot_verified?: boolean;
+      conflicting_rows?: number;
+      conflicting_page?: number;
+      issue?: { page: number; position: number };
+      fields?: { status: string; observed_fields: number; removed_fields: number; masked_fields: number; missing_fields: number };
+      mode?: 'count' | 'page_total';
+      limits?: { pages: number; rows: number };
+      expected_pages?: number;
+      projected?: string[];
+      preview?: { count: number; items: { period: string; label: string | null; value: string }[] };
+      unit?: string;
+      total?: string;
+      metric?: string;
+      recovery?: 'manual' | 'file' | 'compare' | 'access' | 'space' | 'retry' | 'split' | 'inspect' | 'wait' | 'export';
+      distinct_keys?: number;
+      missing_keys?: number;
+      duplicate_keys?: number;
+      issues?: string[];
+      traversal?: 'exhausted' | 'interrupted' | 'unknown';
+      previous_rows?: 'matched' | 'changed' | 'unchecked';
+      consistency?: 'matched' | 'changed' | 'unchecked';
+      passes?: number;
+      scope_digest?: string;
+      expected_rows?: number;
+      reason?: string;
+      provenance?: {
+        source_kind: 'api' | 'dom' | 'reuse' | 'mcp';
+        endpoint?: string;
+        dimensions?: Array<{
+          label: string;
+          field: string;
+          role: 'group' | 'value' | 'date';
+          alignment: 'exact' | 'partition' | 'semantic' | 'dom' | 'reuse';
+          dict_translated?: boolean;
+          all_empty?: boolean;
+        }>;
+      };
+    };
+  }>;
   errorCode?: string;
+  errorDetailKey?: string;
   turnOutcome?: WorkbenchTurnOutcome;
+  recovery?: WorkbenchTurnRecovery;
+  verifiedInput?: import('./workbenchApi').VerifiedInput;
+  recipeCandidate?: WorkbenchObservedRecipeCandidate;
+  flowProposals?: WorkbenchFlowProposal[];
+  taskPlan?: import('./verification').TaskPlan;
+  verificationCandidate?: import('./verification').TaskContract;
+  runtimeTurnId?: string;
+  runtimeRequestId?: string;
+  historyVerification?: 'unknown';
+  historyExecution?: 'ended' | 'incomplete' | 'blocked' | 'failed' | 'cancelled' | 'disconnected' | 'unknown';
+  continuedFromSessionId?: string;
+  continuedFromTitle?: string;
+  runtimeRun?: {
+    runId: string;
+    taskId: string;
+    sessionId: string;
+  };
   canCompileSkill?: boolean;
   id: string;
   role: 'user' | 'assistant';
@@ -446,6 +637,12 @@ export interface WorkbenchAssistantMessage {
   screenshots?: WorkbenchScreenshotDeliverable[];
   compiledSkillSlug?: string | null;
   explicitSkill?: { slug: string; name: string } | null;
+  observedRecipeRun?: {
+    recipeId: string;
+    name: string;
+    menuPath?: string[];
+    metricLabels?: string[];
+  } | null;
   attachments?: WorkbenchMessageAttachmentRef[];
   error?: boolean;
 }
@@ -557,6 +754,7 @@ export interface WorkbenchOpenTab {
   source: WorkbenchAppSource | 'ephemeral';
   loading: boolean;
   embedded: boolean;
+  alwaysOnTop?: boolean;
   hibernated: boolean;
   canGoBack: boolean;
   canGoForward: boolean;

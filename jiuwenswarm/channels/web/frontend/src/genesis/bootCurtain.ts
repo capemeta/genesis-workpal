@@ -61,6 +61,8 @@ export function markBootCurtainReactMounted(
   doc: Document | null = typeof document !== 'undefined' ? document : null,
 ): void {
   if (!doc) return;
+  const curtain = doc.getElementById(GENESIS_BOOT_CURTAIN_ID);
+  if (curtain) curtain.classList.add('is-managed');
   const stepEl = doc.getElementById(GENESIS_BOOT_STEP_UI_ID);
   if (stepEl) stepEl.dataset.state = 'ready';
 }

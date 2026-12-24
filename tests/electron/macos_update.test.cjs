@@ -120,7 +120,7 @@ test('a backend outside the installed app is rejected before spawning', async t 
   await assert.rejects(launchMacUpdate(options, () => assert.fail('spawned')), /lifecycle helper/);
 });
 
-test('both desktop APIs forward the installer path without a private protocol', async () => {
+test('desktop APIs drop the legacy installer path IPC and expose WorkPal updates state', async () => {
   const apis = {};
   const calls = [];
   const source = await fs.readFile(path.join(__dirname, '../../jiuwenswarm/channels/desktop/electron/preload.cjs'), 'utf8');
@@ -128,8 +128,9 @@ test('both desktop APIs forward the installer path without a private protocol', 
     contextBridge: { exposeInMainWorld: (name, api) => { apis[name] = api; } },
     ipcRenderer: { sendSync: () => false, invoke: (...args) => { calls.push(args); } },
   }) });
-  apis.pywebview.api.install_update('/tmp/update.dmg');
-  assert.deepEqual(calls[0], ['desktop:install-update', '/tmp/update.dmg']);
-  apis.jiuwenDesktop.installUpdate('/tmp/update.dmg');
-  assert.deepEqual(calls[1], ['desktop:install-update', '/tmp/update.dmg']);
+  assert.equal(apis.pywebview.api.install_update, undefined);
+  assert.equal(apis.jiuwenDesktop.installUpdate, undefined);
+  assert.equal(typeof apis.jiuwenDesktop.workpalUpdates.getState, 'function');
+  apis.jiuwenDesktop.workpalUpdates.getState();
+  assert.deepEqual(calls, [['desktop:workpal-updates:get-state']]);
 });

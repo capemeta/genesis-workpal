@@ -23,6 +23,24 @@ def get_runtime_build_date() -> str:
         return ""
 
 
+def _get_installed_description_version() -> str:
+    """Return the display version carried by the signed WorkPal install description.
+
+    Packaged WorkPal builds report the same build identity to the update UI,
+    the install description and version queries. Source checkouts and legacy
+    packages have no description and keep the distribution fallback.
+    """
+    try:
+        from jiuwenswarm.genesis_updates.identity import load_installed_identity
+
+        identity = load_installed_identity(require_phase1=False)
+    except Exception:  # noqa: BLE001 - version queries must never fail on metadata
+        return ""
+    if identity.status == "verified" and identity.is_workpal and identity.display_version:
+        return identity.display_version
+    return ""
+
+
 def get_runtime_version() -> str:
     """Return the version embedded in the running distribution when available.
 
@@ -33,6 +51,9 @@ def get_runtime_version() -> str:
     always have ``*.dist-info`` metadata, so they continue to use the
     generated build configuration as a fallback.
     """
+    described = _get_installed_description_version()
+    if described:
+        return described
     try:
         installed = metadata.version(PACKAGE_NAME).strip()
     except (metadata.PackageNotFoundError, ValueError):

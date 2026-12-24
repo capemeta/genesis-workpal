@@ -118,6 +118,7 @@ test('updateBootCurtainStatus and markBootCurtainReactMounted update DOM cleanly
   const doc = createFakeDocument([curtain, status, step]);
 
   markBootCurtainReactMounted(doc);
+  assert.equal(curtain.classList.contains('is-managed'), true);
   assert.equal(step.dataset.state, 'ready');
 
   updateBootCurtainStatus('正在准备智能工作区…', doc);
@@ -128,13 +129,37 @@ test('updateBootCurtainStatus and markBootCurtainReactMounted update DOM cleanly
   assert.equal(status.classList.contains('is-swapping'), false);
 });
 
-test('index.html embeds white-toned Genesis boot curtain with inline SVG logo and timeout fallback', () => {
+test('index.html embeds white-toned Genesis boot curtain with brand logo image and timeout fallback', () => {
   const indexHtmlPath = path.resolve(__dirname, '..', 'index.html');
   const html = fs.readFileSync(indexHtmlPath, 'utf-8');
   assert.match(html, /id="genesis-boot-curtain"/);
   assert.match(html, /id="genesis-boot-status"/);
   assert.match(html, /id="genesis-boot-step-ui"/);
+  assert.match(html, /class="g-boot__logo"[^>]*src="\/genesis\/logo@128x128\.png"/);
+  assert.doesNotMatch(html, /#0A50B8/i);
   assert.match(html, /#f7fafe/i);
   assert.match(html, /g-boot-timeout/);
+  assert.match(html, /#genesis-boot-curtain\.is-managed\s*\{\s*animation:\s*none/);
   assert.match(html, /prefers-reduced-motion/);
+  assert.doesNotMatch(html, /g-boot__orbit-arc|gBootCometBlue/);
+});
+
+test('desktop loading screens and index.html boot curtain share the same clean emblem without rotating orbit dots', () => {
+  const indexHtml = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf-8');
+  const electronMain = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', '..', 'desktop', 'electron', 'main.cjs'),
+    'utf-8',
+  );
+  const desktopAppPy = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', '..', 'desktop', 'desktop_app.py'),
+    'utf-8',
+  );
+
+  for (const source of [electronMain, desktopAppPy]) {
+    assert.doesNotMatch(source, /orbit-group--outer|orbit-group--inner|orbit-group--accent|cometBlue|cometCyan|nodeGlow/);
+    assert.match(source, /<circle cx="110" cy="110" r="88" stroke="rgba\(37,99,235,\.11\)" stroke-width="1"\/>/);
+    assert.match(source, /<circle cx="110" cy="110" r="68" stroke="rgba\(14,165,233,\.15\)" stroke-width="1" stroke-dasharray="3 6"\/>/);
+  }
+  assert.match(indexHtml, /<circle cx="110" cy="110" r="88" stroke="rgba\(37,99,235,0\.11\)" stroke-width="1" \/>/);
+  assert.match(indexHtml, /<circle cx="110" cy="110" r="68" stroke="rgba\(14,165,233,0\.15\)" stroke-width="1" stroke-dasharray="3 6" \/>/);
 });

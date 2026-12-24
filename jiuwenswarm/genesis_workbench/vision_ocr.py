@@ -59,7 +59,7 @@ def _expand_env(value: Any, dotenv_map: dict[str, str]) -> str:
     return _ENV_PLACEHOLDER_RE.sub(_replace, text).strip()
 
 
-def _resolve_local_vision_endpoint() -> tuple[str, str, str] | None:
+def _resolve_local_vision_endpoint(*, explicit: bool = False) -> tuple[str, str, str] | None:
     """Resolve configured multimodal vision model (models.vision -> models.defaults)."""
     try:
         cfg_path = get_config_file()
@@ -76,7 +76,7 @@ def _resolve_local_vision_endpoint() -> tuple[str, str, str] | None:
 
     dotenv_map = _load_dotenv_map()
     candidates: list[dict[str, Any]] = []
-    for section_key in ("vision", "defaults"):
+    for section_key in (("vision",) if explicit else ("vision", "defaults")):
         entry = models_section.get(section_key)
         if isinstance(entry, dict):
             candidates.append(entry)
@@ -103,7 +103,7 @@ def _resolve_local_vision_endpoint() -> tuple[str, str, str] | None:
     return None
 
 
-def _call_enterprise_vision(messages: list[dict[str, Any]]) -> str | None:
+def _call_enterprise_vision(messages: list[dict[str, Any]], *, required_model: str | None = None) -> str | None:
     auth_service = get_genesis_auth_service()
     cfg = auth_service.get_config()
     if not cfg.platform_base_url:
@@ -117,7 +117,10 @@ def _call_enterprise_vision(messages: list[dict[str, Any]]) -> str | None:
     try:
         catalog_resp = get_genesis_model_catalog_service().get_catalog(allow_network=False)
         models = catalog_resp.get("models") if isinstance(catalog_resp, dict) else []
-        if isinstance(models, list) and models:
+        if required_model is not None:
+            if isinstance(models, list) and any(isinstance(m, dict) and m.get("id") == required_model for m in models):
+                model_id = required_model
+        elif isinstance(models, list) and models:
             # Prefer a vision-tagged model if present, otherwise default enterprise model.
             vision_item = next(
                 (m for m in models if isinstance(m, dict) and any(k in str(m.get("id", "")).lower() for k in ("vl", "vision", "4o", "gemini", "claude"))),
@@ -176,8 +179,22 @@ def _call_enterprise_vision(messages: list[dict[str, Any]]) -> str | None:
     return str(choices[0].get("message", {}).get("content", "") or "").strip() or None
 
 
+def _page_vision_caller(messages: list[dict[str, Any]]) -> str:
+    """Page screenshots never fail over to a different destination."""
+    policy = os.getenv("WORKPAL_PAGE_VISION", "local").strip().lower()
+    if policy not in {"local", "configured", "enterprise"}:
+        raise WorkbenchError(403, "VISION_DISABLED", "当前策略未启用页面视觉识别")
+    return _call_vision(messages, policy)
+
+
 def _default_vision_caller(messages: list[dict[str, Any]]) -> str:
-    local_cfg = _resolve_local_vision_endpoint()
+    return _call_vision(messages, "attachment")
+
+
+def _call_vision(messages: list[dict[str, Any]], policy: str) -> str:
+    local_cfg = None if policy == "enterprise" else _resolve_local_vision_endpoint(explicit=policy != "attachment")
+    if policy == "local" and local_cfg and urlparse(local_cfg[0]).hostname not in {"localhost", "127.0.0.1", "::1"}:
+        local_cfg = None
     if local_cfg is not None:
         api_base, api_key, model_name = local_cfg
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -190,7 +207,7 @@ def _default_vision_caller(messages: list[dict[str, Any]]) -> str:
             "stream": False,
         }
         try:
-            with httpx.Client(timeout=60.0, follow_redirects=False) as client:
+            with httpx.Client(timeout=60.0, follow_redirects=False, trust_env=policy != "local") as client:
                 resp = client.post(f"{api_base}/chat/completions", json=payload, headers=headers)
             if resp.status_code < 400:
                 data = resp.json()
@@ -200,8 +217,16 @@ def _default_vision_caller(messages: list[dict[str, Any]]) -> str:
                     if content:
                         return content
         except (httpx.HTTPError, ValueError):
-            logger.debug("[genesis_workbench] Local vision OCR call failed, trying enterprise gateway", exc_info=True)
+            logger.debug("[genesis_workbench] Configured vision OCR call failed", exc_info=True)
 
+    if policy in {"local", "configured"}:
+        raise WorkbenchError(422, "VISION_UNAVAILABLE", "无法使用指定视觉模型，未切换其他服务")
+    if policy == "enterprise":
+        model_id = os.getenv("WORKPAL_PAGE_VISION_MODEL", "").strip()
+        result = model_id and _call_enterprise_vision(messages, required_model=model_id)
+        if not result:
+            raise WorkbenchError(422, "VISION_UNAVAILABLE", "无法使用指定企业视觉模型，未切换其他服务")
+        return result
     ent = _call_enterprise_vision(messages)
     if ent:
         return ent
@@ -284,7 +309,9 @@ def _extract_json_array(raw_text: str) -> list[dict[str, Any]]:
         raise WorkbenchError(422, "VISION_EXTRACT_INVALID", "视觉模型返回的结构化 JSON 无法解析") from exc
     if not isinstance(parsed, list) or any(not isinstance(row, dict) for row in parsed):
         raise WorkbenchError(422, "VISION_EXTRACT_INVALID", "视觉模型提取结果必须是对象数组")
-    return parsed[:2000]
+    if len(parsed) > 2000:
+        raise WorkbenchError(413, "VISION_EXTRACT_LIMIT", "视觉提取超出单次上限")
+    return parsed
 
 
 def inspect_page_via_vision_llm(
@@ -335,7 +362,7 @@ def inspect_page_via_vision_llm(
             ],
         },
     ]
-    caller = vision_caller if vision_caller is not None else _default_vision_caller
+    caller = vision_caller if vision_caller is not None else _page_vision_caller
     raw_output = str(caller(messages) or "").strip()
     if not raw_output:
         raise WorkbenchError(422, "VISION_OCR_EMPTY", "视觉模型未返回有效页面观察结果")

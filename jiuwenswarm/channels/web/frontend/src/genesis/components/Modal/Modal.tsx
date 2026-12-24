@@ -1,7 +1,8 @@
 import { useId, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog } from '../../../components/ui';
+import { Button } from '../../../components/ui/Button/Button';
+import { Dialog } from '../../../components/ui/Dialog/Dialog';
 import './Modal.css';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';

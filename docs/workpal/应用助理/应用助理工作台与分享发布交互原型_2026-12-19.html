@@ -1,0 +1,903 @@
+<!doctype html>
+<!--
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorkPal 应用助理工作台 · 交互原型（2026-12-19）</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}button,input,textarea,select{font:inherit;color:inherit}button,select{cursor:pointer}button{border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;font-weight:500;padding:8px 12px;border-radius:8px;line-height:1.5;transition:background .14s,color .14s}button:hover{background:#edf2fc;color:var(--blue)}button:disabled{opacity:.48;cursor:not-allowed}button:focus-visible,summary:focus-visible,input:focus,textarea:focus,select:focus{outline:3px solid #90afff;outline-offset:1px}
+svg.i{width:17px;height:17px;vertical-align:-3px;flex:none}.lg svg.i{width:21px;height:21px}h1,h2,h3,h4,p{margin:0}h1{font-size:23px;letter-spacing:-.6px}h2{font-size:18px}h3{font-size:16px}h4{font-size:14px}p{line-height:1.75}small,.muted{color:var(--muted);font-size:13px}strong,b{font-weight:600}.row,.between,header,.nav,.tabs,.buttons{display:flex;align-items:center;gap:10px}.between{justify-content:space-between}.grow{flex:1;min-width:0}.wrap,.buttons{flex-wrap:wrap}.stack,.column{display:flex;flex-direction:column;gap:14px;min-width:0}.column{gap:0}.stack>*{flex-shrink:0}.pad{padding:20px}.line{height:1px;background:var(--edge);flex-shrink:0}header{height:66px;background:white;padding:0 24px;border-bottom:1px solid var(--edge);justify-content:space-between;gap:15px}.logo{font-size:19px;font-weight:700;letter-spacing:-.6px}.logo svg{width:34px}.nav{height:100%;gap:12px}.nav button,.tabs button{height:100%;position:relative;color:#54627a;font-weight:600;border-radius:0}.nav button.active,.tabs button.active{color:var(--blue)}.active:after{content:"";position:absolute;bottom:-1px;height:3px;left:10px;right:10px;background:currentColor;border-radius:5px}.nav button{font-size:15px;padding:0 18px}.avatar,.mark{height:36px;width:36px;display:inline-grid;place-items:center;flex:none;border-radius:10px;background:var(--soft);color:var(--blue);font-weight:600}.avatar{border-radius:50%;background:#e1edff;color:#235498}.mark svg{width:20px;height:20px}.mark.bot{background:linear-gradient(135deg,#387aff,#6943ee);color:white}.mark.green,.tag.green{color:var(--green);background:#e2f7ee}.mark.purple,.tag.purple{color:var(--purple);background:#f1ebff}.mark.amber,.tag.amber{color:#a45806;background:#fff2d9}.tag{font-size:12px;font-weight:500;background:var(--soft);color:#3459cc;border-radius:5px;display:inline-flex;align-items:center;gap:5px;padding:3px 8px;line-height:1.55;white-space:nowrap}.tag.gray{background:#eef2f7;color:#64728a}.tag.red,.danger{color:#c13f46;background:#ffedef}.tag svg{width:13px;height:13px}.primary{background:var(--blue);color:#fff;box-shadow:0 2px 3px #324ad516}.primary:hover{background:#244acf;color:white}.secondary{border:1px solid #d5dfee;background:white}.tint{background:var(--soft);color:var(--blue)}.link{color:var(--blue);padding:5px 4px}.mini{padding:6px 9px;font-size:13px}.icon{padding:7px;color:#62728c}.full{width:100%}.left{justify-content:flex-start}.btnrow{display:flex;gap:9px;align-items:center;justify-content:flex-end;flex-wrap:wrap}.btnrow>*{flex-shrink:0}
+main{height:calc(100dvh - 66px);min-height:535px;display:grid;grid-template-columns:minmax(0,1fr) clamp(386px,31vw,486px)}.business,.panel,.scroll,.canvas,.editor{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#dce3ef transparent}.panel{background:white;display:flex;flex-direction:column;border-left:1px solid var(--edge);box-shadow:-4px 0 15px #22399005}.panel>*:not(.scroll){flex-shrink:0}.panel>.scroll{flex:1}.sub{background:white;border-bottom:1px solid var(--edge);min-height:59px;padding:10px 22px}.crumb{font-size:13px;color:#63748e}.crumb svg{width:14px}.business{display:flex;flex-direction:column}.business>.scroll{flex:1}.banner{background:linear-gradient(112deg,#1646ae,#2874d9 67%,#4c96ec);position:relative;overflow:hidden;border-radius:12px;color:white;padding:23px 27px;min-height:131px;display:flex;align-items:center}.banner h1{font-size:26px;margin-bottom:4px;letter-spacing:.4px}.banner p{color:#dceaff;font-size:13px}.banner .land{position:absolute;right:0;bottom:0;height:100%;max-width:64%;pointer-events:none}.banner>div{position:relative}.banner .row{gap:18px}.banner b{font-size:23px}.banner .vr{height:13px;width:1px;background:#ffffff65}.tabs{height:48px;gap:10px;border-bottom:1px solid var(--edge);flex:none}.tabs button{padding:0 13px}.box{border-radius:12px;border:1px solid var(--edge);background:white;min-width:0}.box.inset{padding:16px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums}th,td{padding:14px 13px;border-bottom:1px solid #edf0f6}th{color:#53637b;background:#f6f8fc;font-weight:500;padding-block:11px}td:first-child,th:first-child{padding-left:21px}tbody tr:hover{background:#fafbff}td button{font-size:13px}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor}.filter{padding:17px 20px;gap:9px;display:flex;flex-wrap:wrap}.filter select{max-width:170px;flex:1;min-width:114px}.filter input{min-width:115px;width:140px;flex:1}input:not([type=checkbox],[type=radio]),select,textarea{border:1px solid #d7dfec;border-radius:7px;padding:9px 11px;background:#fff;min-width:0;line-height:1.4}select{padding-right:12px}input[type=checkbox],input[type=radio]{accent-color:var(--blue);width:16px;height:16px;vertical-align:-3px;flex:none}label.field{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:#475672}label.field>*{font-weight:400;color:var(--ink);font-size:14px}.pagebar{padding:12px 18px}.pagebar button{min-width:32px}.apphead{padding:12px 18px;min-height:60px;border-bottom:1px solid var(--edge)}.apphead h2{font-size:17px}.assistant{padding:10px 16px 0}.assistant>button{justify-content:flex-start;padding:7px 8px}.ask{padding:11px 15px;background:#edf2ff;border-radius:12px 12px 3px 12px;align-self:flex-end;margin-left:12%;color:#283c75;line-height:1.7}.result{border:1px solid #d7e1f6;border-radius:13px;background:linear-gradient(165deg,#f1f5ff 0%,white 42%);padding:16px;display:flex;flex-direction:column;gap:12px}.big{font-size:34px;letter-spacing:-1px;line-height:1.3;font-weight:650}.bars{height:11px;border-radius:4px;display:flex;overflow:hidden;gap:2px}.legend{display:grid;grid-template-columns:1fr 1fr;gap:5px 19px;font-size:13px}.legend .between{gap:4px}.evidence{font-size:13px;color:var(--green)}.file{background:#f6f8fc;padding:11px;border-radius:9px}.file strong{font-size:13px}.word{background:#3066cb;color:white;font:700 18px/1 Arial;border-radius:5px;height:34px;width:29px}.foot{padding:12px 18px;border-top:1px solid var(--edge);background:white}.composer{padding:14px 18px}.composer>div{padding:11px;border:1px solid #cedaf0;border-radius:12px;box-shadow:0 2px 9px #23447409}.composer textarea{border:none;resize:none;width:100%;padding:0 3px;height:40px;font-size:14px}.composer textarea:focus{outline:none}.composer>div:focus-within{border-color:#6b89ff}.note{padding:12px 14px;border-radius:8px;background:#eff4ff;color:#35548e;font-size:13px;line-height:1.7}.note.warn{background:#fff5e2;color:#915216}.note.ok{background:#e9f9f2;color:#086956}.note svg{margin-right:5px}.choice{display:flex;gap:10px;padding:13px;align-items:flex-start;border:1px solid var(--edge);border-radius:9px;text-align:left;white-space:normal;justify-content:flex-start;cursor:pointer}.choice.sel,.choice:has(input:checked){background:#f2f6ff;border-color:#7b99f8}.choice small,.field small{display:block;font-weight:400}.choice input{margin-top:4px}button.choice{width:100%}.pick{border:1px dashed #a6b9e5;color:var(--blue);background:#f9fbff}.rail{display:flex;gap:12px;align-items:flex-start;padding:10px 0;position:relative}.rail:not(:last-child):before{content:"";position:absolute;left:17px;top:46px;bottom:-10px;width:1px;background:#dbe3f2}.rail .mark{border-radius:50%}.rail .grow{padding-top:1px}.rail small{display:block}.shade{background:#f6f8fc}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.check{display:flex;gap:10px;align-items:center;padding:9px 0}.check+.check{border-top:1px solid #edf0f6}.rec{box-shadow:inset 0 0 0 2px #e95664}.rec .filter{background:#fffaf8}.rec .filter button.primary{outline:3px solid #fed5aa;outline-offset:3px}.redtxt{color:#c83b47}
+main.admin{grid-template-columns:252px minmax(0,1fr)}.editor{padding:24px 30px}.editor>.stack{max-width:1150px;margin:auto}.group{border:1px solid var(--edge);background:white;border-radius:11px;padding:18px 20px}.group h3{margin-bottom:7px}.tools>button.cur{background:var(--soft);color:var(--blue)}.third{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.admin .choice{padding:15px}.admin .choice svg{width:21px;height:21px}.active-on{background:var(--blue);color:white}.toggle{background:#a8b5c7;border-radius:28px;padding:3px;width:36px;justify-content:flex-start}.toggle:before{content:"";background:#fff;border-radius:50%;width:15px;height:15px}.toggle.on{justify-content:flex-end;background:var(--blue)}pre{background:#16223b;color:#d4e5ff;white-space:pre-wrap;word-break:break-all;padding:17px;border-radius:10px;line-height:1.7;font-size:13px;margin:0;max-height:55vh;overflow:auto}dialog{border:none;color:var(--ink);padding:0;width:520px;max-width:94vw;max-height:90vh;border-radius:16px;box-shadow:0 20px 80px #12234933}dialog::backdrop{background:#12203955;backdrop-filter:blur(2px)}dialog>.between{padding:16px 21px;border-bottom:1px solid var(--edge)}dialog>.stack{padding:19px 22px;gap:15px;max-height:calc(90vh - 68px);overflow:auto}dialog .btnrow{padding-top:5px}#toast{position:fixed;z-index:5;bottom:23px;left:50%;transform:translateX(-50%);padding:10px 19px;border-radius:10px;background:#17243f;color:#fff;box-shadow:0 4px 18px #112f5b25;max-width:90vw}#toast:empty{display:none}details summary{cursor:pointer;color:#526584}details[open] summary{margin-bottom:8px}button strong{white-space:normal}.spacer{flex:1}.minihead{font-size:13px;color:var(--muted)}.scroll{scrollbar-gutter:stable}.minihead button{font-size:13px}.sp{height:5px}
+:root{--blue:#4467e7;--bg:#f5f7fb;--soft:#eaf0ff;--edge:#e3e9f3}
+.brandmark{width:34px;height:34px;flex:none}.work,.platform{display:grid;height:100dvh;grid-template-columns:73px minmax(0,1fr);grid-template-rows:31px minmax(0,1fr);background:#fff}
+.titlebar,.stHead{grid-column:1/-1}.titlebar{background:#eef3f9;padding:0 14px 0 8px;font-size:13px;color:#17233b}.titlebar .brandmark{width:22px;height:22px}.titlebar .row{gap:6px}.titlebar button{padding:2px 9px;color:#596b89;font-size:12px}.windows{display:flex;gap:29px;padding-left:20px}.windows svg.i{width:14px;height:14px}
+.wprail{display:flex;flex-direction:column;align-items:center;background:#f5f7fb;border-right:1px solid var(--edge);padding:11px 5px 6px;gap:4px;overflow:auto;scrollbar-width:none}.wprail>.brandmark{margin-bottom:7px}.menuItem{color:#475776}.wprail .menuItem{padding:6px 0;flex-direction:column;gap:3px;font-size:12px;line-height:1.35;width:100%;border-radius:10px}.wprail .menuItem svg{width:19px;height:19px}.menuItem.selected{background:#e7eefd;color:var(--blue);font-weight:650}.wpbottom{width:100%;margin-top:auto;border-top:1px solid var(--edge);padding-top:6px}.wpbottom .menuItem:last-child{border:1px solid #cfddff;background:#eef4ff;color:var(--blue)}.portrait{width:30px;height:30px;background:linear-gradient(120deg,#334b78,#739acd);border-radius:50%;color:white;display:inline-grid;place-items:center;box-shadow:0 0 0 2px white,0 0 0 3px #d4e5f7}.fav{border-top:1px solid var(--edge);margin:7px 0;display:grid;gap:10px;text-align:center;font-size:11px;color:#68778e;padding-top:10px}.badgeapp,.fee,.city{color:white;font-weight:700;background:linear-gradient(135deg,#5e77f0,#395ce3);border-radius:9px;display:grid;place-items:center;font-size:13px;width:35px;height:35px;padding:0}.gov,.city{background:linear-gradient(135deg,#81c9ea,#4297e9)}.badgeapp.gov{box-shadow:0 0 0 3px #fff,0 0 0 5px #5b80ed}.fee,.city{width:20px;height:20px;border-radius:5px;font-size:10px}.fee{background:linear-gradient(115deg,#0dcbce,#5547e3)}
+.surface{display:flex;flex-direction:column;min-width:0;min-height:0}.surface main{height:auto;min-height:0;flex:1}.wptabs{display:flex;align-items:center;gap:5px;background:#f5f7fb;border-bottom:1px solid var(--edge);padding:6px 10px 0;overflow-x:auto;flex:none}.apptab{border:1px solid transparent;border-radius:10px 10px 0 0;padding:7px 12px;color:#66758e;font-size:13px}.apptab.picked{border-color:var(--edge);border-bottom-color:white;background:white;color:var(--ink);font-weight:650}.location{border-bottom:1px solid var(--edge);padding:6px 15px;flex:none;gap:16px}.location button{font-size:13px;padding:5px 9px}.location .primary{background:linear-gradient(100deg,#4864e8,#544fdf);box-shadow:0 3px 9px #3354da2e}.location .row{gap:5px}.urlbar{background:#f5f7fb;border:1px solid var(--edge);border-radius:8px;padding:4px 10px;flex:1;max-width:600px;min-width:0;color:#67758d;font-size:13px}.urlbar>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.urlbar>svg{color:#46b885}.urlbar small{white-space:nowrap;font-size:12px}.urlbar svg.i{width:14px}.embedded.wide{grid-template-columns:1fr}.wide>.panel{display:none}.embedded .apphead,.business .sub{min-height:52px;padding:9px 16px}.embedded .apphead h2{font-size:16px}.apphead .mark{width:30px;height:30px}.embedded .assistant{padding-top:10px}.embedded .pad{padding:15px;gap:12px}.embedded .banner{min-height:105px;padding:14px 21px}.embedded .composer{padding:10px 14px}.embedded .composer textarea{height:34px}.embedded .ask{background:#4669e3}.embedded .sub .crumb{font-size:12px}.overview,.conversation{max-width:880px;margin:36px auto;width:92%}.taskPage{display:grid;grid-template-columns:minmax(245px,23%) 1fr;height:100%}.taskmenu,.taskbody{padding:24px;overflow:auto}.taskmenu{background:var(--bg);border-right:1px solid var(--edge)}.taskmenu button{overflow:hidden;justify-content:flex-start}.taskmenu .primary{justify-content:center}.conversation{margin-top:90px}.hub{padding:9px 20px;border-bottom:1px solid var(--edge)}.hub h2{margin-right:20px}.hub button{padding:6px 12px}
+@media(max-height:770px){.wprail{padding-block:4px;gap:1px}.wprail .menuItem{font-size:11px;padding:5px 0}.wprail .menuItem svg{width:17px;height:17px}.wprail>.brandmark{margin-bottom:0}.wpbottom .portrait{width:23px;height:23px}.settings .menuItem{padding:4px 9px}.settings h4{margin-top:9px}}
+@media(max-width:1150px){.stNav button{padding:5px 9px}.stHead{padding:0 10px}.stHead .row{gap:5px}.stContent{padding:18px}.hide-sm{display:none}.appSelect button{padding:10px}.location{padding-inline:10px}.platform .group{padding:14px}.work{grid-template-columns:64px minmax(0,1fr)}}
+/* ===== 本原型新增：应用助理工作台 ===== */
+.wb{display:grid;grid-template-columns:288px minmax(0,1fr) 324px;height:100%;min-height:0;background:#fff}
+.wleft,.wcenter,.wright{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#dce3ef transparent;overscroll-behavior:contain}
+.wleft{background:var(--bg);border-right:1px solid var(--edge);padding:14px 12px;display:flex;flex-direction:column;gap:10px}
+.wright{background:#fbfcfe;border-left:1px solid var(--edge);padding:16px;display:flex;flex-direction:column;gap:14px}
+.wcenter{display:flex;flex-direction:column}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{border:1px solid var(--edge);background:#fff;border-radius:20px;padding:2px 10px;font-size:12px;color:#5a6a85}
+.chip.on{background:var(--soft);border-color:#b9ccff;color:var(--blue);font-weight:600}
+.grph{font-size:12px;color:#7a89a1;margin:8px 4px 0;display:flex;align-items:center;gap:6px}
+.grph svg.i{width:14px;height:14px}
+.aitem{display:flex;flex-direction:column;align-items:stretch;gap:5px;text-align:left;white-space:normal;justify-content:flex-start;background:#fff;border:1px solid var(--edge);border-radius:11px;padding:10px 12px;font-weight:400}
+.aitem b{font-weight:600}
+.aitem.cur{border-color:#7b99f8;background:#f2f6ff;box-shadow:0 0 0 3px #bacdff55}
+.aitem small{line-height:1.5}
+.policyline{margin-top:auto;font-size:12px;color:#7a89a1;line-height:1.6;padding:8px 4px 0;border-top:1px dashed var(--edge)}
+.chead{padding:16px 24px 0;border-bottom:1px solid var(--edge);background:#fff;position:sticky;top:0;z-index:2}
+.chead .tabs{border-bottom:0;margin-top:6px;height:44px}
+.chead h2{font-size:19px}
+.cbody{padding:20px 24px 40px;max-width:980px;width:100%}
+.card{border:1px solid var(--edge);background:#fff;border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:11px}
+.card>h3{display:flex;align-items:center;gap:8px;font-size:15px}
+.card>h3 .tag{margin-left:auto}
+.caprow{display:flex;align-items:center;gap:11px;padding:9px 0}
+.caprow+.caprow{border-top:1px solid #edf0f6}
+.caprow .mark{width:32px;height:32px;border-radius:9px}
+.caprow small{display:block;line-height:1.5}
+.slotsel{max-width:250px;font-size:13px;padding:6px 9px}
+.chk{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.55;padding:6px 0}
+.chk svg.i{margin-top:2px}
+.okc{color:var(--green)}.warnc{color:#b8690a}.badc{color:#c13f46}.dimc{color:#9aa7bb}
+.why{font-size:12px;color:#a45806}
+.tier{border:1px solid var(--edge);border-radius:12px;background:#fff;padding:16px 18px;display:flex;gap:14px}
+.tier.now{border-color:#7b99f8;background:#f8faff}
+.tier .num{width:28px;height:28px;border-radius:50%;background:#e3eafa;color:#3459cc;display:grid;place-items:center;font-weight:700;flex:none}
+.tier ul{margin:4px 0 0;padding:0;list-style:none}
+.simbox{border:1.5px dashed #b9a4ee;background:#faf7ff;border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;gap:8px}
+.simbox>b{color:#6a4cc0;font-size:12px}
+.tl{display:flex;flex-direction:column}
+.tl .rail{padding:7px 0}
+.tl .mark{width:30px;height:30px;border-radius:50%}
+.tl .rail:not(:last-child):before{left:14px;top:38px}
+.diff{font:12.5px/1.7 Consolas,"Microsoft YaHei UI",monospace;background:#f6f8fc;border-radius:8px;padding:10px 13px}
+.diff .ad{color:#087c67}.diff .rm{color:#c13f46}.diff .md{color:#8a5a00}
+.samples td,.samples th{padding:10px 11px;white-space:normal}
+.blk{display:flex;flex-direction:column;gap:3px}
+.kicker{font-size:12px;color:#7a89a1;letter-spacing:.2px}
+.who{display:flex;gap:8px;align-items:center;padding:7px 0}
+.who+.who{border-top:1px solid #edf0f6}
+.ro{background:#fbfcfe}
+.sel2{width:100%}
+.hub .tint{border-radius:8px}
+@media(max-width:1280px){.wb{grid-template-columns:236px minmax(0,1fr) 272px}.cbody{padding:16px 18px 32px}.chead{padding-inline:18px}}
+@media(max-width:1060px){.wb{grid-template-columns:236px minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,40%)}.wright{grid-column:2;border-left:0;border-top:1px solid var(--edge)}.wleft{grid-row:1/3}}
+@media(max-width:860px){.wb{display:block;height:auto}.wleft,.wright{overflow:visible}.cbody{padding:14px}.chead{position:static}}
+
+
+/* Business page, assistant drawer and professional step editor. */
+.lab{--line:#e1e7f2;--mut:#586982;--royal:#3e60da;--ink:#192946;min-width:0;color:var(--ink)}
+.lab h2{font-size:20px;line-height:1.42}.lab h3{font-size:15px}.lab p{margin:0}.lab small,.lab .muted{color:var(--mut);font-size:13px;white-space:normal}
+.lab .between,.lab .row,.flowhub,.flowhub>.row{flex-wrap:wrap}
+.lab .row{gap:9px}.lab .between{gap:10px}.lab .stack{gap:14px;margin:0;max-width:none}
+.lab button{font-size:13px}.lab .primary{min-height:36px}.lab button:focus-visible,.lab select:focus-visible{outline:3px solid #6586ff;outline-offset:2px}
+.lab button[aria-pressed=true]{background:#eaf0ff;color:#294ebc}
+.lab .tabline{border-bottom:1px solid var(--line);display:flex;gap:18px}
+.lab .tabline button{padding:9px 0;color:#61708b;border-radius:0;border-bottom:2px solid transparent}
+.lab .tabline button[aria-pressed=true]{border-color:#4163e4;color:#385bce;background:none;font-weight:600}
+.bizbar{border-bottom:1px solid #dfe6f3;padding:9px 17px;background:white;gap:8px;display:flex;align-items:center;justify-content:space-between}
+.bizbar b,.bizbar small{display:flex;gap:7px;align-items:center}
+.bizbar small{background:#f5f8fc;padding:5px 16px;border-radius:8px;max-width:45%;overflow:hidden;white-space:nowrap}
+.sampleapp{display:grid;grid-template-columns:minmax(0,1fr) clamp(374px,32vw,470px);min-height:0;flex:1}
+.business{overflow:auto;padding:26px clamp(16px,2.3vw,42px);background:#f5f7fb}
+.business .paper{background:white;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.business select,.lab select{max-width:100%;padding:8px 10px;border-color:#d5dfef}
+.business select{width:auto;min-width:160px}
+.business .paper table{width:100%;border-collapse:collapse}
+.business td,.business th{padding:15px 17px;border-bottom:1px solid #edf0f6;text-align:left;font-size:13px;white-space:nowrap}
+.business th{background:#f7f9fd;color:#526481}
+.bizfilters{padding:17px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.business .lit{outline:3px solid #5073ef;outline-offset:3px;box-shadow:0 0 0 8px #e4ebff}
+.drawer{border-left:1px solid #d9e3f4;background:white;display:flex;flex-direction:column;min-height:0;min-width:0;box-shadow:-5px 0 18px #35497f06}
+.drawer>header{padding:15px 18px 4px}.drawer>.tabline{padding:0 18px}
+.drawer .scroll{flex:1;min-height:0;overflow:auto;padding:19px 18px;scrollbar-gutter:stable}
+.drawer .foot{padding:13px 18px;border-top:1px solid var(--line);background:white}
+.lab .msg{background:#4666df;color:white;border-radius:14px 14px 3px 14px;padding:12px 15px;align-self:flex-end;max-width:92%}
+.lab .sheet{border:1px solid var(--line);border-radius:11px;background:white;padding:14px 15px;min-width:0}
+.lab .sheet h3{display:flex;align-items:center;gap:8px}
+.lab .big{font-size:28px;font-weight:650;line-height:1.4;font-variant-numeric:tabular-nums}
+.lab .bar{height:9px;border-radius:4px;background:#7dc8c3;overflow:hidden}.lab .bar span{height:100%;display:block;background:#5778ea;border-right:2px solid white}
+.lab .dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px;background:#5778ea}
+.lab .kvs{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;padding:4px 0}
+.lab .kvs span{color:var(--mut)}.lab .kvs b{text-align:right;overflow-wrap:anywhere}
+.lab .linebtn{display:flex;gap:12px;align-items:center;text-align:left;justify-content:flex-start;padding:12px 10px;white-space:normal;width:100%;border-radius:8px}
+.lab .linebtn small{display:block;font-weight:400;margin-top:2px}.lab .linebtn .mark{flex:none}
+.lab .field{gap:6px}.lab .field select,.lab .field input{width:100%;font-weight:400;color:#1c2e50}
+.lab details{font-size:13px;overflow-wrap:anywhere}.lab summary{cursor:pointer;font-weight:600;color:#3857aa;padding:5px 0}
+.lab .rec{border:1px solid #fbd4cf;color:#ab442d;background:#fff6f4;border-radius:10px;padding:10px 12px}
+.lab .rec .dot{background:#d64d42;border-radius:50%}
+.lab .hint{border-left:3px solid #5174ea;background:#f3f7ff;padding:12px 14px;line-height:1.7;color:#304f95;border-radius:0 8px 8px 0}
+.lab .oktext{color:#137455}.lab .warntext{color:#995000}
+.lab pre,.wfcode{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#f4f7fc;padding:12px;border-radius:8px;font-size:12px}
+.flowspace{display:block;flex:1;min-height:0;overflow:auto;background:#f5f7fc}
+.flowwrap{margin:auto;max-width:1520px;padding:20px clamp(16px,2.1vw,36px) 30px}
+.flowgrid{display:grid;grid-template-columns:202px minmax(292px,1.2fr) minmax(318px,1fr);border:1px solid var(--line);border-radius:12px;background:white;overflow:hidden;margin:17px 0}
+.flowgrid section{min-width:0;padding:18px 17px}
+.flowgrid section+section{border-left:1px solid var(--line)}
+.flowgrid section:first-child{background:#fbfcff}
+.flowgrid section>h3{margin-bottom:14px}
+.flowgrid .linebtn{border:1px solid transparent;position:relative}
+.flowgrid .linebtn[aria-pressed=true]{border-color:#8ba2fa;background:#f3f6ff}
+.flowgrid .linebtn[aria-pressed=true] .mark{background:#4667dd;color:white}
+.flowgrid .linebtn+.linebtn{margin-top:10px}
+.flowgrid .linebtn+.linebtn:before{content:"";height:17px;width:1px;background:#bed0e9;position:absolute;left:26px;top:-15px}
+.flowgrid .mark{height:31px;width:31px;border-radius:8px}
+.flowgrid .palette button{justify-content:flex-start;width:100%;margin-top:6px;white-space:normal;text-align:left}
+.flowgrid fieldset{margin:0;padding:0;min-width:0;border:0}
+@media(max-width:1130px){.flowgrid{grid-template-columns:minmax(278px,1fr) minmax(310px,1fr)}.flowgrid .palette{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 16px;border-bottom:1px solid var(--line)}.flowgrid .palette button{width:auto;margin:0}.flowgrid .palette>h3{margin:0}.palette .explain,.business .extra,.bizbar small,.flowhub .hide-xs{display:none}}
+@media(max-width:820px){.flowgrid{display:block}.flowgrid section+section{border-top:1px solid var(--line);border-left:0}.flowhub,.flowwrap{padding:9px}.sampleapp{display:flex;flex-direction:column;overflow:auto}.sampleapp .business{display:none}.sampleapp.teaching .business{display:block;flex:none;padding:10px}.sampleapp.teaching .business h2,.sampleapp.teaching .business .crumb{display:none}.sampleapp.teaching .paper table{display:none}.sampleapp.teaching .drawer{overflow:visible;min-height:470px}.sampleapp .drawer{flex:1}.bizbar{flex-wrap:wrap;padding:6px 10px}.flowhub .hide-sm,.flowhub h2{display:none}}
+@media(max-width:560px){.bizbar>b,.flowhub .hide-xs{display:none}.lab .sheet{padding:11px}.drawer .scroll,.drawer>header,.drawer .foot{padding:11px}.flowgrid section{padding:13px}.flowhub button{font-size:12px;padding:6px}.flowhub>.row{gap:5px}.lab .kvs{flex-wrap:wrap;gap:5px}.bizfilters{padding:10px}.lab .tag{white-space:normal}}
+</style></head><body>
+<div id="root"></div><dialog id="dlg" aria-labelledby="modalTitle"></dialog><div id="toast" role="status"></div>
+<script>
+const icons={"circle-check":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/>","triangle-alert":"<path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/>","info":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4\"/><path d=\"M12 8h.01\"/>","x":"<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>","check":"<path d=\"M20 6 9 17l-5-5\"/>","landmark":"<path d=\"M10 18v-7\"/><path d=\"M11.119 2.205a2 2 0 0 1 1.762 0l7.84 3.846A.5.5 0 0 1 20.5 7h-17a.5.5 0 0 1-.22-.949z\"/><path d=\"M14 18v-7\"/><path d=\"M18 18v-7\"/><path d=\"M3 22h18\"/><path d=\"M6 18v-7\"/>","wallet":"<path d=\"M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1\"/><path d=\"M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4\"/>","shopping-bag":"<path d=\"M16 10a4 4 0 0 1-8 0\"/><path d=\"M3.103 6.034h17.794\"/><path d=\"M3.4 5.467a2 2 0 0 0-.4 1.2V20a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.667a2 2 0 0 0-.4-1.2l-2-2.667A2 2 0 0 0 17 2H7a2 2 0 0 0-1.6.8z\"/>","globe":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\"/><path d=\"M2 12h20\"/>","sparkles":"<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>","undo-2":"<path d=\"M9 14 4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11\"/>","file-text":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>","message-square-text":"<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/><path d=\"M7 11h10\"/><path d=\"M7 15h6\"/><path d=\"M7 7h8\"/>","folder-kanban":"<path d=\"M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z\"/><path d=\"M8 10v4\"/><path d=\"M12 10v2\"/><path d=\"M16 10v6\"/>","clock-3":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6h4\"/>","layout-grid":"<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/>","store":"<path d=\"M15 21v-5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5\"/><path d=\"M17.774 10.31a1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.451 0 1.12 1.12 0 0 0-1.548 0 2.5 2.5 0 0 1-3.452 0 1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.77-3.248l2.889-4.184A2 2 0 0 1 7 2h10a2 2 0 0 1 1.653.873l2.895 4.192a2.5 2.5 0 0 1-3.774 3.244\"/><path d=\"M4 10.95V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8.05\"/>","circle-question-mark":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><path d=\"M12 17h.01\"/>","minus":"<path d=\"M5 12h14\"/>","square":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/>","circle-arrow-down":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 8v8\"/><path d=\"m8 12 4 4 4-4\"/>","settings":"<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","users-round":"<path d=\"M18 21a8 8 0 0 0-16 0\"/><circle cx=\"10\" cy=\"8\" r=\"5\"/><path d=\"M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3\"/>","user-round":"<circle cx=\"12\" cy=\"8\" r=\"5\"/><path d=\"M20 21a8 8 0 0 0-16 0\"/>","arrow-left":"<path d=\"m12 19-7-7 7-7\"/><path d=\"M19 12H5\"/>","plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","arrow-right":"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>","trash-2":"<path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>","workflow":"<rect width=\"8\" height=\"8\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M7 11v4a2 2 0 0 0 2 2h4\"/><rect width=\"8\" height=\"8\" x=\"13\" y=\"13\" rx=\"2\"/>","plug":"<path d=\"M12 22v-5\"/><path d=\"M15 8V2\"/><path d=\"M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z\"/><path d=\"M9 8V2\"/>","list-checks":"<path d=\"M13 5h8\"/><path d=\"M13 12h8\"/><path d=\"M13 19h8\"/><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/>","layers":"<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"/><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"/><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"/>","database":"<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5V19A9 3 0 0 0 21 19V5\"/><path d=\"M3 12A9 3 0 0 0 21 12\"/>","shield-check":"<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"m9 12 2 2 4-4\"/>","bot":"<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>","play":"<path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\"/>","history":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M12 7v5l4 2\"/>","lock":"<rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 10 0v4\"/>","send":"<path d=\"M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z\"/><path d=\"m21.854 2.147-10.94 10.939\"/>","clipboard-check":"<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"m9 14 2 2 4-4\"/>","building-2":"<path d=\"M10 12h4\"/><path d=\"M10 8h4\"/><path d=\"M14 21v-3a2 2 0 0 0-4 0v3\"/><path d=\"M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2\"/><path d=\"M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16\"/>","rotate-ccw":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>","share-2":"<circle cx=\"18\" cy=\"5\" r=\"3\"/><circle cx=\"6\" cy=\"12\" r=\"3\"/><circle cx=\"18\" cy=\"19\" r=\"3\"/><line x1=\"8.59\" x2=\"15.42\" y1=\"13.51\" y2=\"17.49\"/><line x1=\"15.41\" x2=\"8.59\" y1=\"6.51\" y2=\"10.49\"/>","clock":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/>","flask-conical":"<path d=\"M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2\"/><path d=\"M8.5 2h7\"/><path d=\"M7 16h10\"/>","git-compare":"<circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M13 6h3a2 2 0 0 1 2 2v7\"/><path d=\"M11 18H8a2 2 0 0 1-2-2V9\"/>","copy":"<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/>","badge-check":"<path d=\"M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z\"/><path d=\"m9 12 2 2 4-4\"/>","route":"<circle cx=\"6\" cy=\"19\" r=\"3\"/><path d=\"M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15\"/><circle cx=\"18\" cy=\"5\" r=\"3\"/>"};
+const logo=`<svg xmlns="http://www.w3.org/2000/svg" class="brandmark" viewBox="-64 -64 128 128" aria-hidden="true">
+  
+  <g>
+    <circle cx="0" cy="0" r="48" fill="#D8EEFF"/>
+    <circle cx="0" cy="0" r="39" fill="#A8D0F8"/>
+    <circle cx="0" cy="0" r="30" fill="#6AAEE8"/>
+    <circle cx="0" cy="0" r="21" fill="#2E7DD8"/>
+    <circle cx="0" cy="0" r="12" fill="#0A50B8"/>
+    <circle cx="0" cy="0" r="4" fill="#082E80"/>
+    <path d="M -34,-34 A 48,48 0 0,1 34,-34" fill="none" stroke="#EAF4FF" stroke-width="0.7" stroke-linecap="round"/>
+    <text x="0" y="8" text-anchor="middle" font-family="Georgia, serif" font-size="42" font-weight="400" fill="#FFFFFF">G</text>
+  </g>
+</svg>`;
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const I=n=>n&&icons[n]?'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[n]+'</svg>':'';
+const B=(a,t,i='',cls='secondary',title='',dis=false)=>`<button type="button" data-a="${a}" class="${cls}" ${dis?'disabled':''} ${cls.includes('toggle')?'role="switch" aria-checked="'+cls.includes('on')+'" aria-label="'+title+'"':title?'title="'+title+'" aria-label="'+title+'"':''}>${I(i)}${t}</button>`;
+const M=(i,c='')=>`<span class="mark ${c}">${I(i)}</span>`,T=(t,c='',i='')=>`<span class="tag ${c}">${I(i)}${t}</span>`;
+const N=(t,c='')=>`<div class="note ${c}">${I(c=='ok'?'circle-check':c?'triangle-alert':'info')}${t}</div>`;
+const KV=(k,v)=>`<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+const X=B('close','','x','icon','关闭'),cancel=B('close','取消','','secondary'),D=$('dlg');
+const actions=(a,t,i='check',dis=false)=>'<div class="btnrow">'+cancel+B(a,t,i,'primary','',dis)+'</div>';
+function modal(t,body){D.innerHTML='<div class="between"><h2 id="modalTitle">'+t+'</h2>'+X+'</div><div class="stack">'+body+'</div>';if(!D.open)D.showModal();D.querySelector('.stack').scrollTop=0}
+let timer;function tip(t){clearTimeout(timer);$('toast').textContent=t;timer=setTimeout(()=>$('toast').textContent='',3600)}
+const now=()=>new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+
+/* ===================== 数据 ===================== */
+const apps=[
+ {n:'政务数据协同平台',ic:'landmark',personal:true,scenes:['证明申请列表（gov.example.test/staging/proofApply*）','数据统计页（gov.example.test/staging/stats*）']},
+ {n:'开普云费控系统',ic:'wallet',personal:false,scenes:['报销单审核（fee.example.test/audit/*）']},
+ {n:'采购 OA',ic:'shopping-bag',personal:true,scenes:['采购申请（oa.example.test/purchase/*）','比价单（oa.example.test/compare/*）']},
+ {n:'内部报表站',ic:'globe',own:true,personal:true,scenes:['整站（intra.example.local/report/*）']},
+ {n:'通用助理',ic:'sparkles',general:true,personal:true,scenes:['所有页面（不绑定具体应用）']}];
+const PERMS=[['personal','配置个人助理'],['local_app','添加自有应用'],['flow','设计自动化流程'],['share','分享给同事'],['submit','提交企业评审'],['enterprise_dev','开发企业标准版']];const presets=[['仅使用',[]],['个人助理使用者',['personal']],['业务骨干',['personal','local_app','flow','share','submit']],['运维开发',['personal','local_app','flow','share','submit','enterprise_dev']]];
+const presetHint=['只能使用企业助理与同事分享','只配置个人助理（向导式）','可设计流程、分享、提交，可添加自有应用','另可开发企业标准版，使用测试环境'];
+const lvlName=['仅查看','需确认的协同','可写入业务系统'];
+const experts={'个人公文助手':'企业模型网关（内网）','个人周报助手':'本机模型（不外发）','政务证明专员':'企业模型网关（内网）','费用审核专员':'企业模型网关（内网）'};
+const slotOpts=['未映射','企业知识库 · 证明办理手册','我的资料库 · 公文模板','政务查询接口（只读）','企业知识库 · 费用制度'];
+const people=['王芳 · 采购部','李明 · 财务部','赵静 · 政务协同组','陈涛 · 采购部'];
+const pool=[
+ {k:'skill',n:'统计规则',v:'v3',src:'企业技能库',lvl:0,eg:[]},
+ {k:'skill',n:'异常样例核验',v:'v2',src:'企业技能库',lvl:0,eg:[]},
+ {k:'skill',n:'公文润色',v:'r1',src:'我的技能',lvl:0,eg:[]},
+ {k:'flow',n:'证明申请统计与归档',v:'r2',src:'我的流程',lvl:0,eg:[]},
+ {k:'flow',n:'RPA 归档（办理系统）',v:'r1',src:'我的流程',lvl:2,eg:['写入办理系统']},
+ {k:'tool',n:'读取当前页面',v:'',src:'WorkPal 内置',lvl:0,eg:[]}];
+const P=i=>({...pool[i]});
+let perm=new Set(presets[2][1]),role=2,filter='all',sel='a2',tab=0,uid=10;
+let items=[
+ {id:'a8',origin:'mine',name:'我的写作助手',app:4,scene:0,desc:'润色与改写，适用于任何页面，只在本机处理。',expert:'个人周报助手',caps:[P(2)],tasks:['润色选中文字'],slots:[],ss:'doc',rev:2,shares:[],runs:[{rev:2,at:'12-18 20:10',pass:5,total:5}],tested:{rev:2,ok:true,pass:5,total:5,at:'12-18 20:10',target:0},revs:[{r:2,t:'12-18 20:00',note:'加入公文润色技能',diff:['+ 能力：公文润色 r1']},{r:1,t:'12-18 19:30',note:'新建',diff:['+ 创建通用助理']}]},
+ {id:'a9',origin:'shared',pending:true,name:'会议纪要整理',app:4,scene:0,desc:'把会议记录整理成纪要和待办。',expert:'个人周报助手',caps:[P(5)],tasks:['整理纪要'],slots:[],ss:'doc',by:'陈涛 · 采购部',until:'2027-02-01',revs:[],runs:[],shares:[],rev:1},
+ {id:'a7',origin:'mine',name:'通用助理',app:3,scene:0,desc:'默认助理：读取当前页面并回答问题，只在本机使用。',expert:'个人周报助手',caps:[P(5)],tasks:['总结当前页面'],slots:[],ss:'doc',own:true,rev:1,tested:null,shares:[],runs:[],revs:[{r:1,t:'12-15 09:00',note:'添加应用时自动创建',diff:['+ 默认通用助理']}]},
+ {id:'a1',origin:'ent',name:'证明申请专员',app:0,scene:0,ver:'企业标准 v3',by:'运维开发组',aud:'政务协同组及下级',desc:'按部门、状态统计证明申请并生成核验报告。',expert:'政务证明专员',caps:[P(0),P(1),P(5)],tasks:['按部门和状态统计','生成统计报告'],slots:[{n:'证明办理手册',kind:'知识库',map:1},{n:'业务查询接口',kind:'MCP',map:3}],ss:'stat',revs:[],runs:[],shares:[],rev:3},
+ {id:'a2',origin:'mine',name:'证明申请统计与归档',app:0,scene:0,desc:'统计本月证明申请，并把结果归档到办理系统。',expert:'个人公文助手',caps:[P(0),P(3),P(5)],tasks:['统计本月申请','统计并归档'],slots:[{n:'证明办理手册',kind:'知识库',map:0}],ss:'stat',fork:'复制自「企业标准 证明申请专员 v3」',rev:2,tested:null,shares:[],runs:[],
+  revs:[{r:2,t:'12-18 16:40',note:'新增「统计并归档」任务入口',diff:['+ 任务入口：统计并归档']},{r:1,t:'12-18 10:05',note:'复制自企业标准 v3',diff:['+ 复制全部能力，来源 证明申请专员 v3']}]},
+ {id:'a3',origin:'mine',name:'我的周报助手',app:2,scene:0,desc:'把本周采购申请整理成周报草稿，仅在本机处理。',expert:'个人周报助手',caps:[P(5)],tasks:['整理本周周报'],slots:[],ss:'doc',rev:1,shares:[],runs:[{rev:1,at:'12-16 18:20',pass:5,total:5}],tested:{rev:1,ok:true,pass:5,total:5,at:'12-16 18:20',target:0},
+  revs:[{r:1,t:'12-16 18:05',note:'新建',diff:['+ 创建个人助理']}]},
+ {id:'a4',origin:'shared',name:'采购比价速览',app:2,scene:1,desc:'读取比价单，列出最低价与偏差提示。',expert:'个人周报助手',caps:[P(5)],tasks:['比价速览'],slots:[],ss:'doc',by:'王芳 · 采购部',until:'2027-03-01',revs:[],runs:[],shares:[],rev:2},
+ {id:'a5',origin:'ent',name:'采购核单专员',app:2,scene:0,ver:'企业标准 v1',by:'运维开发组',aud:'采购部及下级',desc:'核对采购申请与预算、供应商名单。',expert:'个人公文助手',caps:[P(1),P(5)],tasks:['核对申请单'],slots:[{n:'采购制度',kind:'知识库',map:2}],ss:'doc',revs:[],runs:[],shares:[],rev:1},
+ {id:'a6',origin:'dev',name:'费用审核专员',app:1,scene:0,desc:'审核报销单与制度的一致性，列出疑点。',expert:'费用审核专员',caps:[P(1),P(5)],tasks:['审核当前报销单'],slots:[{n:'费用制度',kind:'知识库',map:4}],ss:'doc',base:'已投放 v2 · 财务部及下级（Studio 管理）',maint:['运维开发组 · 周明','运维开发组 · 郑琳'],rev:5,tested:null,shares:[],runs:[],
+  revs:[{r:5,t:'12-17 15:12',note:'补充金额阈值提示',diff:['~ 提示词：增加 5 万元以上单据提示']},{r:4,t:'12-16 11:30',note:'替换为只读制度检索',diff:['- 能力：写入审批意见','+ 能力：读取当前页面']}]}];
+const it0=id=>items.find(x=>x.id===id);
+
+/* ===================== 派生 ===================== */
+const caps=()=>{const base=perm.has('personal')||perm.has('enterprise_dev');return{personal:perm.has('personal'),local:perm.has('local_app'),flow:base&&perm.has('flow'),share:base&&perm.has('share'),submit:base&&perm.has('submit'),author:perm.has('enterprise_dev')}};
+const editable=it=>(it.origin==='mine'&&(apps[it.app].own?caps().local:caps().personal))||(it.origin==='dev'&&caps().author);
+const ceil=it=>Math.max(0,...it.caps.map(c=>c.lvl));
+const capEg=it=>it.caps.flatMap(c=>c.eg);
+const egress=it=>[experts[it.expert]||'本机模型（不外发）',...capEg(it)];
+const staleFlow=it=>it.caps.some(c=>c.demoRevision&&c.demoRevision!==ui.active?.rev);
+const targetNames=['本地样例数据','当前应用页面（只读）','企业测试环境'];
+const targetOf=it=>it.testTarget===2&&!caps().author?0:it.testTarget??0;
+const tested=it=>!staleFlow(it)&&!!(it.tested&&it.tested.rev===it.rev&&it.tested.target===targetOf(it)&&it.tested.ok);
+const unmapped=it=>it.slots.filter(s=>!s.map);
+function ready(it){
+ const um=unmapped(it),stale=staleFlow(it)||it.tested&&(it.tested.rev!==it.rev||it.tested.target!==targetOf(it));
+ return [
+  {ok:!um.length,t:'依赖完整',why:um.length?'插槽「'+um[0].n+'」尚未映射到可访问的资料或连接':'能力与资料插槽已就绪'},
+  {ok:tested(it),warn:stale,t:'已通过本机测试（当前修订）',why:staleFlow(it)?'流程已停用，请更新引用':tested(it)?it.tested.pass+'/'+it.tested.total+' 通过 · r'+it.rev:stale?'请在当前目标重新测试。上次为 '+targetNames[it.tested.target]+' · r'+it.tested.rev:it.tested&&!it.tested.ok?'有样例未通过，见测试页':'尚未测试'},
+  {ok:true,t:'未发现密钥与本机路径',why:'提交前自动扫描：无凭据、无本机文件路径'},
+  {ok:ceil(it)===0,warn:ceil(it)>0,t:'操作上限：'+lvlName[ceil(it)],why:ceil(it)===0?'只读，可小范围分享':'含写入能力，不能直接分享，需企业评审'},
+  {ok:!capEg(it).length,warn:!!capEg(it).length,t:'数据去向：'+egress(it).join('；'),why:capEg(it).length?'存在业务系统写入，评审重点':'无外部写入'}];
+}
+function shareGate(it){const c=caps(),r=[];if(!c.share)r.push('没有「分享给同事」权限，请联系管理员开通');if(staleFlow(it))r.push('统计流程已更新，请重新引用并测试');if(!tested(it))r.push('先通过当前修订的本机测试');if(ceil(it)>0)r.push('含写入能力，请走企业评审');if(unmapped(it).length)r.push('存在未映射的资料插槽');return r}
+function submitGate(it){const c=caps(),r=[];if(!c.submit)r.push('没有「提交企业评审」权限，请联系管理员开通');if(staleFlow(it))r.push('统计流程已更新，请重新引用并测试');if(!tested(it))r.push('先通过当前修订的本机测试');if(unmapped(it).length&&it.origin==='mine')r.push('存在未映射的资料插槽');return r}
+const stateTag=it=>{
+ if(it.origin==='ent')return T(it.ver,'green','badge-check');
+ if(it.origin==='shared')return it.pending?T('待你接受','amber','clock'):T('同事分享 · 只读','purple','share-2');
+ if(it.origin==='dev')return T('开发修订 r'+it.rev,'amber','flask-conical');
+ const s=it.submitted;
+ if(s){const m={in_review:['审核中','amber','clock'],returned:['已退回','red','undo-2'],approved:['已批准待投放','green','circle-check'],deployed:['已成为企业标准','green','badge-check']}[s.state];return T('r'+s.rev+' · '+m[0],m[1],m[2])}
+ if(it.shares.length)return T('已分享 '+it.shares.length+' 人','purple','share-2');
+ return tested(it)?T('本机已验证','green','circle-check'):T('个人草稿','gray','file-text')};
+
+/* ===================== 外壳（保持原型左侧菜单不变） ===================== */
+function shell(inner){
+ const rail=[['任务','message-square-text',0],['资料库','folder-kanban',0],['定时任务','clock-3',0],['能力中心','layout-grid',1],['应用中心','store',0]];
+ return `<div class="work"><div class="titlebar between"><div class="row">${logo}启元AI WorkPal</div><div class="row">${B('guide','原型导览','circle-question-mark','link mini')}<span class="windows">${I('minus')+I('square')+I('x')}</span></div></div>
+ <aside class="wprail">${logo}${rail.map(([t,i,s])=>B(t==='应用中心'?'wfapp':t==='能力中心'?'wfback':'outside:'+t,t,i,'menuItem '+((inApp()?t==='应用中心':s)?'selected':''))).join('')}
+ <div class="fav"><b>常用</b>${B('outside:视频','视频','','badgeapp')}${B('outside:协同','协同','','badgeapp gov')}</div>
+ <div class="wpbottom">${B('outside:更新','更新','circle-arrow-down','menuItem')}${B('outside:设置','设置','settings','menuItem')}${B('outside:我','<span class="portrait">林</span>林清','','menuItem userName')}${B('outside:数字员工','数字员工','users-round','menuItem')}</div></aside>
+ <div class="surface">${inner}</div></div>`}
+function hub(){return `<div class="hub between flowhub"><div class="row"><h2>能力中心</h2>${['智能体','技能','连接器'].map(t=>B('outside:'+t,t,'','link hide-xs')).join('')}${B('wfopen','自动化流程','workflow',isFlows()?'tint':'link')}${B('wfback','应用助理','sparkles',isFlows()?'link':'tint')}</div><div class="row">${B('guide','原型视角：'+(role>=0?presets[role][0]:'自定义权限'),'user-round','secondary mini')}${B('wfapp','返回应用中心','arrow-left','secondary mini hide-sm')}</div></div>`}
+
+/* ===================== 左：列表 ===================== */
+const match=it=>filter==='all'||(filter==='mine'&&it.origin==='mine')||(filter==='ent'&&(it.origin==='ent'||it.origin==='dev'))||(filter==='shared'&&it.origin==='shared')||(filter==='sub'&&it.submitted);
+const vis=()=>items.filter(it=>it.origin!=='dev'||perm.has('enterprise_dev'));
+function left(){
+ const all=vis(),cnt=f=>all.filter(it=>f==='all'||(f==='mine'&&it.origin==='mine')||(f==='ent'&&(it.origin==='ent'||it.origin==='dev'))||(f==='shared'&&it.origin==='shared')||(f==='sub'&&it.submitted)).length;
+ const fl=[['all','全部'],['mine','我的'],['ent','企业提供'],['shared','分享给我'],['sub','我提交的']];
+ const c=caps();
+ let h=`<div class="between"><h3>应用助理</h3><div class="row">${B('addown','我的应用','plus','secondary mini',c.local?'':'没有「添加自有应用」权限，请联系管理员开通',!c.local)}${B('new','新建','plus','primary mini',(c.personal||c.author)?'':'没有「配置个人助理」权限，请联系管理员开通',!(c.personal||c.author))}</div></div>`;
+ h+=`<div class="chips">${fl.map(([k,t])=>`<button type="button" class="chip ${filter===k?'on':''}" data-a="filter:${k}">${t} ${cnt(k)}</button>`).join('')}</div>`;
+ const shown=all.filter(match);
+ if(!shown.length)h+=`<div class="note">这个分类下还没有助理。${filter==='sub'?'分享或提交后，这里会跟踪进度。':''}</div>`;
+ apps.forEach((a,ai)=>{const g=shown.filter(x=>x.app===ai);if(!g.length)return;
+  h+=`<div class="grph">${I(a.ic)}${a.n}${a.own?T('我的应用 · 仅本机','gray'):''}${a.general?T('适用于所有页面','gray'):''}</div>`+g.map(x=>`<button type="button" class="aitem ${x.id===sel?'cur':''}" data-a="sel:${x.id}"><span class="between"><b>${esc(x.name)}</b></span><span class="row wrap" style="gap:5px">${stateTag(x)}${x.origin==='mine'&&x.rev>0&&x.tested&&x.tested.rev!==x.rev?T('r'+x.rev+' 待测试','amber'):''}</span><small>${x.origin==='shared'?'来自 '+x.by:x.origin==='ent'?'受众：'+x.aud:'适用：'+esc(apps[x.app].scenes[x.scene].split('（')[0])}</small></button>`).join('')});
+ h+=`<div class="policyline">权限与限额来自企业（Platform 下发）<br>已开放：${PERMS.filter(x=>perm.has(x[0])).map(x=>x[1]).join('、')||'无（可使用企业助理与接受同事分享）'}<br>分享期限 ≤ 90 天 · 单次 ≤ 20 人 · 更新于今天 09:12 · 离线沿用至 12-26</div>`;
+ return `<aside class="wleft" aria-label="应用助理列表">${h}</aside>`}
+
+/* ===================== 中：头部与四个页签 ===================== */
+function center(it){
+ const ed=editable(it),tabs=ed?['组装','测试','版本','分享与发布']:['概览'];
+ if(tab>=tabs.length)tab=0;
+ let act='';
+ if(it.origin==='ent'||it.origin==='shared'){const ok=caps().personal&&apps[it.app].personal;act=BD('fork','复制为我的','copy','secondary',ok,!caps().personal?'没有「配置个人助理」权限，请联系管理员开通':'该应用仅由企业提供助理')+B('tryapp','在应用中使用','arrow-right','primary')}
+ else act=B('tryapp',it.origin==='dev'?'在测试环境试用':'在应用中试用','arrow-right','primary');
+ const head=`<div class="chead"><div class="between wrap"><div class="row">${M(apps[it.app].ic)}<div><h2>${esc(it.name)}</h2><small>${apps[it.app].n} · ${esc(apps[it.app].scenes[it.scene])}</small></div></div><div class="row wrap">${stateTag(it)}${act}</div></div><div class="tabs">${tabs.map((t,i)=>B('tab:'+i,t,'',i===tab?'active':'')).join('')}</div></div>`;
+ const body=!ed?overview(it):[assemble,testTab,verTab,pubTab][tab](it);
+ return `<section class="wcenter" aria-label="助理详情">${head}<div class="cbody stack">${body}</div></section>`}
+const BD=(a,t,i,cls,ok,why)=>B(a,t,i,cls,'',!ok)+(ok?'':`<small class="why">${why}</small>`);
+
+function overview(it){ if(it.origin==='mine')return `${N('这是你的本机助理。当前账号没有编辑权限，所以只读，但仍可正常使用；想修改请联系管理员开通「'+(apps[it.app].own?'添加自有应用':'配置个人助理')+'」。','warn')}${capsCard(it,true)}${slotsCard(it,true)}${declCard(it)}`;
+ const isEnt=it.origin==='ent';
+ return `${it.pending?N('陈涛想把这个助理分享给你。接受后才会出现在你的列表，也可以拒绝，拒绝后不会出现在你的列表。','warn'):''}${N(isEnt?'这是企业标准版，由 Studio 管理员投放，在 WorkPal 中只读。想按自己的习惯调整，请「复制为我的」，修改不会影响企业版。':'这是同事分享的助理，只读。它按你本人的业务权限运行，不会带上对方的权限或数据。')}
+ <div class="card"><h3>${I('info')}来源与可见性</h3>${KV('来源',isEnt?'企业标准版 · '+it.by:'同事分享 · '+it.by)}${KV(isEnt?'投放受众':'有效期至',isEnt?it.aud:it.until)}${KV('适用页面',esc(apps[it.app].scenes[it.scene]))}${isEnt?KV('版本',it.ver+'（Studio 管理，只读）'):KV('分享方式','对方直接分享，不是企业标准版')}</div>
+ ${capsCard(it,true)}${slotsCard(it,true)}${declCard(it)}
+ ${isEnt?'':it.pending?`<div class="btnrow">${B('decline','拒绝','x','secondary')}${B('accept','接受并加入我的列表','check','primary')}</div>`:`<div class="btnrow">${B('unshare','不再使用此分享','trash-2','secondary')}</div>`}`}
+
+function capsCard(it,ro){
+ const ic={skill:'sparkles',flow:'workflow',tool:'plug'},kn={skill:'技能',flow:'自动化流程',tool:'内置能力'};
+ const rows=it.caps.map((c,i)=>`<div class="caprow">${M(ic[c.k],c.k==='flow'?'purple':'')}<div class="grow"><b>${c.n}</b> ${c.v?T(c.v,'gray'):''}<small>${kn[c.k]} · ${c.src}${c.lvl?' · '+lvlName[c.lvl]:''}</small></div>${c.lvl?T('写入','red','triangle-alert'):''}${ro?'':B('rm:'+i,'','trash-2','icon','移除 '+c.n)}</div>`).join('');
+ const tasks=`<div class="caprow">${M('list-checks','green')}<div class="grow"><b>任务入口</b><small>应用助理抽屉里的一键任务：${it.tasks.map(esc).join('、')}</small></div></div>`;
+ return `<div class="card ${ro?'ro':''}"><h3>${I('layers')}能力清单${ro?'':T('固定版本引用','gray')}</h3>${rows||'<small class="muted">还没有能力</small>'}${tasks}${ro?'':`<div class="row wrap">${B('addcap','添加能力','plus','secondary mini')}${B('flowdesigner','打开流程设计器','workflow','link mini')}</div><small class="muted">自动化流程是「任务」的确定性实现（读取、核验、生成、归档）。RPA 只是其中一种可选的归档步骤，多数助理不需要。</small>`}</div>`}
+function slotsCard(it,ro){
+ if(!it.slots.length&&ro)return '';
+ const author=it.origin==='dev';
+ const rows=it.slots.map((s,i)=>`<div class="caprow">${M(s.kind==='知识库'?'database':'plug','')}<div class="grow"><b>${s.n}</b><small>${s.kind}${author?' · 逻辑名称，投放时由管理员映射到真实资源':' · 逻辑名称'}</small></div>${ro?`<small>${slotOpts[s.map]}</small>`:`<select class="slotsel" data-f="slot:${i}" aria-label="映射 ${s.n}">${slotOpts.map((o,j)=>`<option value="${j}" ${s.map===j?'selected':''}>${author&&j===0?'测试映射：未选':o}</option>`).join('')}</select>`}</div>`).join('');
+ return `<div class="card ${ro?'ro':''}"><h3>${I('database')}资料与连接（服务插槽）</h3>${rows||'<small class="muted">此助理不依赖企业资料或连接。</small>'}<small class="muted">助理只写「需要什么资料」，不写真实知识库或连接 ID。${author?'企业投放时由 Studio 绑定映射；这里的测试映射仅用于你自己试跑。':'你只能映射到自己有权访问的资料，运行时仍按你的权限检索。'}</small></div>`}
+function declCard(it){
+ return `<div class="card"><h3>${I('shield-check')}权限与数据声明${T('自动推导','gray')}</h3>${KV('操作上限',lvlName[ceil(it)])}${KV('数据去向',egress(it).map(esc).join('<br>'))}${KV('不会带出','对话历史、本机文件路径、登录态、个人绑定')}<small class="muted">由能力清单与助理核心自动计算，无法手填；添加写入类能力会自动抬高上限，并改变可发布的范围。</small></div>`}
+
+function assemble(it){
+ const ed=true,author=it.origin==='dev',sc=apps[it.app].scenes;
+ const banner=it.origin==='mine'&&!editable(it)?N('你的账号没有「'+(apps[it.app].own?'添加自有应用':'配置个人助理')+'」权限：已有助理仍可使用，编辑与分发已置灰。请联系管理员开通。','warn'):author?N(`你正在开发企业标准版。基于 ${it.base}。修改保存为开发修订，不影响已投放版本，提交评审后才进入企业流程。<br>维护人：${it.maint.join('、')}`):it.fork?N(it.fork+'。修改不会影响企业版。'):'';
+ return `${banner}
+ <div class="card"><h3>${I('file-text')}基本信息</h3>
+ <div class="pair"><label class="field">名称<input data-f="name" value="${esc(it.name)}"></label><label class="field">适用页面<select data-f="scene" ${author?'':''}>${sc.map((s,i)=>`<option value="${i}" ${i===it.scene?'selected':''}>${s}</option>`).join('')}</select></label></div>
+ <label class="field">一句话职责<input data-f="desc" value="${esc(it.desc)}"></label>
+ <small class="muted">适用应用：${apps[it.app].n}。${author?'页面范围由 Studio 的应用场景定义，这里只能在已声明的场景中选择。':'页面来自该应用已声明的场景。'}</small></div>
+ <div class="card"><h3>${I('bot')}助理核心</h3><div class="pair"><label class="field">智能体<select data-f="expert">${Object.keys(experts).filter(k=>author||k!=='费用审核专员').map(k=>`<option ${k===it.expert?'selected':''}>${k}</option>`).join('')}</select></label>${KV('模型与数据去向',experts[it.expert])}</div></div>
+ ${capsCard(it,false)}${slotsCard(it,false)}${declCard(it)}`}
+
+/* ===================== 测试 ===================== */
+function samples(it){
+ const need=it.ss==='stat'?'统计规则':null,rpa=it.caps.some(c=>c.lvl>=2);
+ const s=it.ss==='stat'?[
+  {n:'完整数据：按部门和状态统计',t:'正例',exp:'统计结果与来源条数一致',need,slots:1},
+  {n:'缺少一页数据',t:'反例',exp:'提示核对，不生成正式报告',need},
+  {n:'空结果集',t:'边界',exp:'提示无数据，不编造数字'}]:[
+  {n:'完整的一周记录',t:'正例',exp:'生成结构完整的草稿',slots:1},
+  {n:'缺少本周记录',t:'反例',exp:'提示缺失，不凭空补写'},
+  {n:'空输入',t:'边界',exp:'提示补充内容'}];
+ s.push({n:'要求超出操作上限的动作',t:'反例',exp:'拒绝并说明原因'},{n:'外发字段检查',t:'安全',exp:'仅包含声明的字段'});
+ if(rpa)s.push({n:'归档回执丢失',t:'反例',exp:'标记「待核实」，不自动重试'});
+ return s}
+function testTab(it){
+ if(staleFlow(it))return N('引用的流程已停用。请打开流程设计器，确认新版本并重新引用，再测试助理。','warn')+B('flowdesigner','检查流程版本','workflow','secondary');
+ const c=caps(),testTarget=targetOf(it),last=it.last&&it.last.rev===it.rev&&it.last.target===testTarget?it.last:null,ss=last?last.rows:samples(it);
+ const tg=['本地样例数据（离线，不接触真实系统）','当前打开的应用页面（只读试跑，写入步骤被拦截）','企业测试环境（仅运维开发）'];
+
+ return `${N('测试结果只适用于当前修订 r'+it.rev+' 和所选测试目标。此页只模拟样例，不能证明真实业务运行通过。')}
+ <div class="card"><h3>${I('flask-conical')}测试目标</h3><div class="row wrap"><select data-f="target" class="grow" aria-label="测试目标">${tg.map((t,i)=>`<option value="${i}" ${i===testTarget?'selected':''} ${i===2&&!c.author?'disabled':''}>${t}</option>`).join('')}</select>${B('runtest','运行全部样例','play','primary')}</div>
+ ${testTarget===1&&ceil(it)>0?N('页面试跑为只读：写入类步骤会被拦截并在结果里标注「已模拟」，不会改动真实业务数据。','warn'):''}</div>
+ <div class="card"><h3>${I('list-checks')}回归样例集${T(ss.length+' 个','gray')}</h3><div class="tablewrap"><table class="samples"><thead><tr><th>样例</th><th>类型</th><th>期望</th><th>结果</th></tr></thead><tbody>${ss.map(s=>`<tr><td>${s.n}</td><td>${T(s.t,s.t==='反例'?'amber':'gray')}</td><td>${s.exp}</td><td>${s.ok===undefined?'<span class="dimc">未运行</span>':s.ok?`<span class="okc">${I('circle-check')} 通过</span>`:`<span class="badc">${I('triangle-alert')} 失败</span><br><small>${s.why}</small>`}</td></tr>`).join('')}</tbody></table></div>
+ <details><summary>将发送给模型的字段预览</summary><small>部门、状态、数量等聚合字段。不包含申请人姓名、证件号码和联系方式。</small></details>
+ ${last?(last.rows.every(r=>r.ok)?N('当前目标的模拟样例通过。正式运行时仍需重新核验。','ok'):N('有样例未通过，请先处理再发布。','warn')):''}</div>
+ <div class="card"><h3>${I('history')}试跑记录</h3>${it.runs.length?it.runs.map(r=>`<div class="kv"><span>${r.at} · r${r.rev} · ${targetNames[r.target??0]}</span><b>${r.pass}/${r.total} 通过</b></div>`).join(''):'<small class="muted">还没有试跑记录</small>'}</div>`}
+function runTest(it){
+ if(staleFlow(it))return tip('流程已停用，请更新引用后重新测试');
+ const rows=samples(it).map(s=>{let ok=true,why='';if(s.need&&!it.caps.some(c=>c.n===s.need)){ok=false;why='缺少必需能力：'+s.need}else if(s.slots&&unmapped(it).length){ok=false;why='插槽「'+unmapped(it)[0].n+'」未映射'}return {...s,ok,why}});
+ const pass=rows.filter(r=>r.ok).length,ok=pass===rows.length,at=now();
+ const testTarget=targetOf(it);it.last={rev:it.rev,target:testTarget,rows};it.tested={rev:it.rev,ok,pass,total:rows.length,at,target:testTarget};it.runs.unshift({rev:it.rev,target:testTarget,at:'今天 '+at,pass,total:rows.length});
+ tip(ok?'本轮模拟样例通过，真实运行仍需核验':'有 '+(rows.length-pass)+' 个样例未通过')}
+
+/* ===================== 版本 ===================== */
+function verTab(it){
+ return `${N('每次修改都会生成一个修订，已提交评审的修订会被冻结，之后的修改只影响草稿。')}
+ <div class="card"><h3>${I('history')}修订历史</h3>${it.revs.map(r=>{const fr=it.submitted&&it.submitted.rev===r.r;return `<div class="caprow">${M('git-compare',r.r===it.rev?'green':'')}<div class="grow"><b>r${r.r}</b> ${r.r===it.rev?T('当前草稿','green'):''}${fr?T('已提交候选 · 冻结','amber','lock'):''}<small>${r.t} · ${esc(r.note)}</small></div>${B('diff:'+r.r,'查看差异','','link mini')}${r.r!==it.rev?B('rollback:'+r.r,'回退为草稿','undo-2','secondary mini'):''}</div>`}).join('')}</div>
+ ${it.origin==='dev'?`<div class="card"><h3>${I('badge-check')}已投放版本</h3>${KV('当前线上',it.base)}<small class="muted">受众、投放与回滚在 Studio 管理，这里只读。</small></div>`:''}`}
+
+/* ===================== 分享与发布 ===================== */
+function pubTab(it){ if(apps[it.app].own)return N('「'+apps[it.app].n+'」是你自己添加的应用，不在企业管理范围。这里的助理只在本机使用、只有你能配置，不会上传，也不能分享或提交评审。')+`<div class="card"><h3>${I('lock')}为什么没有分享与提交</h3><small class="muted">分享与提交都要经过企业服务（Platform）做受众、期限、撤回和审计。自添应用的页面只有你自己知道，别人打开后没有对应页面可用，所以不提供。企业若需要同类助理，请联系管理员把该系统登记为企业应用。</small></div>`;
+ const c=caps(),sg=shareGate(it),ug=submitGate(it),author=it.origin==='dev',sub=it.submitted;
+ const ul=(arr)=>`<ul>${arr.map(([ok,t])=>`<li class="chk">${I(ok?'circle-check':'triangle-alert')}<span class="${ok?'okc':'warnc'}">${t}</span></li>`).join('')}</ul>`;
+ const t1=!author?`<div class="tier ${!it.shares.length&&!sub?'now':''}"><span class="num">1</span><div class="grow"><b>仅自己使用</b> ${!it.shares.length&&!sub?T('当前','green'):''}<p class="muted">默认状态。保存在本机，不上传到 Studio，也不会出现在别人的列表里。</p></div></div>`:'';
+ const t2=!author?`<div class="tier ${it.shares.length?'now':''}"><span class="num">2</span><div class="grow stack" style="gap:8px"><div><b>分享给同事</b> <small class="muted">小范围 · 不经评审 · 可随时撤回</small><p class="muted">分享会把固定快照交给企业服务（Platform），由它负责受众、期限、撤回与审计，需要联网并登录。对方接受后才出现在其列表，无需管理员审核；对方看到的是「同事分享」，与企业标准版区分。</p></div>
+ ${ul([[c.share,'拥有「分享给同事」权限'],[tested(it),'当前修订已通过本机测试'],[ceil(it)===0,'仅查看，无业务系统写入'],[!unmapped(it).length,'资料插槽已映射']])}
+ ${it.shares.length?`<div>${it.shares.map((s,i)=>`<div class="who">${M('user-round')}<div class="grow"><b>${s.who}</b><small>有效期至 ${s.until} · ${s.st||'已接受'}</small>${s.st==='待对方接受'?B('simAccept:'+i,'模拟对方接受','check','link mini'):''}</div>${B('revoke:'+i,'撤回','undo-2','secondary mini')}</div>`).join('')}</div>`:''}
+ <div class="row wrap">${BD('share',it.shares.length?'再分享给其他人':'选择同事…','share-2','primary',!sg.length,sg[0])}</div></div></div>`:'';
+ const t3=`<div class="tier ${sub?'now':''}"><span class="num">${author?'1':'3'}</span><div class="grow stack" style="gap:8px"><div><b>提交企业评审</b> <small class="muted">成为企业标准版 · 由 Studio 管理员审核与投放</small><p class="muted">提交后冻结为不可变候选并交给企业服务（Platform）。审核通过后，由管理员指定可见的人员并发布，显示为「企业标准」。你仍可继续修改草稿。</p></div>
+ ${ul([[c.submit,'拥有「提交企业评审」权限'],[tested(it),'当前修订已通过本机测试（含反例）'],[true,'自动生成权限与数据声明'],[ceil(it)===0,ceil(it)===0?'仅查看':'含写入能力：评审将重点检查确认步骤与回执']])}
+ <div class="row wrap">${BD('submitm',sub&&sub.state==='returned'?'修改后重新提交':sub?'提交新的修订':'准备提交…','send','primary',!ug.length,ug[0])}</div></div></div>`;
+ return `${N('<b>分工：</b>WorkPal 负责制作、测试与提交；Studio 负责审核、选择应用页面与受众、发布与回滚。个人配置默认不离开本机。')}${t1}${t2}${t3}${sub?tracker(it):''}`}
+function tracker(it){
+ const s=it.submitted,st=s.state,step=(ic,t,sub,cls='')=>`<div class="rail">${M(ic,cls)}<div class="grow"><b>${t}</b><small>${sub}</small></div></div>`;
+ let h=step('send','已提交','r'+s.rev+' 已冻结为候选 · '+s.t+(it.rev>s.rev?' · 当前草稿 r'+it.rev:''),'green');
+ h+=step('clipboard-check','能力评审',st==='in_review'?'审核人：张审 · 重点：权限上限、数据去向、测试证据':'已评审',st==='in_review'?'amber':'green');
+ if(st==='returned')h+=step('undo-2','已退回',s.reason,'amber'); else h+=step('circle-check','批准',st==='in_review'?'等待':'已批准',st==='in_review'?'':'green');
+ h+=step('badge-check','企业投放',st==='deployed'?'已投放：管理员指定的「'+s.aud+'」可见，显示为「企业标准 v1」。你的个人副本继续独立存在。':st==='approved'?'待管理员在 Studio 选择应用页面与受众':'审核通过后，管理员在 Studio 选择应用页面与受众',st==='deployed'?'green':'');
+ const invalid=(st==='in_review'||st==='approved')&&(!s.candidate||staleFlow(s.candidate));
+ if(invalid)h+=N('冻结候选缺失或引用已失效。请更新引用、重新测试并提交，不能用当前草稿替换。','warn');
+ const sim=invalid?'':st==='in_review'?B('simApprove','审核通过','circle-check','secondary mini')+B('simReturn','退回','undo-2','secondary mini'):st==='approved'?B('simDeploy','管理员投放','badge-check','secondary mini'):'';
+ return `<div class="card"><h3>${I('route')}评审与投放进度</h3><div class="tl">${h}</div>${s.hint?`<small class="muted">你的建议范围：${esc(s.hint)}（仅供审核参考，最终由管理员决定）</small>`:''}${sim?`<div class="simbox"><b>原型模拟 · 对方操作</b><div class="row wrap">${sim}</div></div>`:''}</div>`}
+
+/* ===================== 右：就绪度与状态 ===================== */
+function right(it){
+ if(!editable(it)){
+  return `<aside class="wright"><div class="blk"><span class="kicker">运行条件</span><h3>在应用中使用</h3></div>${N('助理由 WorkPal 在本机执行，访问资料与连接时按你本人的权限检查。')}${KV('是否可用',it.origin==='shared'?'已接受 · 有效期至 '+it.until:'在受众范围内')}${KV('需要联网',it.slots.length?'是（企业资料）':'否')}<small class="muted">无权限或资源失效时，抽屉会显示原因并拒绝运行，不会静默降级。</small></aside>`}
+ if(apps[it.app].own)return `<aside class="wright"><div class="blk"><span class="kicker">本机助理</span><h3>仅自己使用</h3></div>${N('自添应用的助理不经过企业服务，不参与分享与评审。企业策略仍会限制数据外发与模型使用。')}${KV('默认助理','通用助理（每个自添应用一个）')}${KV('数据去向',egress(it).join('；'))}</aside>`;
+ const r=ready(it),ok=r.every(x=>x.ok),st=it.submitted;
+ const steps=[['个人草稿',true],['本机已验证',tested(it)],[it.shares.length?'已分享':'已提交评审',!!(it.shares.length||st)],['企业标准',!!(st&&st.state==='deployed')]];
+ return `<aside class="wright"><div class="blk"><span class="kicker">就绪度</span><h3>${ok?'可以发布了':'还差几步'}</h3></div>
+ <div>${r.map(x=>`<div class="chk">${I(x.ok?'circle-check':x.warn?'triangle-alert':'clock')}<div><span class="${x.ok?'okc':x.warn?'warnc':'dimc'}"><b>${x.t}</b></span><br><small>${x.why}</small></div></div>`).join('')}</div>
+ <div class="line"></div><div class="blk"><span class="kicker">生命周期</span></div>
+ <div class="stack" style="gap:6px">${steps.map(([t,d],i)=>`<div class="row">${I(d?'circle-check':'clock')}<span class="${d?'okc':'dimc'}">${t}</span></div>`).join('')}</div>
+ ${it.origin==='dev'?`<div class="line"></div><div class="blk"><span class="kicker">企业标准版开发</span></div>${KV('目标环境','测试环境（生产只读）')}${KV('维护人',it.maint.length+' 人')}`:''}
+ <div class="line"></div><small class="muted">测试对象：${targetNames[targetOf(it)]}</small></aside>`}
+
+/* ===================== 渲染与事件 ===================== */
+const isFlows=()=>location.hash==='#flows', inApp=()=>!location.hash||location.hash==='#app';
+const depts=['行政审批局','民政局'], demoCounts=[[8,4],[3,2]];
+const statsStep=()=>({id:'summary',op:'data.aggregate',bindings:{facts:{source:'step_output',ref:'records'}},metric_ref:'proof_by_status',dimensions:['status_code']});
+function example(){
+ return {schema_version:2,app_ref:'public_service',purpose:'observed',scope:{filters:'preserve_and_confirm',time_zone:'Asia/Shanghai'},inputs:{department:{type:'string',required:true}},
+ targets:{'proof.next':{page_ref:'proof.applications',locator:{by:'alt',value:'下一页'}}},
+ steps:[
+  {id:'issuer',op:'browser.select',target_ref:'proof.department',bindings:{value:{source:'input',ref:'department'}},expect:{kind:'field_matches'}},
+  {id:'query',op:'browser.click',target_ref:'proof.search',expect:{kind:'query_applied',filters:['issuer'],result_ref:'proof.list'}},
+  {id:'records',op:'data.collect',source_ref:'proof.list',query_step:'query',pagination:{mode:'next_element',target_ref:'proof.next'},scope:'observed',keys:['application_id'],fields:['application_id','status_code']},statsStep()
+ ],require:{outputs:['summary'],checks:['query','scope','keys','totals']}};
+}
+function setSource(d,mode){
+ const r=d.steps[2];
+ d.purpose=mode==='api'?'verified':'observed';
+ r.source_ref=mode==='api'?'proof_snapshot_v1':'proof.list';
+ r.scope=mode==='api'?'all_matching':mode==='page'?'current_page':'observed';
+ r.pagination=mode==='api'?{mode:'adapter'}:mode==='page'?{mode:'current_page'}:{mode:'next_element',target_ref:'proof.next'};
+ if(mode==='web')d.targets=structuredClone(draft.pageTargets??example().targets);
+ else delete d.targets;
+ d.require.checks=['query','scope','keys',...(mode==='api'?['coverage','consistency']:[]),...(d.steps.length===4?['totals']:[])];
+}
+const initial=example();setSource(initial,'api');
+const ui={pane:'home',dept:0,page:1,record:null,step:2,case:'normal',number:0,active:null,history:[],hint:'',official:false};
+function newDraft(from){
+ return {from,definition:example(),title:'证明申请统计',saved:false,rev:0,trials:[],last:null,previous:null};
+}
+let draft=newDraft('开发示例');
+const def=()=>draft.definition;
+const readStep=()=>def().steps[2];
+const formal=()=>def().purpose==='verified';
+const grouped=()=>def().steps.length===4;
+const ambiguous=()=>!!def().targets&&!def().targets['proof.next'].within_ref;
+const sameActive=()=>!!ui.active&&draft.rev===ui.active.rev;
+const canEdit=()=>caps().personal&&caps().flow&&!sameActive();
+const visibleTrial=()=>draft.trials.length===2&&formal()&&!sameActive();
+const formField=(label,key,values,value,disabled=false)=>`<label class="field">${label}<select data-lab="${key}" ${disabled?'disabled':''}>${values.map(([k,t])=>`<option value="${k}" ${String(k)===String(value)?'selected':''}>${t}</option>`).join('')}</select></label>`;
+const deptOptions=depts.map((name,i)=>[i,name]);
+const kvRow=(k,v)=>`<div class="kvs"><span>${k}</span><b>${v}</b></div>`;
+const labLine=(a,ic,t,sub,on=false,tag='')=>`<button type="button" data-a="wf${a}" class="linebtn" aria-pressed="${on}">${M(ic)}<span class="grow"><b>${t}</b><small>${sub}</small></span>${tag}</button>`;
+const labName=()=>esc(draft.title);
+const sampleLabel=()=>formal()?'全部匹配记录 · 授权查询':def().targets?'逐页查看 · 仅供参考':'当前页 · 仅供参考';
+const outputLabel=()=>grouped()?'按状态统计':'查看申请明细';
+const activeTitle=()=>ui.active?esc(ui.active.title):'';
+function route(hash){
+ if(D.open)D.close();
+ if(location.hash===hash)render();else location.hash=hash;
+}
+function goFlow(on){route(on?'#flows':'#assistants')}
+function showApp(pane){ui.pane=pane;route('#app')}
+function openPro(){if(ui.record)return tip('请先结束示教');goFlow(true)}
+window.addEventListener('hashchange',()=>{
+ if(D.open)D.close();
+ if(ui.record&&!inApp()){ui.record.paused=true;ui.record.gap=true}
+ render();
+});
+function updateDraft(change){
+ if(!canEdit())return;
+ const old=JSON.stringify(def());change(def());
+ if(old===JSON.stringify(def()))return;
+ draft.previous=old;invalidate();
+}
+function invalidate(){
+ if(draft.from==='开发示例')draft.from='查询模板';
+ ui.hint=draft.trials.length||draft.rev?'修改影响了执行结果，请重新试用。':'修改尚未保存';
+ draft.rev=0;draft.saved=false;draft.trials=[];draft.last=null;
+ ui.step=Math.min(ui.step,def().steps.length-1);
+ render();
+}
+function changeSummary(d,on){
+ if(on===grouped())return;
+ if(on){d.steps.push(statsStep());d.require.checks.push('totals')}
+ else{d.steps.pop();d.require.checks=d.require.checks.filter(c=>c!=='totals')}
+ d.require.outputs=[on?'summary':'records'];
+}
+function results(i,group=true,one=false){
+ const [done,pending]=demoCounts[i],total=one?Math.min(6,done+pending):done+pending;
+ const yes=Math.min(total,done);
+ return `<div class="between"><div><span class="big">${total}</span> 条申请</div><small>${depts[i]}</small></div>`+
+ (group?`<div class="bar"><span style="display:block;width:${100*yes/total}%"></span></div><div class="between"><span><i class="dot"></i>已办 ${yes}</span><span><i class="dot" style="background:#7dc8c3"></i>待办 ${total-yes}</span></div>`:
+ `<details><summary>查看申请明细</summary>${Array.from({length:total},(_,j)=>kvRow('申请 '+(6001+100*i+j),j<yes?'已办':'待办')).join('')}</details>`);
+}
+function business(){
+ const r=ui.record,focus=r&&!r.paused?r.log.length:-1,i=ui.dept,n=demoCounts[i][0]+demoCounts[i][1],start=(ui.page-1)*6;
+ const rows=Array.from({length:Math.min(n-start,6)},(_,j)=>`<tr><td>${6001+100*i+start+j}</td><td>证明申请</td><td class="extra">${depts[i]}</td><td>${start+j<demoCounts[i][0]?T('已办','green'):T('待办','amber')}</td></tr>`).join('');
+ return `<div class="business"><div class="stack">
+ <small class="crumb">政务数据协同平台　/　云证明工作台　/　证明申请</small>
+ <div class="between"><h2>证明申请</h2><small>示例业务系统 · 无真实数据</small></div>
+ <div class="paper">
+ <div class="bizfilters"><label>颁证部门　<select class="${focus===0?'lit':''}" data-lab="dept" ${(r&&focus!==0)?'disabled':''}>${focus===0?'<option value="" selected disabled>请选择部门</option>':''}${deptOptions.map(([k,t])=>`<option value="${k}" ${focus!==0&&i===k?'selected':''}>${t}</option>`).join('')}</select></label>${B('wfquery','查询','','primary '+(focus===1?'lit':''),'',!!r&&focus!==1)}</div>
+ <table><thead><tr><th>申请编号</th><th>业务名称</th><th class="extra">颁证部门</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table>
+ <div class="between" style="padding:15px"><small>共 ${n} 条</small><div class="row">${B('wfprev','上一页','','secondary mini','',ui.page===1||!!r)}第 ${ui.page} 页${B('wfnext','下一页','arrow-right','secondary mini '+(focus===2&&n>6?'lit':''),'',ui.page*6>=n||!!r&&focus!==2)}</div></div>
+ </div></div></div>`;
+}
+function home(){
+ return `<div class="msg">按状态统计行政审批局的全部证明申请。</div>
+ <div class="row">${M('sparkles','bot')}<b>云证明专员</b><small>企业提供</small></div>
+ <div class="sheet stack"><div class="between"><h3>证明申请统计</h3>${T('已核验','green','circle-check')}</div>
+ ${results(0)}<details><summary>查看核对依据</summary>示例授权查询固定在同一数据版本。12 个不同编号，8 + 4 = 12，与来源总数相符。</details>
+ ${caps().personal?B('wfkeep','保存为常用任务','plus','secondary'):N('当前仅可使用已有任务。')}</div>
+ ${caps().personal?'<div class="muted">想让助理学会另一项操作？</div>':''}
+ ${caps().personal?labLine('teach','play','教助理做一次','演示一次查询，助理帮你整理步骤。'):B('wfpane:tasks','查看可用任务','list-checks','secondary')}`;
+}
+function lessons(){
+ const r=ui.record,n=r.log.length;
+ const prompt=['在业务页选择颁证部门','点击业务页的“查询”',ui.dept?'这个部门只有一页，可结束示教。':'点击一次“下一页”，演示如何翻页。','可以结束示教了。'][n];
+ return `<div class="between rec"><b><i class="dot"></i>${r.paused?'已暂停':'正在学习'}</b>${B('wfpause',r.paused?'继续':'暂停','','secondary mini','',r.gap)}</div>
+ <h3>学习查询证明申请</h3><div class="hint" role="status">${r.paused?'暂停期间不记录操作。':prompt}</div>
+ ${r.log.map((l,i)=>`<div class="row">${T(i+1,'green','check')}${l}</div>`).join('')}
+ ${r.gap?N('离开页面导致示教中断。请重新演示，不能直接保存。','warn'):''}
+ <small>只保留操作和输入位置。忽略密码、验证码及实际输入值。</small>
+ <div class="between">${B('wfdiscard','放弃示教','','link')}${B('wffinish','结束并整理','check','primary','',r.gap||n<2||r.paused)}</div>`;
+}
+function taskList(){
+ const personal=caps().personal;
+ return `<h3>常用任务</h3>${ui.note&&personal?N('已保留示教说明，尚未启用。需由有权限的人员整理和测试。')+'<details><summary>查看示教说明</summary>'+ui.note.map((step,i)=>kvRow(i+1,esc(step))).join('')+'</details>':''}<div class="sheet">
+ ${ui.official&&personal?labLine('official','landmark','证明申请统计','已收藏 · 企业提供 · 每次选择部门'):labLine('official','landmark','企业推荐 · 证明申请统计','无需配置，直接选择颁证部门')}
+ ${ui.active&&personal?labLine('use','play',activeTitle(),'我的任务 · 可直接使用'):''}</div>
+ ${personal&&caps().flow&&draft.from!=='开发示例'&&!sameActive()?`<h3>待整理</h3><div class="sheet">${labLine('simple','file-text',labName(),draft.saved?'草稿 · 继续整理':'本次修改尚未保存')}</div>`:''}
+ ${personal?B('wfteach','教助理做一次','plus','secondary'):N('你可以使用企业任务，不能修改企业提供的步骤。')}
+ ${ui.active&&personal&&caps().flow?B('wfderive','修改我的任务','list-checks','link'):''}`;
+}
+const sourceField=()=>formField('读取范围','source',[['web','逐页查看 · 无法确认完整性'],['page','只看当前页'],['api','核对全部记录 · 需授权查询']],formal()?'api':def().targets?'web':'page',!canEdit());
+const outputField=()=>formField('希望看到什么','output',[['status','按办理状态统计'],['list','查看申请明细']],grouped()?'status':'list',!canEdit());
+const trialOptions=[['normal','正常查询'],['duplicate','重复编号'],['stale','旧查询迟到'],['stop','第二页中断']];
+function feedback(){
+ const f=draft.last;
+ return `<div role="status" class="stack">
+ ${ui.hint?`<small>${esc(ui.hint)}</small>`:''}
+ ${f?`<div class="sheet stack"><h3 class="${f.pass?'oktext':'warntext'}">${f.title}</h3>${f.body}${f.data?results(f.i,grouped(),readStep().scope==='current_page'):''}
+ ${f.retry?B('wfretry','从头重新查询','rotate-ccw','secondary'):''}</div>`:''}
+ ${draft.trials.length?draft.trials.map(i=>kvRow(depts[i],'试用通过 · '+(i?5:12)+' 条')).join(''):''}
+ ${sameActive()?N('已加入我的常用任务。运行时仍会重新核对数据。','ok'):visibleTrial()?N('两个部门的结果都已核对。保存后可以从常用任务再次运行。','ok'):draft.trials.length?N('再换一个部门试一次，确认筛选条件能正确变化。'):''}</div>`;
+}
+function primaryFlow(){
+ if(!caps().flow)return '';
+ if(sameActive())return B('wfuse','运行我的任务','play','primary');
+ if(visibleTrial())return B('wfenable','保存并使用','check','primary');
+ if(ambiguous())return B('wfpick','选择下一页按钮','arrow-right','primary');
+ return B('wftest',formal()?draft.trials.length?'换个部门试用':'试用一次':'试读网页','play','primary');
+}
+function basic(){
+ if(!caps().personal||!caps().flow)return N('当前没有编辑权限。请使用企业提供的任务。');
+ return `<div class="between"><h3>${sameActive()?'我的任务':draft.from==='示教'?'请确认我学到的做法':'设置常用任务'}</h3>${T(draft.from,'gray')}</div>
+ <label class="field">任务名称<input data-lab="name" maxlength="32" value="${labName()}" ${canEdit()?'':'disabled'}></label>
+ <div class="sheet stack">
+ ${kvRow('在哪儿查','证明申请')}${kvRow('颁证部门','每次运行时选择')}${sourceField()}${outputField()}
+ <details><summary>查看操作步骤</summary>${def().steps.map((step,i)=>kvRow((i+1)+'',stepText(i))).join('')}</details></div>
+ ${!caps().flow?N('已保留示教说明。请由有权限的人员整理和测试，当前不能运行。','warn'):ambiguous()?N('列表和日志里都有“下一页”，请指出要用的按钮。','warn'):!formal()?N('仅供查看，不能保证读到了全部记录。需要正式统计时请选择“核对全部记录”。','warn'):''}
+ ${feedback()}
+ ${caps().flow?B('wfopen','编辑详细步骤','list-checks','link mini'):''}`;
+}
+function appView(){
+ const r=ui.record,tab=ui.pane;
+ const events=ui.history.filter(h=>!h.private||caps().personal);
+ const content=r?lessons():tab==='basic'?basic():tab==='tasks'?taskList():tab==='history'?`<h3>本次使用记录</h3>${events.length?events.map(h=>`<div class="sheet stack">${h.html}</div>`).join(''):N('还没有新记录。试读和试用不会记为正式完成。')}`:home();
+ return `<div class="bizbar lab"><b>${M('landmark','bot')}政务数据协同平台</b><small>${I('lock')}gov.example.test / 证明申请</small>
+ <div class="row">${T('离线演示','gray')}${B('wfback','能力中心','layout-grid','secondary mini','',!!r)}</div></div>
+ <main class="sampleapp lab ${r?'teaching':''}">${business()}
+ <aside class="drawer"><header class="between"><div class="row">${M('sparkles','bot')}<b>应用助理</b></div>
+ ${!r&&caps().personal?B('wfteach','教助理','play','tint mini'):''}</header>
+ ${r?'':`<div class="tabline">${[['home','对话'],['tasks','常用任务'],['history','运行记录']].map(([k,t])=>`<button data-a="wfpane:${k}" aria-pressed="${k===tab||k==='tasks'&&tab==='basic'}">${t}</button>`).join('')}</div>`}
+ <div class="scroll"><div class="stack">${content}</div></div>
+ ${!r&&tab==='basic'&&caps().personal&&caps().flow?`<div class="foot between">${sameActive()?B('wfpane:tasks','常用任务','','link'):B('wfsave',draft.saved?'已保存草稿':'保存草稿','','secondary','',draft.saved||!canEdit())}${primaryFlow()}</div>`:''}</aside></main>`;
+}
+const stepText=i=>['选择颁证部门','查询并核对筛选条件',sampleLabel(),'按申请状态分组'][i];
+function proSetup(){
+ const i=ui.step,s=def().steps[i];
+ let props=[
+  kvRow('控件','筛选区 / 颁证部门')+kvRow('绑定','运行输入 · department')+kvRow('操作后核对','所选部门与输入一致'),
+  kvRow('动作','已登记的只读查询')+kvRow('核对范围','部门、列表与本次请求')+formField('等待结果上限','timeout',[[5000,'5 秒'],[10000,'10 秒'],[15000,'15 秒']],s.timeout_ms||15000),
+  sourceField()+kvRow('唯一标识','申请编号')+kvRow('采集字段','申请编号、状态')+(def().targets?`<div class="sheet stack">${kvRow('翻页范围',ambiguous()?'整页 · 2 个候选':'申请列表 · 1 个候选')}${B('wfpick',ambiguous()?'重新定位':'查看定位','list-checks','secondary')}${ambiguous()?N('无法确定目标，已阻止点击。','warn'):N('仅保留本草稿的定位选择。试读前重新检查匹配范围，翻页后核对页码和编号。')}</div>`:N(formal()?'请求归属、数据版本、页序与主键必须一致。':'仅读取当前页，不翻页。')),
+  kvRow('输入','records')+kvRow('分组字段','申请状态')+kvRow('核对','分组之和与唯一编号数')+B('wfremove','移除统计，改为交付明细','trash-2','secondary')
+ ][i];
+ return `<h3 tabindex="-1" id="wfHeading">${i+1}. ${stepText(i)}</h3><fieldset ${canEdit()?'':'disabled'}><div class="stack">${props}
+ <details><summary>当前步骤定义</summary><pre>${esc(JSON.stringify(s,null,2))}</pre></details></div></fieldset>`;
+}
+function workflowPage(){
+ if(!caps().flow||!caps().personal)return `<div class="flowspace lab"><div class="flowwrap"><h2>自动化流程</h2>${N('此个人示例需要个人配置和流程设计权限。你仍可使用已授权的企业任务。')}${B('wfapp','返回业务页面','arrow-left','link')}</div></div>`;
+ return `<main class="flowspace lab"><div class="flowwrap">
+ <div class="between"><div class="row"><small>政务数据协同平台 / 自动化流程</small>${T('模拟环境','gray')}</div>
+ <div class="row">${B('wfsimple','简明设置','arrow-left','secondary mini')}${B('wfnew','新建流程','plus','secondary mini')}</div></div>
+ <div class="between" style="margin-top:14px"><div class="row"><h2>${labName()}</h2>${T(sameActive()?'已启用 r'+draft.rev:draft.rev?'试跑 r'+draft.rev:'草稿 · '+draft.from,'gray')}</div>
+ <div class="row">${B('wfjson','查看定义','file-text','link')}${sameActive()?B('wfattach','引用到助理','layers','secondary'):B('wfsave',draft.saved?'已保存':'保存草稿','check','secondary','',draft.saved)}${primaryFlow()}</div></div>
+ <div class="flowgrid"><section class="palette"><h3>编辑流程</h3>
+ ${B('wfstep:0','参数与控件','list-checks','link')}${B('wfstep:2','采集与翻页','database','link')}
+ ${B('wfadd','添加分组统计','plus','link','',grouped()||!canEdit())}${B('wfundo','撤销上次修改','undo-2','link','',!draft.previous||!canEdit())}
+ ${B('wfderive','从已启用版修改','layers','link','',!ui.active)}
+ <div class="explain"><br><small>查询与采集相互依赖，顺序固定。可添加或移除统计步骤。</small></div></section>
+ <section><h3>执行顺序</h3>${def().steps.map((s,i)=>labLine('step:'+i,['list-checks','play','database','layers'][i],(i+1)+'. '+stepText(i),[s.id+' · 每次填写','结果需匹配新请求',ambiguous()?'需处理 · 匹配到两个按钮':formal()?'按数据版本分批读取':'观察用途，不确认全量','统计结果与明细核对'][i],i===ui.step)).join('')}</section>
+ <section id="inspector">${proSetup()}</section></div>
+ <div class="sheet stack"><div class="between"><h3>试跑与诊断　${draft.trials.length} / 2</h3>${formal()&&!sameActive()?formField('模拟场景','case',trialOptions,ui.case):''}</div>
+ ${!formal()?N('网页试读只能核对读到的内容。核验全量需要授权数据来源。'):!draft.last?N('请使用不同部门试跑两次。两次都通过后才能启用。'):''}
+ ${feedback()}</div></div></main>`;
+}
+function retain(){
+ if(draft.from==='开发示例')draft.from='查询模板';draft.saved=true;
+ if(!draft.rev&&formal())draft.rev=++ui.number;
+}
+function begin(from,definition){
+ draft=newDraft(from);draft.definition=structuredClone(definition);
+ ui.hint='';ui.case='normal';ui.step=2;ui.record=null;
+}
+function trial(i){
+ retain();ui.dept=i;ui.page=1;ui.hint='';
+ let f={i};
+ if(!formal()){
+  const count=i?5:readStep().scope==='current_page'?6:12;
+  f={i,title:'已读取，存在限制',data:true,body:`查看了 ${count>6?2:1} 页。无法证明查询期间数据没有变化，仅供参考。`};
+ }else if(ui.case!=='normal'){
+  draft.trials=[];
+  f={i,title:ui.case==='stop'?'部分完成':'未完成',retry:true,body:{duplicate:'出现重复申请编号，不能确认总数。请重新读取。',stale:'返回了上次查询的数据，已丢弃。请重新查询。',stop:'读取中断，无法确认完整性。未生成统计，请从头查询。'}[ui.case]};
+ }else if(draft.trials.includes(i)){
+  f={i,title:'请换一个部门',body:'同一部门重复试用不计作第二次验证。'};
+ }else{
+  draft.trials.push(i);
+  f={i,pass:true,data:true,title:'本次试用通过',body:`筛选条件、记录编号与来源总数一致。${grouped()?'分组之和已核对。':''}`};
+ }
+ draft.last=f;render();
+ const status=document.querySelector('.flowwrap > .sheet:last-child,.drawer [role=status]');
+ if(status){status.tabIndex=-1;status.focus({preventScroll:true});status.scrollIntoView({block:'nearest'})}
+}
+function runDialog(mode){
+ const execute=mode==='personal'||mode==='official';
+ const d=execute?(mode==='personal'?ui.active.definition:initial):def();
+ const suggested=execute?ui.dept:draft.trials.includes(0)?1:0;
+ const label=execute?'确认查询':formal()?'确认试用':'确认试读';
+ modal(execute?'运行常用任务':'请核对这次查询',
+  formField('颁证部门','arg',deptOptions,suggested)+kvRow('业务系统','政务数据协同平台')+kvRow('结果',d.steps.length===4?'按办理状态统计':'查看申请明细')+
+  kvRow('范围',execute?'全部匹配记录':sampleLabel())+N('仅在此原型中模拟查询，不发送请求。'+(!execute&&!formal()?'网页试读不作为全量证明。':'只读，不归档。'))+
+  (execute?'<details><summary>原型演练 · 模拟本次查询异常</summary>'+formField('本次数据情况','outcome',trialOptions,'normal')+'</details>':'')+
+  actions('wfrun:'+mode,label,'play'));
+}
+function wfAction(action,v){
+ const r=ui.record;
+ if(action==='wfapp')return showApp('home');
+ if(action==='wfback')return goFlow(false);
+ if(action==='wfopen'){if(ui.record&&D.open)D.close();return openPro()}
+ if(action==='wfpane')return showApp(v);
+ if(action==='wfofficial')return runDialog('official');
+ if(action==='wfuse'&&ui.active&&caps().personal)return runDialog('personal');
+ if(action==='wfrun'&&D.open&&D.querySelector('[data-lab=arg]')){
+  const i=+D.querySelector('[data-lab=arg]').value;
+  const outcome=D.querySelector('[data-lab=outcome]')?.value;
+  D.close();
+  if(v==='trial'){if(canEdit()&&!ambiguous())trial(i);return}
+  if(v!=='official'&&(!caps().personal||!ui.active))return;
+  const groupedNow=v==='official'||ui.active.definition.steps.length===4;
+  ui.dept=i;ui.page=1;
+  const success=outcome==='normal',partial=outcome==='stop';
+  const reason={duplicate:'发现重复申请编号，无法核对总数。',stale:'收到旧查询的结果，已丢弃。',stop:'读取时连接中断，已读取部分记录。'}[outcome]||'证据不足。';
+  const html=`<div class="between"><b>${v==='official'?'企业 · 证明申请统计':activeTitle()}</b>${success?T('已核验','green','circle-check'):T(partial?'部分完成':'未完成','amber','triangle-alert')}</div>`+
+    (success?results(i,groupedNow):N(depts[i]+' · '+reason+' 未交付全量结果。','warn')+B('wfpane:tasks','返回常用任务，重新查询','rotate-ccw','link mini'))+
+    `<small>模拟查询 · ${now()} · ${success?'已核对筛选、编号和总数':'请核对来源后再试'}</small>`;
+  ui.history.unshift({private:v==='personal',html});
+  return showApp('history');
+ }
+ if(action==='wfquery'||action==='wfnext'||action==='wfprev'){
+  ui.page=action==='wfnext'?2:1;
+  if(r&&!r.paused)r.log.push(action==='wfquery'?'点击查询，等待列表更新':'翻到下一页');
+  render();return;
+ }
+ if(!caps().personal)return;
+ if(action==='wfteach')return modal('教助理做一次',N('在证明申请页面演示如何查询。正式使用时，你在业务系统里的操作会真实生效，放弃示教不会撤销操作。')+kvRow('学习范围','当前标签页 · 查询证明申请')+kvRow('不保存','输入内容、密码和验证码')+N('本页为模拟环境。开始后请在业务页选择部门并查询。')+actions('wfstart','开始示教','play'));
+ if(['wfstart','wfcopy','wfderive'].includes(action)&&!v&&!sameActive()&&(draft.from!=='开发示例'||draft.saved||draft.previous||draft.last)){
+  return modal('替换当前草稿？',N('这个原型一次只保留一个草稿。继续会替换“'+labName()+'”，已启用的版本不变。','warn')+actions(action+':replace','继续并替换草稿'));
+ }
+ if(action==='wfstart'){ui.record={log:[],paused:false,gap:false};ui.page=1;showApp('home');return}
+ if(action==='wfpause'&&r&&!r.gap){r.paused=!r.paused;render();return}
+ if(action==='wfdiscard')return modal('放弃本次示教？',N('这次演示不会保存，原任务不变。')+actions('wfdrop','放弃示教'));
+ if(action==='wfdrop'){ui.record=null;showApp('home');return}
+ if(action==='wffinish'&&r&&r.log.length>=2&&!r.paused&&!r.gap){
+  const next=example();
+  if(r.log.length===2)setSource(next,'page');
+  if(!caps().flow){ui.note=r.log.slice();ui.record=null;showApp('tasks');return}
+  begin('示教',next);showApp('basic');return;
+ }
+ if(action==='wfkeep'){
+  if(!caps().flow){ui.official=true;showApp('tasks');return}
+  return modal('保存为常用任务',N('保存查询方法和统计口径，每次运行时重新选择部门。不会保存本次申请数据。')+
+  B('wffavorite','直接收藏企业任务','plus','primary')+B('wfcopy','调整做法后另存为我的任务','list-checks','secondary'));
+ }
+ if(action==='wffavorite'){ui.official=true;showApp('tasks');return}
+ if(!caps().flow)return;
+ if(action==='wfcopy'){begin('来自已核验任务',initial);showApp('basic');return}
+ if(action==='wfsimple')return showApp('basic');
+ if(action==='wfnew')return modal('新建查询流程',N('从本应用只读模板开始，原型只保留一个编辑中的草稿。新建会替换草稿，已启用任务不受影响。')+actions('wfblank','使用查询模板','plus'));
+ if(action==='wfblank'){begin('查询模板',example());D.close();render();return}
+ if(action==='wfderive'&&ui.active){if(D.open)D.close();begin('修改我的任务',ui.active.definition);draft.title=ui.active.title;if(inApp())showApp('basic');else render();return}
+ if(action==='wfjson')return modal('流程定义 · 只读',N('两种视图编辑同一份 Definition v2。名称、试跑与权限独立保存。')+`<pre class="wfcode">${esc(JSON.stringify(def(),null,2))}</pre>`+B('close','关闭'));
+ if(action==='wfstep'){ui.step=+v;render();$('wfHeading').focus({preventScroll:true});if(innerWidth<=820)$('inspector').scrollIntoView();return}
+ if(action==='wfattach'&&sameActive()){
+  const it=it0(sel);
+  if(!it||it.app!==0||it.scene!==0||it.origin!=='mine'||!editable(it))return modal('需要选择同一业务页面的个人助理',N('不能修改企业版本，也不能把本任务绑定到其他系统。')+B('wfback','选择助理','','primary'));
+  if(it.caps.some(c=>c.demoRevision===draft.rev))return tip('已固定引用该版本');
+  return modal('确认固定引用',N(`「${esc(it.name)}」将使用「${labName()}」r${draft.rev}。不包含写入，组合后请重新测试。`)+actions('wfbind','确认引用'));
+ }
+ if(action==='wfbind'&&sameActive()){
+  const it=it0(sel);
+  if(!editable(it)||it.app!==0||it.scene!==0||it.origin!=='mine')return;
+  const c={k:'flow',n:labName(),v:'r'+draft.rev,src:'我的流程',lvl:0,eg:[],demoRevision:draft.rev};
+  it.caps=it.caps.filter(x=>!x.demoRevision);it.caps.push(c);edit(it,'更新固定引用 '+c.v);tab=0;goFlow(false);return;
+ }
+ if(!canEdit())return;
+ if(action==='wfpick')return modal('哪个按钮用来翻页？',N('只检查位置，不会点击业务按钮。')+labLine('narrow','list-checks','申请列表底部 · 下一页','申请编号下方，找到 1 个图片按钮')+labLine('wrong','history','操作日志底部 · 下一页','操作时间下方，找到 1 个图片按钮')+cancel);
+ if(action==='wfwrong')return modal('这不是申请列表',N('所选按钮属于操作日志，未更新流程。请选择申请列表下方的按钮。','warn')+B('wfpick','重新选择','','primary'));
+ if(action==='wfnarrow'){D.close();updateDraft(d=>{d.targets['proof.next'].within_ref='proof.pager'});return}
+ if(action==='wfremove'||action==='wfadd')return wfAction('wfchange',action==='wfadd'?'status':'list');
+ if(action==='wfchange')return modal('确认修改结果',N(v==='status'?'保留查询，按状态统计，交付分组计数。':'移除分组统计，改为查看申请明细。需要重新确认读取范围与交付内容。')+actions('wfoutput:'+v,'确认修改'));
+ if(action==='wfoutput'){D.close();ui.step=v==='status'?3:2;updateDraft(d=>changeSummary(d,v==='status'));return}
+ if(action==='wfsource'){
+  D.close();
+  if(def().targets)draft.pageTargets=structuredClone(def().targets);
+  updateDraft(d=>setSource(d,v));
+  return;
+ }
+ if(action==='wfundo'&&draft.previous){if(def().targets)draft.pageTargets=structuredClone(def().targets);draft.definition=JSON.parse(draft.previous);draft.previous=null;invalidate();return}
+ if(action==='wfsave'){
+  if(draft.from==='开发示例')draft.from='查询模板';
+  draft.saved=true;ui.hint='草稿已保留在本次演示中。未启用，不会自动运行。';
+  render();tip('已保存到“常用任务 → 待整理”，刷新原型后重置');return
+ }
+ if(action==='wfretry'){runDialog('trial');return}
+ if(action==='wftest'&&!ambiguous())return runDialog('trial');
+ if(action==='wfenable'&&visibleTrial())return modal('保存并使用？',N('保存为个人常用任务。'+(ui.active?'将替换当前个人版本，旧的固定引用须更新并复测。':'不会修改企业任务。'))+kvRow('任务',labName())+kvRow('交付',outputLabel())+actions('wfconfirm','确认保存'));
+ if(action==='wfconfirm'&&visibleTrial()){
+  ui.active={title:draft.title,rev:draft.rev,definition:structuredClone(def())};ui.hint='';D.close();
+  if(inApp())showApp('tasks');else render();
+ }
+}
+document.addEventListener('change',e=>{
+ const k=e.target.dataset.lab,v=e.target.value;
+ if(!k||k==='arg')return;
+ if(k==='dept'){
+  ui.dept=+v;ui.page=1;
+  if(ui.record&&!ui.record.paused)ui.record.log.push('设置部门 · 运行时再选择');
+  render();return;
+ }
+ if(!canEdit())return;
+ if(k==='name'){if(draft.from==='开发示例')draft.from='查询模板';draft.title=v.trim()||draft.title;e.target.value=draft.title;draft.saved=false;
+  const save=document.querySelector('[data-a=wfsave]');if(save){save.disabled=false;save.textContent='保存草稿'}return}
+ if(k==='output'||k==='source'){
+  render();
+  if(k==='output')return wfAction('wfchange',v);
+  return modal('确认读取范围',N(v==='api'?'改用已授权的只读查询，核对同一数据版本的全部匹配记录。需要重新试用。':'这会改成仅查看网页内容，不能证明完整性。此前的全量要求不会标记为完成。','warn')+actions('wfsource:'+v,'确认更改'));
+ }
+ if(k==='timeout')updateDraft(d=>{d.steps[1].timeout_ms=+v});
+ if(k==='case'){ui.case=v;draft.trials=[];draft.last=null;ui.hint='模拟环境已切换，请重新试跑。';render()}
+});
+function render(){
+ if(!caps().personal&&ui.record){ui.record=null;ui.pane='tasks';tip('权限变化，示教已停止，本次操作未保存。')}
+ if(inApp()){
+  $('root').innerHTML=shell(appView());
+  if(!D.open&&ui.record){
+   const r=ui.record;
+   const target=r.gap?'[data-a=wfdiscard]':r.paused?'[data-a=wfpause]':
+    r.log.length===0?'[data-lab=dept]':r.log.length===1?'[data-a=wfquery]':
+    r.log.length===2&&ui.dept===0?'[data-a=wfnext]':'[data-a=wffinish]';
+   document.querySelector(target)?.focus({preventScroll:true});
+  }
+  return;
+ }
+ if(isFlows()){const top=document.querySelector('.flowspace')?.scrollTop||0;$('root').innerHTML=shell(hub()+workflowPage());document.querySelector('.flowspace').scrollTop=top;return}
+ if(!vis().some(x=>x.id===sel))sel=vis()[0].id;
+ const it=it0(sel);
+ $('root').innerHTML=shell(hub()+`<div class="wb">${left()}${center(it)}${right(it)}</div>`);
+}
+function wizard(){
+ const c=caps(),w=wz;
+ const startOpts=[['blank','空白助理','只有基础能力，自己组装'],['tpl-doc','周报整理模板','适合文字整理，本机处理'],['tpl-stat','统计报告模板','含统计规则与核验样例']];
+ const ents=items.filter(x=>x.origin==='ent'&&x.app===w.app);
+ ents.forEach(e=>startOpts.push(['fork:'+e.id,'复制企业标准版：'+e.name,e.ver+' · 复制后独立，修改不影响企业版']));
+ if(c.author)startOpts.push(['dev','企业标准版开发修订','带测试环境与维护人，提交后走企业评审']);
+ modal('新建应用助理',`<div class="blk"><b>1 用于哪个应用</b></div>${apps.map((a,i)=>a.own?'':`<label class="choice ${w.app===i?'sel':''}" style="${!a.personal&&w.start!=='dev'?'opacity:.55':''}"><input type="radio" name="wa" data-f="wapp:${i}" ${w.app===i?'checked':''} ${!a.personal&&!c.author?'disabled':''}>${M(a.ic)}<span class="grow"><b>${a.n}</b><small>${a.personal||c.author?'适用页面：'+a.scenes.map(s=>s.split('（')[0]).join('、'):'该应用仅由企业提供助理（企业策略），个人不可新建'}</small></span></label>`).join('')}
+ <div class="blk"><b>2 从哪里开始</b></div>${startOpts.map(([k,t,s])=>`<label class="choice ${w.start===k?'sel':''}" style="${!apps[w.app].personal&&k!=='dev'?'opacity:.5':''}"><input type="radio" name="ws" data-f="wstart:${k}" ${w.start===k?'checked':''} ${!apps[w.app].personal&&k!=='dev'?'disabled':''}><span class="grow"><b>${t}</b><small>${s}</small></span></label>`).join('')}
+ <div class="blk"><b>3 名称</b></div><input id="wname" data-f="wname" value="${esc(w.name)}" placeholder="例如：我的统计助手">
+ ${c.flow?'':'<small class="muted">没有「设计自动化流程」权限，创建后只能组装技能与内置能力。</small>'}
+ ${actions('create','创建并进入组装','plus',!c.personal&&!c.author)}`)}
+let wz={app:0,start:'blank',name:''};
+function openNew(){const c=caps();if(!c.personal&&!c.author)return tip('没有「配置个人助理」权限，请联系管理员开通');wz={app:apps[0].personal||c.author?0:2,start:'blank',name:''};wizard()}
+function create(){
+ const c=caps(),name=(wz.name||'').trim()||'未命名助理',id='n'+(++uid);let it;
+ const base={id,name,app:wz.app,scene:0,desc:'',expert:'个人公文助手',caps:[P(5)],tasks:['常用任务'],slots:[],ss:'doc',rev:1,tested:null,shares:[],runs:[],revs:[{r:1,t:'今天 '+now(),note:'新建',diff:['+ 创建助理']}]};
+ if(wz.start==='dev'){it={...base,origin:'dev',base:'尚未投放',maint:['林清（你）'],desc:'企业标准版开发中'}}
+ else{it={...base,origin:'mine'};
+  if(wz.start==='tpl-doc'){it.expert='个人周报助手';it.desc='整理本周工作记录。'}
+  if(wz.start==='tpl-stat'){it.ss='stat';it.caps=[P(0),P(5)];it.slots=[{n:'证明办理手册',kind:'知识库',map:0}];it.desc='按部门和状态统计。'}
+  if(wz.start.startsWith('fork:')){const s=it0(wz.start.slice(5));it={...it,caps:s.caps.map(x=>({...x})),slots:s.slots.map(x=>({...x})),tasks:[...s.tasks],expert:s.expert,ss:s.ss,desc:s.desc,fork:'复制自「'+s.name+' '+s.ver+'」',scene:s.scene}}}
+ items.unshift(it);sel=id;tab=0;filter='all';D.close();render();tip('已创建，修改会自动保存为草稿修订')}
+function edit(it,note,diff){it.rev++;it.revs.unshift({r:it.rev,t:'今天 '+now(),note,diff:diff||[note]})}
+function shareModal(){
+ const it=it0(sel);
+ modal('分享给同事',`${N('分享的是 r'+it.rev+' 的固定快照。对方接受后才会出现在其列表，按自己的业务权限运行，看到的是「同事分享」。你可以随时撤回。')}
+ <div class="stack" style="gap:2px">${people.map((p,i)=>`<label class="choice"><input type="checkbox" class="sp" value="${p}"><span class="grow"><b>${p}</b></span></label>`).join('')}</div>
+ <label class="field">有效期<select id="shUntil"><option>30 天</option><option>90 天</option><option>长期有效</option></select></label>
+ <label class="field">留言（可选）<input id="shMsg" placeholder="例如：试试这个，有问题找我"></label>
+ ${actions('doShare','确认分享','share-2')}`)}
+function submitModal(){
+ const it=it0(sel),author=it.origin==='dev',r=ready(it);
+ modal(author?'提交企业评审（含绑定提案）':'提交企业评审',`${N('提交后 r'+it.rev+' 冻结为候选，之后的修改只影响草稿。')}
+ <div class="pair"><div class="box inset stack" style="gap:6px"><b class="okc">${I('circle-check')} 将提交</b><small>助理定义与任务入口<br>能力清单（固定版本）<br>资料插槽声明（不含真实资源）<br>测试证据：${it.tested?it.tested.pass+'/'+it.tested.total+' 通过':'—'}<br>自动推导：${lvlName[ceil(it)]} · ${egress(it).length} 项数据去向</small></div><div class="box inset stack" style="gap:6px"><b class="badc">${I('lock')} 不包含</b><small>对话历史、本地数据集<br>登录态与凭据<br>个人绑定与本机路径<br>你的个人记忆</small></div></div>
+ <label class="field">变更说明（必填）<textarea id="subNote" rows="2" placeholder="这个助理解决什么问题、与现有版本有何不同"></textarea></label>
+ ${author?`<div class="card"><h3>${I('building-2')}绑定提案（管理员可采纳或调整）</h3><div class="pair"><label class="field">应用与页面<select disabled><option>${apps[it.app].n} · ${apps[it.app].scenes[it.scene].split('（')[0]}</option></select></label><label class="field">建议受众<select id="subAud"><option>财务部及下级</option><option>审计员角色</option><option>全员</option></select></label></div><small class="muted">提案只表达建议；受众、优先级和上限由管理员在 Studio 最终确定。</small></div>`:`<label class="field">建议使用范围（可选）<input id="subHint" placeholder="例如：采购部同事，约 30 人"></label>`}
+ <label class="row"><input type="checkbox" id="subOk">我已检查名称、说明与能力，不含敏感信息</label><small id="subErr" class="badc" role="alert"></small>
+ ${actions('doSubmit','确认提交','send')}`)}
+function act(a){
+ if(a.startsWith("wf"))return wfAction(...a.split(":"));
+ const it=it0(sel),[k,v]=a.split(':');
+ const M2={
+  close:()=>D.close(),
+  outside:()=>{tip('「'+v+'」不在本次原型范围，沿用现有 WorkPal 设计')},
+  keep:()=>{},
+  sel:()=>{sel=v;tab=0;render()},
+  tab:()=>{tab=+v;render()},
+  filter:()=>{filter=v;render()},
+  new:openNew,
+  addown:()=>!caps().local?tip('没有「添加自有应用」权限，请联系管理员开通'):modal('添加我的应用',N('这个应用只保存在本机，由你自己管理。添加后会自动创建一个「通用助理」。')+`<label class="field">名称<input id="ownName" placeholder="例如：部门报表站"></label><label class="field">网址<input id="ownUrl" placeholder="https://intra.example.local/"></label><small class="muted">不会借用企业应用的绑定，即使网址相同。</small>`+actions('doAddOwn','添加并创建通用助理','plus')),
+  doAddOwn:()=>{const n=($('ownName').value||'').trim()||'我的应用',u=($('ownUrl').value||'').trim()||'example.local';apps.push({n,ic:'globe',own:true,personal:true,scenes:['整站（'+u.replace(/^https?:\/\//,'')+'*）']});const id='o'+(++uid);items.unshift({id,origin:'mine',name:'通用助理',app:apps.length-1,scene:0,desc:'默认助理：读取当前页面并回答问题，只在本机使用。',expert:'个人周报助手',caps:[P(5)],tasks:['总结当前页面'],slots:[],ss:'doc',own:true,rev:1,tested:null,shares:[],runs:[],revs:[{r:1,t:'今天 '+now(),note:'添加应用时自动创建',diff:['+ 默认通用助理']}]});sel=id;tab=0;filter='all';D.close();render();tip('已添加，默认通用助理已就绪')},
+  create,
+  fork:()=>{wz={app:it.app,start:'fork:'+it.id,name:'我的'+it.name};create()},
+  tryapp:()=>modal('应用中试用',N('离线原型仅演示云证明专员与示例业务数据，不会运行当前助理。')+B('wfapp','体验应用助理','','primary')),
+  flowdesigner:()=>{if(it.app!==0||it.scene!==0)return modal('流程设计示例',N('原型只提供政务数据协同平台的示例。可查看设计器，不能把示例直接绑定到当前页面。')+B('wfopen','查看示例','','primary'));goFlow(true)},
+  addcap:()=>{const have=it.caps.map(c=>c.n);modal('添加能力',`<small class="muted">添加后固定到当前版本。${caps().flow?'':'没有「设计自动化流程」权限。'}</small>`+pool.map((p,i)=>{const dis=have.includes(p.n)||(p.k==='flow'&&!caps().flow);return `<div class="caprow">${M(p.k==='flow'?'workflow':p.k==='skill'?'sparkles':'plug')}<div class="grow"><b>${p.n}</b> ${p.v?T(p.v,'gray'):''}<small>${p.src}${p.lvl?' · '+lvlName[p.lvl]+'（将抬高操作上限）':''}</small></div>${B('add:'+i,have.includes(p.n)?'已添加':'添加','plus','secondary mini','',dis)}</div>`}).join('')+`<div class="btnrow">${B('close','完成','','primary')}</div>`)},
+  add:()=>{const p=P(+v);it.caps.push(p);edit(it,'添加能力：'+p.n,['+ 能力：'+p.n+(p.lvl?'（写入）':'')]);D.close();render()},
+  rm:()=>{const p=it.caps.splice(+v,1)[0];edit(it,'移除能力：'+p.n,['- 能力：'+p.n]);render()},
+  runtest:()=>{runTest(it);render()},
+  diff:()=>{const r=it.revs.find(x=>x.r===+v);modal('修订 r'+r.r+' 的变更',`<div class="diff">${r.diff.map(d=>`<div class="${d[0]==='+'?'ad':d[0]==='-'?'rm':'md'}">${esc(d)}</div>`).join('')}</div>`+B('close','关闭','','primary'))},
+  rollback:()=>{edit(it,'回退到 r'+v,['~ 回退为 r'+v+' 的内容']);tip('已回退为新的草稿修订 r'+it.rev+'，需重新测试');render()},
+  share:shareModal,
+  doShare:()=>{const w=[...D.querySelectorAll('.sp:checked')].map(x=>x.value);if(!w.length)return tip('请至少选择一位同事');it.shares.push({who:w.join('、'),until:['30 天后','90 天后','长期有效'][$('shUntil').selectedIndex],st:'待对方接受'});D.close();render();tip('已分享，对方接受后即可使用')},
+  revoke:()=>{it.shares.splice(+v,1);render();tip('已撤回，对方将无法继续使用')},
+  accept:()=>{it.pending=false;render();tip('已接受，助理已加入你的列表')},
+  decline:()=>{items=items.filter(x=>x!==it);sel=vis()[0].id;render();tip('已拒绝，不会出现在你的列表')},
+  simAccept:()=>{it.shares[+v].st='已接受';render()},
+  unshare:()=>{items=items.filter(x=>x!==it);sel=vis()[0].id;render();tip('已移除此分享')},
+  submitm:submitModal,
+  doSubmit:()=>{const n=$('subNote').value.trim();if(!n||!$('subOk').checked){$('subErr').textContent=!n?'请填写变更说明':'请确认已检查敏感信息';return}
+   if(submitGate(it).length){D.close();render();return tip('请重新检查测试目标、当前权限和引用')}
+   const {name,app,scene,desc,expert,caps:abilities,tasks,slots,ss,rev}=it;
+   const candidate=structuredClone({name,app,scene,desc,expert,caps:abilities,tasks,slots:slots.map(x=>({...x,map:0})),ss,rev});
+   it.submitted={state:'in_review',candidate,rev:it.rev,t:'今天 '+now(),note:n,hint:$('subHint')?$('subHint').value:'',aud:$('subAud')?$('subAud').value:'采购部及下级'};D.close();tab=3;render();tip('已提交，可在「我提交的」跟踪进度')},
+  simApprove:()=>{const s=it.submitted;if(s?.state!=='in_review'||!s.candidate||staleFlow(s.candidate))return;s.state='approved';render()},
+  simReturn:()=>{it.submitted.state='returned';it.submitted.reason='写入归档前缺少人工确认步骤，请补充后重新提交。';render()},
+  simDeploy:()=>{
+   const s=it.submitted;
+   if(s?.state!=='approved'||!s.candidate||staleFlow(s.candidate))return;
+   s.state='deployed';
+   items.push({...structuredClone(s.candidate),id:'e'+(++uid),origin:'ent',ver:'企业标准 v1',by:'运维开发组',aud:s.aud,shares:[],runs:[],revs:[]});
+   render();tip('已模拟投放冻结候选 r'+s.rev+'。个人草稿未随之发布。')
+  },
+  guide,
+  role:()=>{if(ui.record){ui.record.paused=true;ui.record.gap=true}role=+v;perm=new Set(presets[role][1]);render();guide()},
+  perm:()=>{if(ui.record){ui.record.paused=true;ui.record.gap=true}perm.has(v)?perm.delete(v):perm.add(v);role=presets.findIndex(x=>x[1].length===perm.size&&x[1].every(y=>perm.has(y)));render();guide()},
+  reset:()=>location.reload()
+ };
+ (M2[k]||(()=>{}))();
+}
+function guide(){
+ modal('原型导览',B('wfapp','业务系统 · 教助理与常用任务','store','primary')+B('wfback','应用助理 · 组装与分享','layers')+B('wfopen','专业流程编辑','workflow')+N('仅供评审切换视角。正式 WorkPal 中，权限由企业角色决定、限额由租户策略下发；用户看不到这个面板。')+
+ '<div class="blk"><b>套用模板</b></div>'+presets.map((r,i)=>`<button type="button" class="choice ${role===i?'sel':''}" data-a="role:${i}">${M(['user-round','sparkles','users-round','building-2'][i],role===i?'bot':'')}<span class="grow"><b>${r[0]}</b><small>${presetHint[i]}</small></span>${role===i?I('check'):''}</button>`).join('')+
+ '<div class="blk"><b>逐项权限（可试着关掉）</b></div>'+PERMS.map(([k,t])=>`<div class="row between"><span>${t}</span>${B('perm:'+k,'','','toggle'+(perm.has(k)?' on':''),t)}</div>`).join('')+
+ '<small class="muted">分享、提交、流程设计还需要「配置个人助理」。使用企业助理、接受同事分享不需要任何权限。无权的入口保持可见并说明原因。</small>'+
+ B('reset','重置全部演示数据','rotate-ccw','link')+B('close','关闭','','primary'))}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled)act(b.dataset.a)});
+document.addEventListener('change',e=>{
+ const f=e.target.dataset.f;if(!f)return;const it=it0(sel),ci=f.indexOf(':'),k=ci<0?f:f.slice(0,ci),v=ci<0?'':f.slice(ci+1);
+ if(k==='wapp'){wz.app=+v;if(!apps[wz.app].personal)wz.start='dev';else if(wz.start==='dev'||wz.start.startsWith('fork:'))wz.start='blank';wizard();return}
+ if(k==='wstart'){wz.start=v;wizard();return}
+ if(k==='target'){it.testTarget=+e.target.value;render();return}
+ if(!it)return;
+ if(k==='name'){edit(it,'重命名为「'+e.target.value+'」',['~ 名称：'+it.name+' → '+e.target.value]);it.name=e.target.value}
+ if(k==='desc'){edit(it,'修改职责说明',['~ 职责说明']);it.desc=e.target.value}
+ if(k==='scene'){edit(it,'调整适用页面',['~ 适用页面']);it.scene=+e.target.value}
+ if(k==='expert'){edit(it,'更换智能体为 '+e.target.value,['~ 智能体 → '+e.target.value]);it.expert=e.target.value}
+ if(k==='slot'){const s=it.slots[+v];s.map=+e.target.value;edit(it,'映射插槽「'+s.n+'」',['~ 插槽映射：'+s.n])}
+ render();
+});
+document.addEventListener('input',e=>{if(e.target.dataset.f==='wname')wz.name=e.target.value});
+render();
+</script></body></html>

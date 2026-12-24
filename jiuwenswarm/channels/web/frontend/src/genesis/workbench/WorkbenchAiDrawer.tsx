@@ -1,62 +1,95 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowUp,
+  ArrowUpRight,
   AtSign,
-  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
-  Columns2,
+  Compass,
   Copy,
+  Database,
+  Download,
+  ExternalLink,
   Eye,
   FolderOpen,
   History,
   Image as ImageIcon,
-  Layers,
   Lock,
   Loader2,
   Maximize2,
-  MessageSquare,
-  MoreHorizontal,
   Paperclip,
-  Pencil,
-  Pin,
-  Play,
-  Plus,
   Puzzle,
   RefreshCw,
-  Rocket,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
-  Trash2,
+  Terminal,
   X,
   Zap,
 } from 'lucide-react';
 import { LibraryPickerModal } from '../library/LibraryPickerModal';
 import { FileIcon, resolveFileIconType } from '../../components/FileIcon';
+import { FilePreview } from '../../components/ArtifactsPanel/FilePreview';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
-import { WorkbenchFileCard } from './WorkbenchFileCard';
+import {
+  openWorkbenchLocalFile,
+  triggerWorkbenchFileDownload,
+  WorkbenchFileCard,
+  type WorkbenchFilePreviewTarget,
+} from './WorkbenchFileCard';
 import {
   SkillSavePreviewCard,
   type SkillSaveConfirmPayload,
 } from './SkillSavePreviewCard';
 import { WorkbenchSkillRunnerView } from './WorkbenchSkillRunnerView';
+import { TeachingPanel, newTeaching, type TeachingEditor } from './TeachingPanel';
+import { fetchObservedRecipes, type TaskCatalog, type SkillMethod, type TeachingNote } from './workbenchApi';
+import { enabledRead, readDirectory, TaskDraftList, VerifiedDraftCard } from './TaskDraftCards';
+import { notifyObservedRecipesChanged, ObservedRecipeList, SaveObservedRecipeBar, subscribeObservedRecipesChanged } from './ObservedRecipePanel';
+import { FlowProposalCard } from './FlowProposalCard';
+import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
+import { WorkbenchScopeCard, TaskPlanCard } from './WorkbenchScopeCard';
+import {
+  WorkbenchCollectionCard,
+  isCollectionItemCleanObserved,
+  isCollectionItemVerified,
+} from './WorkbenchCollectionCard';
 import { WorkbenchPageTrendCard } from './WorkbenchPageTrendCard';
+import { WorkbenchHistoryView } from './WorkbenchHistoryView';
+import { WorkbenchArtifactLightbox } from './WorkbenchArtifactLightbox';
+import {
+  WorkbenchDrawerHeader,
+  type DrawerPopoverKind,
+  type DrawerTabMode,
+} from './WorkbenchDrawerHeader';
 import { WorkbenchReportHandoff } from './WorkbenchReportHandoff';
 import { WorkbenchMentionMenu, type WorkbenchMentionItem } from './WorkbenchMentionMenu';
-import { WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
+import { removeSlashQuery, WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
 import { CompletedSpanTimelineCard, LiveSpanTimelineCard, WorkbenchTurnStatus } from './WorkbenchSpanTimeline';
 import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
 import { WorkbenchReviewNotice } from './WorkbenchReviewNotice';
+import { WorkbenchExtensionSupplementCard } from './assistants/WorkbenchExtensionSupplementCard';
+import { resolveBindingSourceLabelKey } from './assistants/assistantUxHelpers';
+import {
+  consumePendingWorkbenchIntent,
+  WORKBENCH_DRAWER_INTENT_EVENT,
+  type OpenWorkbenchAppDetail,
+} from './workbenchBridgeEvents';
 import { applyAtMentionSelection, filterMentionableTabs, findAtMentionTrigger } from './mentionUtils';
+import { useDeveloperModeEnabled } from '../developerMode';
+import {
+  formatWorkbenchDiagnosticCode,
+  formatWorkbenchSessionDiagnosticCode,
+  shouldOfferUserDiagnosticCopy,
+} from './workbenchDiagnostics';
 import { getApiBase } from '../../utils/env';
 import {
   DEFAULT_WORKBENCH_BROWSER_SKILL_ID,
@@ -66,14 +99,14 @@ import {
 import type { LocalFilePick } from '../../features/workspace/localFilePicker';
 import type {
   WorkbenchApp,
+  WorkbenchAssistantMessage,
   WorkbenchAutomationRunState,
-  WorkbenchCompiledSkill,
-  WorkbenchDrawerTabMode,
-  WorkbenchExecMode,
   WorkbenchExplicitSkillSelection,
+  WorkbenchObservedRecipe,
   WorkbenchOpenTab,
   WorkbenchParsedAttachment,
   WorkbenchPendingAttachment,
+  WorkbenchSessionSummary,
   WorkbenchSkillDraft,
   WorkbenchSkillRefineProgress,
   WorkbenchSkillRefineStage,
@@ -92,13 +125,19 @@ import {
   shouldShowAutomationTimeline,
 } from './workbenchUxHelpers';
 import {
+  desktopOccupied,
+  getLiveRunSession,
   isElectronWorkbenchAvailable,
   resolveEffectiveAgentId,
   resolveEffectiveExecMode,
   useWorkbenchStore,
-  WORKBENCH_HISTORY_LIMIT,
 } from './useWorkbenchStore';
-import { prepareSkillCreatorHandoffApi, streamRefineAutomationSkillApi } from './workbenchApi';
+import {
+  appendInlinePreviewParam,
+  prepareSkillCreatorHandoffApi,
+  streamRefineAutomationSkillApi,
+  verifiedHistoryArtifactUrl,
+} from './workbenchApi';
 import { toast } from '../../components/ui/Toast/toastStore';
 
 interface WorkbenchAiDrawerProps {
@@ -108,16 +147,6 @@ interface WorkbenchAiDrawerProps {
 }
 
 const DEFAULT_AGENT_ID = 'default-general';
-
-function extractHostnameSafe(rawUrl?: string | null): string {
-  const val = (rawUrl || '').trim();
-  if (!val) return '';
-  try {
-    return new URL(val).hostname.trim().toLowerCase();
-  } catch {
-    return '';
-  }
-}
 
 function formatTraceStepTitle(item: WorkbenchStepTraceItem): string {
   const raw = (item.label || '').trim();
@@ -174,13 +203,26 @@ function resolveSessionMediaUrl(rawUrl: string): string {
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) return false;
+  // Prefer native Electron main-process clipboard to avoid WebContentsView focus stalls & Win32 clipboard lock delays.
   try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
+    const desktopWrite = window.jiuwenDesktop?.writeClipboardText;
+    if (typeof desktopWrite === 'function') {
+      const ok = await desktopWrite(text);
+      if (ok) return true;
     }
   } catch {
-    // Fall back to execCommand when clipboard API is restricted.
+    // Fall through to browser clipboard APIs.
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      const raced = await Promise.race([
+        navigator.clipboard.writeText(text).then(() => true),
+        new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 350)),
+      ]);
+      if (raced) return true;
+    }
+  } catch {
+    // Fall back to execCommand when clipboard API is restricted or timed out.
   }
   try {
     const textarea = document.createElement('textarea');
@@ -197,6 +239,75 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Isolated copy button so clicking never re-renders the full WorkbenchAiDrawer or relies on occluded top toasts. */
+function WorkbenchDiagCopyButton({
+  payload,
+  variant,
+  onFailed,
+}: {
+  payload: string;
+  variant: 'user' | 'debug' | 'subtle';
+  onFailed: () => void;
+}) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+  }, []);
+
+  const handleClick = async () => {
+    if (!payload) return;
+    // Optimistic local visual feedback; rollback & show error if clipboard write actually fails.
+    setCopied(true);
+    const ok = await copyTextToClipboard(payload);
+    if (!ok) {
+      setCopied(false);
+      onFailed();
+      return;
+    }
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1800);
+  };
+
+  if (variant === 'debug' || variant === 'subtle') {
+    const labelKey = variant === 'debug' ? 'workbenchDiag.copyDebugId' : 'workbenchDiag.copyTurnDiagCode';
+    return (
+      <button
+        type="button"
+        className={`gwb-ai-msg-copy-btn gwb-ai-msg-copy-btn--inline${variant === 'subtle' ? ' gwb-ai-msg-copy-btn--hover-only' : ''}${copied ? ' is-copied' : ''}`}
+        data-testid={variant === 'debug' ? 'workbench-msg-diag-copy' : 'workbench-msg-diag-copy-subtle'}
+        title={t(copied ? 'workbenchDiag.copied' : labelKey)}
+        aria-label={t(copied ? 'workbenchDiag.copied' : labelKey)}
+        onClick={() => void handleClick()}
+      >
+        {copied ? <Check size={11} /> : <Terminal size={11} />}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={`gwb-ai-diag-btn${copied ? ' is-copied' : ''}`}
+      data-testid="workbench-user-diag-copy"
+      aria-label={t(copied ? 'workbenchDiag.copied' : 'workbenchDiag.copyDiagnosticCode')}
+      onClick={() => void handleClick()}
+    >
+      {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+      <span>{t(copied ? 'workbenchDiag.copied' : 'workbenchDiag.copyDiagnosticCode')}</span>
+    </button>
+  );
 }
 
 function formatRefineElapsedClock(seconds: number): string {
@@ -710,26 +821,32 @@ function WorkbenchAttachmentTray({
   );
 }
 
+const EMPTY_SESSION_HISTORY: WorkbenchSessionSummary[] = [];
+const EMPTY_MESSAGES: WorkbenchAssistantMessage[] = [];
+const EMPTY_ATTACHMENTS: WorkbenchParsedAttachment[] = [];
+const EMPTY_PENDING_ATTACHMENTS: WorkbenchPendingAttachment[] = [];
+const EMPTY_REFERENCED_TABS: string[] = [];
+
 export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawerProps) {
   const { t } = useTranslation();
   const agents = useWorkbenchStore((s) => s.agents);
   const defaultExpertSkillIds = useWorkbenchStore((s) => s.defaultExpertSkillIds);
   const loadAgents = useWorkbenchStore((s) => s.loadAgents);
-  const recordedSkills = useWorkbenchStore((s) => s.recordedSkills);
-  const compiledSkills = useWorkbenchStore((s) => s.compiledSkills);
-  const loadRecordedSkills = useWorkbenchStore((s) => s.loadRecordedSkills);
-  const renameCompiledSkill = useWorkbenchStore((s) => s.renameCompiledSkill);
-  const toggleCompiledSkillForChat = useWorkbenchStore((s) => s.toggleCompiledSkillForChat);
-  const deleteCompiledSkill = useWorkbenchStore((s) => s.deleteCompiledSkill);
   const preferences = useWorkbenchStore((s) => s.preferences);
-  const aiDrawerWide = useWorkbenchStore((s) => s.aiDrawerWide);
   const aiDrawerLayoutMode = useWorkbenchStore((s) => s.aiDrawerLayoutMode);
+  const aiDrawerSpaceMode = useWorkbenchStore((s) => s.aiDrawerSpaceMode);
+  const aiDrawerLastNonFocusMode = useWorkbenchStore((s) => s.aiDrawerLastNonFocusMode);
   const aiDrawerWidth = useWorkbenchStore((s) => s.aiDrawerWidth);
+  const aiDrawerSplitPct = useWorkbenchStore((s) => s.aiDrawerSplitPct);
+  const focusHistoryRailCollapsed = useWorkbenchStore((s) => s.focusHistoryRailCollapsed);
   const aiDrawerAutoHide = useWorkbenchStore((s) => s.aiDrawerAutoHide);
   const aiDrawerAutoYieldOnRun = useWorkbenchStore((s) => s.aiDrawerAutoYieldOnRun);
-  const toggleAiDrawerLayoutMode = useWorkbenchStore((s) => s.toggleAiDrawerLayoutMode);
+  const setAiDrawerSpaceMode = useWorkbenchStore((s) => s.setAiDrawerSpaceMode);
+  const exitFocusModeIfActive = useWorkbenchStore((s) => s.exitFocusModeIfActive);
   const setAiDrawerWidth = useWorkbenchStore((s) => s.setAiDrawerWidth);
+  const setAiDrawerSplitPct = useWorkbenchStore((s) => s.setAiDrawerSplitPct);
   const resetAiDrawerWidth = useWorkbenchStore((s) => s.resetAiDrawerWidth);
+  const toggleFocusHistoryRail = useWorkbenchStore((s) => s.toggleFocusHistoryRail);
   const toggleAiDrawerAutoHide = useWorkbenchStore((s) => s.toggleAiDrawerAutoHide);
   const setAiDrawerAutoHide = useWorkbenchStore((s) => s.setAiDrawerAutoHide);
   const toggleAiDrawerPeek = useWorkbenchStore((s) => s.toggleAiDrawerPeek);
@@ -737,37 +854,51 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const setAiDrawerOpen = useWorkbenchStore((s) => s.setAiDrawerOpen);
   const [resizingWidth, setResizingWidth] = useState(false);
   const [showWidthBadge, setShowWidthBadge] = useState(false);
+  const [widthBadgeLabel, setWidthBadgeLabel] = useState('');
   const widthBadgeTimerRef = useRef<number | null>(null);
   const execMode = useWorkbenchStore((s) => resolveEffectiveExecMode(tab.tabId, app, s));
   const setTabExecMode = useWorkbenchStore((s) => s.setTabExecMode);
   const selectedAgentOverride = useWorkbenchStore((s) => s.selectedAgentByTab[tab.tabId]);
   const setTabAgent = useWorkbenchStore((s) => s.setTabAgent);
   const bindDefaultAgentForApp = useWorkbenchStore((s) => s.bindDefaultAgentForApp);
+  const activeBindingMeta = useWorkbenchStore((s) => s.activeBindingMetaByTab[tab.tabId]);
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionIdByTab[tab.tabId] ?? null);
-  const sessionHistory = useWorkbenchStore((s) => s.sessionHistoryByApp[tab.tabId] || []);
+  const sessionHistory = useWorkbenchStore((s) => s.sessionHistoryByApp[tab.tabId] ?? EMPTY_SESSION_HISTORY);
+  const sessionHistoryTotal = useWorkbenchStore(
+    (s) => s.sessionHistoryTotalByApp[tab.tabId] ?? s.sessionHistoryByApp[tab.tabId]?.length ?? 0,
+  );
+  const sessionHistoryHasMore = useWorkbenchStore((s) => Boolean(s.sessionHistoryHasMoreByApp[tab.tabId]));
+  const sessionHistoryStorage = useWorkbenchStore((s) => s.sessionHistoryStorageByApp[tab.tabId]);
   const sessionHistoryLoading = useWorkbenchStore((s) => Boolean(s.sessionHistoryLoadingByApp[tab.tabId]));
   const sessionDetailLoading = useWorkbenchStore((s) => Boolean(s.sessionDetailLoadingByTab[tab.tabId]));
   const sessionDetailError = useWorkbenchStore((s) => s.sessionDetailErrorByTab[tab.tabId] ?? null);
+  const failedSessionDetailId = useWorkbenchStore((s) => s.failedSessionDetailIdByTab[tab.tabId] ?? null);
   const previewHistory = useWorkbenchStore((s) => s.previewHistorySessionByTab[tab.tabId] ?? null);
   const loadAppSessionHistory = useWorkbenchStore((s) => s.loadAppSessionHistory);
+  const patchAppSessionMeta = useWorkbenchStore((s) => s.patchAppSessionMeta);
   const selectAppSession = useWorkbenchStore((s) => s.selectAppSession);
+  const retryAppSessionLoad = useWorkbenchStore((s) => s.retryAppSessionLoad);
   const clearHistoryPreview = useWorkbenchStore((s) => s.clearHistoryPreview);
   const clearSessionDetailError = useWorkbenchStore((s) => s.clearSessionDetailError);
   const startNewAppSession = useWorkbenchStore((s) => s.startNewAppSession);
   const deleteAppSession = useWorkbenchStore((s) => s.deleteAppSession);
-  const messages = useWorkbenchStore((s) => s.messagesByTab[tab.tabId] || []);
+  const messages = useWorkbenchStore((s) => s.messagesByTab[tab.tabId] ?? EMPTY_MESSAGES);
   const hideAllEmbeddedViews = useWorkbenchStore((s) => s.hideAllEmbeddedViews);
-  const attachments = useWorkbenchStore((s) => s.attachmentsByTab[tab.tabId] || []);
-  const pendingAttachments = useWorkbenchStore((s) => s.pendingAttachmentsByTab[tab.tabId] || []);
+  const attachments = useWorkbenchStore((s) => s.attachmentsByTab[tab.tabId] ?? EMPTY_ATTACHMENTS);
+  const pendingAttachments = useWorkbenchStore((s) => s.pendingAttachmentsByTab[tab.tabId] ?? EMPTY_PENDING_ATTACHMENTS);
   const attachmentPreviewUrlById = useWorkbenchStore((s) => s.attachmentPreviewUrlById);
   const undoAvailable = useWorkbenchStore((s) => Boolean(s.undoAvailableByTab[tab.tabId]));
   const analyzing = useWorkbenchStore((s) => Boolean(s.analyzingByTab[tab.tabId]));
+  const occupied = useWorkbenchStore(s => desktopOccupied(s, tab.tabId));
+  const position = useWorkbenchStore(s => s.desktopQueue.indexOf(tab.tabId));
+  const reserve = useWorkbenchStore(s => s.waitForDesktop);
   const automationRun = useWorkbenchStore((s) => s.automationRunByTab[tab.tabId] ?? null);
   const openTabs = useWorkbenchStore((s) => s.openTabs);
   const personalApps = useWorkbenchStore((s) => s.personalApps);
   const orgApps = useWorkbenchStore((s) => s.orgApps);
-  const referencedTabIds = useWorkbenchStore((s) => s.referencedTabsByTab[tab.tabId] || []);
-  const isRecording = useWorkbenchStore((s) => Boolean(s.recordingByTab[tab.tabId]));
+  const referencedTabIds = useWorkbenchStore((s) => s.referencedTabsByTab[tab.tabId] ?? EMPTY_REFERENCED_TABS);
+  const editor = useWorkbenchStore((s) => s.recordingByTab[tab.tabId]);
+  const isRecording = Boolean(editor?.live);
 
   const attachUploadedFiles = useWorkbenchStore((s) => s.attachUploadedFiles);
   const attachLocalFile = useWorkbenchStore((s) => s.attachLocalFile);
@@ -781,10 +912,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const applyFillPlanToTab = useWorkbenchStore((s) => s.applyFillPlanToTab);
   const undoTabLastFill = useWorkbenchStore((s) => s.undoTabLastFill);
   const toggleReferencedTab = useWorkbenchStore((s) => s.toggleReferencedTab);
-  const startTabRecording = useWorkbenchStore((s) => s.startTabRecording);
-  const stopTabRecording = useWorkbenchStore((s) => s.stopTabRecording);
   const saveCompiledSkillFromPreview = useWorkbenchStore((s) => s.saveCompiledSkillFromPreview);
-  const escalateTabToFullTask = useWorkbenchStore((s) => s.escalateTabToFullTask);
   const handoffArtifactToTaskSpace = useWorkbenchStore((s) => s.handoffArtifactToTaskSpace);
   const handoffFileToTaskSpace = useWorkbenchStore((s) => s.handoffFileToTaskSpace);
   const pushOverlay = useWorkbenchStore((s) => s.pushOverlay);
@@ -802,11 +930,50 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const [cdpTargetId, setCdpTargetId] = useState<string | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const [libraryOverlayReady, setLibraryOverlayReady] = useState(false);
-  const [runnerSkillSlug, setRunnerSkillSlug] = useState<string | null>(null);
-  const [drawerTabMode, setDrawerTabMode] = useState<WorkbenchDrawerTabMode>('chat');
-  const [openPopover, setOpenPopover] = useState<'none' | 'agent' | 'guardrail' | 'more' | 'history'>('none');
+  const [inspectedRun, setInspectedRun] = useState<{
+    taskId: string; sessionId: string; instanceId: string; runId: string; tabId: string;
+  } | null>(null);
+  const [drawerTabMode, setDrawerTabMode] = useState<DrawerTabMode>('chat');
+  const [flowTypeFilter, setFlowTypeFilter] = useState<'all' | 'data' | 'action'>('all');
+  const [unifiedRecipeCount, setUnifiedRecipeCount] = useState(0);
+  const [unifiedDraftCount, setUnifiedDraftCount] = useState(0);
+  const [unifiedRefreshNonce, setUnifiedRefreshNonce] = useState(0);
+  useEffect(() => {
+    setFlowTypeFilter('all');
+    setUnifiedRecipeCount(0);
+    setUnifiedDraftCount(0);
+  }, [tab.tabId, tab.appId]);
+  useEffect(() => {
+    if (flowTypeFilter === 'data' && unifiedRecipeCount === 0) {
+      setFlowTypeFilter('all');
+    } else if (flowTypeFilter === 'action' && unifiedDraftCount === 0) {
+      setFlowTypeFilter('all');
+    }
+  }, [flowTypeFilter, unifiedRecipeCount, unifiedDraftCount]);
+  const [openPopover, setOpenPopover] = useState<DrawerPopoverKind>('none');
+  const [lightboxContent, setLightboxContent] = useState<{
+    title: string;
+    subtitle?: string;
+    kind: 'trend' | 'collection' | 'file';
+    payload: unknown;
+    historical?: boolean;
+    turnId?: string;
+    diagCode?: string;
+  } | null>(null);
+  const [lightboxOverlayReady, setLightboxOverlayReady] = useState(false);
+
+  const openFilePreview = useCallback((target: WorkbenchFilePreviewTarget) => {
+    if (isElectronWorkbenchAvailable()) {
+      void window.jiuwenDesktop?.workbench?.hideAll?.().catch(() => {});
+    }
+    setLightboxContent({
+      title: target.filename,
+      subtitle: target.subtitle,
+      kind: 'file',
+      payload: target,
+    });
+  }, []);
   const [skillPreviewState, setSkillPreviewState] = useState<{
-    sourceType: 'chat_trace' | 'recording';
     sourceMessageId: string | null;
     userIntent: string;
     pageTitle: string;
@@ -828,13 +995,11 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const [skillRefineElapsedSec, setSkillRefineElapsedSec] = useState(0);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const copyResetTimerRef = useRef<number | null>(null);
+  const developerModeEnabled = useDeveloperModeEnabled();
+  const effectiveSessionId = previewHistory?.session.wb_session_id ?? activeSessionId;
   const [savingSkill, setSavingSkill] = useState(false);
   const [handoffSkillBusy, setHandoffSkillBusy] = useState(false);
   const refineAbortRef = useRef<AbortController | null>(null);
-  const [renamingSlug, setRenamingSlug] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
-  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
   const deletingSessionIds = useWorkbenchStore((s) => s.deletingSessionIds);
 
   const [draftMentions, setDraftMentions] = useState<WorkbenchMentionItem[]>([]);
@@ -876,37 +1041,42 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     [agents, activeAgentId],
   );
   const currentAppName = app?.name || tab.title || '当前页面';
-  const currentTabHost = useMemo(
-    () => extractHostnameSafe(tab.url || app?.url),
-    [tab.url, app?.url],
-  );
-  const totalSkillsCount = compiledSkills.length + recordedSkills.length;
-  const { currentAppCompiledSkills, otherAppCompiledSkills, appMatchedSkillSlugs, activeChatCompiledSkills } =
-    useMemo(() => {
-      const appNameLower = currentAppName.trim().toLowerCase();
-      const matched: WorkbenchCompiledSkill[] = [];
-      const others: WorkbenchCompiledSkill[] = [];
-      for (const sk of compiledSkills) {
-        const byAppId = Boolean(app?.app_id && sk.app_id && sk.app_id === app.app_id);
-        const skApp = (sk.app_name || '').trim().toLowerCase();
-        const byName = Boolean(
-          appNameLower && skApp && (skApp.includes(appNameLower) || appNameLower.includes(skApp)),
-        );
-        const skHost = extractHostnameSafe(sk.target_url);
-        const byHost = Boolean(currentTabHost && skHost && currentTabHost === skHost);
-        if (byAppId || byName || byHost) {
-          matched.push(sk);
-        } else {
-          others.push(sk);
-        }
+  const [selectedRead, setSelectedRead] = useState<string>();
+  const [catalog, setCatalog] = useState<TaskCatalog | null>();
+  const [observedRecipes, setObservedRecipes] = useState<WorkbenchObservedRecipe[]>([]);
+  const appMatchedSkillSlugs = catalog?.methods.map((m) => m.slug) ?? [];
+  useEffect(() => {
+    let current = true;
+    setCatalog(undefined);
+    if (slashMenuOpen || openPopover === 'guardrail' || openPopover === 'agent') {
+      readDirectory({ app_id: tab.appId ?? 'default', agent_id: activeAgentId, mode: execMode })
+        .then((data) => { if (current) setCatalog(data); })
+        .catch(() => { if (current) setCatalog(null); });
+    }
+    return () => { current = false; };
+  }, [tab.tabId, tab.appId, activeAgentId, execMode, slashMenuOpen, openPopover]);
+
+  useEffect(() => {
+    let current = true;
+    const appId = tab.appId ?? '';
+    const loadRecipes = () => {
+      if (!appId || appId === 'default') {
+        if (current) setObservedRecipes([]);
+        return;
       }
-      return {
-        currentAppCompiledSkills: matched,
-        otherAppCompiledSkills: others,
-        appMatchedSkillSlugs: matched.map((sk) => sk.slug),
-        activeChatCompiledSkills: matched.filter((sk) => sk.enabled_for_chat !== false),
-      };
-    }, [app?.app_id, compiledSkills, currentAppName, currentTabHost]);
+      fetchObservedRecipes(appId)
+        .then((res) => { if (current) setObservedRecipes(Array.isArray(res.recipes) ? res.recipes : []); })
+        .catch(() => { if (current) setObservedRecipes([]); });
+    };
+    if (slashMenuOpen || drawerTabMode === 'skills') {
+      loadRecipes();
+    }
+    const unsub = subscribeObservedRecipesChanged(loadRecipes);
+    return () => {
+      current = false;
+      unsub();
+    };
+  }, [tab.tabId, tab.appId, slashMenuOpen, drawerTabMode]);
 
   const openCapabilityHubExpertCreator = (initialSkillSlug: string | null = null) => {
     const ok = launchCapabilityHubForWorkbenchExpert({
@@ -944,13 +1114,12 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
   useEffect(() => {
     void loadAgents();
-    void loadRecordedSkills();
-  }, [loadAgents, loadRecordedSkills]);
+  }, [loadAgents]);
 
   // Reset inline skill runner, slash & mention state when switching tabs, and hydrate latest history.
   useEffect(() => {
-    setRunnerSkillSlug(null);
     setOpenPopover('none');
+    setLightboxContent(null);
     setSlashMenuOpen(false);
     setSlashQuery('');
     setSlashTriggerStart(null);
@@ -958,8 +1127,56 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     setMentionQuery('');
     setMentionTriggerStart(null);
     setSelectedExplicitSkill(null);
-    void loadAppSessionHistory(tab.tabId, { autoLoadLatest: true });
+    void loadAppSessionHistory(tab.tabId, { autoLoadLatest: false });
   }, [tab.tabId, loadAppSessionHistory]);
+
+  useEffect(() => {
+    if (aiDrawerSpaceMode === 'focus' && drawerTabMode === 'history') {
+      setDrawerTabMode('chat');
+    }
+  }, [aiDrawerSpaceMode, drawerTabMode]);
+
+  useEffect(() => {
+    const applyDrawerIntent = (detail: OpenWorkbenchAppDetail | null | undefined) => {
+      if (!detail?.drawerIntent) return;
+      if (detail.appId && detail.appId !== tab.appId) return;
+      if (detail.drawerIntent === 'chat') {
+        setDrawerTabMode('chat');
+      } else if (detail.drawerIntent === 'tasks') {
+        setDrawerTabMode('skills');
+      } else if (detail.drawerIntent === 'teach' || detail.drawerIntent === 'pick') {
+        setDrawerTabMode('skills');
+        useWorkbenchStore.setState((state) => {
+          if (state.recordingByTab[tab.tabId]) return state;
+          return { recordingByTab: { ...state.recordingByTab, [tab.tabId]: newTeaching() } };
+        });
+        if (aiDrawerSpaceMode === 'focus') {
+          setAiDrawerSpaceMode('split');
+        }
+      }
+    };
+    applyDrawerIntent(consumePendingWorkbenchIntent(tab.appId));
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<OpenWorkbenchAppDetail | undefined>).detail;
+      consumePendingWorkbenchIntent(tab.appId);
+      applyDrawerIntent(detail);
+    };
+    window.addEventListener(WORKBENCH_DRAWER_INTENT_EVENT, handler);
+    return () => window.removeEventListener(WORKBENCH_DRAWER_INTENT_EVENT, handler);
+  }, [tab.tabId, tab.appId, aiDrawerSpaceMode, setAiDrawerSpaceMode]);
+
+  useEffect(() => {
+    if (aiDrawerSpaceMode !== 'focus' || hidden) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (lightboxContent || openPopover !== 'none' || slashMenuOpen || mentionMenuOpen) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.gwb-hist-rename-input, .gwb-hist-search__input')) return;
+      exitFocusModeIfActive();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [aiDrawerSpaceMode, hidden, lightboxContent, openPopover, slashMenuOpen, mentionMenuOpen, exitFocusModeIfActive]);
 
   useEffect(() => {
     if (!mentionMenuOpen) return;
@@ -1057,16 +1274,37 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     };
   }, [libraryPickerOpen, pushOverlay, popOverlay]);
 
+  const lightboxOpen = Boolean(lightboxContent);
+  useEffect(() => {
+    if (!lightboxOpen) {
+      setLightboxOverlayReady(false);
+      return;
+    }
+    let cancelled = false;
+    setLightboxOverlayReady(false);
+    void pushOverlay({ skipThumbnail: true }).finally(() => {
+      if (!cancelled) setLightboxOverlayReady(true);
+    });
+    return () => {
+      cancelled = true;
+      setLightboxOverlayReady(false);
+      popOverlay();
+    };
+  }, [lightboxOpen, pushOverlay, popOverlay]);
+
   const handleSend = async (overridePrompt?: string) => {
+    if (editor?.live || editor?.busy) {
+      toast.open({ content: t('workbenchTeaching.stopFirst'), variant: 'warning' });
+      return;
+    }
     const prompt = (overridePrompt ?? inputText).trim();
     const chosenSkill = overridePrompt ? null : selectedExplicitSkill;
     const workbench = useWorkbenchStore.getState();
     if (
       (!prompt && !chosenSkill) ||
-      workbench.analyzingByTab[tab.tabId] ||
+      desktopOccupied(workbench, tab.tabId) || workbench.analyzingByTab[tab.tabId] ||
       workbench.sessionDetailLoadingByTab[tab.tabId] ||
-      workbench.sessionDetailErrorByTab[tab.tabId] ||
-      workbench.previewHistorySessionByTab[tab.tabId]
+      workbench.sessionDetailErrorByTab[tab.tabId]
     ) return;
     if (hasUploadingAttachments) {
       toast.open({ content: '附件仍在解析中，请稍候完成后再发送', variant: 'info' });
@@ -1080,14 +1318,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     setMentionQuery('');
     setMentionTriggerStart(null);
 
-    // M2 Rule A (0-Token Fast Lane): compiled skill selected with no extra free-text prompt.
-    if (chosenSkill && chosenSkill.kind === 'compiled' && !prompt && attachments.length === 0) {
-      setSelectedExplicitSkill(null);
-      setRunnerSkillSlug(chosenSkill.slug);
-      return;
-    }
-
-    setRunnerSkillSlug(null);
     if (drawerTabMode === 'skills') {
       setDrawerTabMode('chat');
     }
@@ -1177,12 +1407,41 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     });
   };
 
+  const handleRunObservedRecipe = (
+    recipe: Pick<WorkbenchObservedRecipe, 'recipe_id' | 'name' | 'original_prompt'> & {
+      menu_path?: string[];
+      metric_labels?: string[];
+    },
+  ) => {
+    setDrawerTabMode('chat');
+    void runAiAnalysis(tab.tabId, app, recipe.original_prompt || recipe.name, {
+      observedRecipeId: recipe.recipe_id,
+      observedRecipeMeta: {
+        name: recipe.name,
+        menuPath: recipe.menu_path,
+        metricLabels: recipe.metric_labels,
+      },
+    });
+  };
+
   const handleSelectSlashSkill = (item: WorkbenchSlashMenuItem) => {
-    setSelectedExplicitSkill(item);
-    if (slashTriggerStart !== null) {
-      const before = inputText.slice(0, slashTriggerStart);
-      const afterSlash = inputText.slice(slashTriggerStart).replace(/^\/[^\s]*\s?/, '');
-      setInputText(`${before}${afterSlash}`.trimStart());
+    if (item.kind === 'recipe') {
+      handleRunObservedRecipe({
+        recipe_id: item.recipeId,
+        name: item.name,
+        original_prompt: item.originalPrompt,
+        menu_path: item.menuPath,
+        metric_labels: item.metricLabels,
+      });
+    } else if (item.kind === 'read') {
+      setSelectedRead(item.slug);
+      setDrawerTabMode('skills');
+    } else {
+      setSelectedExplicitSkill(item);
+      setDrawerTabMode('chat');
+    }
+    if (slashMenuOpen && slashTriggerStart !== null) {
+      setInputText(removeSlashQuery(inputText, slashTriggerStart, slashQuery));
     }
     setSlashMenuOpen(false);
     setSlashQuery('');
@@ -1214,12 +1473,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     if (files.length === 0) return;
     event.preventDefault();
     void attachUploadedFiles(tab.tabId, files);
-  };
-
-  const handleExecModeToggle = (nextMode: WorkbenchExecMode) => {
-    if (nextMode !== execMode) {
-      setTabExecMode(tab.tabId, nextMode, app);
-    }
   };
 
   useEffect(() => {
@@ -1260,8 +1513,25 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     }, 1800);
   };
 
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyDiagnostic = async (_key: string, payload: string) => {
+    if (!payload) return;
+    const ok = await copyTextToClipboard(payload);
+    if (!ok) {
+      toast.open({ content: t('workbenchDiag.copyFailed'), variant: 'error' });
+      return;
+    }
+    toast.open({ content: t('workbenchDiag.copiedToast'), variant: 'success', duration: 2.0 });
+  };
+
   const runSkillRefineRequest = async (params: {
-    sourceType: 'chat_trace' | 'recording';
     sourceMessageId: string | null;
     userIntent: string;
     pageTitle: string;
@@ -1283,7 +1553,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     const startedAt = Date.now();
 
     setSkillPreviewState((prev) => ({
-      sourceType: params.sourceType,
       sourceMessageId: params.sourceMessageId,
       userIntent: params.userIntent,
       pageTitle: params.pageTitle,
@@ -1310,7 +1579,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     try {
       const refined = await streamRefineAutomationSkillApi(
         {
-          source_type: params.sourceType,
+          source_type: 'chat_trace',
           user_intent: params.userIntent,
           app_id: tab.appId ?? '',
           app_name: currentAppName,
@@ -1385,7 +1654,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   };
 
   const openSkillRefinePreview = async (params: {
-    sourceType: 'chat_trace' | 'recording';
     sourceMessageId: string | null;
     userIntent: string;
     pageTitle?: string;
@@ -1396,7 +1664,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     exportConfig?: Record<string, unknown>;
   }) => {
     await runSkillRefineRequest({
-      sourceType: params.sourceType,
       sourceMessageId: params.sourceMessageId,
       userIntent: params.userIntent,
       pageTitle: params.pageTitle || tab.title || '',
@@ -1420,7 +1687,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   ) => {
     if (!skillPreviewState) return;
     void runSkillRefineRequest({
-      sourceType: skillPreviewState.sourceType,
       sourceMessageId: skillPreviewState.sourceMessageId,
       userIntent: skillPreviewState.userIntent,
       pageTitle: skillPreviewState.pageTitle,
@@ -1459,7 +1725,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     setHandoffSkillBusy(true);
     try {
       const res = await prepareSkillCreatorHandoffApi({
-        source_type: skillPreviewState.sourceType,
+        source_type: 'chat_trace',
         app_id: tab.appId ?? '',
         app_name: currentAppName,
         page_title: skillPreviewState.pageTitle,
@@ -1509,39 +1775,18 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     }
   };
 
-  const handleToggleRecord = async () => {
+  const changeTeaching = (next?: TeachingEditor) => {
+    useWorkbenchStore.setState((state) => {
+      if (!state.openTabs.some((item) => item.tabId === tab.tabId) ||
+          (editor && state.recordingByTab[tab.tabId]?.session !== editor.session)) return state;
+      return { recordingByTab: { ...state.recordingByTab, [tab.tabId]: next } };
+    });
+  };
+  const handleToggleRecord = (note?: TeachingNote) => {
     setOpenPopover('none');
-    if (!isRecording) {
-      await startTabRecording(tab.tabId);
-      return;
-    }
-    const stopped = await stopTabRecording(tab.tabId);
-    if (stopped && stopped.steps.length > 0) {
-      const rawSteps: Array<Record<string, unknown>> = [];
-      for (const s of stopped.steps) {
-        rawSteps.push({
-          op: s.kind === 'input' ? 'fill' : s.kind,
-          label: s.label,
-          role: s.role || '',
-          test_id: s.testId || '',
-          css_hint: s.cssHint || '',
-          aria_label: s.ariaLabel || '',
-          text: s.text || '',
-          href: s.href || '',
-          container_text: s.containerText || '',
-          value: s.valuePreview || '',
-          url: s.frameUrl || '',
-        });
-      }
-      await openSkillRefinePreview({
-        sourceType: 'recording',
-        sourceMessageId: null,
-        userIntent: stopped.pageTitle ? `在「${stopped.pageTitle}」录制的操作流程` : '',
-        pageTitle: stopped.pageTitle || tab.title || '',
-        pageUrl: stopped.pageUrl || tab.url,
-        steps: rawSteps,
-      });
-    }
+    exitFocusModeIfActive('split');
+    setDrawerTabMode('skills');
+    if (!editor) changeTeaching(newTeaching(note));
   };
 
   const handleConfirmSkillPreview = async (payload: SkillSaveConfirmPayload) => {
@@ -1553,7 +1798,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
         app,
         {
           ...payload,
-          source_type: skillPreviewState.sourceType,
+          source_type: 'chat_trace',
           page_url: skillPreviewState.pageUrl,
           export_config: skillPreviewState.exportConfig,
         },
@@ -1605,10 +1850,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       'openJiuwen-DeepSearch': '深度检索',
     };
     if (knownLabels[rawSkill]) return knownLabels[rawSkill];
-    const compiled = compiledSkills.find((sk) => sk.slug === rawSkill);
-    if (compiled) return compiled.name;
-    const recorded = recordedSkills.find((sk) => sk.slug === rawSkill);
-    if (recorded) return recorded.name;
     return rawSkill;
   };
 
@@ -1617,240 +1858,32 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       ? '通用 AI 助手 · WorkPal'
       : activeAgent?.name || '通用 AI 助手 · WorkPal';
 
-  const popoverAgentSkills = useMemo(() => {
-    const liveSlugs = new Set(activeChatCompiledSkills.map((sk) => sk.slug));
-    return (activeAgent?.skills || []).filter((skill) => !liveSlugs.has(skill)).slice(0, 4);
-  }, [activeAgent?.skills, activeChatCompiledSkills]);
+  const popoverAgentSkills = appMatchedSkillSlugs.slice(0, 4);
+  const methodItem = (method: SkillMethod): WorkbenchSlashMenuItem => ({
+    ...method, name: resolveSkillDisplayName(method.slug), description: t('workbenchSkills.model'),
+    kind: 'method', badge: t('workbenchSkills.assist'),
+  });
+  const slashMenuItems: WorkbenchSlashMenuItem[] = [
+    ...observedRecipes.map((recipe): WorkbenchSlashMenuItem => ({
+      slug: recipe.recipe_id,
+      recipeId: recipe.recipe_id,
+      name: recipe.name,
+      originalPrompt: recipe.original_prompt,
+      description: [recipe.menu_path.join(' → '), recipe.metric_labels.join(' · ')].filter(Boolean).join(' · '),
+      menuPath: recipe.menu_path,
+      metricLabels: recipe.metric_labels,
+      kind: 'recipe',
+      badge: t('workbenchRecipe.fastBadge'),
+    })),
+    ...(catalog?.drafts.filter(enabledRead).map((draft): WorkbenchSlashMenuItem => ({
+      slug: draft.draft_id, name: draft.summary.name,
+      description: t('workbenchSkills.check'), kind: 'read', badge: t('workbenchSkills.direct'),
+    })) ?? []),
+    ...(catalog?.methods.map(methodItem) ?? []),
+  ];
 
-  const slashMenuItems = useMemo<WorkbenchSlashMenuItem[]>(() => {
-    const list: WorkbenchSlashMenuItem[] = [];
-    for (const sk of currentAppCompiledSkills) {
-      list.push({
-        slug: sk.slug,
-        name: sk.display_name_zh || sk.name,
-        description: sk.description_zh || sk.description || '',
-        kind: 'compiled',
-        app_name: sk.app_name,
-        params_schema: sk.params_schema,
-        group: 'current_app',
-        badge: '确定性回放',
-      });
-    }
-    const seenGeneral = new Set<string>(list.map((it) => it.slug));
-    const generalSkills = activeAgent?.skills || [];
-    for (const skillId of generalSkills) {
-      if (!skillId || seenGeneral.has(skillId)) continue;
-      seenGeneral.add(skillId);
-      list.push({
-        slug: skillId,
-        name: resolveSkillDisplayName(skillId),
-        description: `由当前助手「${activeAgentName}」装配的通用/办公技能`,
-        kind: 'general',
-        group: 'general',
-        badge: '助手技能',
-      });
-    }
-    for (const sk of otherAppCompiledSkills) {
-      if (seenGeneral.has(sk.slug)) continue;
-      list.push({
-        slug: sk.slug,
-        name: sk.display_name_zh || sk.name,
-        description: sk.description_zh || sk.description || '',
-        kind: 'compiled',
-        app_name: sk.app_name,
-        params_schema: sk.params_schema,
-        group: 'other_app',
-        badge: sk.app_name || '其他系统',
-      });
-    }
-    for (const sk of recordedSkills) {
-      if (seenGeneral.has(sk.slug)) continue;
-      list.push({
-        slug: sk.slug,
-        name: sk.name,
-        description: sk.description || '',
-        kind: 'recorded',
-        app_name: sk.app_name,
-        group: 'other_app',
-        badge: '录制技能',
-      });
-    }
-    return list;
-  }, [
-    currentAppCompiledSkills,
-    otherAppCompiledSkills,
-    recordedSkills,
-    activeAgent?.skills,
-    activeAgentName,
-  ]);
-
-  const renderCompiledSkillCard = (sk: WorkbenchCompiledSkill, isMatchedCurrentApp: boolean) => {
-    const isRenaming = renamingSlug === sk.slug;
-    const isConfirmDel = confirmDeleteSlug === sk.slug;
-    const enabledForChat = sk.enabled_for_chat !== false;
-    const switchTitle = !enabledForChat
-      ? '已关闭自动加入对话，点击开启以供助手自动调用'
-      : isMatchedCurrentApp
-        ? '已自动加入当前系统对话，点击关闭（仅保留手动运行）'
-        : '已启用自动加入对应系统对话，点击关闭';
-
-    return (
-      <div
-        key={`c-${sk.slug}`}
-        className={`gwb-ai-skill-item${enabledForChat ? '' : ' gwb-ai-skill-item--muted'}`}
-      >
-        <div className="gwb-ai-skill-item__head">
-          {isRenaming ? (
-            <div className="gwb-ai-skill-rename-row">
-              <input
-                className="gwb-input gwb-input--xs"
-                value={renameDraft}
-                autoFocus
-                onChange={(e) => setRenameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && renameDraft.trim()) {
-                    void renameCompiledSkill(sk.slug, renameDraft).then((ok) => {
-                      if (ok) setRenamingSlug(null);
-                    });
-                  } else if (e.key === 'Escape') {
-                    setRenamingSlug(null);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="gwb-btn-primary gwb-btn-sm"
-                disabled={!renameDraft.trim()}
-                onClick={() => {
-                  void renameCompiledSkill(sk.slug, renameDraft).then((ok) => {
-                    if (ok) setRenamingSlug(null);
-                  });
-                }}
-              >
-                保存
-              </button>
-              <button
-                type="button"
-                className="gwb-icon-btn"
-                aria-label="取消重命名"
-                onClick={() => setRenamingSlug(null)}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="gwb-ai-skill-item__title">
-                <Zap size={13} className="gwb-ai-skill-item__icon" />
-                <span className="gwb-ai-skill-item__name">{sk.name}</span>
-              </div>
-              <div className="gwb-ai-skill-item__head-right">
-                <div className="gwb-ai-skill-item__tools">
-                  <button
-                    type="button"
-                    className="gwb-icon-btn gwb-icon-btn--xs"
-                    title="重命名技能"
-                    onClick={() => {
-                      setConfirmDeleteSlug(null);
-                      setRenamingSlug(sk.slug);
-                      setRenameDraft(sk.name);
-                    }}
-                  >
-                    <Pencil size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    className="gwb-icon-btn gwb-icon-btn--xs"
-                    title="删除技能"
-                    onClick={() => {
-                      setRenamingSlug(null);
-                      setConfirmDeleteSlug(isConfirmDel ? null : sk.slug);
-                    }}
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabledForChat}
-                  aria-label={`${enabledForChat ? '关闭' : '开启'}「${sk.name}」自动加入对话`}
-                  title={switchTitle}
-                  className={`gwb-mini-switch${enabledForChat ? ' gwb-mini-switch--on' : ''}`}
-                  onClick={() => void toggleCompiledSkillForChat(sk.slug, !enabledForChat)}
-                >
-                  <span className="gwb-mini-switch__thumb" />
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {isConfirmDel ? (
-          <div className="gwb-ai-skill-confirm-del">
-            <span>确认删除该技能？</span>
-            <div className="gwb-ai-plan-actions">
-              <button
-                type="button"
-                className="gwb-btn-danger-sm"
-                onClick={() => {
-                  setConfirmDeleteSlug(null);
-                  void deleteCompiledSkill(sk.slug);
-                }}
-              >
-                确认删除
-              </button>
-              <button
-                type="button"
-                className="gwb-btn-secondary gwb-btn-sm"
-                onClick={() => setConfirmDeleteSlug(null)}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="gwb-ai-skill-item__meta">
-          <span>{sk.app_name || '通用系统'}</span>
-          <span>· {sk.step_count} 步</span>
-          {sk.has_transform_script ? <span>· 含报表导出</span> : null}
-          {enabledForChat && isMatchedCurrentApp ? (
-            <span className="gwb-ai-skill-status gwb-ai-skill-status--active" title="已自动附加到当前系统对话上下文">
-              <span className="gwb-ai-skill-status__dot" />
-              对话已生效
-            </span>
-          ) : !enabledForChat ? (
-            <span className="gwb-ai-skill-status gwb-ai-skill-status--off" title="不会自动附加到对话，仍可点击运行或组装专属助手">
-              仅手动运行
-            </span>
-          ) : null}
-        </div>
-        {sk.description ? (
-          <div className="gwb-ai-skill-item__desc">{sk.description}</div>
-        ) : null}
-        <div className="gwb-ai-skill-item__actions">
-          <button
-            type="button"
-            className="gwb-btn-secondary gwb-btn-sm"
-            onClick={() => openCapabilityHubExpertCreator(sk.slug)}
-          >
-            组装专属助手
-          </button>
-          <button
-            type="button"
-            className="gwb-btn-primary gwb-btn-sm"
-            onClick={() => setRunnerSkillSlug(sk.slug)}
-          >
-            <Play size={11} />
-            运行技能
-          </button>
-        </div>
-      </div>
-    );
-  };
-
-  const flashWidthBadge = () => {
+  const flashWidthBadge = (label?: string) => {
+    if (label) setWidthBadgeLabel(label);
     setShowWidthBadge(true);
     if (widthBadgeTimerRef.current !== null) {
       window.clearTimeout(widthBadgeTimerRef.current);
@@ -1858,7 +1891,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     widthBadgeTimerRef.current = window.setTimeout(() => {
       setShowWidthBadge(false);
       widthBadgeTimerRef.current = null;
-    }, 800);
+    }, 900);
   };
 
   useEffect(() => {
@@ -1870,10 +1903,13 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   }, []);
 
   const handleResizeMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || aiDrawerSpaceMode === 'focus') return;
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = aiDrawerWidth;
+    const parentEl = drawerRef.current?.parentElement;
+    const stageWidth = parentEl?.getBoundingClientRect().width || window.innerWidth || 1280;
+    const startWidthPx = drawerRef.current?.getBoundingClientRect().width || aiDrawerWidth;
+    let shouldSnapToSplit = false;
     setResizingWidth(true);
     setShowWidthBadge(true);
     if (widthBadgeTimerRef.current !== null) {
@@ -1882,31 +1918,69 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     }
 
     const onMouseMove = (moveEvent: MouseEvent) => {
-      const delta = startX - moveEvent.clientX;
-      setAiDrawerWidth(startWidth + delta);
+      const nextPx = startWidthPx + (startX - moveEvent.clientX);
+      const pct = Math.round((nextPx / Math.max(stageWidth, 400)) * 100);
+      if (aiDrawerSpaceMode === 'sidecar') {
+        if (pct >= 46) {
+          shouldSnapToSplit = true;
+          setWidthBadgeLabel(t('workbenchSpace.snapSplitHint'));
+        } else {
+          shouldSnapToSplit = false;
+          const clamped = Math.max(340, Math.min(540, Math.round(nextPx)));
+          setAiDrawerWidth(clamped);
+          setWidthBadgeLabel(`${clamped}px`);
+        }
+      } else {
+        const clampedPct = Math.max(36, Math.min(66, pct));
+        setAiDrawerSplitPct(clampedPct);
+        setWidthBadgeLabel(`${clampedPct}%`);
+      }
     };
 
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       setResizingWidth(false);
-      flashWidthBadge();
+      if (shouldSnapToSplit) {
+        setAiDrawerSplitPct(50);
+        setAiDrawerSpaceMode('split');
+        flashWidthBadge('50%');
+      } else {
+        flashWidthBadge();
+      }
     };
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  const isOverlayMode = aiDrawerLayoutMode === 'overlay';
+  const isFocusMode = aiDrawerSpaceMode === 'focus';
+  const isOverlayMode = aiDrawerLayoutMode === 'overlay' && !isFocusMode;
+  const effectiveBindingSource =
+    activeBindingMeta?.binding_source ||
+    (activeAgent?.source === 'org' ? 'official' : 'personal');
+  const drawerInlineStyle = isFocusMode
+    ? undefined
+    : aiDrawerSpaceMode === 'split'
+      ? { width: `${aiDrawerSplitPct}%` }
+      : { width: `${aiDrawerWidth}px` };
+
+  const handleReloadHistory = useCallback(
+    (opts: { q?: string; bindingSource?: '' | 'official' | 'shared' | 'personal'; hasFiles?: boolean; append?: boolean }) => {
+      void loadAppSessionHistory(tab.tabId, { ...opts, autoLoadLatest: false });
+    },
+    [tab.tabId, loadAppSessionHistory],
+  );
 
   return (
     <>
       <aside
         ref={drawerRef}
-        className={`gwb-ai-drawer${isOverlayMode ? ' gwb-ai-drawer--overlay' : ' gwb-ai-drawer--split'}${aiDrawerWide ? ' gwb-ai-drawer--wide' : ''}${dragActive ? ' gwb-ai-drawer--drag' : ''}${hidden ? ' gwb-ai-drawer--hidden' : ''}`}
-        style={aiDrawerWide ? undefined : { width: `${aiDrawerWidth}px` }}
-        aria-label="应用助理"
+        className={`gwb-ai-drawer${isOverlayMode ? ' gwb-ai-drawer--overlay' : ' gwb-ai-drawer--split'}${isFocusMode ? ' gwb-ai-drawer--focus gwb-ai-drawer--wide' : ''}${resizingWidth ? ' gwb-ai-drawer--resizing' : ''}${dragActive ? ' gwb-ai-drawer--drag' : ''}${hidden ? ' gwb-ai-drawer--hidden' : ''}`}
+        style={drawerInlineStyle}
+        aria-label={t('workbenchSpace.drawerAria')}
         aria-hidden={hidden || undefined}
+        data-space-mode={aiDrawerSpaceMode}
         onDragEnter={(e) => {
           e.preventDefault();
           dragDepthRef.current += 1;
@@ -1924,19 +1998,22 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
         }}
         onDrop={handleDrop}
       >
-        {/* Left-edge continuous width resize sash (340~560px, double-click resets to 390px) */}
-        <div
-          className={`gwb-ai-drawer__resizer${resizingWidth ? ' gwb-ai-drawer__resizer--active' : ''}`}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="拖动调节应用助理宽度，双击恢复默认 390px"
-          title="左右拖动调节宽度（340~560px），双击恢复 390px"
-          onMouseDown={handleResizeMouseDown}
-          onDoubleClick={() => {
-            resetAiDrawerWidth();
-            flashWidthBadge();
-          }}
-        />
+        {!isFocusMode ? (
+          <div
+            className={`gwb-ai-drawer__resizer${resizingWidth ? ' gwb-ai-drawer__resizer--active' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('workbenchSpace.resizeAria')}
+            title={t('workbenchSpace.resizeTip')}
+            onMouseDown={handleResizeMouseDown}
+            onDoubleClick={() => {
+              resetAiDrawerWidth();
+              flashWidthBadge(aiDrawerSpaceMode === 'split' ? '50%' : '410px');
+            }}
+          >
+            <span className="gwb-ai-drawer__resizer-grip" aria-hidden="true" />
+          </div>
+        ) : null}
 
         {dragActive ? (
           <div className="gwb-ai-drop-mask">
@@ -1946,547 +2023,140 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
           </div>
         ) : null}
 
-        {/* Slim Single-Row Top Header */}
-        <div className="gwb-ai-drawer__head gwb-ai-drawer__head--slim">
-          <div className="gwb-ai-drawer__brand">
-            <span className="gwb-ai-drawer__spark">
-              <Sparkles size={12} />
-            </span>
-            <span className="gwb-ai-drawer__title">应用助理</span>
-            <span
-              className={`gwb-ai-status-dot${cdpTargetId ? ' gwb-ai-status-dot--live' : ''}`}
-              title={cdpTooltip}
-              aria-label={cdpTooltip}
-            />
-            {showWidthBadge ? (
-              <span className="gwb-ai-width-badge">{aiDrawerWidth}px</span>
-            ) : null}
-          </div>
-
-          <div className="gwb-ai-drawer__head-actions">
-            {/* Compact Guardrail Shield Trigger */}
-            <div className="gwb-popover-anchor gwb-popover-anchor--head" data-gwb-popover="true">
-              <button
-                type="button"
-                className={`gwb-icon-btn${openPopover === 'guardrail' ? ' gwb-icon-btn--active' : ''}`}
-                title={
-                  execMode === 'guided_auto'
-                    ? '安全护栏已开启（点击查看保护详情）'
-                    : '只读护栏已开启（点击查看保护详情）'
-                }
-                onClick={() => setOpenPopover((p) => (p === 'guardrail' ? 'none' : 'guardrail'))}
-              >
-                <ShieldCheck size={14} />
-              </button>
-              {openPopover === 'guardrail' ? (
-                <div className="gwb-ai-popover gwb-ai-popover--guardrail">
-                  <div className="gwb-ai-popover__head">
-                    <ShieldCheck size={13} />
-                    <span>{execMode === 'guided_auto' ? '协同安全护栏已开启' : '只读安全护栏已开启'}</span>
-                  </div>
-                  <div className="gwb-ai-popover__list">
-                    <div className="gwb-ai-popover__item">
-                      <Lock size={12} />
-                      <span>密码与口令字段自动脱敏，绝不读取或回传</span>
-                    </div>
-                    {execMode === 'guided_auto' ? (
-                      <div className="gwb-ai-popover__item gwb-ai-popover__item--amber">
-                        <ShieldAlert size={12} />
-                        <span>提交、审批、付款与删除等高危动作强制拦截，交由人工确认</span>
-                      </div>
-                    ) : (
-                      <div className="gwb-ai-popover__item">
-                        <Eye size={12} />
-                        <span>物理禁用页面点击与表单写入，仅安全阅读并给建议</span>
-                      </div>
-                    )}
-                    <div className="gwb-ai-popover__item">
-                      <Square size={11} />
-                      <span>自动化运行期间按 Esc 可随时急停并收回页面控制权</span>
-                    </div>
-                  </div>
-                  {activeChatCompiledSkills.length > 0 || popoverAgentSkills.length > 0 ? (
-                    <div className="gwb-ai-popover__skills">
-                      {activeChatCompiledSkills.slice(0, 4).map((sk) => (
-                        <span
-                          key={`live-${sk.slug}`}
-                          className="gwb-ai-cap-chip gwb-ai-cap-chip--live"
-                          title={`本系统已自动生效技能：${sk.name}`}
-                        >
-                          <Zap size={10} />
-                          {sk.name}
-                        </span>
-                      ))}
-                      {popoverAgentSkills.map((skill) => (
-                        <span key={skill} className="gwb-ai-cap-chip">
-                          <Puzzle size={10} />
-                          {resolveSkillDisplayName(skill)}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-
-            {/* Ghost Peek (Overlay mode only) */}
-            {isOverlayMode ? (
-              <button
-                type="button"
-                className="gwb-icon-btn"
-                title="透视背后业务页面（长按 Alt 键亦可瞬时透视）"
-                onClick={toggleAiDrawerPeek}
-              >
-                <Eye size={14} />
-              </button>
-            ) : null}
-
-            {/* Auto-Hide / Pin Toggle (Overlay mode only) */}
-            {isOverlayMode ? (
-              <button
-                type="button"
-                className={`gwb-icon-btn${aiDrawerAutoHide ? ' gwb-icon-btn--active' : ''}`}
-                title={
-                  aiDrawerAutoHide
-                    ? '当前：点击左侧页面自动收起（点击切换为钉住）'
-                    : '当前：已钉住（点击开启失焦自动收起）'
-                }
-                onClick={toggleAiDrawerAutoHide}
-              >
-                <Pin size={13} />
-              </button>
-            ) : null}
-
-            {/* Overlay vs Split Layout Mode Switch */}
-            <button
-              type="button"
-              className={`gwb-icon-btn${!isOverlayMode ? ' gwb-icon-btn--active' : ''}`}
-              title={
-                isOverlayMode
-                  ? '当前：浮层覆盖（不挤压页面）· 点击切换并排分屏'
-                  : '当前：并排分屏 · 点击切回浮层覆盖（不挤压页面）'
-              }
-              onClick={toggleAiDrawerLayoutMode}
-            >
-              {isOverlayMode ? <Columns2 size={14} /> : <Layers size={14} />}
-            </button>
-
-            {/* Calm Neutral Record Button (Red only when actively recording) */}
-            <button
-              type="button"
-              className={`gwb-ai-record-btn gwb-ai-record-btn--compact${isRecording ? ' gwb-ai-record-btn--live' : ''}`}
-              title={isRecording ? '停止录制并沉淀为可复用技能' : '录制跨页操作并沉淀为可复用技能'}
-              onClick={() => void handleToggleRecord()}
-            >
-              {isRecording ? <Square size={9} fill="currentColor" /> : <Circle size={9} />}
-              <span>{isRecording ? '停止' : '录制'}</span>
-            </button>
-
-            {/* More Actions Popover (Auto-Yield / Escalate / Clear) */}
-            <div className="gwb-popover-anchor" data-gwb-popover="true">
-              <button
-                type="button"
-                className={`gwb-icon-btn${openPopover === 'more' ? ' gwb-icon-btn--active' : ''}`}
-                title="更多操作"
-                onClick={() => setOpenPopover((p) => (p === 'more' ? 'none' : 'more'))}
-              >
-                <MoreHorizontal size={15} />
-              </button>
-              {openPopover === 'more' ? (
-                <div className="gwb-ai-popover gwb-ai-popover--menu">
-                  <button
-                    type="button"
-                    className="gwb-ai-menu-item"
-                    onClick={() => {
-                      setAiDrawerAutoYieldOnRun(!aiDrawerAutoYieldOnRun);
-                      setOpenPopover('none');
-                    }}
-                  >
-                    <Eye size={13} />
-                    <span>执行时自动避让页面</span>
-                    {aiDrawerAutoYieldOnRun ? <Check size={13} className="gwb-ai-menu-item__check" /> : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="gwb-ai-menu-item"
-                    onClick={() => {
-                      setOpenPopover('none');
-                      escalateTabToFullTask(tab.tabId, app);
-                    }}
-                  >
-                    <Rocket size={13} />
-                    <span>升级为完整多智能体任务</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="gwb-ai-menu-item"
-                    disabled={messages.length === 0}
-                    onClick={() => {
-                      setOpenPopover('none');
-                      clearTabMessages(tab.tabId);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    <span>清空当前页对话</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-
-            <button
-              type="button"
-              className="gwb-icon-btn"
-              title="收起应用助理（快捷键 Alt+K）"
-              onClick={() => setAiDrawerOpen(false)}
-            >
-              <X size={15} />
-            </button>
-          </div>
-        </div>
+        <WorkbenchDrawerHeader
+          app={app}
+          currentAppName={currentAppName}
+          activeAgentId={activeAgentId}
+          activeAgentName={activeAgentName}
+          defaultAgentId={DEFAULT_AGENT_ID}
+          boundDefaultAgentId={boundDefaultAgentId}
+          isBoundDefault={isBoundDefault}
+          bindingSource={effectiveBindingSource}
+          agentGroups={agentGroups}
+          cdpConnected={Boolean(cdpTargetId)}
+          cdpTooltip={cdpTooltip}
+          execMode={execMode}
+          popoverAgentSkills={popoverAgentSkills}
+          resolveSkillDisplayName={resolveSkillDisplayName}
+          spaceMode={aiDrawerSpaceMode}
+          lastNonFocusMode={aiDrawerLastNonFocusMode}
+          focusRailCollapsed={focusHistoryRailCollapsed}
+          aiDrawerAutoHide={aiDrawerAutoHide}
+          aiDrawerAutoYieldOnRun={aiDrawerAutoYieldOnRun}
+          showWidthBadge={showWidthBadge}
+          widthBadgeText={widthBadgeLabel || (aiDrawerSpaceMode === 'split' ? `${aiDrawerSplitPct}%` : `${aiDrawerWidth}px`)}
+          drawerTabMode={drawerTabMode}
+          historyTotal={sessionHistoryTotal}
+          analyzing={analyzing}
+          hasMessages={messages.length > 0}
+          openPopover={openPopover}
+          onSetOpenPopover={setOpenPopover}
+          onSetDrawerTabMode={(nextMode) => {
+            setDrawerTabMode(nextMode);
+            if (nextMode === 'skills') setSelectedRead(undefined);
+          }}
+          onSelectAgent={(id) => setTabAgent(tab.tabId, id)}
+          onBindDefaultAgent={() => {
+            if (app) void bindDefaultAgentForApp(app, activeAgentId);
+          }}
+          onOpenExpertCreator={() => openCapabilityHubExpertCreator(null)}
+          onOpenExpertEditor={(id) => openCapabilityHubExpertEditor(id)}
+          onStartNewSession={() => {
+            setDrawerTabMode('chat');
+            startNewAppSession(tab.tabId);
+          }}
+          onSetSpaceMode={setAiDrawerSpaceMode}
+          onToggleFocusRail={toggleFocusHistoryRail}
+          onToggleAutoHide={toggleAiDrawerAutoHide}
+          onToggleAutoYield={() => setAiDrawerAutoYieldOnRun(!aiDrawerAutoYieldOnRun)}
+          onTogglePeek={toggleAiDrawerPeek}
+          onClearMessages={() => clearTabMessages(tab.tabId)}
+          onCloseDrawer={() => setAiDrawerOpen(false)}
+          onOpenHistoryTab={() => {
+            setDrawerTabMode('history');
+            void loadAppSessionHistory(tab.tabId, { autoLoadLatest: false });
+          }}
+          developerModeEnabled={developerModeEnabled}
+          activeSessionId={effectiveSessionId}
+          onCopySessionId={() => {
+            const payload = formatWorkbenchSessionDiagnosticCode(effectiveSessionId);
+            if (payload) void handleCopyDiagnostic('session', payload);
+          }}
+        />
 
         {isOverlayMode && aiDrawerAutoHide ? (
           <div className="gwb-ai-autohide-bar" role="status">
-            <span>失焦自动收起已开启：点击左侧页面即自动滑回右缘</span>
+            <span>{t('workbenchSpace.autoHideNotice')}</span>
             <button
               type="button"
               className="gwb-ai-autohide-bar__btn"
               onClick={() => setAiDrawerAutoHide(false)}
             >
-              钉住
+              {t('workbenchSpace.pinDrawer')}
             </button>
           </div>
         ) : null}
 
         {/* Inline Zero-Occlusion Skill Runner View */}
-        {runnerSkillSlug ? (
+        {inspectedRun && inspectedRun.tabId === tab.tabId ? (
           <WorkbenchSkillRunnerView
-            slug={runnerSkillSlug}
+            slug={inspectedRun.taskId}
+            execMode={execMode}
             tabId={tab.tabId}
-            appName={currentAppName}
-            onBack={() => setRunnerSkillSlug(null)}
-            onHandoverToAi={(prompt) => {
-              setRunnerSkillSlug(null);
-              setDrawerTabMode('chat');
-              if (execMode !== 'guided_auto') {
-                setTabExecMode(tab.tabId, 'guided_auto', app);
-              }
-              void handleSend(prompt);
-            }}
+            appId={tab.appId ?? 'default'}
+            agentId={activeAgentId}
+            existingRun={inspectedRun}
+            onBack={() => { setInspectedRun(null); }}
           />
         ) : (
-          <>
-            {/* Compact Agent Selector + Clean Underline View Tabs */}
-            <div className="gwb-ai-subbar">
-              <div className="gwb-popover-anchor gwb-ai-agent-anchor" data-gwb-popover="true">
-                <button
-                  type="button"
-                  className={`gwb-ai-agent-trigger${openPopover === 'agent' ? ' gwb-ai-agent-trigger--open' : ''}`}
-                  aria-label="选择协作智能体"
-                  aria-expanded={openPopover === 'agent'}
-                  onClick={() => setOpenPopover((p) => (p === 'agent' ? 'none' : 'agent'))}
-                >
-                  <Bot size={14} className="gwb-ai-agent-row__icon" />
-                  <span className="gwb-ai-agent-trigger__name">{activeAgentName}</span>
-                  {isBoundDefault ? <span className="gwb-ai-default-tag">默认</span> : null}
-                  <ChevronDown size={13} className="gwb-ai-agent-trigger__caret" />
-                </button>
+          <div className="gwb-ai-workspace-body">
+            {isFocusMode && !focusHistoryRailCollapsed ? (
+              <aside className="gwb-ai-focus-rail" aria-label={t('workbenchHistory.tabTitle')}>
+                <WorkbenchHistoryView
+                  key={`focus-${tab.tabId}`}
+                  compact
+                  tabId={tab.tabId}
+                  appId={tab.appId ?? 'default'}
+                  sessions={sessionHistory}
+                  total={sessionHistoryTotal}
+                  hasMore={sessionHistoryHasMore}
+                  loading={sessionHistoryLoading}
+                  storageSummary={sessionHistoryStorage}
+                  activeSessionId={activeSessionId}
+                  previewSessionId={previewHistory?.session.wb_session_id ?? null}
+                  analyzing={analyzing}
+                  deletingSessionIds={deletingSessionIds}
+                  onSelectSession={(sid) => {
+                    setDrawerTabMode('chat');
+                    void selectAppSession(tab.tabId, sid);
+                  }}
+                  onDeleteSession={(sid) => void deleteAppSession(tab.tabId, sid)}
+                  onPatchSession={(sid, payload) => patchAppSessionMeta(tab.tabId, sid, payload)}
+                  onReload={handleReloadHistory}
+                  onOpenDeliverableUrl={(url, filename) => {
+                    const resolved = resolveSessionMediaUrl(url);
+                    if (!resolved) return;
+                    openFilePreview({
+                      filename,
+                      filePath: '',
+                      downloadUrl: resolved,
+                      previewUrl: appendInlinePreviewParam(resolved),
+                      subtitle: currentAppName,
+                      historyOnly: true,
+                    });
+                  }}
+                  formatTime={formatRelativeSessionTime}
+                />
+              </aside>
+            ) : null}
 
-                {openPopover === 'agent' ? (
-                  <div className="gwb-ai-popover gwb-ai-popover--agent">
-                    <div className="gwb-ai-agent-menu-scroll">
-                      <div className="gwb-ai-agent-menu-group">
-                        <button
-                          type="button"
-                          className={`gwb-ai-agent-option${activeAgentId === DEFAULT_AGENT_ID ? ' gwb-ai-agent-option--active' : ''}`}
-                          disabled={analyzing}
-                          onClick={() => {
-                            setTabAgent(tab.tabId, DEFAULT_AGENT_ID);
-                            setOpenPopover('none');
-                          }}
-                        >
-                          <span className="gwb-ai-agent-option__name">通用 AI 助手 · WorkPal</span>
-                          <span className="gwb-ai-agent-option__right">
-                            {(boundDefaultAgentId || DEFAULT_AGENT_ID) === DEFAULT_AGENT_ID && app ? (
-                              <span className="gwb-ai-default-tag">默认</span>
-                            ) : null}
-                            {activeAgentId === DEFAULT_AGENT_ID ? <Check size={13} /> : null}
-                          </span>
-                        </button>
-                      </div>
-
-                      {agentGroups.map((group) => (
-                        <div key={group.label} className="gwb-ai-agent-menu-group">
-                          <div className="gwb-ai-agent-menu-label">{group.label}</div>
-                          {group.items.map((agentItem) => {
-                            const selected = activeAgentId === agentItem.agent_id;
-                            const isDefault = Boolean(app && boundDefaultAgentId === agentItem.agent_id);
-                            return (
-                              <div
-                                key={agentItem.agent_id}
-                                className={`gwb-ai-agent-option-row${selected ? ' gwb-ai-agent-option-row--active' : ''}`}
-                              >
-                                <button
-                                  type="button"
-                                  className={`gwb-ai-agent-option${selected ? ' gwb-ai-agent-option--active' : ''}`}
-                                  disabled={analyzing}
-                                  onClick={() => {
-                                    setTabAgent(tab.tabId, agentItem.agent_id);
-                                    setOpenPopover('none');
-                                  }}
-                                >
-                                  <span className="gwb-ai-agent-option__name">{agentItem.name}</span>
-                                  <span className="gwb-ai-agent-option__right">
-                                    {isDefault ? <span className="gwb-ai-default-tag">默认</span> : null}
-                                    {selected ? <Check size={13} /> : null}
-                                  </span>
-                                </button>
-                                {agentItem.editable ? (
-                                  <button
-                                    type="button"
-                                    className="gwb-ai-agent-edit-btn"
-                                    title={`在能力中心编辑「${agentItem.name}」`}
-                                    aria-label={`编辑 ${agentItem.name}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setOpenPopover('none');
-                                      openCapabilityHubExpertEditor(agentItem.agent_id);
-                                    }}
-                                  >
-                                    <Pencil size={11} />
-                                  </button>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="gwb-ai-agent-menu-foot">
-                      {app && !isBoundDefault ? (
-                        <button
-                          type="button"
-                          className="gwb-ai-menu-item"
-                          onClick={() => {
-                            void bindDefaultAgentForApp(app, activeAgentId);
-                            setOpenPopover('none');
-                          }}
-                        >
-                          <Pin size={13} />
-                          <span>设为「{app.name}」默认助手</span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="gwb-ai-menu-item gwb-ai-menu-item--accent"
-                        onClick={() => {
-                          setOpenPopover('none');
-                          openCapabilityHubExpertCreator(null);
-                        }}
-                      >
-                        <Plus size={13} />
-                        <span>创建本系统专属助手</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="gwb-ai-view-tabs-bar">
-                <div className="gwb-ai-view-tabs" role="tablist" aria-label="应用助理视图">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={drawerTabMode === 'chat'}
-                    className={`gwb-ai-view-tab${drawerTabMode === 'chat' ? ' gwb-ai-view-tab--active' : ''}`}
-                    onClick={() => setDrawerTabMode('chat')}
-                  >
-                    <MessageSquare size={12} />
-                    <span>对话</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={drawerTabMode === 'skills'}
-                    className={`gwb-ai-view-tab${drawerTabMode === 'skills' ? ' gwb-ai-view-tab--active' : ''}`}
-                    onClick={() => {
-                      setDrawerTabMode('skills');
-                      void loadRecordedSkills();
-                    }}
-                  >
-                    <Layers size={12} />
-                    <span>技能</span>
-                    {totalSkillsCount > 0 ? <span className="gwb-ai-view-tab__count">{totalSkillsCount}</span> : null}
-                  </button>
-                </div>
-
-                <div className="gwb-ai-history-controls" data-gwb-popover="true">
-                  <button
-                    type="button"
-                    className={`gwb-ai-history-btn${openPopover === 'history' ? ' is-open' : ''}`}
-                    title={`查看「${currentAppName}」最近 ${WORKBENCH_HISTORY_LIMIT} 条聊天记录与文件`}
-                    aria-expanded={openPopover === 'history'}
-                    data-testid="workbench-history-toggle"
-                    onClick={() => {
-                      const nextOpen = openPopover === 'history' ? 'none' : 'history';
-                      setOpenPopover(nextOpen);
-                      if (nextOpen === 'history') {
-                        void loadAppSessionHistory(tab.tabId, { autoLoadLatest: false });
-                      }
-                    }}
-                  >
-                    <History size={12} />
-                    <span>历史</span>
-                    {sessionHistory.length > 0 ? (
-                      <span className="gwb-ai-history-btn__count">
-                        {sessionHistory.length}/{WORKBENCH_HISTORY_LIMIT}
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="gwb-ai-history-btn"
-                    title="开启新对话（当前记录自动保留在历史中）"
-                    disabled={analyzing}
-                    data-testid="workbench-new-session-btn"
-                    onClick={() => {
-                      setOpenPopover('none');
-                      setDrawerTabMode('chat');
-                      startNewAppSession(tab.tabId);
-                    }}
-                  >
-                    <Plus size={12} />
-                    <span>新对话</span>
-                  </button>
-
-                  {openPopover === 'history' ? (
-                    <div className="gwb-ai-history-popover" role="dialog" aria-label="系统历史聊天记录" data-testid="workbench-history-popover">
-                      <div className="gwb-ai-history-popover__head">
-                        <span className="gwb-ai-history-popover__title">「{currentAppName}」聊天记录</span>
-                        <span className="gwb-ai-history-popover__limit">
-                          {analyzing
-                            ? '运行中点击可预览历史'
-                            : `保留最近 ${WORKBENCH_HISTORY_LIMIT} 条及文件`}
-                        </span>
-                      </div>
-                      {sessionHistoryLoading && sessionHistory.length === 0 ? (
-                        <div className="gwb-ai-history-popover__empty">
-                          <Loader2 size={13} className="gwb-spin" />
-                          <span>正在加载历史记录…</span>
-                        </div>
-                      ) : sessionHistory.length === 0 ? (
-                        <div className="gwb-ai-history-popover__empty">
-                          暂无历史记录，发送对话后将自动保留最近 {WORKBENCH_HISTORY_LIMIT} 条及对应文件。
-                        </div>
-                      ) : (
-                        <div className="gwb-ai-history-list">
-                          {sessionHistory.map((item) => {
-                            const isPreviewing = previewHistory?.session.wb_session_id === item.wb_session_id;
-                            const isCurrent = !previewHistory && activeSessionId === item.wb_session_id;
-                            const totalFiles =
-                              (item.attachment_count || 0) +
-                              (item.artifact_count || 0) +
-                              (item.screenshot_count || 0);
-                            return (
-                              <div
-                                key={item.wb_session_id}
-                                className={`gwb-ai-history-item${isCurrent || isPreviewing ? ' is-active' : ''}`}
-                              >
-                                <button
-                                  type="button"
-                                  className="gwb-ai-history-item__main"
-                                  onClick={() => {
-                                    setOpenPopover('none');
-                                    setDrawerTabMode('chat');
-                                    void selectAppSession(tab.tabId, item.wb_session_id);
-                                  }}
-                                >
-                                  <div className="gwb-ai-history-item__row">
-                                    <span className="gwb-ai-history-item__title">{item.title || '应用中心协同记录'}</span>
-                                    <span className="gwb-ai-history-item__time">
-                                      {formatRelativeSessionTime(item.updated_at)}
-                                    </span>
-                                  </div>
-                                  <div className="gwb-ai-history-item__meta">
-                                    {isPreviewing ? (
-                                      <span className="gwb-ai-history-item__status">预览中</span>
-                                    ) : isCurrent ? (
-                                      <span className="gwb-ai-history-item__status">当前</span>
-                                    ) : null}
-                                    <span>{item.message_count} 条消息</span>
-                                    {totalFiles > 0 ? (
-                                      <span className="gwb-ai-history-item__tag">
-                                        <Paperclip size={10} />
-                                        {totalFiles} 文件
-                                      </span>
-                                    ) : null}
-                                    {item.referenced_apps && item.referenced_apps.length > 0 ? (
-                                      <span className="gwb-ai-history-item__tag">
-                                        @{item.referenced_apps.map((r) => r.title).join('、')}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                </button>
-                                {deletingSessionIds[item.wb_session_id] ? (
-                                  <span className="gwb-ai-history-item__deleting" role="status">
-                                    <Loader2 size={12} className="gwb-spin" />
-                                    <span>删除中…</span>
-                                  </span>
-                                ) : confirmDeleteSessionId === item.wb_session_id ? (
-                                  <span className="gwb-ai-history-item__confirm" role="alertdialog" aria-label="确认删除">
-                                    <button
-                                      type="button"
-                                      className="gwb-ai-history-item__confirm-yes"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setConfirmDeleteSessionId(null);
-                                        void deleteAppSession(tab.tabId, item.wb_session_id);
-                                      }}
-                                    >
-                                      确认删除
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="gwb-ai-history-item__confirm-no"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setConfirmDeleteSessionId(null);
-                                      }}
-                                    >
-                                      取消
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="gwb-ai-history-item__del"
-                                    title="删除该条记录及对应文件"
-                                    aria-label={`删除「${item.title || '历史记录'}」`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setConfirmDeleteSessionId(item.wb_session_id);
-                                    }}
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            </div>
+            <div className="gwb-ai-main-col">
 
             {/* Unified Skill Precipitation & Recording Preview Modal */}
             {skillPreviewState ? (
               <SkillSavePreviewCard
                 open={skillPreviewState.modalVisible}
                 appName={currentAppName}
-                sourceType={skillPreviewState.sourceType}
                 loading={skillPreviewState.loading}
                 saving={savingSkill}
                 handoffBusy={handoffSkillBusy}
@@ -2497,7 +2167,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 hasFallbackDraft={Boolean(skillPreviewState.fallbackDraft)}
                 refineProgress={skillPreviewState.progress}
                 refineStartedAt={skillPreviewState.startedAt}
-                existingAppSkills={currentAppCompiledSkills}
                 onConfirm={handleConfirmSkillPreview}
                 onCancel={handleCancelSkillPreview}
                 onMinimizeLoading={() =>
@@ -2510,7 +2179,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             ) : null}
 
             {/* Cross-Tab Transfer Bar (@已打开标签页) */}
-            {otherOpenedTabs.length > 0 && drawerTabMode !== 'skills' ? (
+            {otherOpenedTabs.length > 0 && drawerTabMode === 'chat' ? (
               <div className="gwb-ai-crosstab-bar">
                 <span className="gwb-ai-crosstab-label">
                   <AtSign size={12} />
@@ -2535,7 +2204,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               </div>
             ) : null}
 
-            {drawerTabMode !== 'skills' ? (
+            {drawerTabMode === 'chat' ? (
               <WorkbenchReportHandoff
                 key={tab.tabId}
                 artifacts={messages.flatMap((message) => message.artifacts || [])}
@@ -2544,7 +2213,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
             ) : null}
 
             {/* One-click Undo Banner */}
-            {undoAvailable && drawerTabMode !== 'skills' ? (
+            {undoAvailable && drawerTabMode === 'chat' ? (
               <div className="gwb-ai-undo-banner">
                 <span>已高亮填入左侧表单，可随时还原</span>
                 <button
@@ -2558,66 +2227,146 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               </div>
             ) : null}
 
-            {/* Skills Panel View */}
-            {drawerTabMode === 'skills' ? (
+            {/* Full History View (In-drawer flat tab for Sidecar & Split modes) */}
+            {drawerTabMode === 'history' && !isFocusMode ? (
+              <WorkbenchHistoryView
+                key={`inline-${tab.tabId}`}
+                tabId={tab.tabId}
+                appId={tab.appId ?? 'default'}
+                sessions={sessionHistory}
+                total={sessionHistoryTotal}
+                hasMore={sessionHistoryHasMore}
+                loading={sessionHistoryLoading}
+                storageSummary={sessionHistoryStorage}
+                activeSessionId={activeSessionId}
+                previewSessionId={previewHistory?.session.wb_session_id ?? null}
+                analyzing={analyzing}
+                deletingSessionIds={deletingSessionIds}
+                onSelectSession={(sid) => {
+                  setDrawerTabMode('chat');
+                  void selectAppSession(tab.tabId, sid);
+                }}
+                onDeleteSession={(sid) => void deleteAppSession(tab.tabId, sid)}
+                onPatchSession={(sid, payload) => patchAppSessionMeta(tab.tabId, sid, payload)}
+                onReload={handleReloadHistory}
+                onOpenDeliverableUrl={(url, filename) => {
+                  const resolved = resolveSessionMediaUrl(url);
+                  if (!resolved) return;
+                  openFilePreview({
+                    filename,
+                    filePath: '',
+                    downloadUrl: resolved,
+                    previewUrl: appendInlinePreviewParam(resolved),
+                    subtitle: currentAppName,
+                    historyOnly: true,
+                  });
+                }}
+                formatTime={formatRelativeSessionTime}
+              />
+            ) : editor && drawerTabMode === 'skills' ? (
               <div className="gwb-ai-messages">
-                <div className="gwb-ai-skills-panel">
+                <TeachingPanel tabId={tab.tabId} tabUrl={tab.url} appId={tab.appId ?? 'default'} agentId={activeAgentId}
+                  mode={execMode} editor={editor} change={changeTeaching} disabled={Boolean(previewHistory || analyzing || occupied)} />
+              </div>
+            ) : drawerTabMode === 'skills' ? (
+              <div className="gwb-ai-messages">
+                <div className="gwb-ai-skills-panel gwb-unified-flows" data-testid="workbench-unified-flows-panel">
+                  <div className="gwb-unified-flows__head">
+                    <div className="gwb-unified-flows__title-wrap">
+                      <strong>{t('workbenchSkills.unifiedTitle')}</strong>
+                      {unifiedRecipeCount + unifiedDraftCount > 0 && (
+                        <span className="gwb-recipe-list__count">{unifiedRecipeCount + unifiedDraftCount}</span>
+                      )}
+                    </div>
+                    <div className="gwb-skill-heading__ops">
+                      <button
+                        type="button"
+                        className="gwb-portal-jump-btn"
+                        data-testid="workbench-open-flow-studio-btn"
+                        onClick={() => dispatchOpenWorkflowsStudio({ appId: tab.appId ?? 'default' })}
+                      >
+                        <span>{t('workbenchSkills.openStudio')}</span>
+                        <ArrowUpRight size={12.5} strokeWidth={2.2} className="gwb-portal-jump-btn__arrow" aria-hidden />
+                      </button>
+                      <button
+                        type="button"
+                        className="gwb-btn-secondary gwb-btn-sm"
+                        data-testid="skill-refresh"
+                        onClick={() => {
+                          notifyObservedRecipesChanged();
+                          setUnifiedRefreshNonce((n) => n + 1);
+                        }}
+                      >
+                        {t('workbenchSkills.refresh')}
+                      </button>
+                    </div>
+                  </div>
+
+                  {unifiedRecipeCount > 0 && unifiedDraftCount > 0 && (
+                    <div className="gwb-flow-filter-bar" role="tablist" aria-label={t('workbenchSkills.unifiedTitle')}>
+                      {(['all', 'data', 'action'] as const).map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          role="tab"
+                          aria-selected={flowTypeFilter === kind}
+                          className={`gwb-flow-filter-bar__btn${flowTypeFilter === kind ? ' is-active' : ''}`}
+                          onClick={() => setFlowTypeFilter(kind)}
+                        >
+                          {t(
+                            kind === 'all'
+                              ? 'workbenchSkills.filterAll'
+                              : kind === 'data'
+                                ? 'workbenchSkills.typeBadgeData'
+                                : 'workbenchSkills.typeBadgeAction',
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {!previewHistory && tab.appId && flowTypeFilter !== 'action' ? (
+                    <ObservedRecipeList
+                      appId={tab.appId}
+                      disabled={Boolean(occupied || analyzing)}
+                      unified
+                      onRun={handleRunObservedRecipe}
+                      onCountChange={setUnifiedRecipeCount}
+                      pushOverlay={pushOverlay}
+                      popOverlay={popOverlay}
+                    />
+                  ) : null}
+                  {!previewHistory && flowTypeFilter !== 'data' && <TaskDraftList key={[tab.tabId, tab.appId, activeAgentId, execMode].join('/')}
+                    appId={tab.appId ?? 'default'} agentId={activeAgentId} mode={execMode}
+                    tabId={tab.tabId} tabUrl={tab.url}
+                    selectedId={selectedRead}
+                    unified
+                    refreshNonce={unifiedRefreshNonce}
+                    onCountChange={setUnifiedDraftCount}
+                    automationDisabled={Boolean(occupied || analyzing)}
+                    disabled={Boolean(occupied || analyzing || inputText.trim() || attachments.length || pendingAttachments.length ||
+                      draftMentions.length || selectedExplicitSkill)}
+                    onEditTeaching={handleToggleRecord}
+                    onTrial={(prompt, draftTrial) => {
+                      setDrawerTabMode('chat');
+                      void runAiAnalysis(tab.tabId, app, prompt, { draftTrial });
+                    }} />}
+                  {!previewHistory && unifiedRecipeCount === 0 && unifiedDraftCount === 0 && (
+                    <div className="gwb-unified-flows__empty">
+                      <span>{t('workbenchSkills.unifiedEmpty')}</span>
+                    </div>
+                  )}
                   <div className="gwb-ai-skills-panel__head">
-                    <span>已沉淀技能</span>
+                    <span>{t('workbenchSkills.record')}</span>
                     <button
                       type="button"
                       className="gwb-btn-secondary gwb-btn-sm"
                       onClick={() => void handleToggleRecord()}
                     >
-                      {isRecording ? '停止录制' : '+ 录制新技能'}
+                      {t('workbenchTeaching.title')}
                     </button>
                   </div>
-                  {compiledSkills.length === 0 && recordedSkills.length === 0 ? (
-                    <div className="gwb-ai-skills-empty">
-                      暂无已沉淀的应用中心技能。在对话中跑通一次流程后可一键沉淀，或点击顶栏「录制」示范操作直接生成。
-                    </div>
-                  ) : (
-                    <div className="gwb-ai-skills-list">
-                      {currentAppCompiledSkills.map((sk) => renderCompiledSkillCard(sk, true))}
-                      {currentAppCompiledSkills.length > 0 && otherAppCompiledSkills.length > 0 ? (
-                        <div className="gwb-ai-skills-divider">
-                          <span>其他系统技能</span>
-                        </div>
-                      ) : null}
-                      {otherAppCompiledSkills.map((sk) => renderCompiledSkillCard(sk, false))}
-                      {recordedSkills.map((sk) => (
-                        <div key={sk.slug} className="gwb-ai-skill-item">
-                          <div className="gwb-ai-skill-item__title">
-                            <Layers size={13} className="gwb-ai-skill-item__icon" />
-                            <span>{sk.name}</span>
-                          </div>
-                          <div className="gwb-ai-skill-item__meta">
-                            <span>{sk.app_name || '通用系统'}</span>
-                            <span>· {sk.step_count} 步</span>
-                          </div>
-                          {sk.description ? (
-                            <div className="gwb-ai-skill-item__desc">{sk.description}</div>
-                          ) : null}
-                          <div className="gwb-ai-skill-item__actions">
-                            <button
-                              type="button"
-                              className="gwb-btn-primary gwb-btn-sm"
-                              onClick={() => {
-                                if (execMode !== 'guided_auto') {
-                                  setTabExecMode(tab.tabId, 'guided_auto', app);
-                                }
-                                setDrawerTabMode('chat');
-                                void handleSend(`请按照已沉淀技能「${sk.name}」的步骤要求，在当前页面协同执行该流程。`);
-                              }}
-                            >
-                              <Play size={11} />
-                              协同运行
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <p className="gwb-ai-skills-panel__guide">{t('workbenchRecipe.tabGuide')}</p>
                 </div>
               </div>
             ) : (
@@ -2638,6 +2387,16 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         <span className="gwb-ai-history-preview-banner__title">
                           正在查看历史：{previewHistory.session.title || '应用中心协同记录'}
                         </span>
+                        {previewHistory.session.binding_identity?.binding_source ? (
+                          <span
+                            className="gwb-ai-history-preview-banner__sub"
+                            data-testid="workbench-history-binding-badge"
+                          >
+                            {t(resolveBindingSourceLabelKey(previewHistory.session.binding_identity.binding_source))}
+                            {' · '}
+                            {t('workbenchAssistants.bindingSource.readOnlyHistory')}
+                          </span>
+                        ) : null}
                         {analyzing ? (
                           <span className="gwb-ai-history-preview-banner__sub">
                             <span className="gwb-live-pulse gwb-live-pulse--sm" aria-hidden="true" />
@@ -2691,7 +2450,25 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   </div>
                 ) : null}
 
-                {(previewHistory ? previewHistory.messages : messages).map((msg) => {
+                {(() => {
+                  const displayedMessages = previewHistory ? previewHistory.messages : messages;
+                  return displayedMessages.map((msg, msgIdx) => {
+                  const prevDisplayedMsg = msgIdx > 0 ? displayedMessages[msgIdx - 1] : null;
+                  const showContinuationDivider =
+                    !msg.continuedFromSessionId &&
+                    Boolean(prevDisplayedMsg?.continuedFromSessionId);
+                  const isHistoricalMsg = Boolean(
+                    previewHistory || msg.historyVerification || msg.continuedFromSessionId,
+                  );
+                  const continuationDividerEl = showContinuationDivider ? (
+                    <div
+                      className="gwb-history-continue-divider"
+                      role="separator"
+                      data-testid="workbench-history-continuation-divider"
+                    >
+                      <span>{t('workbenchHistory.continuationDivider')}</span>
+                    </div>
+                  ) : null;
                   const isCopied = copiedMessageId === msg.id;
                   const isRefiningThisMsg =
                     Boolean(skillPreviewState?.loading && skillPreviewState.sourceMessageId === msg.id);
@@ -2720,7 +2497,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
                   if (msg.role === 'user') {
                     return (
-                      <div key={msg.id} className="gwb-ai-msg-user-group">
+                      <Fragment key={msg.id}>
+                        {continuationDividerEl}
+                        <div className="gwb-ai-msg-user-group">
                         <div className="gwb-ai-msg gwb-ai-msg--user">
                           {msg.explicitSkill ? (
                             <div className="gwb-ai-msg__atts">
@@ -2741,12 +2520,21 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                     key={`${att.attachment_id || att.filename}-${idx}`}
                                     type="button"
                                     className="gwb-ai-att-pill gwb-ai-att-pill--clickable"
-                                    title={`点击打开「${att.filename}」`}
+                                    title={att.download_url ? t('workbenchLightbox.clickToPreview', { filename: att.filename }) : t('workbenchLightbox.clickToOpen', { filename: att.filename })}
                                     onClick={() => {
-                                      if (att.local_path && window.jiuwenDesktop?.openLocalFile) {
+                                      if (att.download_url) {
+                                        const resolved = resolveSessionMediaUrl(att.download_url);
+                                        openFilePreview({
+                                          filename: att.filename,
+                                          filePath: att.local_path || '',
+                                          downloadUrl: resolved,
+                                          previewUrl: appendInlinePreviewParam(resolved),
+                                          sizeBytes: att.size_bytes,
+                                          subtitle: currentAppName,
+                                          historyOnly: !att.local_path,
+                                        });
+                                      } else if (att.local_path && window.jiuwenDesktop?.openLocalFile) {
                                         void window.jiuwenDesktop.openLocalFile(att.local_path);
-                                      } else if (att.download_url) {
-                                        window.open(resolveSessionMediaUrl(att.download_url), '_blank', 'noopener,noreferrer');
                                       }
                                     }}
                                   >
@@ -2767,7 +2555,25 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             </div>
                           ) : null}
 
-                          <div className="gwb-ai-msg__text">{msg.content}</div>
+                          {msg.observedRecipeRun ? (
+                            <div className="gwb-ai-recipe-run-bubble" data-testid="workbench-recipe-run-bubble">
+                              <div className="gwb-ai-recipe-run-bubble__head">
+                                <Zap size={12} aria-hidden="true" />
+                                <span className="gwb-ai-recipe-run-bubble__tag">{t('workbenchRecipe.runTag')}</span>
+                                <strong className="gwb-ai-recipe-run-bubble__name">{msg.observedRecipeRun.name}</strong>
+                              </div>
+                              {(msg.observedRecipeRun.menuPath?.length || msg.observedRecipeRun.metricLabels?.length) ? (
+                                <div className="gwb-ai-recipe-run-bubble__meta">
+                                  {[
+                                    msg.observedRecipeRun.menuPath?.length ? msg.observedRecipeRun.menuPath.join(' → ') : '',
+                                    msg.observedRecipeRun.metricLabels?.length ? msg.observedRecipeRun.metricLabels.join(' · ') : '',
+                                  ].filter(Boolean).join(' · ')}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <div className="gwb-ai-msg__text">{msg.content}</div>
+                          )}
                         </div>
 
                         <div className="gwb-ai-msg-user-actions">
@@ -2783,30 +2589,79 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             {isCopied ? <span>已复制</span> : null}
                           </button>
                         </div>
-                      </div>
+                        </div>
+                      </Fragment>
                     );
                   }
 
                   const turnOutcome = resolveWorkbenchTurnOutcome(msg);
-                  const reviewNotice = resolveWorkbenchReviewNotice(msg);
+                  const rawReviewNotice = resolveWorkbenchReviewNotice(msg);
+                  const hasVisibleVerdict = !isHistoricalMsg;
+                  const reviewNotice =
+                    rawReviewNotice &&
+                    hasVisibleVerdict &&
+                    turnOutcome === 'incomplete' &&
+                    rawReviewNotice.reasons.every((reason) => reason === 'incomplete_turn' || reason === 'step_error')
+                      ? null
+                      : rawReviewNotice;
+                  const collections = msg.collections || [];
+                  const evidenceSummary = collections.length
+                    ? (() => {
+                        const rowEntry = collections.find((entry) => typeof entry.coverage?.captured_rows === 'number');
+                        const isHistorical = isHistoricalMsg;
+                        const unverifiedCount = collections.filter(
+                          (entry) => !isCollectionItemVerified(entry, isHistorical),
+                        ).length;
+                        const issueCount = collections.filter(
+                          (entry) => !isCollectionItemVerified(entry, isHistorical) && !isCollectionItemCleanObserved(entry, isHistorical),
+                        ).length;
+                        return {
+                          count: collections.length,
+                          rows: rowEntry?.coverage?.captured_rows,
+                          isHistorical,
+                          unverifiedCount,
+                          issueCount,
+                        };
+                      })()
+                    : null;
+                  const diagCode = formatWorkbenchDiagnosticCode({
+                    sessionId: msg.continuedFromSessionId || effectiveSessionId,
+                    turnId: msg.runtimeTurnId,
+                    requestId: msg.runtimeRequestId,
+                    runId: msg.runtimeRun?.runId,
+                    code: msg.errorCode,
+                    detailKey: msg.errorDetailKey,
+                    outcome: turnOutcome,
+                  });
+                  const showUserDiagCopy = Boolean(
+                    !developerModeEnabled && diagCode && shouldOfferUserDiagnosticCopy(msg, turnOutcome),
+                  );
                   return (
+                  <Fragment key={msg.id}>
+                  {continuationDividerEl}
                   <div
-                    key={msg.id}
                     className={`gwb-ai-msg gwb-ai-msg--${msg.role}${turnOutcome === 'failed' ? ' gwb-ai-msg--error' : ''}`}
                   >
                     <div className="gwb-ai-msg__meta">
                       <span className="gwb-ai-inline-label">
                         <span>{msg.agentName || '应用助理'}</span>
                         {msg.usedVisualFallback ? (
-                          <span className="gwb-ai-vision-tag" title="本次回答自动结合了页面视觉识别">
+                          <span className="gwb-ai-vision-tag" title={t('workbenchCollection.visionHint')}>
                             <Eye size={10} />
-                            视觉辅助
+                            {t('workbenchCollection.visionBadge')}
                           </span>
                         ) : null}
                       </span>
                       <span className="gwb-ai-msg__meta-right">
                         {msg.modelUsed ? <span className="gwb-ai-msg__model">{msg.modelUsed}</span> : null}
-                        {msg.content ? (
+                        {diagCode ? (
+                          <WorkbenchDiagCopyButton
+                            payload={diagCode}
+                            variant={developerModeEnabled ? 'debug' : 'subtle'}
+                            onFailed={() => toast.open({ content: t('workbenchDiag.copyFailed'), variant: 'error' })}
+                          />
+                        ) : null}
+                        {msg.content && !msg.historyVerification && turnOutcome !== 'reply' && turnOutcome !== 'blocked' ? (
                           <button
                             type="button"
                             className={`gwb-ai-msg-copy-btn gwb-ai-msg-copy-btn--inline${isCopied ? ' is-copied' : ''}`}
@@ -2819,7 +2674,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         ) : null}
                       </span>
                     </div>
-
                     {msg.explicitSkill ? (
                       <div className="gwb-ai-msg__atts">
                         <span className="gwb-ai-explicit-skill-chip">
@@ -2839,12 +2693,21 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                               key={`${att.attachment_id || att.filename}-${idx}`}
                               type="button"
                               className="gwb-ai-att-pill gwb-ai-att-pill--clickable"
-                              title={`点击打开「${att.filename}」`}
+                              title={att.download_url ? t('workbenchLightbox.clickToPreview', { filename: att.filename }) : t('workbenchLightbox.clickToOpen', { filename: att.filename })}
                               onClick={() => {
-                                if (att.local_path && window.jiuwenDesktop?.openLocalFile) {
+                                if (att.download_url) {
+                                  const resolved = resolveSessionMediaUrl(att.download_url);
+                                  openFilePreview({
+                                    filename: att.filename,
+                                    filePath: att.local_path || '',
+                                    downloadUrl: resolved,
+                                    previewUrl: appendInlinePreviewParam(resolved),
+                                    sizeBytes: att.size_bytes,
+                                    subtitle: currentAppName,
+                                    historyOnly: !att.local_path,
+                                  });
+                                } else if (att.local_path && window.jiuwenDesktop?.openLocalFile) {
                                   void window.jiuwenDesktop.openLocalFile(att.local_path);
-                                } else if (att.download_url) {
-                                  window.open(resolveSessionMediaUrl(att.download_url), '_blank', 'noopener,noreferrer');
                                 }
                               }}
                             >
@@ -2865,30 +2728,245 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </div>
                     ) : null}
 
+                    {/* 1. Execution Process Timeline (First: what steps ran & where it stopped) */}
                     {msg.timeline && msg.timeline.length > 0 ? (
                       <CompletedSpanTimelineCard spans={msg.timeline} outcome={turnOutcome} />
                     ) : msg.stepTrace && msg.stepTrace.length > 0 ? (
                       <StepTraceCard steps={msg.stepTrace} outcome={turnOutcome} />
                     ) : null}
 
-                    {msg.role === 'assistant' ? (
+                    {/* 2. Outcome Verdict, Explanation & Primary Recovery Actions (Below steps) */}
+                    {msg.historyVerification === 'unknown' ? (
+                      <div className="gwb-ai-risk-card gwb-collection-card gwb-collection-card--caution" role="note">
+                        {t('workbenchRuntime.historyUnverified')}
+                      </div>
+                    ) : null}
+                    {hasVisibleVerdict && (
+                      <div
+                        className={'gwb-verdict gwb-verdict--' + turnOutcome}
+                        role={turnOutcome === 'failed' ? 'alert' : 'status'}
+                        data-testid={'workbench-verdict-' + msg.id}
+                      >
+                        <div className="gwb-verdict__head">
+                          <span className="gwb-verdict__icon" aria-hidden="true">
+                            {turnOutcome === 'completed' || turnOutcome === 'observed' ? (
+                              <CheckCircle2 size={14} />
+                            ) : turnOutcome === 'failed' ? (
+                              <ShieldAlert size={14} />
+                            ) : turnOutcome === 'blocked' ? (
+                              <Compass size={14} />
+                            ) : turnOutcome === 'incomplete' ? (
+                              <AlertTriangle size={14} />
+                            ) : (
+                              <Circle size={12} />
+                            )}
+                          </span>
+                          <div className="gwb-verdict__copy">
+                            <div className="gwb-verdict__title-row">
+                              <strong>{t(msg.taskPlan?.draft_id || msg.taskPlan?.intent.sources[0]?.kind === 'mcp'
+                                ? 'workbenchPlan.pending' : 'workbenchVerification.outcome.' + turnOutcome)}</strong>
+                              {turnOutcome === 'observed' && !(msg.taskPlan?.draft_id || msg.taskPlan?.intent.sources[0]?.kind === 'mcp') ? (
+                                <span className="gwb-verdict__badge gwb-verdict__badge--advisory">
+                                  {t('workbenchVerification.outcome.observedBadge')}
+                                </span>
+                              ) : null}
+                            </div>
+                            {(msg.excelArtifact || msg.artifacts?.length) ? (
+                              <div className="gwb-verdict__sub">
+                                {t(turnOutcome === 'completed' ? 'workbenchVerification.filesVerified' : 'workbenchVerification.reviewOnly')}
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {turnOutcome === 'reply' || msg.historyVerification ? (
+                      <details className="gwb-verdict-detail" data-testid={'workbench-advice-' + msg.id}>
+                        <summary>{t(msg.historyVerification ? 'workbenchVerification.past' : 'workbenchVerification.advice')}</summary>
+                        <div className="gwb-ai-msg__text">{msg.content}</div>
+                      </details>
+                    ) : turnOutcome === 'incomplete' || turnOutcome === 'blocked' ? (
+                      msg.content ? <div className="gwb-ai-msg__text">{msg.content}</div> : null
+                    ) : msg.role === 'assistant' && !['observed', 'completed'].includes(turnOutcome) ? (
                       <MarkdownRenderer
                         content={msg.content}
                         className="gwb-ai-msg__markdown chat-markdown"
                         testId="workbench-ai-msg-markdown"
                       />
                     ) : (
-                      <div className="gwb-ai-msg__text">{msg.content}</div>
+                      msg.content ? <div className="gwb-ai-msg__text">{msg.content}</div> : null
                     )}
-                    {msg.pageTrend ? <WorkbenchPageTrendCard chart={msg.pageTrend} /> : null}
+                    {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg && msg.recovery ? (
+                      <div className="gwb-recovery-actions" data-testid="workbench-recovery-actions">
+                        {msg.recovery.action === 'continue_on_current_page' && msg.recovery.original_prompt ? (
+                          <button
+                            type="button"
+                            className="gwb-btn-primary gwb-btn-sm"
+                            onClick={() => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, { resumeOnCurrentPage: true });
+                            }}
+                          >
+                            {t('workbenchPlan.continueOnCurrentPage')}
+                          </button>
+                        ) : null}
+                        {msg.recovery.action === 'switch_guided_mode' && msg.recovery.original_prompt ? (
+                          <button
+                            type="button"
+                            className="gwb-btn-primary gwb-btn-sm"
+                            onClick={() => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              setTabExecMode(tab.tabId, 'guided_auto', app);
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, { resumeOnCurrentPage: true });
+                            }}
+                          >
+                            {t('workbenchPlan.switchGuidedMode')}
+                          </button>
+                        ) : null}
+                        {msg.recovery.action === 'retry' && msg.recovery.original_prompt ? (
+                          <button
+                            type="button"
+                            className="gwb-btn-primary gwb-btn-sm"
+                            onClick={() => {
+                              if (msg.recovery?.original_prompt) {
+                                void runAiAnalysis(tab.tabId, app, msg.recovery.original_prompt);
+                              }
+                            }}
+                          >
+                            {t('workbenchPlan.retry')}
+                          </button>
+                        ) : null}
+                        {msg.recovery.original_prompt ? (
+                          <button
+                            type="button"
+                            className="gwb-btn-secondary gwb-btn-sm"
+                            onClick={() => {
+                              const prompt = msg.recovery?.original_prompt || '';
+                              if (!prompt) return;
+                              handleComposerChange(prompt, prompt.length);
+                              textareaRef.current?.focus();
+                            }}
+                          >
+                            {t('workbenchPlan.edit')}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg && msg.taskPlan && (
+                      <TaskPlanCard plan={msg.taskPlan} t={t}
+                        disabled={Boolean(inputText || attachments.length || pendingAttachments.length)}
+                        onConfirm={(plan) => void runAiAnalysis(tab.tabId, app, plan.original, { taskPlan: plan, taskContract: plan.read_contract })}
+                        onEdit={(prompt) => {
+                          if (msg.taskPlan?.draft_id) {
+                            setSelectedRead(msg.taskPlan.draft_id);
+                            setDrawerTabMode('skills');
+                            return;
+                          }
+                          handleComposerChange(prompt, prompt.length);
+                          textareaRef.current?.focus();
+                        }}
+                      />
+                    )}
+                    {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg &&
+                      msg.taskPlan?.draft_id && msg.taskPlan.intent.sources[0]?.kind === 'api' && msg.taskPlan.read_contract && (
+                      <WorkbenchScopeCard plan={msg.taskPlan.read_contract} t={t}
+                        tabName={(id) => openTabs.find((item) => item.tabId === id)?.title}
+                        disabled={Boolean(inputText || attachments.length || pendingAttachments.length)}
+                        onConfirm={() => {
+                          const plan = msg.taskPlan;
+                          if (!plan?.read_contract) return;
+                          void runAiAnalysis(tab.tabId, app, plan.original, { taskPlan: plan, taskContract: plan.read_contract,
+                            mentionTabIds: plan.read_contract.sources.map((s) => s.tab_id).filter((id) => id !== tab.tabId) });
+                        }}
+                      />
+                    )}
+                    {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg && msg.verificationCandidate && (
+                      <WorkbenchScopeCard plan={msg.verificationCandidate} t={t}
+                        tabName={(id) => openTabs.find((item) => item.tabId === id)?.title}
+                        disabled={Boolean(inputText || attachments.length || pendingAttachments.length)}
+                        onConfirm={() => {
+                              const plan = msg.verificationCandidate;
+                              if (!plan) return;
+                              void runAiAnalysis(tab.tabId, app, msg.taskPlan?.original || t('workbenchVerification.repeatPrompt'), {
+                                taskPlan: msg.taskPlan,
+                                taskContract: plan,
+                                mentionTabIds: plan.sources.map((source) => source.tab_id).filter((id) => id !== tab.tabId),
+                              });
+                        }}
+                      />
+                    )}
+                    {!isHistoricalMsg && msg.runtimeRun && getLiveRunSession(tab.tabId, msg.runtimeRun.sessionId) ? (
+                      <button
+                        type="button"
+                        className="gwb-btn-secondary gwb-btn-sm"
+                        onClick={() => {
+                          const run = msg.runtimeRun;
+                          const instanceId = run && getLiveRunSession(tab.tabId, run.sessionId);
+                          if (run && instanceId) setInspectedRun({ ...run, instanceId, tabId: tab.tabId });
+                        }}
+                      >
+                        {t('workbenchRuntime.viewRun')}
+                      </button>
+                    ) : null}
+
+                    {/* 3. Primary Deliverables: Charts & Delivered Files */}
+                    {msg.pageTrend ? (
+                      <WorkbenchPageTrendCard
+                        chart={msg.pageTrend}
+                        headerAction={(
+                          <button
+                            type="button"
+                            className="gwb-card-expand-icon"
+                            data-testid="workbench-artifact-expand"
+                            title={t('workbenchLightbox.expandCard')}
+                            aria-label={t('workbenchLightbox.expandCard')}
+                            onClick={() =>
+                              setLightboxContent({
+                                title: msg.pageTrend?.title || t('workbenchLightbox.chartTitle'),
+                                subtitle: currentAppName,
+                                kind: 'trend',
+                                payload: msg.pageTrend,
+                              })
+                            }
+                          >
+                            <Maximize2 size={12} />
+                          </button>
+                        )}
+                      />
+                    ) : null}
                     {msg.analysisCharts?.map(({ datasetId, chart }) => (
-                      <WorkbenchPageTrendCard key={datasetId} chart={chart} />
+                      <WorkbenchPageTrendCard
+                        key={datasetId}
+                        chart={chart}
+                        headerAction={(
+                          <button
+                            type="button"
+                            className="gwb-card-expand-icon"
+                            data-testid="workbench-artifact-expand"
+                            title={t('workbenchLightbox.expandCard')}
+                            aria-label={t('workbenchLightbox.expandCard')}
+                            onClick={() =>
+                              setLightboxContent({
+                                title: chart.title || t('workbenchLightbox.chartTitle'),
+                                subtitle: currentAppName,
+                                kind: 'trend',
+                                payload: chart,
+                              })
+                            }
+                          >
+                            <Maximize2 size={12} />
+                          </button>
+                        )}
+                      />
                     ))}
 
-                    {/* Delivered Generic Office / Script Artifacts (M3: PPTX/DOCX/PDF/XLSX) */}
                     {/* Delivered Generic Office / Script Artifacts (Unified Library-Style File Cards) */}
                     {msg.artifacts && msg.artifacts.length > 0 ? (
-                      <div className="gwb-ai-generic-artifacts">
+                      <div className="gwb-ai-generic-artifacts" data-testid="workbench-ai-drawer-delivery-files">
                         {Array.from(
                           new Map(
                             msg.artifacts.map((art) => [
@@ -2905,8 +2983,12 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             fileExists={art.file_exists}
                             subtitle={art.summary}
                             appName={currentAppName}
-                            canArchive={art.can_archive !== false}
-                            onHandoffToTaskSpace={() =>
+                            historicalDownloadUrl={isHistoricalMsg || art.receiptSessionId
+                              ? verifiedHistoryArtifactUrl(art.receiptSessionId || msg.continuedFromSessionId || previewHistory?.session.wb_session_id || '', msg.runtimeTurnId || '', art.historyArtifactRef)
+                              : undefined}
+                            canArchive={!isHistoricalMsg && !art.receiptSessionId && art.can_archive !== false}
+                            onPreview={openFilePreview}
+                            onHandoffToTaskSpace={isHistoricalMsg || art.receiptSessionId ? undefined : () =>
                               handoffFileToTaskSpace(
                                 {
                                   file_path: art.file_path,
@@ -2920,6 +3002,97 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           />
                         ))}
                       </div>
+                    ) : null}
+
+                    {/* 4. Data & Verification Evidence Group (Collapsible below steps, verdict & deliverables) */}
+                    {evidenceSummary ? (
+                      <details className="gwb-evidence-group" data-testid="workbench-evidence-group">
+                        <summary className="gwb-evidence-group__summary">
+                          <span className="gwb-evidence-group__left">
+                            <Database size={13} aria-hidden="true" />
+                            <span className="gwb-evidence-group__title">
+                              {t('workbenchCollection.evidenceGroupTitle')}
+                            </span>
+                            <span className="gwb-evidence-group__count">
+                              {t('workbenchCollection.evidenceGroupCount', { count: evidenceSummary.count })}
+                            </span>
+                          </span>
+                          <span className="gwb-evidence-group__right">
+                            {evidenceSummary.rows !== undefined ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
+                                {t('workbenchCollection.evidenceRowsShort', { rows: evidenceSummary.rows })}
+                              </span>
+                            ) : null}
+                            {evidenceSummary.isHistorical ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
+                                {t('workbenchCollection.evidenceHistorySummary')}
+                              </span>
+                            ) : evidenceSummary.issueCount > 0 ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--caution">
+                                {t('workbenchCollection.evidencePendingCount', { count: evidenceSummary.issueCount })}
+                              </span>
+                            ) : evidenceSummary.unverifiedCount > 0 ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
+                                {t('workbenchCollection.evidenceLiveSummary')}
+                              </span>
+                            ) : (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--verified">
+                                {t('workbenchCollection.evidenceAllVerified')}
+                              </span>
+                            )}
+                            <ChevronDown size={13} className="gwb-evidence-group__chevron" aria-hidden="true" />
+                          </span>
+                        </summary>
+                        <div className="gwb-evidence-group__list">
+                          {collections.map((item, index) => (
+                            <WorkbenchCollectionCard
+                              key={item.dataset_id || `collection-${index}`}
+                              item={item}
+                              t={t}
+                              history={isHistoricalMsg}
+                              turnId={index === 0 ? msg.runtimeTurnId : undefined}
+                              diagCopyAction={
+                                index === 0 && diagCode ? (
+                                  <WorkbenchDiagCopyButton
+                                    payload={diagCode}
+                                    variant="debug"
+                                    onFailed={() => toast.open({ content: t('workbenchDiag.copyFailed'), variant: 'error' })}
+                                  />
+                                ) : undefined
+                              }
+                              onPage={!analyzing ? () => setAiDrawerOpen(false) : undefined}
+                              onDraft={!analyzing && !inputText && displayedMessages[displayedMessages.length - 1] === msg
+                                ? (draft) => {
+                                    handleComposerChange(draft, draft.length);
+                                    textareaRef.current?.focus();
+                                  }
+                                : undefined}
+                              headerAction={(
+                                <button
+                                  type="button"
+                                  className="gwb-card-expand-icon"
+                                  data-testid="workbench-artifact-expand"
+                                  title={t('workbenchLightbox.expandCard')}
+                                  aria-label={t('workbenchLightbox.expandCard')}
+                                  onClick={() =>
+                                    setLightboxContent({
+                                      title: item.name || t('workbenchLightbox.collectionTitle'),
+                                      subtitle: currentAppName,
+                                      kind: 'collection',
+                                      payload: item,
+                                      historical: isHistoricalMsg,
+                                      turnId: index === 0 ? msg.runtimeTurnId : undefined,
+                                      diagCode: index === 0 ? diagCode : undefined,
+                                    })
+                                  }
+                                >
+                                  <Maximize2 size={12} />
+                                </button>
+                              )}
+                            />
+                          ))}
+                        </div>
+                      </details>
                     ) : null}
 
                     {/* Delivered Page Screenshots */}
@@ -2961,14 +3134,19 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         sizeBytes={msg.excelArtifact.size_bytes}
                         fileExists={msg.excelArtifact.file_exists}
                         badgeText={
-                          msg.excelArtifact.source_channel === 'api'
-                            ? `精准抓取 · ${msg.excelArtifact.summary.total_records}条`
+                          isHistoricalMsg ? t('workbenchRuntime.historyFile')
+                            : msg.excelArtifact.source_channel === 'api'
+                            ? t('workbenchRuntime.observedRows', { count: msg.excelArtifact.summary.total_records })
                             : `页面提取 · ${msg.excelArtifact.pages_fetched}页`
                         }
                         badgeVariant={msg.excelArtifact.source_channel}
                         appName={currentAppName}
-                        canArchive={true}
-                        onHandoffToTaskSpace={() => handoffArtifactToTaskSpace(msg.excelArtifact!, currentAppName)}
+                        historicalDownloadUrl={isHistoricalMsg || msg.excelArtifact.receiptSessionId
+                          ? verifiedHistoryArtifactUrl(msg.excelArtifact.receiptSessionId || msg.continuedFromSessionId || previewHistory?.session.wb_session_id || '', msg.runtimeTurnId || '', msg.excelArtifact.historyArtifactRef)
+                          : undefined}
+                        canArchive={!isHistoricalMsg && !msg.excelArtifact.receiptSessionId}
+                        onPreview={openFilePreview}
+                        onHandoffToTaskSpace={isHistoricalMsg || msg.excelArtifact.receiptSessionId ? undefined : () => handoffArtifactToTaskSpace(msg.excelArtifact!, currentAppName)}
                       >
                         <div className="gwb-ai-artifact-card__kpi">
                           <span>总计：{msg.excelArtifact.summary.total_records} 条</span>
@@ -2999,29 +3177,56 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </WorkbenchFileCard>
                     ) : null}
 
-                    {/* Chat-to-Skill Conversion Bar */}
-                    {msg.role === 'assistant' &&
-                    turnOutcome === 'completed' &&
-                    (msg.canCompileSkill === true ||
-                      Boolean(msg.compiledSkillSlug) ||
-                      (msg.stepTrace && msg.stepTrace.length > 0) ||
-                      Boolean(msg.excelArtifact) ||
-                      (msg.artifacts && msg.artifacts.length > 0)) ? (
+                    {!isHistoricalMsg && msg.flowProposals && msg.flowProposals.length > 0 ? (
+                      msg.flowProposals.map((proposal) => {
+                        let targetOrigin: string | undefined;
+                        try {
+                          const targetTab = openTabs.find((x) => x.tabId === proposal.tab_id);
+                          const rawUrl = targetTab?.url || (proposal.tab_id === tab.tabId ? tab.url : '');
+                          if (rawUrl) targetOrigin = new URL(rawUrl).origin;
+                        } catch {}
+                        return (
+                          <FlowProposalCard
+                            key={proposal.proposal_id}
+                            proposal={proposal}
+                            sessionId={effectiveSessionId || ''}
+                            agentId={activeAgentId}
+                            mode={execMode}
+                            disabled={Boolean(analyzing || occupied)}
+                            expectedOrigin={targetOrigin}
+                          />
+                        );
+                      })
+                    ) : null}
+
+                    {!isHistoricalMsg && turnOutcome === 'observed' && msg.recipeCandidate ? (
+                      <SaveObservedRecipeBar
+                        key={`recipe-${msg.id}`}
+                        candidate={msg.recipeCandidate}
+                        disabled={analyzing}
+                      />
+                    ) : null}
+                    {!isHistoricalMsg && turnOutcome === 'completed' && msg.verifiedInput &&
+                      msg.verifiedInput.session_instance_id === getLiveRunSession(tab.tabId, msg.verifiedInput.wb_session_id) && (
+                        <>
+                          <VerifiedDraftCard key={msg.verifiedInput.run_id} source={msg.verifiedInput} disabled={analyzing} />
+                          <WorkbenchExtensionSupplementCard
+                            key={`ext-${msg.verifiedInput.run_id}`}
+                            sourceSessionId={msg.verifiedInput.wb_session_id}
+                            sourceRunId={msg.verifiedInput.run_id}
+                            disabled={analyzing}
+                          />
+                        </>
+                      )}
+                    {!isHistoricalMsg && !msg.verifiedInput && msg.role === 'assistant' &&
+                    turnOutcome === 'completed' && (msg.canCompileSkill === true || Boolean(msg.compiledSkillSlug)) ? (
                       <div className="gwb-ai-skillize-bar" data-testid="workbench-ai-skill-save">
                         {msg.compiledSkillSlug ? (
                           <div className="gwb-ai-skillize-done">
                             <span className="gwb-ai-inline-label">
                               <CheckCircle2 size={13} />
-                              已沉淀为可复用技能
+                              {t('workbenchSkills.trace')}
                             </span>
-                            <button
-                              type="button"
-                              className="gwb-btn-secondary gwb-btn-sm"
-                              onClick={() => openCapabilityHubExpertCreator(msg.compiledSkillSlug || null)}
-                            >
-                              <Bot size={12} />
-                              组装专属助手
-                            </button>
                           </div>
                         ) : isRefiningThisMsg && refineStageSummary ? (
                           <div className="gwb-ai-skillize-live" role="status" data-testid="workbench-skillize-live-card">
@@ -3143,7 +3348,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             className="gwb-ai-skillize-btn"
                             disabled={Boolean(skillPreviewState?.loading)}
                             onClick={() => {
-                              const currentMsgs = previewHistory ? previewHistory.messages : messages;
+                              const currentMsgs = messages;
                               const msgIdx = currentMsgs.findIndex((m) => m.id === msg.id);
                               let prevUserPrompt = '';
                               for (let i = msgIdx - 1; i >= 0; i -= 1) {
@@ -3203,7 +3408,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                 );
                               }
                               void openSkillRefinePreview({
-                                sourceType: 'chat_trace',
                                 sourceMessageId: msg.id,
                                 userIntent: prevUserPrompt || msg.content.slice(0, 200),
                                 pageTitle: tab.title || currentAppName,
@@ -3216,9 +3420,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             }}
                           >
                             <Sparkles size={12} />
-                            {msg.stepTrace && msg.stepTrace.length > 0
-                              ? `将本次 ${msg.stepTrace.length} 步沉淀为标准技能`
-                              : '将本轮流程沉淀为标准技能'}
+                            {t('workbenchSkills.prepareTrace')}
                           </button>
                         )}
                       </div>
@@ -3277,35 +3479,54 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           </div>
                         ) : null}
 
-                        <div className="gwb-ai-plan-actions">
-                          <button
-                            type="button"
-                            className="gwb-btn-primary gwb-btn-sm"
-                            data-testid="workbench-apply-fill-plan"
-                            disabled={analyzing}
-                            onClick={() => void applyFillPlanToTab(tab.tabId, app, msg.id, msg.fillPlan || [])}
-                          >
-                            <Zap size={13} />
-                            {msg.fillAppliedCount != null ? '重新高亮填入' : '一键填入左侧表单'}
-                          </button>
-                          {undoAvailable ? (
+                        {!isHistoricalMsg ? (
+                          <div className="gwb-ai-plan-actions">
                             <button
                               type="button"
-                              className="gwb-btn-secondary gwb-btn-sm"
-                              onClick={() => void undoTabLastFill(tab.tabId, app)}
+                              className="gwb-btn-primary gwb-btn-sm"
+                              data-testid="workbench-apply-fill-plan"
+                              disabled={analyzing}
+                              onClick={() => void applyFillPlanToTab(tab.tabId, app, msg.id, msg.fillPlan || [])}
                             >
-                              <RotateCcw size={12} />
-                              一键撤销
+                              <Zap size={13} />
+                              {msg.fillAppliedCount != null ? '重新高亮填入' : '一键填入左侧表单'}
                             </button>
-                          ) : null}
-                        </div>
+                            {undoAvailable ? (
+                              <button
+                                type="button"
+                                className="gwb-btn-secondary gwb-btn-sm"
+                                onClick={() => void undoTabLastFill(tab.tabId, app)}
+                              >
+                                <RotateCcw size={12} />
+                                一键撤销
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
 
-                    {reviewNotice ? <WorkbenchReviewNotice notice={reviewNotice} /> : null}
+                    {reviewNotice ? (
+                      <WorkbenchReviewNotice
+                        notice={reviewNotice}
+                        outcome={turnOutcome}
+                        historical={isHistoricalMsg}
+                      />
+                    ) : null}
+                    {showUserDiagCopy ? (
+                      <div className="gwb-ai-diag-row">
+                        <WorkbenchDiagCopyButton
+                          payload={diagCode}
+                          variant="user"
+                          onFailed={() => toast.open({ content: t('workbenchDiag.copyFailed'), variant: 'error' })}
+                        />
+                      </div>
+                    ) : null}
                   </div>
+                  </Fragment>
                   );
-                })}
+                });
+                })()}
 
                 {/* Live Turn Feedback: automation timeline only on real page/tool steps; otherwise lightweight thinking & streaming */}
                 {!previewHistory && automationRun && automationRun.status !== 'idle' ? (
@@ -3393,9 +3614,21 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
               <div className="gwb-ai-history-status-bar gwb-ai-history-status-bar--error" role="alert" data-testid="workbench-history-error">
                 <AlertTriangle size={13} aria-hidden="true" />
                 <span>{sessionDetailError}</span>
+                {failedSessionDetailId ? (
+                  <button
+                    type="button"
+                    className="gwb-ai-history-retry-btn"
+                    data-testid="workbench-history-retry"
+                    onClick={() => void retryAppSessionLoad(tab.tabId)}
+                  >
+                    <RotateCcw size={11} aria-hidden="true" />
+                    <span>{t('common.retry')}</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="gwb-icon-btn gwb-icon-btn--xs"
+                  data-testid="workbench-history-error-close"
                   aria-label={t('common.close')}
                   onClick={() => clearSessionDetailError(tab.tabId)}
                 >
@@ -3403,33 +3636,45 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 </button>
               </div>
             ) : null}
-            <div className="gwb-ai-composer" data-gwb-mention-zone="true">
-              <WorkbenchSlashMenu
-                open={slashMenuOpen}
-                query={slashQuery}
-                items={slashMenuItems}
-                onSelect={handleSelectSlashSkill}
-                onClose={() => {
-                  setSlashMenuOpen(false);
-                  setSlashQuery('');
-                  setSlashTriggerStart(null);
-                }}
-              />
+            {drawerTabMode === 'chat' ? (
+              <div className="gwb-ai-composer" data-gwb-mention-zone="true">
+                    <WorkbenchSlashMenu
+                      open={slashMenuOpen}
+                      query={slashQuery}
+                      items={slashMenuItems}
+                      state={catalog === null ? 'error' : catalog ? 'ready' : 'loading'}
+                      onSelect={handleSelectSlashSkill}
+                      onClose={() => {
+                        setSlashMenuOpen(false);
+                        setSlashQuery('');
+                        setSlashTriggerStart(null);
+                      }}
+                    />
 
-              <WorkbenchMentionMenu
-                open={mentionMenuOpen}
-                query={mentionQuery}
-                tabs={otherTabs}
-                referencedTabIds={referencedTabIds}
-                onSelect={handleSelectMentionTab}
-                onClose={() => {
-                  setMentionMenuOpen(false);
-                  setMentionQuery('');
-                  setMentionTriggerStart(null);
-                }}
-              />
+                    <WorkbenchMentionMenu
+                      open={mentionMenuOpen}
+                      query={mentionQuery}
+                      tabs={otherTabs}
+                      referencedTabIds={referencedTabIds}
+                      onSelect={handleSelectMentionTab}
+                      onClose={() => {
+                        setMentionMenuOpen(false);
+                        setMentionQuery('');
+                        setMentionTriggerStart(null);
+                      }}
+                    />
 
-              <div className="gwb-ai-composer-card">
+                    {!analyzing && (occupied || position >= 0) && (
+                      <div className="gwb-ai-risk-card" role="status" data-testid="workbench-desktop-slot">
+                        <p>{t(!occupied ? 'workbenchStorage.ready' : position >= 0
+                          ? 'workbenchStorage.waiting' : 'workbenchStorage.busy', { position: position + 1 })}</p>
+                        <button type="button" className="gwb-btn-secondary" data-testid="workbench-wait"
+                          onClick={() => reserve(tab.tabId, position < 0)}>
+                          {t(position < 0 ? 'workbenchStorage.wait' : 'workbenchStorage.leave')}
+                        </button>
+                      </div>
+                    )}
+                    <div className="gwb-ai-composer-card">
                 <WorkbenchAttachmentTray
                   attachments={attachments}
                   pendingAttachments={pendingAttachments}
@@ -3446,19 +3691,13 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       <button
                         type="button"
                         className="gwb-ai-explicit-skill-chip__del"
-                        aria-label="取消选定技能"
+                        aria-label={t('workbenchSkills.deselect')}
                         onClick={() => setSelectedExplicitSkill(null)}
                       >
                         <X size={11} />
                       </button>
                     </span>
-                    {selectedExplicitSkill.params_schema && selectedExplicitSkill.params_schema.length > 0 ? (
-                      <span className="gwb-ai-explicit-skill-hint">
-                        可补充参数：{selectedExplicitSkill.params_schema.map((p) => p.label).join('、')}
-                      </span>
-                    ) : selectedExplicitSkill.kind === 'compiled' ? (
-                      <span className="gwb-ai-explicit-skill-hint">直接回车快速回放，或输入补充要求协同执行</span>
-                    ) : null}
+                    <span className="gwb-ai-explicit-skill-hint">{t('workbenchSkills.model')}</span>
                   </div>
                 ) : null}
 
@@ -3491,11 +3730,13 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     }
                   }}
                   placeholder={
-                    selectedExplicitSkill
-                      ? `补充参数或要求（留空直接运行「${selectedExplicitSkill.name}」）…`
-                      : execMode === 'guided_auto'
-                        ? `输入 / 调用技能、@ 选择应用/标签，或直接让助手打开网页及在「${currentAppName}」协同操作…`
-                        : `输入 / 调用技能、@ 引用已打开标签，或针对「${currentAppName}」当前页面提问…`
+                    previewHistory
+                      ? t('workbenchHistory.continuePlaceholder')
+                      : selectedExplicitSkill
+                        ? t('workbenchSkills.prompt', { name: selectedExplicitSkill.name })
+                        : execMode === 'guided_auto'
+                          ? `输入 / 调用技能、@ 选择应用/标签，或直接让助手打开网页及在「${currentAppName}」协同操作…`
+                          : `输入 / 调用技能、@ 引用已打开标签，或针对「${currentAppName}」当前页面提问…`
                   }
                 />
 
@@ -3504,7 +3745,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     <button
                       type="button"
                       className={`gwb-ai-ghost-tool${slashMenuOpen || selectedExplicitSkill ? ' is-active' : ''}`}
-                      title="显式选择技能执行（快捷键：输入 /）"
+                      title={t('workbenchSkills.pick')}
                       onClick={() => {
                         setMentionMenuOpen(false);
                         setMentionQuery('');
@@ -3516,9 +3757,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     >
                       <Zap size={13} />
                       <span>技能</span>
-                      {currentAppCompiledSkills.length > 0 ? (
-                        <span className="gwb-ai-ghost-tool__badge">{currentAppCompiledSkills.length}</span>
-                      ) : null}
                     </button>
                     <button
                       type="button"
@@ -3546,32 +3784,63 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   </div>
 
                   <div className="gwb-ai-composer-card__right">
-                    {/* Execution Permission Switcher right beside Send */}
-                    <div className="gwb-ai-exec-pill" role="radiogroup" aria-label="AI 执行权限模式">
+                    <div className="gwb-popover-anchor" data-gwb-popover="true">
                       <button
                         type="button"
-                        role="radio"
-                        aria-checked={execMode === 'read_only'}
-                        disabled={analyzing}
-                        className={`gwb-ai-exec-pill__btn${execMode === 'read_only' ? ' gwb-ai-exec-pill__btn--readonly' : ''}`}
-                        title="仅查看：物理禁用点击与写入，仅安全阅读并回答"
-                        onClick={() => handleExecModeToggle('read_only')}
+                        className={`gwb-icon-btn gwb-icon-btn--xs gwb-composer-shield-btn${openPopover === 'guardrail-composer' ? ' gwb-icon-btn--active' : ''}`}
+                        data-testid="workbench-composer-guardrail-btn"
+                        title={t('workbenchSpace.viewGuardrail')}
+                        aria-label={t('workbenchSpace.viewGuardrail')}
+                        aria-expanded={openPopover === 'guardrail-composer'}
+                        onClick={() =>
+                          setOpenPopover((p) => (p === 'guardrail-composer' ? 'none' : 'guardrail-composer'))
+                        }
                       >
-                        <Eye size={11} />
-                        <span>仅查看</span>
+                        <ShieldCheck size={13} />
                       </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={execMode === 'guided_auto'}
-                        disabled={analyzing}
-                        className={`gwb-ai-exec-pill__btn${execMode === 'guided_auto' ? ' gwb-ai-exec-pill__btn--auto' : ''}`}
-                        title="协同操作：AI 可自主点击导航、取数与预填表单（高危操作强制确认）"
-                        onClick={() => handleExecModeToggle('guided_auto')}
-                      >
-                        <Zap size={11} />
-                        <span>协同</span>
-                      </button>
+                      {openPopover === 'guardrail-composer' ? (
+                        <div className="gwb-ai-popover gwb-ai-popover--guardrail gwb-ai-popover--guardrail-up">
+                          <div className="gwb-ai-popover__head">
+                            <ShieldCheck size={13} />
+                            <span>
+                              {execMode === 'guided_auto'
+                                ? t('workbenchSpace.guardrailGuidedTitle')
+                                : t('workbenchSpace.guardrailReadOnlyTitle')}
+                            </span>
+                          </div>
+                          <div className="gwb-ai-popover__list">
+                            <div className="gwb-ai-popover__item">
+                              <Lock size={12} />
+                              <span>{t('workbenchSpace.guardrailSecrets')}</span>
+                            </div>
+                            {execMode === 'guided_auto' ? (
+                              <div className="gwb-ai-popover__item gwb-ai-popover__item--amber">
+                                <ShieldAlert size={12} />
+                                <span>{t('workbenchSpace.guardrailHighRisk')}</span>
+                              </div>
+                            ) : (
+                              <div className="gwb-ai-popover__item">
+                                <Eye size={12} />
+                                <span>{t('workbenchSpace.guardrailReadOnlyDesc')}</span>
+                              </div>
+                            )}
+                            <div className="gwb-ai-popover__item">
+                              <Square size={11} />
+                              <span>{t('workbenchSpace.guardrailEscStop')}</span>
+                            </div>
+                          </div>
+                          {popoverAgentSkills.length > 0 ? (
+                            <div className="gwb-ai-popover__skills">
+                              {popoverAgentSkills.map((skill) => (
+                                <span key={skill} className="gwb-ai-cap-chip">
+                                  <Puzzle size={10} />
+                                  {resolveSkillDisplayName(skill)}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
 
                     <button
@@ -3579,8 +3848,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       className="gwb-ai-send-btn"
                       data-testid="workbench-send-btn"
                       disabled={
-                        analyzing || sessionDetailLoading || Boolean(sessionDetailError) || Boolean(previewHistory) ||
-                        hasUploadingAttachments || (!inputText.trim() && !selectedExplicitSkill)
+                        occupied || analyzing || sessionDetailLoading || Boolean(sessionDetailError) ||
+                        isRecording || hasUploadingAttachments || (!inputText.trim() && !selectedExplicitSkill)
                       }
                       title={hasUploadingAttachments ? '附件解析完成后即可发送' : '发送指令'}
                       aria-label={hasUploadingAttachments ? '附件解析中' : '发送指令'}
@@ -3614,10 +3883,97 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   }
                 }}
               />
+              </div>
+            ) : null}
             </div>
-          </>
+          </div>
         )}
       </aside>
+
+      {(() => {
+        const previewFile =
+          lightboxContent?.kind === 'file'
+            ? (lightboxContent.payload as WorkbenchFilePreviewTarget)
+            : null;
+        return (
+          <WorkbenchArtifactLightbox
+            open={Boolean(lightboxContent)}
+            overlayReady={lightboxOverlayReady}
+            title={lightboxContent?.title || ''}
+            subtitle={lightboxContent?.subtitle}
+            variant={previewFile ? 'file' : 'default'}
+            allowFullscreen={Boolean(previewFile)}
+            leadingIcon={
+              previewFile ? (
+                <FileIcon iconType={resolveFileIconType(previewFile.filename || previewFile.filePath)} size={20} />
+              ) : undefined
+            }
+            headerActions={
+              previewFile ? (
+                <>
+                  {!previewFile.historyOnly && previewFile.filePath ? (
+                    <button
+                      type="button"
+                      className="gwb-lightbox-action-btn"
+                      data-testid="workbench-file-preview-open-local"
+                      title={t('workbenchLightbox.openLocally')}
+                      onClick={() => openWorkbenchLocalFile(previewFile.filePath, previewFile.downloadUrl)}
+                    >
+                      <ExternalLink size={13} />
+                      <span>{t('workbenchLightbox.openLocally')}</span>
+                    </button>
+                  ) : null}
+                  {previewFile.downloadUrl ? (
+                    <button
+                      type="button"
+                      className="gwb-lightbox-action-btn"
+                      data-testid="workbench-file-preview-download"
+                      title={t('workbenchLightbox.downloadFile')}
+                      onClick={() => triggerWorkbenchFileDownload(previewFile.downloadUrl, previewFile.filename)}
+                    >
+                      <Download size={13} />
+                      <span>{t('workbenchLightbox.downloadFile')}</span>
+                    </button>
+                  ) : null}
+                </>
+              ) : undefined
+            }
+            onClose={() => setLightboxContent(null)}
+          >
+            {lightboxContent?.kind === 'trend' ? (
+              <WorkbenchPageTrendCard chart={lightboxContent.payload as Parameters<typeof WorkbenchPageTrendCard>[0]['chart']} />
+            ) : lightboxContent?.kind === 'collection' ? (
+              <WorkbenchCollectionCard
+                item={lightboxContent.payload as Parameters<typeof WorkbenchCollectionCard>[0]['item']}
+                t={t}
+                history={Boolean(previewHistory || lightboxContent.historical)}
+                turnId={lightboxContent.turnId}
+                diagCopyAction={
+                  lightboxContent.diagCode ? (
+                    <WorkbenchDiagCopyButton
+                      payload={lightboxContent.diagCode}
+                      variant="debug"
+                      onFailed={() => toast.open({ content: t('workbenchDiag.copyFailed'), variant: 'error' })}
+                    />
+                  ) : undefined
+                }
+              />
+            ) : previewFile ? (
+              <div className="gwb-lightbox-file-stage" data-testid="workbench-file-preview-stage">
+                <FilePreview
+                  key={previewFile.previewUrl}
+                  artifact={{
+                    id: `wb-preview:${previewFile.previewUrl}`,
+                    name: previewFile.filename,
+                    downloadUrl: previewFile.previewUrl,
+                    size: previewFile.sizeBytes,
+                  }}
+                />
+              </div>
+            ) : null}
+          </WorkbenchArtifactLightbox>
+        );
+      })()}
 
       <LibraryPickerModal
         open={libraryPickerOpen && libraryOverlayReady}

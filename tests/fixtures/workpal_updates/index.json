@@ -1,0 +1,247 @@
+{
+  "cases": [
+    {
+      "artifact_bytes": 1738,
+      "artifact_filename": "workpal-personal-230-x64-user.exe",
+      "artifact_sha256": "446e3b5e6e60ee61fc15fd0abdfa1e6933bf259ef9db5502767dc22319625dcc",
+      "build_no": 230,
+      "directory": "cases/valid-personal-win-x64-user-exe-230",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-personal-win-x64-user-exe-230",
+      "kind": "valid",
+      "native_version": "0.2.10.230",
+      "profile_id": "win-x64-user-exe",
+      "target_key": "wp-personal-win-x64-user-exe"
+    },
+    {
+      "artifact_bytes": 1736,
+      "artifact_filename": "workpal-personal-231-x64-user.exe",
+      "artifact_sha256": "b5c84d8f3aa3bbcf87520bd85b4d5f0ea403018f4fb545c6b969e54f26659b9a",
+      "build_no": 231,
+      "directory": "cases/valid-personal-win-x64-user-exe-231",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-personal-win-x64-user-exe-231",
+      "kind": "valid",
+      "native_version": "0.2.10.231",
+      "profile_id": "win-x64-user-exe",
+      "target_key": "wp-personal-win-x64-user-exe"
+    },
+    {
+      "artifact_bytes": 1490,
+      "artifact_filename": "workpal_personal_0.2.10-230_loongarch64.deb",
+      "artifact_sha256": "173eaf237d332cfa320a7454631450d9b1259285b1a96852e6253834f29cc246",
+      "build_no": 230,
+      "directory": "cases/valid-personal-kylin10-la1-deb-230",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-personal-kylin10-la1-deb-230",
+      "kind": "valid",
+      "native_version": "0.2.10-230",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-personal-kylin10-la1-deb"
+    },
+    {
+      "artifact_bytes": 1490,
+      "artifact_filename": "workpal_personal_0.2.10-231_loongarch64.deb",
+      "artifact_sha256": "ae68e45e2884d8474fbabc0c7a324df8ddc2577bd36e5fe785732a8b115048bb",
+      "build_no": 231,
+      "directory": "cases/valid-personal-kylin10-la1-deb-231",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-personal-kylin10-la1-deb-231",
+      "kind": "valid",
+      "native_version": "0.2.10-231",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-personal-kylin10-la1-deb"
+    },
+    {
+      "artifact_bytes": 1739,
+      "artifact_filename": "workpal-enterprise-230-x64-user.exe",
+      "artifact_sha256": "6f24633eed92c092ff741fef7dcfa70376a95598ee6f68e2ad0a40402243d95e",
+      "build_no": 230,
+      "directory": "cases/valid-enterprise-win-x64-user-exe-230",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-enterprise-win-x64-user-exe-230",
+      "kind": "valid",
+      "native_version": "0.2.10.230",
+      "profile_id": "win-x64-user-exe",
+      "target_key": "wp-enterprise-win-x64-user-exe"
+    },
+    {
+      "artifact_bytes": 1737,
+      "artifact_filename": "workpal-enterprise-231-x64-user.exe",
+      "artifact_sha256": "ed3be2deb4de7501f92aee77c038ce306bc70f8f2546bfceda3f5a56dbb8ed3d",
+      "build_no": 231,
+      "directory": "cases/valid-enterprise-win-x64-user-exe-231",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-enterprise-win-x64-user-exe-231",
+      "kind": "valid",
+      "native_version": "0.2.10.231",
+      "profile_id": "win-x64-user-exe",
+      "target_key": "wp-enterprise-win-x64-user-exe"
+    },
+    {
+      "artifact_bytes": 1490,
+      "artifact_filename": "workpal_enterprise_0.2.10-230_loongarch64.deb",
+      "artifact_sha256": "4b9f52fc61c5b073c89550bad23db299807b4c2d4616a33cb43430c4726ba329",
+      "build_no": 230,
+      "directory": "cases/valid-enterprise-kylin10-la1-deb-230",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-enterprise-kylin10-la1-deb-230",
+      "kind": "valid",
+      "native_version": "0.2.10-230",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-enterprise-kylin10-la1-deb"
+    },
+    {
+      "artifact_bytes": 1494,
+      "artifact_filename": "workpal_enterprise_0.2.10-231_loongarch64.deb",
+      "artifact_sha256": "775cd03ca425184e85f48a32df10d4131c0618b8fd21bee00e3e1594cc49bc12",
+      "build_no": 231,
+      "directory": "cases/valid-enterprise-kylin10-la1-deb-231",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [],
+        "valid": true
+      },
+      "id": "valid-enterprise-kylin10-la1-deb-231",
+      "kind": "valid",
+      "native_version": "0.2.10-231",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-enterprise-kylin10-la1-deb"
+    },
+    {
+      "artifact_bytes": 1738,
+      "artifact_filename": "workpal-personal-230-x64-user.exe",
+      "artifact_sha256": "228765f8dd951475536b2b3249d44aaa20c6d91924a202924e429fa8037e463d",
+      "build_no": 230,
+      "directory": "cases/negative-tampered-byte",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [
+          "ARTIFACT_DIGEST_MISMATCH"
+        ],
+        "valid": false
+      },
+      "id": "negative-tampered-byte",
+      "kind": "tampered_byte",
+      "native_version": "0.2.10.230",
+      "profile_id": "win-x64-user-exe",
+      "target_key": "wp-personal-win-x64-user-exe",
+      "verified_error_codes": [
+        "ARTIFACT_DIGEST_MISMATCH"
+      ]
+    },
+    {
+      "artifact_bytes": 1490,
+      "artifact_filename": "workpal_enterprise_0.2.10-230_loongarch64.deb",
+      "artifact_sha256": "4b9f52fc61c5b073c89550bad23db299807b4c2d4616a33cb43430c4726ba329",
+      "build_no": 230,
+      "directory": "cases/negative-bad-signature",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [
+          "SIGNATURE_INVALID"
+        ],
+        "valid": false
+      },
+      "id": "negative-bad-signature",
+      "kind": "bad_signature",
+      "native_version": "0.2.10-230",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-enterprise-kylin10-la1-deb",
+      "verified_error_codes": [
+        "SIGNATURE_INVALID"
+      ]
+    },
+    {
+      "artifact_bytes": 1490,
+      "artifact_filename": "workpal_enterprise_0.2.10-230_loongarch64.deb",
+      "artifact_sha256": "4b9f52fc61c5b073c89550bad23db299807b4c2d4616a33cb43430c4726ba329",
+      "build_no": 230,
+      "directory": "cases/negative-wrong-target",
+      "display_version": "0.2.10",
+      "edition": "enterprise",
+      "expected": {
+        "error_codes": [
+          "TARGET_MISMATCH"
+        ],
+        "valid": false
+      },
+      "id": "negative-wrong-target",
+      "kind": "wrong_target",
+      "native_version": "0.2.10-230",
+      "profile_id": "kylin10-la1-deb",
+      "target_key": "wp-enterprise-kylin10-la1-deb",
+      "verified_error_codes": [
+        "TARGET_MISMATCH",
+        "TARGET_MISMATCH"
+      ]
+    },
+    {
+      "artifact_bytes": 1484,
+      "artifact_filename": "workpal_personal_0.2.10-230_loong64.deb",
+      "artifact_sha256": "f3efcc34a7e675c6eaef19d6a4c70ee66f281ea2e4efd6e42fcbc23d2b2c2bb5",
+      "build_no": 230,
+      "directory": "cases/negative-abi2",
+      "display_version": "0.2.10",
+      "edition": "personal",
+      "expected": {
+        "error_codes": [
+          "TARGET_NOT_ALLOWED"
+        ],
+        "valid": false
+      },
+      "id": "negative-abi2",
+      "kind": "abi2",
+      "native_version": "0.2.10-230",
+      "profile_id": "kylin10-la2-deb",
+      "target_key": "wp-personal-kylin10-la2-deb",
+      "verified_error_codes": [
+        "TARGET_NOT_ALLOWED"
+      ]
+    }
+  ],
+  "fixture_notice": "SANITIZED TEST FIXTURES ONLY. Signed with a public deterministic test key; never use for production releases or as a trust root.",
+  "generated_by": "scripts/workpal_release.py fixtures",
+  "regenerate_command": ".venv/Scripts/python.exe scripts/workpal_release.py fixtures --out tests/fixtures/workpal_updates",
+  "schema_version": 1,
+  "test_key_id": "test-workpal-update-release-v1",
+  "trust_domain": "workpal-test"
+}

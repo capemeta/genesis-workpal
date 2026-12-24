@@ -37,6 +37,20 @@ _VALID_TRIGGER_POLICIES = frozenset({"auto", "manual_only"})
 _VALID_SCOPE_POLICIES = frozenset({"workbench_auto_main_explicit", "global_auto"})
 
 
+def compile_read_checks(kinds: list[str], source_count: int) -> list[str]:
+    """Compile an ordered read recipe without invoking the legacy script emitter."""
+    allowed = {"metric", "detail", "compare", "docx", "xlsx", "pptx", "chart"}
+    if (not kinds or set(kinds) - allowed or source_count != (2 if "compare" in kinds else 1)
+            or sum(kind in kinds for kind in ("metric", "detail", "compare")) != 1
+            or any(kinds.count(k) > 1 for k in set(kinds) - {"metric"})
+            or "chart" in kinds and "metric" not in kinds
+            or "pptx" in kinds and "compare" not in kinds
+            or "docx" in kinds and "detail" in kinds):
+        raise ValueError("Incompatible task outputs")
+    required = ["source_identity", "scope", "snapshot", "unique_keys", "complete", "no_external_delivery"]
+    return required + [f"g{i}.{kind}" for i, kind in enumerate(kinds, 1)]
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -205,7 +219,9 @@ def _normalize_steps_and_locators(
     used_step_ids: set[str] = set()
     last_api_signature: tuple[str, str] | None = None
 
-    for idx, raw in enumerate(raw_steps[:_MAX_STEPS], start=1):
+    if len(raw_steps) > _MAX_STEPS:
+        raise WorkbenchError(422, "SKILL_STEP_LIMIT", "流程步骤超出上限，请拆分后再保存")
+    for idx, raw in enumerate(raw_steps, start=1):
         if not isinstance(raw, dict):
             continue
         # Golden Path distillation: skip failed steps when compiling from chat traces.
@@ -565,6 +581,10 @@ def compile_automation_skill(
             "updated_at": now,
         }
         source_type = payload.get("source_type")
+        # Structured host-created workflows retain the observation-only P5.0 path.
+        # Imported bundles and UI traces need a separate review before reuse.
+        if source_type is None and not has_transform and len(steps) == len(raw_steps):
+            manifest["admission_version"] = 1
         if source_type in ("recording", "chat_trace"):
             manifest["source_type"] = source_type
         (meta_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -619,7 +639,9 @@ def compile_automation_skill(
     }
 
 
-def load_compiled_skill(slug: str, *, skills_dir: Path | None = None) -> dict[str, Any]:
+def load_compiled_skill(
+    slug: str, *, skills_dir: Path | None = None, include_instructions: bool = True,
+) -> dict[str, Any]:
     clean = str(slug or "").strip()
     if not clean or ".." in clean or "/" in clean or "\\" in clean:
         raise WorkbenchError(400, "INVALID_SKILL_SLUG", "技能标识不合法")
@@ -632,18 +654,28 @@ def load_compiled_skill(slug: str, *, skills_dir: Path | None = None) -> dict[st
     locators_path = skill_dir / "meta" / "locators.json"
     if not manifest_path.is_file() or not steps_path.is_file():
         raise WorkbenchError(404, "SKILL_NOT_COMPILED", "该技能尚无可执行混合工作流定义")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if isinstance(manifest, dict):
-        manifest.setdefault("enabled_for_chat", True)
-    steps_doc = json.loads(steps_path.read_text(encoding="utf-8"))
-    locators = json.loads(locators_path.read_text(encoding="utf-8")) if locators_path.is_file() else {}
+    manifest = json.loads(manifest_path.read_bytes())
+    steps_bytes = steps_path.read_bytes()
+    locator_bytes = locators_path.read_bytes() if locators_path.is_file() else None
+    steps_doc = json.loads(steps_bytes)
+    locators = json.loads(locator_bytes) if locator_bytes is not None else {}
+    integrity = manifest.get("integrity") if isinstance(manifest, dict) else None
+    inputs_match = (
+        isinstance(integrity, dict) and locator_bytes is not None
+        and steps_doc.get("schema_version") == 1
+        and integrity.get("steps_sha256") == hashlib.sha256(steps_bytes).hexdigest()
+        and integrity.get("locators_sha256") == hashlib.sha256(locator_bytes).hexdigest()
+        and all(path.resolve() == path for path in (manifest_path, locators_path, steps_path))
+        and skill_dir == root / clean
+    )
     skill_md_path = skill_dir / "SKILL.md"
-    skill_md = skill_md_path.read_text(encoding="utf-8") if skill_md_path.is_file() else ""
+    skill_md = skill_md_path.read_text(encoding="utf-8") if include_instructions and skill_md_path.is_file() else ""
     transform_path = skill_dir / "scripts" / "transform.py"
     return {
         "slug": clean,
         "skill_dir": str(skill_dir),
         "manifest": manifest,
+        "inputs_match": inputs_match,
         "steps": steps_doc.get("steps", []),
         "locators": locators,
         "skill_md": skill_md,
@@ -662,8 +694,8 @@ def list_compiled_skills(*, skills_dir: Path | None = None) -> list[dict[str, An
             continue
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(manifest, dict) and manifest.get("source") == "workbench-automation":
-                manifest.setdefault("enabled_for_chat", True)
+            if (isinstance(manifest, dict) and manifest.get("source") == "workbench-automation"
+                    and manifest.get("slug") == child.name):
                 out.append(manifest)
         except (OSError, ValueError):
             continue
@@ -745,9 +777,6 @@ def update_compiled_skill(
         enabled_flag = bool(payload.get("enabled_for_chat"))
         manifest["enabled_for_chat"] = enabled_flag
         manifest["trigger_policy"] = "auto" if enabled_flag else "manual_only"
-    else:
-        manifest.setdefault("enabled_for_chat", True)
-        manifest.setdefault("trigger_policy", "auto" if manifest["enabled_for_chat"] else "manual_only")
 
     backup_written = False
     raw_steps = payload.get("steps")

@@ -16,6 +16,7 @@ import {
 import { AppMarketPanel, type AppMarketEditTarget } from '../../components/AppMarketPanel';
 import { webRequest } from '../../services/webClient';
 import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
+import { StorageManager } from './StorageManager';
 import { WorkbenchAppIcon } from './WorkbenchAppIcon';
 import { WorkbenchAppModal } from './WorkbenchAppModal';
 import { WorkbenchEmbeddedView } from './WorkbenchEmbeddedView';
@@ -67,6 +68,8 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
 
   const openLoginDialog = useGenesisAuthStore((s) => s.openLoginDialog);
   const authStoreAuthenticated = useGenesisAuthStore((s) => s.authenticated);
+  const storageOwner = useGenesisAuthStore(({ session }) =>
+    JSON.stringify([session?.issuer, session?.user?.tenant_id, session?.user?.sub]));
   const authStoreOrgName = useGenesisAuthStore((s) => s.session?.user?.tenant_name || null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -309,6 +312,7 @@ export function WorkbenchPage({ isActive, onEditApp }: WorkbenchPageProps) {
               <div ref={setAiHeaderActionsSlot} className="gwb-header__right" />
             ) : (
               <div className="gwb-header__right">
+                <StorageManager key={storageOwner} />
                 <div className="gwb-search">
                   <Search size={14} className="gwb-search__icon" />
                   <input

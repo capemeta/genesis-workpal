@@ -81,7 +81,9 @@ def test_resolve_field_path_and_dataset_inspection(tmp_path: Path) -> None:
         "a": {"b": "nested_loses"},
         "certification": {"dept": {"deptName": "自然资源局"}, "cert": {"cerUser": [{"deptId": 142}]}},
     }
-    assert datasets.resolve_field_path(row, "a.b") == (True, "literal_wins")
+    with pytest.raises(WorkbenchError) as ambiguous:
+        datasets.resolve_field_path(row, "a.b")
+    assert ambiguous.value.code == "AMBIGUOUS_FIELD_PATH"
     assert datasets.resolve_field_path(row, "certification.dept.deptName") == (True, "自然资源局")
     assert datasets.resolve_field_path(row, "certification.cert.cerUser.0.deptId") == (True, 142)
     assert datasets.resolve_field_path(row, "certification.missing.x") == (False, None)
@@ -111,7 +113,7 @@ def test_analyze_dataset_nested_path_value_labels_and_full_36_groups(tmp_path: P
     )
     assert dept_agg["summary"]["total_groups"] == 37  # 36 named departments + None
     assert len(dept_agg["summary"]["groups"]) == 37
-    assert dept_agg["coverage"]["status"] == "complete"
+    assert dept_agg["coverage"]["status"] == "unknown"
 
     # Value label translation directly on coded status column.
     status_agg = analysis.analyze_dataset(
@@ -155,7 +157,7 @@ def test_sql_query_join_nested_columns_cte_and_json_extract(tmp_path: Path) -> N
     )
     assert res["total_records"] == 5
     assert res["dataset_id"].startswith("ds_")
-    assert res["coverage"]["status"] == "complete"
+    assert res["coverage"]["status"] == "unknown"
     assert res["coverage"]["captured_rows"] == 160
     by_status = {row["状态"]: row["记录数"] for row in res["preview_rows"]}
     assert by_status == {"已回执": 60, "已重新申请": 40, "已驳回": 20, "已超时": 20, "待提交": 20}
@@ -165,7 +167,7 @@ def test_sql_query_join_nested_columns_cte_and_json_extract(tmp_path: Path) -> N
     assert spec["chartType"] == "donut"
     assert spec["total"] == 160
     assert spec["rowCount"] == 5
-    assert spec["coverage"]["status"] == "complete"
+    assert spec["coverage"]["status"] == "unknown"
     assert spec["coverage"]["capturedRows"] == 160
     assert len(spec["categories"]) == 5
 

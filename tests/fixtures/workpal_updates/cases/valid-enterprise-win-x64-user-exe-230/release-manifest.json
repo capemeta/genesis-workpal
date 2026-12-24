@@ -1,0 +1,38 @@
+{
+  "artifact": {
+    "bytes": 1739,
+    "filename": "workpal-enterprise-230-x64-user.exe",
+    "package_type": "exe",
+    "sha256": "6f24633eed92c092ff741fef7dcfa70376a95598ee6f68e2ad0a40402243d95e"
+  },
+  "build_no": 230,
+  "display_version": "0.2.10",
+  "edition": "enterprise",
+  "fixture": true,
+  "install_description": {
+    "bytes": 659,
+    "filename": "install-description.json",
+    "sha256": "576ceb8098740342ea08090c20bfa0fe4bc3c367f774034fb1222c4c4c1d6d3b",
+    "signature_filename": "install-description.sig.json",
+    "signature_sha256": "8584992965a034528afa545f92fc372fa72ce893a97030dc5bc91f3d5ae6050c"
+  },
+  "native_version": "0.2.10.230",
+  "product": "workpal",
+  "schema_version": 1,
+  "series": "regular",
+  "target": {
+    "app_id": "workpal-enterprise-example",
+    "install_scope": "user",
+    "native_arch_tag": "x64",
+    "os_profile": "windows-x64-desktop",
+    "package_arch": "x86_64",
+    "package_type": "exe",
+    "profile_id": "win-x64-user-exe",
+    "update_method": "direct"
+  },
+  "target_key": "wp-enterprise-win-x64-user-exe",
+  "trust": {
+    "filename": "trust.json",
+    "sha256": "9c80907940f255fcd001bbe5cd3ff2a9113d312697ede49232e3bd856706cb25"
+  }
+}

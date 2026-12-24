@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from openpyxl import load_workbook
 import pytest
@@ -61,6 +61,78 @@ class _FakeHttpHandler:
 
     def json_body(self) -> dict[str, Any]:
         return json.loads(self.wfile.getvalue().decode("utf-8"))
+
+
+def test_p4_legacy_path_download_does_not_expose_checked_reports_or_dataset_sources(tmp_path, monkeypatch):
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.genesis_workbench import history_store
+
+    monkeypatch.setattr(paths, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(history_store, "resolve_active_owner_key", lambda: "local-operator")
+    session = tmp_path / "workbench_sessions" / "wb_checked"
+    session.mkdir(parents=True)
+    (session / "binding.json").write_text(json.dumps({
+        "owner": "local-operator", "app_id": "ledger", "session_instance_id": "wbi_checked",
+    }), encoding="utf-8")
+    store = RunStateStore(tmp_path / "ordinary-runs")
+    for relative, expected in (
+        ("artifacts/run_aabbccddee/artifacts/ledger.xlsx", 403),
+        ("artifacts/run_aabbccddee/data/raw_records.json", 403),
+        ("work/datasets/ds_aabbccddee/records.json", 403),
+        ("artifacts/ordinary.png", 200),
+    ):
+        candidate = session / relative
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_bytes(b"fixture bytes")
+        path = "/api/genesis/automation/download-artifact?" + urlencode({"file_path": str(candidate)})
+        handler = _FakeHttpHandler("GET", path)
+        assert dispatch_genesis_automation_request(handler, urlparse(path), run_store=store)
+        assert handler.status_code == expected
+        if expected == 403:
+            assert handler.json_body()["error"]["code"] == "ARTIFACT_PATH_NOT_ALLOWED"
+        else:
+            assert handler.wfile.getvalue() == b"fixture bytes"
+
+
+def test_download_artifact_inline_preview_headers_for_office_pdf_and_html(tmp_path, monkeypatch):
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.genesis_workbench import history_store
+
+    monkeypatch.setattr(paths, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(history_store, "resolve_active_owner_key", lambda: "local-operator")
+    session = tmp_path / "workbench_sessions" / "wb_preview"
+    artifacts_dir = session / "artifacts"
+    artifacts_dir.mkdir(parents=True)
+    (session / "binding.json").write_text(json.dumps({
+        "owner": "local-operator", "app_id": "ledger", "session_instance_id": "wbi_preview",
+    }), encoding="utf-8")
+    store = RunStateStore(tmp_path / "ordinary-runs")
+
+    cases = [
+        ("report.pdf", "application/pdf"),
+        ("summary.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("metrics.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("slides.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        ("notes.md", "text/markdown"),
+    ]
+    for filename, expected_mime in cases:
+        file_path = artifacts_dir / filename
+        file_path.write_bytes(b"preview payload")
+        inline_url = "/api/genesis/automation/download-artifact?" + urlencode({"file_path": str(file_path), "inline": "1"})
+        handler = _FakeHttpHandler("GET", inline_url)
+        assert dispatch_genesis_automation_request(handler, urlparse(inline_url), run_store=store)
+        assert handler.status_code == 200
+        assert handler.response_headers["Content-Type"] == expected_mime
+        assert handler.response_headers["Content-Disposition"].startswith("inline;")
+        assert "Content-Security-Policy" not in handler.response_headers
+        assert handler.wfile.getvalue() == b"preview payload"
+
+        download_url = "/api/genesis/automation/download-artifact?" + urlencode({"file_path": str(file_path)})
+        dl_handler = _FakeHttpHandler("GET", download_url)
+        assert dispatch_genesis_automation_request(dl_handler, urlparse(download_url), run_store=store)
+        assert dl_handler.status_code == 200
+        assert dl_handler.response_headers["Content-Disposition"].startswith("attachment;")
+        assert dl_handler.response_headers["Content-Security-Policy"] == "sandbox"
 
 
 def test_excel_exporter_computes_exact_aggregates_redacts_secrets_and_writes_xlsx(tmp_path: Path) -> None:
@@ -403,7 +475,6 @@ def test_workbench_recording_and_chat_compilation_use_local_storage_and_resume_v
 
     main = tmp_path / "main-skills"
     local = tmp_path / "workbench_skills" / "compiled"
-    monkeypatch.setattr(storage, "get_agent_skills_dir", lambda: main)
     monkeypatch.setattr(storage, "get_workspace_root_dir", lambda: tmp_path)
     monkeypatch.setattr(router, "_notify_workbench_runtime_skills_changed", lambda: None)
     run_store = RunStateStore(base_dir=tmp_path / "runs")
@@ -415,9 +486,21 @@ def test_workbench_recording_and_chat_compilation_use_local_storage_and_resume_v
             "steps": [{"op": "human_checkpoint", "label": "核对当前设置"}, {"op": "click", "label": "返回目录"}],
         })
         assert dispatch_genesis_automation_request(handler, urlparse(handler.path), run_store=run_store, audit_base_dir=tmp_path)
+        if source == "recording":
+            assert handler.status_code == 409
+            assert handler.json_body()["error"]["detail_key"] == "workbenchTeaching.incompatible"
+            for endpoint in ("refine", "refine-stream", "prepare-creator-handoff"):
+                blocked = _FakeHttpHandler("POST", "/api/genesis/automation/skills/" + endpoint, {
+                    "source_type": source, "steps": [{"value": "private-field"}],
+                })
+                assert dispatch_genesis_automation_request(blocked, urlparse(blocked.path), run_store=run_store)
+                assert blocked.status_code == 409 and "private-field" not in str(blocked.json_body())
+            continue
         assert handler.status_code == 201
         manifest = handler.json_body()["skill"]["manifest"]
         assert manifest["source_type"] == source and manifest["scope_policy"] != "global_auto"
+        assert manifest["trigger_policy"] == "manual_only" and manifest["enabled_for_chat"] is False
+        assert "admission_version" not in manifest
         assert (local / manifest["slug"] / "SKILL.md").is_file()
         compiled.append(manifest["slug"])
     assert [item["slug"] for item in list_compiled_skills(skills_dir=main)] == [legacy["slug"]]
@@ -642,18 +725,14 @@ def test_compiler_golden_path_distills_duplicate_api_fetches_and_errors(tmp_path
     assert compiled["manifest"]["has_transform_script"] is False
 
 
-def test_compiled_skill_enabled_for_chat_toggle_and_agent_hydration(tmp_path: Path) -> None:
+def test_compiled_skill_chat_toggle_never_promotes_a_method(tmp_path: Path) -> None:
     from jiuwenswarm.genesis_automation.compiler import (
         compile_automation_skill,
         list_compiled_skills,
         load_compiled_skill,
         update_compiled_skill,
     )
-    from jiuwenswarm.genesis_workbench.agents import (
-        WorkbenchAgentOption,
-        default_workbench_agent,
-        hydrate_agent_skills,
-    )
+    from jiuwenswarm.genesis_workbench.agents import instruction_method
 
     skills_dir = tmp_path / "skills"
     run_store = RunStateStore(base_dir=tmp_path / "runs")
@@ -671,17 +750,8 @@ def test_compiled_skill_enabled_for_chat_toggle_and_agent_hydration(tmp_path: Pa
     slug = compiled["slug"]
     assert compiled["manifest"]["enabled_for_chat"] is True
 
-    # 1) Enabled by default -> general assistant auto-hydrates the skill for matching app/host.
-    general_on = hydrate_agent_skills(
-        default_workbench_agent(),
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio/agents",
-        skills_dir=skills_dir,
-    )
-    assert "启元AI Studio标准流程" in general_on.loaded_skill_names
-    assert slug in general_on.loaded_skill_instructions
+    assert instruction_method(skills_dir, slug) is None
 
-    # 2) Toggle OFF via PATCH /skills/<slug> -> persists without touching steps/locators backups.
     patch_req = _FakeHttpHandler(
         "PATCH",
         f"/api/genesis/automation/skills/{slug}",
@@ -702,41 +772,10 @@ def test_compiled_skill_enabled_for_chat_toggle_and_agent_hydration(tmp_path: Pa
     assert listed[0]["enabled_for_chat"] is False
     assert not (skills_dir / slug / "workflow" / "steps.prev.json").exists()
 
-    # 3) When OFF -> general assistant skips auto-injection.
-    general_off = hydrate_agent_skills(
-        default_workbench_agent(),
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio/agents",
-        skills_dir=skills_dir,
-    )
-    assert "启元AI Studio标准流程" not in general_off.loaded_skill_names
-
-    # 4) Explicit Expert declaration still honors the skill even when auto-attach is OFF.
-    dedicated = WorkbenchAgentOption(
-        agent_id="expert:wb-studio",
-        name="Studio 专属专家",
-        kind="expert",
-        description="绑定标准流程",
-        skills=[slug],
-    )
-    dedicated_hydrated = hydrate_agent_skills(
-        dedicated,
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio/agents",
-        skills_dir=skills_dir,
-    )
-    assert "启元AI Studio标准流程" in dedicated_hydrated.loaded_skill_names
-
-    # 5) Toggle back ON restores auto-injection for the general assistant.
+    assert instruction_method(skills_dir, slug) is None
     updated = update_compiled_skill(slug, {"enabled_for_chat": True}, skills_dir=skills_dir)
     assert updated["manifest"]["enabled_for_chat"] is True
-    general_restored = hydrate_agent_skills(
-        default_workbench_agent(),
-        app_name="启元AI Studio",
-        page_url="http://127.0.0.1:8100/genesis-studio/agents",
-        skills_dir=skills_dir,
-    )
-    assert "启元AI Studio标准流程" in general_restored.loaded_skill_names
+    assert instruction_method(skills_dir, slug) is None
 
 
 def test_skill_refiner_emits_stage_progress_and_sse_stream_endpoint(monkeypatch) -> None:

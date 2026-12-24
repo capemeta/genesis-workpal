@@ -63,6 +63,7 @@ export interface ElectronWorkbenchTabState {
   loading: boolean;
   embedded: boolean;
   visible: boolean;
+  alwaysOnTop?: boolean;
   hibernated: boolean;
   sandbox: boolean;
   pinnedOrigin?: string | null;
@@ -71,6 +72,8 @@ export interface ElectronWorkbenchTabState {
   canGoForward: boolean;
   lastActiveAt: number;
   closed?: boolean;
+  loadError?: string;
+  loadErrorCode?: string;
 }
 
 export interface ElectronWorkbenchOpenOptions {
@@ -136,29 +139,64 @@ export interface ElectronWorkbenchPageSnapshot {
   fillGuard?: string | null;
 }
 
-export interface ElectronWorkbenchRecordedStep {
-  kind: 'click' | 'input' | 'select';
+export type RecordedControlHint = {
   tag: string;
   role?: string;
+  accessibleName?: string;
+  labelText?: string;
+  idAttr?: string;
   testId?: string;
-  cssHint?: string;
-  ariaLabel?: string;
-  text?: string;
-  href?: string;
-  containerText?: string;
-  label: string;
-  valuePreview: string;
-  frameUrl: string;
-  timestamp: number;
-  recentApi?: {
-    method: string;
-    urlPath: string;
-    itemsPath: string;
-    totalCount: number | null;
-  } | null;
-}
+  stableClasses?: string[];
+  dataAttrs?: Record<string, string>;
+  textExact?: string;
+  tableContext?: { inTable: boolean; columnHeader?: string; rowTag?: string };
+  pathDirs?: Array<{ tag: string; classes: string[]; nth: number }>;
+};
+
+export type TeachingStep = {
+  kind: 'click' | 'input' | 'select' | 'check' | 'uncheck' | 'clear' | 'enter' | 'manual';
+  frame: number;
+  control: number;
+  control_ref?: string;
+  controlRef?: string;
+  mark?: 'result' | 'pagination';
+  target?: string;
+};
+
+export type TeachingGap = {
+  after: number;
+  reason: 'limit' | 'sensitive' | 'frame' | 'order' | 'navigation' | 'closed' | 'popup' |
+    'timeout' | 'unsupported' | 'sequence' | 'pause' | 'download';
+};
+
+export type TeachingCapture = {
+  version: 2 | 3;
+  recording: boolean;
+  recordingId: string;
+  paused: boolean;
+  stepCount: number;
+  limitReached?: boolean;
+  gaps: TeachingGap[];
+  latest?: TeachingStep & { hintLabel?: string };
+  steps?: (TeachingStep & { eventId: string })[];
+  controls?: Record<string, RecordedControlHint>;
+  pagePath?: string;
+};
+
+export type TargetLocatorStrategy =
+  | { by: 'id' | 'label' | 'test_id' | 'alt'; value: string }
+  | { by: 'role'; role: string; name: string; exact?: boolean }
+  | { by: 'text'; tag?: string; value: string; match?: 'exact' | 'contains' }
+  | { by: 'class_tokens'; tag?: string; tokens: string[] }
+  | { by: 'attr'; name: string; value: string }
+  | { by: 'css_safe'; selector: string };
+
+export type WorkbenchSemanticLocator =
+  | { by: 'id' | 'label' | 'test_id' | 'alt'; value: string }
+  | { by: 'role'; role: string; name: string };
 
 export interface ElectronWorkbenchActionPayload {
+  target?: { locator: WorkbenchSemanticLocator; within?: WorkbenchSemanticLocator };
   type: 'click' | 'navigate' | 'fill' | 'scroll' | 'go_back' | 'wait';
   elementId?: string;
   label?: string;
@@ -183,6 +221,7 @@ export interface ElectronWorkbenchActionPayload {
 
 export interface ElectronWorkbenchActionResult {
   ok: boolean;
+  outcomeVerified?: boolean;
   status: 'executed' | 'requires_human_confirmation' | 'not_found' | 'disabled' | 'noop' | 'approval_stale' | 'outcome_unknown';
   actionType: string;
   elementId?: string;
@@ -206,23 +245,43 @@ export interface ElectronWorkbenchActionResult {
   title?: string;
 }
 
+export type WorkbenchPagerCandidate = { relation: 'next' | 'number'; symbol: 'image' | 'none' };
+
+export interface WorkbenchPickOptions {
+  timeoutMs?: number;
+  documentKey?: string;
+  kind?: 'anchor' | 'control' | 'preview' | 'candidates' | 'review' | 'confirm' | 'highlight_verify' | 'similar_pair';
+  mode?: 'controls' | 'rows';
+  ticket?: string;
+  index?: number;
+  within?: WorkbenchSemanticLocator | TargetLocatorStrategy;
+  strategies?: TargetLocatorStrategy[];
+  cardinality?: 'one' | 'many';
+  layout?: { region: WorkbenchSemanticLocator; samples: WorkbenchSemanticLocator[];
+    fields: { name: 'key'; by: 'data_field' | 'test_id' | 'class' | 'itemprop'; value: string; cardinality: 'one' }[] };
+  next?: { locator: WorkbenchSemanticLocator; within: WorkbenchSemanticLocator };
+}
+
 export interface ElectronWorkbenchPickTargetResult {
+  ticket?: string;
+  candidates?: WorkbenchPagerCandidate[];
+  documentKey?: string;
+  observed?: number;
   ok: boolean;
   picked?: boolean;
   cancelled?: boolean;
   timeout?: boolean;
   label?: string;
-  url?: string;
-  locator?: {
-    role: string;
-    name: string;
-    text: string;
-    aria_label: string;
-    test_id: string;
-    css_hint: string;
-    href: string;
-    container_text: string;
-  };
+  reason?: string;
+  locator?: WorkbenchSemanticLocator;
+  matchCount?: number;
+  status?: 'unique' | 'multiple' | 'none' | 'ambiguous';
+  strategyUsed?: TargetLocatorStrategy | null;
+  sampleTexts?: string[];
+  inducedStrategies?: TargetLocatorStrategy[];
+  rowRelativeStrategies?: TargetLocatorStrategy[];
+  rowSelector?: string | null;
+  inTable?: boolean;
 }
 
 export interface ElectronWorkbenchAutomationInterrupt {
@@ -331,6 +390,7 @@ export interface ElectronWorkbenchApi {
   reload: (tabId: string) => Promise<boolean>;
   popout: (tabId: string) => Promise<boolean>;
   dock: (tabId: string) => Promise<boolean>;
+  setAlwaysOnTop?: (tabId: string, pinned: boolean) => Promise<boolean>;
   openExternal: (url: string) => Promise<boolean>;
   close: (tabId: string) => Promise<boolean>;
   clearSessionData: () => Promise<boolean>;
@@ -376,17 +436,13 @@ export interface ElectronWorkbenchApi {
   ) => Promise<{ ok: boolean; reason?: string; failedTabId?: string; acquired: ElectronWorkbenchLeaseResult[] }>;
   undoLastFill?: (tabId: string) => Promise<ElectronWorkbenchUndoResult>;
   clearHighlights?: (tabId: string) => Promise<boolean>;
-  startRecording?: (tabId: string) => Promise<{ recording: boolean; tabId: string }>;
-  stopRecording?: (tabId: string) => Promise<{
-    recording: boolean;
-    steps: ElectronWorkbenchRecordedStep[];
-    pageUrl: string;
-    pageTitle: string;
-  }>;
-  getRecordingStatus?: (tabId: string) => Promise<{ recording: boolean; stepCount: number }>;
+  startRecording?: (tabId: string) => Promise<TeachingCapture>;
+  pauseRecording?: (tabId: string, recordingId: string, paused: boolean) => Promise<TeachingCapture>;
+  stopRecording?: (tabId: string, recordingId: string) => Promise<TeachingCapture>;
+  getRecordingStatus?: (tabId: string) => Promise<TeachingCapture | { recording: false }>;
   pickTargetElement?: (
     tabId: string,
-    options?: { stepLabel?: string; timeoutMs?: number },
+    options?: WorkbenchPickOptions,
   ) => Promise<ElectronWorkbenchPickTargetResult>;
   cancelPickTarget?: (tabId: string) => Promise<boolean>;
   onTabStateChanged: (callback: (state: ElectronWorkbenchTabState) => void) => () => void;
@@ -398,8 +454,89 @@ export interface ElectronWorkbenchApi {
   onToggleDrawerShortcut?: (callback: (payload: { tabId: string; timestamp: number }) => void) => () => void;
 }
 
+export interface WorkpalUpdatesIdentity {
+  status: string;
+  product: string;
+  is_workpal: boolean;
+  reason: string;
+  edition: string;
+  series: string;
+  target_key: string;
+  app_id: string;
+  build_no: number;
+  display_version: string;
+  native_version: string;
+  package_type: string;
+  package_arch: string;
+  native_arch_tag: string;
+  install_scope: string;
+  update_method: string;
+  source_id: string;
+  trust_domain: string;
+  fixture: boolean;
+}
+
+export interface WorkpalUpdateTarget {
+  target_key: string;
+  artifact_id: string;
+  build_no: number;
+  display_version: string;
+  native_version: string;
+  destination_ref: string;
+  metadata_ref?: string;
+  release_notes: string;
+  required_free_bytes: number | null;
+}
+
+export interface WorkpalUpdateState {
+  status: string;
+  decision: string;
+  action: string;
+  reason: string;
+  current: boolean;
+  checked_at: string | null;
+  deferred: boolean;
+  target: WorkpalUpdateTarget | null;
+  manual_portal_available: boolean;
+  download_available?: boolean;
+  recovery_guide_ref: string;
+}
+
+export interface WorkpalUpdatesState {
+  schemaVersion: number;
+  product: string;
+  surface: string;
+  isWorkpal: boolean;
+  state: string;
+  identity: WorkpalUpdatesIdentity;
+  network: { online: boolean | null };
+  updateService: { available: boolean; reason: string; portal_available?: boolean };
+  update?: WorkpalUpdateState;
+  attempt?: { attempt_id: string; stage: string; failure_category: string } | null;
+  recovery: { recommended: boolean; code: string; guideRef: string };
+  localState: {
+    last_known_build_no: number;
+    last_attempt_stage: string;
+    last_failure_category: string;
+  } | null;
+  capabilities: { check: boolean; download: boolean; install: boolean };
+}
+
+export interface WorkpalUpdatesApi {
+  getState: () => Promise<WorkpalUpdatesState>;
+  check?: () => Promise<WorkpalUpdatesState>;
+  openPortal?: () => Promise<{ ok: boolean; reason: string }>;
+  openRecovery?: () => Promise<{ ok: boolean; reason: string }>;
+  defer?: () => Promise<WorkpalUpdatesState>;
+  download?: () => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  install?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  cancel?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  setAccountContext?: (subject: string) => Promise<WorkpalUpdatesState>;
+}
+
 export interface JiuwenElectronDesktopApi {
   workbench?: ElectronWorkbenchApi;
+  readonly workpalUpdates?: WorkpalUpdatesApi;
   openMarketApp?: (appId: string, url: string, title: string, embedded?: boolean) => Promise<boolean>;
   closeMarketApp?: (appId: string) => Promise<boolean>;
   setMarketAppViewport?: (appId: string, bounds: ElectronBrowserBounds | null, focus?: boolean) => Promise<boolean>;
@@ -428,7 +565,6 @@ export interface JiuwenElectronDesktopApi {
   exportShareImage: (sessionId: string, locale: string) => Promise<boolean>;
   onShareImageExportProgress: (callback: (progress: ElectronShareImageExportProgress) => void) => () => void;
   downloadFile: (url: string, filename: string) => Promise<boolean | { ok: boolean; cancelled?: boolean }>;
-  installUpdate: (installerPath: string) => Promise<boolean>;
   openAppLink: (url: string) => Promise<boolean>;
   saveDataUrl: (dataUrl: string, filename: string) => Promise<{ ok: boolean; cancelled?: boolean }>;
   beginBlobSave: (
@@ -457,6 +593,7 @@ export interface JiuwenElectronDesktopApi {
   describeDroppedFiles?: (files: File[]) => Promise<Array<Record<string, unknown>>>;
   getClipboardFiles: () => Promise<Array<Record<string, unknown>>>;
   pasteClipboard: () => Promise<void>;
+  writeClipboardText?: (text: string) => Promise<boolean>;
   clearHuaweiSignIn?: () => Promise<number>;
   onLayoutInvalidated: (callback: () => void) => () => void;
   browser: {

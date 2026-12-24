@@ -1,0 +1,9 @@
+requires_sdk: false
+id: workpal-updates-isolation
+name: WorkPal Updates Isolation
+version: 1.0.0
+description: Reject upstream Gateway updater RPCs in WorkPal desktop packages
+author: workpal
+package_type: application
+requires_transport: true
+dependencies: {}

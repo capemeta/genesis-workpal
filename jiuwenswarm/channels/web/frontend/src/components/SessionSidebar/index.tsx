@@ -42,7 +42,7 @@ const pluginNavigationStyles: WebUIStyleOverrides = {
   Box: { unstyled: true, className: 'flex min-w-0 w-full flex-col items-center' },
 };
 
-type MainNavKey = SidebarNavKey | 'connectorMarket' | 'webui' | ApplicationPluginNavKey;
+type MainNavKey = SidebarNavKey | 'connectorMarket' | 'assistants' | 'workflows' | 'webui' | ApplicationPluginNavKey;
 
 interface SessionSidebarProps {
   webUIReady?: boolean;
@@ -204,7 +204,7 @@ export function SessionSidebar({
   );
   const capabilityNavKeys = useMemo(
     () =>
-      (['agents', 'skills', 'connectorMarket'] as CapabilityNavKey[]).filter(
+      (['agents', 'skills', 'connectorMarket', 'assistants'] as CapabilityNavKey[]).filter(
         (key) => !hiddenNavItems.includes(key),
       ),
     [hiddenNavItems],

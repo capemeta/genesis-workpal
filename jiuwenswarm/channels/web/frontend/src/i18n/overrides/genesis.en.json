@@ -18,7 +18,10 @@
   "workbenchTrace": {
     "viewResult": "View result",
     "completion": {
+      "reply": "Reply · unverified",
+      "observed": "Live stats ready",
       "completed": "App Assistant finished",
+      "blocked": "Action or confirmation needed",
       "incomplete": "App Assistant finished with partial results",
       "failed": "App Assistant execution failed",
       "cancelled": "App Assistant execution stopped"
@@ -32,11 +35,30 @@
     "executionProcess": "Execution details",
     "toolCalls_one": "{{count}} call",
     "toolCalls_other": "{{count}} calls",
+    "stageCount_one": "{{count}} stage",
+    "stageCount_other": "{{count}} stages",
     "stepCount_one": "{{count}} step",
     "stepCount_other": "{{count}} steps",
     "attemptFailed": "This attempt was unsuccessful",
+    "stageFallback": "Stage",
+    "runningDefault": "Running task",
+    "highRiskAction": "Sensitive action",
+    "waitingApproval": "Awaiting confirmation for “{{target}}”",
+    "stepsExecuted_one": "{{count}} step run",
+    "stepsExecuted_other": "{{count}} steps run",
+    "abortHint": "Press Esc to stop",
+    "abort": "Stop",
+    "stageRail": {
+      "prepare": "Connect",
+      "plan": "Understand",
+      "execute": "Collect",
+      "deliver": "Deliver"
+    },
     "outcome": {
+      "reply": "Reply · unverified",
+      "observed": "Live stats ready",
       "completed": "Completed",
+      "blocked": "Needs action",
       "incomplete": "Incomplete",
       "failed": "Failed",
       "cancelled": "Stopped"
@@ -102,6 +124,7 @@
       "table": "Table"
     },
     "metric": {
+      "ratio": "Ratio (%)",
       "count": "Records",
       "sum": "Sum",
       "avg": "Average",
@@ -122,7 +145,78 @@
     "coveragePartial": "Partial coverage: {{rows}} records ({{pages}} pages · {{channel}})",
     "coverageUnknown": "Scope: {{rows}} records ({{channel}}, full total unverified)"
   },
+  "workbenchCollection": {
+    "complete": "Source query snapshot verified",
+    "partial": "Partial coverage",
+    "unknown": "Full scope unverified",
+    "rows": "Saved {{rows}} records",
+    "rowsOf": "Saved {{rows}} of {{expected}} source-reported records",
+    "reason": {
+      "FULL_SCOPE_UNVERIFIED": "The evidence does not prove full coverage. Check the filters or use the official source export.",
+      "COLLECTION_SCOPE_REQUIRED": "Confirm the business filters, then collect again.",
+      "WORKBENCH_IDENTITY_CHANGED": "Browser login or page storage changed. Check the account and start a new conversation.",
+      "DATASET_WORKSPACE_LIMIT": "Assistant storage is full. Review Assistant storage in the app center before retrying.",
+      "COLLECTION_SCOPE_MISMATCH": "The source does not match the confirmed scope. Check the page filters.",
+      "COLLECTION_SNAPSHOT_CHANGED": "The data version or scope changed during capture. Collect again to keep batches consistent.",
+      "COLLECTION_PAGE_GAP": "A page or row position is missing. Collect again from the first page.",
+      "COLLECTION_DUPLICATE_KEY": "Duplicate business keys prevent a full count.",
+      "COLLECTION_KEY_SET_CONFLICT": "The captured keys differ from the source snapshot. Records may be missing or replaced.",
+      "COLLECTION_NEXT_AMBIGUOUS": "Found multiple next-page controls. Check which list to collect.",
+      "COLLECTION_KEY_MISSING": "Some records lack a usable business key. Check the source data.",
+      "COLLECTION_TOTAL_CONFLICT": "Source totals or end-of-list signals conflict. Use a verifiable source.",
+      "COLLECTION_AUTH_EXPIRED": "Source sign-in or access has changed. Sign in and check the scope again.",
+      "CURSOR_LOOP": "A repeated cursor stopped collection to avoid counting records twice.",
+      "VIRTUAL_VIEWPORT_ONLY": "This is a virtual list. Only observed records have been saved. Use an official export or verified API for full coverage.",
+      "PAGE_LIMIT_REACHED": "Page limit reached. Full coverage is unverified.",
+      "ROW_LIMIT_REACHED": "Record limit reached. Full coverage is unverified.",
+      "API_CAPTURE_LIMIT": "This run reached its capture size limit.",
+      "FILE_SCOPE_ONLY": "Only records in the selected file were checked. Source-system coverage is unverified.",
+      "VISIBLE_VIEW_ONLY": "Only visible records on the current page were collected.",
+      "PAGE_COUNTS_ONLY": "Page and row counts agree. Snapshot consistency is unverified.",
+      "HISTORICAL_COLLECTION": "This result is historical. Current business scope has not been reverified."
+    }
+  },
+  "workbenchRuntime": {
+    "back": "Back to App Assistant",
+    "run": "Run workflow",
+    "retrySameRequest": "Retry the same request",
+    "newRun": "New run",
+    "viewRun": "Open run and recovery",
+    "refreshRun": "Check original run again",
+    "stop": "Stop remaining steps",
+    "resume": "Resume from checkpoint",
+    "bindingUnavailable": "The page, assistant, or permissions changed. Open a new session in the current app.",
+    "stepUnverified": "This workflow has steps whose results cannot be verified. Complete them in the app and check the outcome.",
+    "definitionUnavailable": "The workflow definition could not be loaded.",
+    "requestUnavailable": "Run status is unavailable. Check the original request before starting another run.",
+    "requestConflict": "The input changed for this request. Check the original run.",
+    "stateChanged": "The run or workflow version changed. Refresh its status.",
+    "reconnecting": "Looking up the original run. Its saved status will appear when the connection is restored.",
+    "historyUnverified": "For historical reference. The business data and conclusions have not been reverified.",
+    "historyFile": "Historical file",
+    "observedRows": "Captured rows: {{count}}",
+    "outcomeUnverified": "The outcome is unverified. Check the current business page and record before continuing.",
+    "alreadyAccepted": "This request was already accepted. Check the original run.",
+    "stepsObserved": "Recorded steps: {{count}}.",
+    "status": {
+      "pending": "Waiting to run",
+      "running": "Running",
+      "paused": "Paused. You can resume from the checkpoint.",
+      "completed": "Verifiable steps ended. Full data coverage is unverified.",
+      "failed": "The run did not finish. Check the page, permissions, and source.",
+      "aborted": "Stopped",
+      "waiting_human": "Verify the outcome before submitting again.",
+      "waiting_auth": "Your sign-in expired. Check the current account."
+    }
+  },
   "workbenchWriteSafety": {
+    "skillRequiresCollaboration": "This tab is in view-only mode. Switch to collaboration before running this workflow.",
+    "skillStepUnverified": "The workflow stopped because this step did not return a verifiable result.",
+    "skillTargetUnverified": "The target is missing or ambiguous. Check the current page and workflow target.",
+    "skillCoverageUnverified": "Page coverage is unverified. Check the scope in App Assistant or use an official export.",
+    "skillOutputMissing": "This step has no verifiable output. The workflow is incomplete.",
+    "skillWaitElapsed": "Wait time elapsed",
+    "recordingLimit": "The recording reached its step limit. Record shorter segments before saving to ensure all steps are captured.",
     "verifyOutcome": "Check the action outcome in the business system before continuing.",
     "staleApproval": "The page changed after approval. Review the current target again.",
     "staleForm": "The form changed. Review the page and generate a new suggestion.",
@@ -131,7 +225,7 @@
     "reviewOriginalVersion": "The skill changed. Check the outcome of the original action first."
   },
   "workbenchReview": {
-    "composerDisclaimer": "AI responses may err — verify critical data.",
+    "composerDisclaimer": "AI-generated content is for reference only.",
     "reason": {
       "incompleteTurn": "This turn did not fully finish — verify data completeness in the business system.",
       "partialCoverage": "Partial data only ({{captured}} rows captured) — check the full list before relying on totals.",
@@ -140,7 +234,9 @@
       "stepError": "Some steps encountered errors — cross-check results against the business page.",
       "uiTableExtract": "Extracted from the page view — verify row counts and key fields before use.",
       "formWritten": "Form fields were updated — review key values before submitting.",
-      "dataDeliverable": "Contains business data or deliverables — review before sharing or reporting.",
+      "dataDeliverable": "Contains business data or deliverables — review as needed before sharing.",
+      "observedLiveDeliverable": "Collected from the live page view — review manually before sharing or formal reporting.",
+      "historySnapshot": "Historical snapshot — business data may have changed; verify latest figures before use.",
       "numericSummary": "Contains key numeric totals — confirm figures against the business system."
     },
     "fillAppliedNote": "Prefilled into the page on the left — verify key fields before submitting.",

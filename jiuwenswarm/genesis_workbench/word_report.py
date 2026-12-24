@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from fractions import Fraction
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
@@ -11,9 +13,12 @@ from typing import Any
 from uuid import uuid4
 from zipfile import ZipFile
 
-from jiuwenswarm.genesis_workbench.analysis import _extract_source_coverage, build_chart_spec
-from jiuwenswarm.genesis_workbench.datasets import load_dataset
+from .batch_store import before_publish, check_export, desktop_job
+from .session_storage import check_storage_growth
+from jiuwenswarm.genesis_workbench.analysis import _extract_source_coverage, build_chart_spec, read_calculation
+from jiuwenswarm.genesis_workbench.datasets import is_exhausted_observed_api_capture, load_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.measurement import as_decimal, numeric_result
 
 _PALETTE = [
     "#2563EB",
@@ -80,7 +85,7 @@ def _format_num(val: Any) -> str:
     if isinstance(val, float):
         if val.is_integer():
             return f"{int(val):,}"
-        return f"{val:,.2f}"
+        return str(val)
     return _sanitize_xml_text(val)
 
 
@@ -324,7 +329,7 @@ def render_chart_spec_to_png(chart_spec: dict[str, Any], *, dpi: int = 180) -> b
         series_list = grouping.get("series") or []
         if series_list:
             for idx, ser in enumerate(series_list):
-                counts = [float(v or 0) for v in ser.get("counts") or []]
+                counts = [float(v) if v is not None else float("nan") for v in ser.get("counts") or []]
                 if len(counts) != len(periods):
                     continue
                 ax.plot(
@@ -398,14 +403,14 @@ def _format_coverage_line(coverage: dict[str, Any]) -> str:
     reason = _sanitize_xml_text(coverage.get("reason") or "")
     if status == "complete":
         extra = f"（共 {pages} 页，{rows} 条记录）" if pages and rows is not None else ""
-        return f"数据覆盖口径：完整覆盖{extra}。"
+        return f"数据覆盖口径：来源查询范围内已核对{extra}。"
     if status == "partial":
         exp_text = f" / 预期总计 {expected} 条" if isinstance(expected, int) else ""
         reason_text = f"（{reason}）" if reason else ""
         return f"数据覆盖口径：部分覆盖（已采 {pages or 1} 页，{rows or 0} 条{exp_text}）{reason_text}。"
     if coverage.get("sourceKind") == "vision_extract":
         return "数据覆盖口径：来自页面视觉识别，建议结合原系统页面核对关键数字。"
-    return f"数据覆盖口径：已纳入 {rows or 0} 条记录（来源通道：{coverage.get('channel') or 'dataset'}）。"
+    return f"数据覆盖口径：已纳入 {rows or 0} 条记录，无法确认覆盖本次业务要求的完整范围。"
 
 
 def _sanitize_docx_filename(raw_name: str | None, fallback_title: str) -> str:
@@ -471,23 +476,29 @@ def _extract_table_for_dataset(
     rows: list[dict[str, Any]],
     *,
     max_table_rows: int = 200,
+    field_labels: dict[str, str] | None = None,
 ) -> tuple[list[str], list[list[str]], set[int], bool, int]:
     """Build clean printable table headers, rows, right-aligned cols, has_total, and omitted_col_count."""
+    labels_map = field_labels or {}
     if metadata.get("source_kind") == "aggregation":
         details = metadata["aggregation"]
         metric = str(details.get("metric") or "count")
         value_col = details.get("value_column")
-        metric_labels = {"count": "记录数", "sum": "合计", "avg": "均值", "min": "最小值", "max": "最大值"}
+        value_label = labels_map.get(str(value_col or ""), str(value_col or ""))
+        metric_labels = {"count": "记录数", "sum": "合计", "avg": "均值", "min": "最小值", "max": "最大值", "ratio": "比率 (%)"}
         fields: list[tuple[str, str, bool]] = []
         if details.get("unit"):
             fields.append(("period", "时间段", False))
         if details.get("group_column"):
-            fields.append(("group", str(details["group_column"]), False))
+            grp_raw = str(details["group_column"])
+            fields.append(("group", labels_map.get(grp_raw, grp_raw), False))
         if metric == "count":
             fields.append(("count", "记录数", True))
         else:
-            fields.append(("value", f"{value_col or ''}({metric_labels.get(metric, metric)})", True))
+            fields.append(("value", f"{value_label}({metric_labels.get(metric, metric)})", True))
             fields.append(("count", "样本数", True))
+        if metric == "ratio":
+            fields.extend([("numerator", "分子", True), ("denominator", "分母", True)])
         has_pct = any("percent" in r for r in rows)
         if has_pct:
             fields.append(("percent", "占比", True))
@@ -497,7 +508,8 @@ def _extract_table_for_dataset(
         display_rows = (
             sorted(
                 rows,
-                key=lambda r: (-float(r.get("value", r.get("count", 0)) or 0), str(r.get("group") or r.get("period") or "")),
+                key=lambda r: (r.get("value", 0) is None, -Fraction(as_decimal(r.get("value", r.get("count"))) or 0),
+                               str(r.get("group") or r.get("period") or "")),
             )
             if not details.get("unit")
             else list(rows)
@@ -516,7 +528,10 @@ def _extract_table_for_dataset(
             table_rows.append(line)
         has_total = False
         if metric in {"count", "sum"} and len(display_rows) > 1 and not details.get("unit"):
-            total_val = sum(float(r.get("value", r.get("count", 0)) or 0) for r in display_rows)
+            evidence = metadata.get("derivation") or {}
+            total_val = evidence["total"] if "total" in evidence else numeric_result(
+                sum(Fraction(as_decimal(r.get("value", r.get("count"))) or 0) for r in display_rows)
+            )
             total_cnt = sum(int(r.get("count", 0) or 0) for r in display_rows)
             total_line: list[str] = []
             for idx, (key, _, _) in enumerate(fields):
@@ -560,6 +575,7 @@ def _extract_table_for_dataset(
     return cols, table_rows, right_cols, False, omitted_cols
 
 
+@desktop_job
 def generate_word_report(
     session_dir: Path,
     *,
@@ -568,11 +584,17 @@ def generate_word_report(
     summary_points: list[str] | None = None,
     filename: str | None = None,
     overview_dataset_id: str | None = None,
+    field_labels: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Generate a multi-section executive Word (.docx) report with embedded high-DPI charts and tables."""
     from docx import Document
     from docx.shared import Inches, Pt, RGBColor
 
+    labels_map = {
+        str(k).strip(): str(v).strip()
+        for k, v in (field_labels or {}).items()
+        if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+    }
     clean_title = _sanitize_xml_text(title or "").strip()[:120]
     if not clean_title:
         raise WorkbenchError(400, "REPORT_TITLE_REQUIRED", "请提供 Word 报告标题")
@@ -593,6 +615,7 @@ def generate_word_report(
                 "AGGREGATION_REQUIRED",
                 f"章节 '{ds_id}' 不是统计或 SQL 汇总数据集，请先统计后再生成报告",
             )
+        evidence = read_calculation(session_dir, metadata, rows)
         chart_type = str(sec.get("chart_type") or "auto").strip().lower()
         top_n = sec.get("top_n", 12)
         if type(top_n) is not int or not 2 <= top_n <= 20:
@@ -600,17 +623,28 @@ def generate_word_report(
         chart_spec: dict[str, Any] | None = None
         chart_png: bytes | None = None
         if chart_type != "none":
-            chart_spec = build_chart_spec(
-                session_dir,
-                ds_id,
-                chart_type=chart_type,
-                top_n=top_n,
-                label_column=sec.get("label_column"),
-                value_column=sec.get("value_column"),
-                period_column=sec.get("period_column"),
-            )
-            chart_png = render_chart_spec_to_png(chart_spec)
-            charts_embedded += 1
+            try:
+                chart_spec = build_chart_spec(
+                    session_dir, ds_id, chart_type=chart_type, top_n=top_n,
+                    label_column=sec.get("label_column"), value_column=sec.get("value_column"),
+                    period_column=sec.get("period_column"),
+                )
+            except WorkbenchError as exc:
+                if chart_type != "auto" or exc.code not in {"CHART_DIMENSION_REQUIRED", "CHART_VALUES_REQUIRE_TABLE", "EMPTY_DATASET"}:
+                    raise
+            if chart_spec:
+                if labels_map and metadata.get("source_kind") == "aggregation":
+                    agg = metadata.get("aggregation") or {}
+                    grp_raw = str(agg.get("group_column") or "")
+                    val_raw = str(agg.get("value_column") or "")
+                    grp_cn = labels_map.get(grp_raw, grp_raw)
+                    val_cn = labels_map.get(val_raw, val_raw)
+                    if grp_cn and val_cn:
+                        chart_spec["title"] = f"按「{grp_cn}」统计「{val_cn}」"
+                    elif grp_cn:
+                        chart_spec["title"] = f"按「{grp_cn}」分布统计"
+                chart_png = render_chart_spec_to_png(chart_spec)
+                charts_embedded += 1
         coverage = _extract_source_coverage(session_dir, metadata)
         prepared_sections.append(
             {
@@ -623,15 +657,34 @@ def generate_word_report(
                 "chart_spec": chart_spec,
                 "chart_png": chart_png,
                 "coverage": coverage,
+                "evidence": evidence,
             },
         )
+
+    verified = all((sec["evidence"] or {}).get("status") == "verified" for sec in prepared_sections)
+    inputs = {tuple(sec["metadata"].get("input_dataset_ids") or []) for sec in prepared_sections}
+    if overview_dataset_id and any(overview_dataset_id.strip() not in ids for ids in inputs):
+        raise WorkbenchError(400, "REPORT_SCOPE_MISMATCH", "报告概览与章节的来源不一致")
+    if verified:
+        clean_title = "数据统计报告"
+        summary_points = None
+        for section in prepared_sections:
+            definition = section["evidence"]["definition"]
+            section["heading"] = " · ".join(
+                _sanitize_xml_text(definition[key]) for key in (
+                    "metric", "value_column", "denominator_column", "group_column", "date_column",
+                    "time_bucket", "from_date", "until_date",
+                ) if definition.get(key)
+            )
+            section["narrative"] = ""
+            section["include_table"] = True
 
     overview_meta: dict[str, Any] | None = None
     overview_coverage: dict[str, Any] | None = None
     if overview_dataset_id:
         overview_meta, _ = load_dataset(session_dir, str(overview_dataset_id).strip())
         overview_coverage = _extract_source_coverage(session_dir, overview_meta)
-    else:
+    elif len(inputs) == 1:
         first_meta = prepared_sections[0]["metadata"]
         if first_meta.get("input_dataset_ids"):
             try:
@@ -641,6 +694,37 @@ def generate_word_report(
                 overview_meta = None
         if overview_coverage is None:
             overview_coverage = prepared_sections[0]["coverage"]
+
+    observed_exhausted = (
+        not verified
+        and bool(overview_meta and is_exhausted_observed_api_capture(overview_meta))
+        and all((sec["evidence"] or {}).get("status") != "conflict" for sec in prepared_sections)
+    )
+    if observed_exhausted:
+        if clean_title == "WorkPal":
+            clean_title = "数据统计分析报告"
+        metric_cn = {"count": "计数", "sum": "求和", "avg": "平均值", "min": "最小值", "max": "最大值", "ratio": "比率"}
+        for section in prepared_sections:
+            ev = section.get("evidence") or {}
+            definition = ev.get("definition") if isinstance(ev.get("definition"), dict) else {}
+            raw_heading = str(section.get("heading") or "")
+            if definition and (
+                re.fullmatch(r"Analysis\s+\d+", raw_heading)
+                or any(raw_col and raw_col in raw_heading for raw_col in labels_map)
+            ):
+                m_label = metric_cn.get(str(definition.get("metric") or ""), str(definition.get("metric") or "统计"))
+                grp_raw = str(definition.get("group_column") or "").strip()
+                val_raw = str(definition.get("value_column") or "").strip()
+                grp = labels_map.get(grp_raw, grp_raw)
+                val = labels_map.get(val_raw, val_raw)
+                if grp and val:
+                    section["heading"] = _sanitize_xml_text(f"按「{grp}」统计「{val}」（{m_label}）")
+                elif grp:
+                    section["heading"] = _sanitize_xml_text(f"按「{grp}」分组统计（{m_label}）")
+                elif val:
+                    section["heading"] = _sanitize_xml_text(f"「{val}」汇总（{m_label}）")
+                else:
+                    section["heading"] = _sanitize_xml_text(f"全部记录汇总（{m_label}）")
 
     doc = Document()
     normal_style = doc.styles["Normal"]
@@ -656,15 +740,35 @@ def generate_word_report(
     # Metadata & provenance banner
     meta_lines = [f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}"]
     if overview_meta:
-        meta_lines.append(
-            _sanitize_xml_text(
-                f"源数据集：{overview_meta['name']}（{overview_meta['dataset_id']}，共 {overview_meta['total_records']} 条记录）",
-            ),
-        )
+        if observed_exhausted:
+            src_title = _sanitize_xml_text(str(overview_meta.get("name") or "").strip())
+            if src_title:
+                meta_lines.append(f"数据来源：{src_title}")
+        else:
+            meta_lines.append(
+                _sanitize_xml_text(
+                    f"源数据集（{overview_meta['dataset_id']}，共 {overview_meta['total_records']} 条记录）",
+                ),
+            )
         if overview_meta.get("source_url"):
             meta_lines.append(_sanitize_xml_text(f"来源页面：{overview_meta['source_url']}"))
-    if overview_coverage:
-        meta_lines.append(_format_coverage_line(overview_coverage))
+    if verified:
+        if overview_coverage:
+            meta_lines.append(_format_coverage_line(overview_coverage))
+        meta_lines.append("核验状态：已核验计算（通过源系统快照核验与本地确定性复算）")
+    elif observed_exhausted and overview_meta:
+        pages = int(overview_meta.get("pages_fetched") or 1)
+        rows = int(overview_meta.get("total_records") or 0)
+        meta_lines.append(
+            f"数据获取方式：基于业务页面实时接口自动翻页采集（共 {pages} 页、{rows:,} 条记录），由本地统计引擎计算生成。",
+        )
+        meta_lines.append(
+            "复核提示：未包含源系统导出签名，若采集期间页面数据有新增或修改可能存在轻微差异；正式上报前建议与系统导出核对。",
+        )
+    else:
+        if overview_coverage:
+            meta_lines.append(_format_coverage_line(overview_coverage))
+        meta_lines.append("核验状态：证据不足 · 仅供复核（请对照业务系统确认）")
     meta_p = doc.add_paragraph()
     meta_run = meta_p.add_run("\n".join(meta_lines))
     meta_run.font.size = Pt(9.5)
@@ -699,13 +803,47 @@ def generate_word_report(
             nr.font.size = Pt(10.5)
             _apply_east_asia_font(nr)
 
-        cap_p = doc.add_paragraph()
-        cap_r = cap_p.add_run(
-            f"统计数据集：{sec['dataset_id']}（共 {len(sec['rows'])} 项明细） · {_format_coverage_line(sec['coverage'])}",
-        )
-        cap_r.font.size = Pt(9)
-        cap_r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-        _apply_east_asia_font(cap_r)
+        evidence = sec["evidence"]
+        if observed_exhausted and evidence:
+            total_in = int(evidence.get("included_rows") or 0)
+            grp_count = len(sec["rows"])
+            definition = evidence.get("definition") if isinstance(evidence.get("definition"), dict) else {}
+            is_grouped_sec = bool(definition.get("group_column") or definition.get("time_bucket"))
+            scope_line = (
+                f"统计范围：覆盖全部已采集的 {total_in:,} 条记录，共分为 {grp_count} 项。"
+                if is_grouped_sec
+                else f"统计范围：覆盖全部已采集的 {total_in:,} 条记录。"
+            )
+            cap_p = doc.add_paragraph()
+            cap_r = cap_p.add_run(scope_line)
+            cap_r.font.size = Pt(9.5)
+            cap_r.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+            _apply_east_asia_font(cap_r)
+            unit_suffix = f" {evidence['measure_unit']}" if evidence.get("measure_unit") else ""
+            sum_p = doc.add_paragraph()
+            sum_r = sum_p.add_run(f"统计汇总：{_format_num(evidence['total'])}{unit_suffix}（纳入 {total_in:,} 条有效记录）")
+            sum_r.font.size = Pt(10)
+            sum_r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+            _apply_east_asia_font(sum_r)
+            if "denominator" in evidence:
+                doc.add_paragraph(f"分子 {_format_num(evidence['numerator'])} / 分母 {_format_num(evidence['denominator'])}")
+        else:
+            cap_p = doc.add_paragraph()
+            cap_r = cap_p.add_run(
+                f"统计数据集：{sec['dataset_id']}（共 {len(sec['rows'])} 项明细） · {_format_coverage_line(sec['coverage'])}",
+            )
+            cap_r.font.size = Pt(9)
+            cap_r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+            _apply_east_asia_font(cap_r)
+            if evidence:
+                doc.add_paragraph(
+                    f"核验值：{_format_num(evidence['total'])} {evidence['measure_unit'] or ''} · "
+                    f"纳入 {evidence['included_rows']} 条 · 来源摘要 {evidence['input_digests'][0] or '未记录'}",
+                )
+                if "denominator" in evidence:
+                    doc.add_paragraph(f"分子 {_format_num(evidence['numerator'])} / 分母 {_format_num(evidence['denominator'])}")
+                if sec["chart_spec"] is None and sec["include_table"]:
+                    doc.add_paragraph("请在核验表格中查看精确数值。")
 
         if sec["chart_png"]:
             img_p = doc.add_paragraph()
@@ -716,6 +854,7 @@ def generate_word_report(
             headers, table_rows, right_cols, has_total, omitted_cols = _extract_table_for_dataset(
                 sec["metadata"],
                 sec["rows"],
+                field_labels=labels_map,
             )
             _add_styled_table(doc, headers, table_rows, right_align_cols=right_cols, has_total_row=has_total)
             notes: list[str] = []
@@ -730,6 +869,24 @@ def generate_word_report(
                 trunc_r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
                 _apply_east_asia_font(trunc_r)
 
+    if observed_exhausted and overview_meta:
+        app_h = doc.add_heading("附录：数据溯源与复核信息", level=2)
+        for run in app_h.runs:
+            run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+            _apply_east_asia_font(run)
+        short_digest = str(overview_meta.get("records_sha256") or "")[:12] or "未记录"
+        app_lines = [
+            f"源数据集：{overview_meta['dataset_id']}（共 {int(overview_meta.get('pages_fetched') or 1)} 页，{int(overview_meta.get('total_records') or 0):,} 条记录）",
+            f"内容指纹：{short_digest}（用于复核原始采集快照一致性）",
+        ]
+        if overview_meta.get("source_url"):
+            app_lines.append(_sanitize_xml_text(f"数据来源：{overview_meta['source_url']}"))
+        app_p = doc.add_paragraph()
+        app_r = app_p.add_run("\n".join(app_lines))
+        app_r.font.size = Pt(8.5)
+        app_r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+        _apply_east_asia_font(app_r)
+
     report_id = f"rpt_{uuid4().hex[:10]}"
     folder = session_dir.resolve() / "outputs" / "reports" / report_id
     if folder.resolve() != folder:
@@ -740,13 +897,33 @@ def generate_word_report(
 
     with TemporaryDirectory(prefix=".pending-", dir=folder) as temp_dir:
         staged = Path(temp_dir) / safe_filename
+        expected_tables = [[tuple(cell.text for cell in row.cells) for row in tab.rows] for tab in doc.tables]
+        expected_paragraphs = [paragraph.text for paragraph in doc.paragraphs]
         doc.save(staged)
+        check_export(0, 0, staged.stat().st_size)
         with ZipFile(staged) as archive:
             names = archive.namelist()
             if "word/document.xml" not in names or archive.testzip() is not None:
                 raise WorkbenchError(500, "INVALID_REPORT", "Word 报告文件校验失败")
-            if charts_embedded > 0 and not any(n.startswith("word/media/") for n in names):
+            media = {sha256(archive.read(name)).digest() for name in names if name.startswith("word/media/")}
+            if media != {sha256(sec["chart_png"]).digest() for sec in prepared_sections if sec["chart_png"]}:
                 raise WorkbenchError(500, "INVALID_REPORT", "Word 报告图表嵌入校验失败")
+        checked = Document(staged)
+        from docx.oxml.ns import qn
+
+        actual_images = [
+            sha256(checked.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.get(qn("r:embed"))].blob).digest()
+            for shape in checked.inline_shapes
+        ]
+        expected_images = [sha256(sec["chart_png"]).digest() for sec in prepared_sections if sec["chart_png"]]
+        if (
+            [paragraph.text for paragraph in checked.paragraphs] != expected_paragraphs
+            or [[tuple(cell.text for cell in row.cells) for row in tab.rows] for tab in checked.tables] != expected_tables
+            or actual_images != expected_images
+        ):
+            raise WorkbenchError(500, "INVALID_REPORT", "Word 回读内容、表格或图表链接与核验结果不一致")
+        check_storage_growth(session_dir, 0)
+        before_publish()
         staged.replace(output)
 
     return {
@@ -755,6 +932,8 @@ def generate_word_report(
         "size_bytes": int(output.stat().st_size),
         "sections_count": len(prepared_sections),
         "charts_embedded": charts_embedded,
+        "embedded_dataset_ids": [sec["dataset_id"] for sec in prepared_sections if sec["chart_png"]],
+        "verification": "verified" if verified else "unverified",
         "chart_types": [
             sec["chart_spec"]["chartType"] if sec["chart_spec"] else "none"
             for sec in prepared_sections

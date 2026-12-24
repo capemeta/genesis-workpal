@@ -2,21 +2,49 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  BarChart3,
   Brain,
   Check,
   ChevronDown,
   ChevronRight,
+  Compass,
+  Database,
+  FileText,
   Globe,
+  Link2,
   Loader2,
+  Navigation,
   Plug,
+  Search,
   ShieldAlert,
   Square,
   Wrench,
   X,
 } from 'lucide-react';
 import type { WorkbenchAutomationRunState, WorkbenchExecutionSpan, WorkbenchTurnOutcome } from './types';
-import { resolveActiveMicroStep } from './workbenchUxHelpers';
+import { resolveActiveMicroStep, resolveLiveStageRail } from './workbenchUxHelpers';
 import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
+
+function resolveStageIcon(stageId?: string) {
+  switch (stageId) {
+    case 'preparing':
+      return Plug;
+    case 'navigating':
+      return Navigation;
+    case 'discovering':
+      return Search;
+    case 'binding':
+      return Link2;
+    case 'collecting':
+      return Database;
+    case 'analyzing':
+      return BarChart3;
+    case 'delivering':
+      return FileText;
+    default:
+      return Compass;
+  }
+}
 
 function formatSpanDuration(ms?: number): string {
   if (!ms || ms <= 0) return '';
@@ -38,9 +66,11 @@ function formatToolSpanHeading(span: WorkbenchExecutionSpan): { prefix: string; 
 function SpanRow({
   span,
   isLast,
+  nowMs,
 }: {
   span: WorkbenchExecutionSpan;
   isLast: boolean;
+  nowMs?: number;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -54,6 +84,63 @@ function SpanRow({
           {!isLast ? <span className="gwb-span-item__line gwb-span-item__line--full" /> : null}
         </div>
         <div className="gwb-span-item__note-body">{text}</div>
+      </div>
+    );
+  }
+
+  if (span.kind === 'stage') {
+    const isRunning = span.status === 'running';
+    const liveDurMs = isRunning && span.startedAt && nowMs ? Math.max(0, nowMs - span.startedAt) : undefined;
+    const dur = isRunning
+      ? liveDurMs !== undefined && liveDurMs >= 500
+        ? `${(liveDurMs / 1000).toFixed(1)}s`
+        : ''
+      : formatSpanDuration(span.durationMs);
+    const detailText = (span.resultPreview || span.content || '').trim();
+    const StageIcon = resolveStageIcon(span.stageId);
+    return (
+      <div
+        className={`gwb-span-item gwb-span-item--stage gwb-span-item--${span.status}${isLast ? ' is-last' : ''}`}
+        data-testid="workbench-span-stage"
+      >
+        <div className="gwb-span-item__rail" aria-hidden="true">
+          <span className={`gwb-span-item__dot gwb-span-item__dot--${span.status}`} />
+          {!isLast ? <span className="gwb-span-item__line" /> : null}
+        </div>
+        <div className="gwb-span-item__body">
+          <div className="gwb-span-item__trigger is-static">
+            <span className={`gwb-span-item__icon gwb-span-item__icon--stage${isRunning ? ' is-running' : ''}`}>
+              <StageIcon size={12.5} />
+            </span>
+            <span className="gwb-span-item__label gwb-span-item__label--stage">
+              <span className="gwb-span-item__name">{span.label || t('workbenchTrace.stageFallback')}</span>
+            </span>
+            <span className="gwb-span-item__right">
+              {isRunning ? <Loader2 size={11.5} className="gwb-spin gwb-span-item__spinner" /> : null}
+              {span.status === 'done' ? (
+                <span className="gwb-span-item__done-check" aria-hidden="true">
+                  <Check size={11} strokeWidth={2.6} />
+                </span>
+              ) : null}
+              {span.status === 'error' ? (
+                <span className="gwb-span-item__err-icon" aria-hidden="true">
+                  <AlertTriangle size={11.5} />
+                </span>
+              ) : null}
+              {dur ? (
+                <span className={`gwb-span-item__dur${isRunning ? ' is-live' : ''}`}>{dur}</span>
+              ) : null}
+            </span>
+          </div>
+          {detailText ? (
+            <div
+              className={`gwb-span-item__subline${isRunning ? ' is-live' : ''}`}
+              data-testid="workbench-span-stage-detail"
+            >
+              {detailText}
+            </div>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -215,6 +302,9 @@ function SpanRow({
 
 const outcomeIcons = {
   completed: Check,
+  reply: Brain,
+  observed: Globe,
+  blocked: Compass,
   incomplete: AlertTriangle,
   failed: X,
   cancelled: Square,
@@ -233,6 +323,30 @@ export function WorkbenchTurnStatus({ outcome }: { outcome: WorkbenchTurnOutcome
   );
 }
 
+export function computeTimelineTotalDurationMs(spans: readonly WorkbenchExecutionSpan[]): number {
+  if (!spans.length) return 0;
+  let total = 0;
+  let idx = 0;
+  // Leading tool spans before any stage span (e.g. legacy tool-only traces)
+  while (idx < spans.length && spans[idx].kind !== 'stage') {
+    if (spans[idx].kind === 'tool') total += spans[idx].durationMs || 0;
+    idx += 1;
+  }
+  // Each sequential stage encloses its subsequent child tool spans until the next stage;
+  // take max(stage, childTools) per segment to avoid both missing non-tool stages and double-counting.
+  while (idx < spans.length) {
+    const stageMs = spans[idx].durationMs || 0;
+    idx += 1;
+    let childToolMs = 0;
+    while (idx < spans.length && spans[idx].kind !== 'stage') {
+      if (spans[idx].kind === 'tool') childToolMs += spans[idx].durationMs || 0;
+      idx += 1;
+    }
+    total += Math.max(stageMs, childToolMs);
+  }
+  return total;
+}
+
 export function CompletedSpanTimelineCard({
   spans,
   outcome,
@@ -247,10 +361,15 @@ export function CompletedSpanTimelineCard({
   if (!spans.length) return null;
 
   const toolCount = spans.filter((s) => s.kind === 'tool').length;
-  const totalMs = spans.reduce((acc, s) => acc + (s.durationMs || 0), 0);
+  const stageCount = spans.filter((s) => s.kind === 'stage').length;
+  const totalMs = computeTimelineTotalDurationMs(spans);
 
   const summary = [
-    toolCount > 0 ? t('workbenchTrace.toolCalls', { count: toolCount }) : '',
+    toolCount > 0
+      ? t('workbenchTrace.toolCalls', { count: toolCount })
+      : stageCount > 0
+        ? t('workbenchTrace.stageCount', { count: stageCount })
+        : '',
     formatSpanDuration(totalMs),
   ].filter(Boolean).join(' · ');
 
@@ -303,25 +422,26 @@ export function LiveSpanTimelineCard({
   onAbort: () => void;
   onResolveApproval: (decision: 'manual_done' | 'approve_once' | 'abort') => void;
 }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const start = run.startedAt || Date.now();
-    const update = () => setElapsedSec(Math.max(0, (Date.now() - start) / 1000));
-    update();
+    setNowMs(Date.now());
     if (run.status !== 'running') return;
-    const timer = window.setInterval(update, 250);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [run.startedAt, run.status]);
 
+  const elapsedSec = Math.max(0, (nowMs - (run.startedAt || nowMs)) / 1000);
   const spans = run.timeline || [];
   const completedTools = spans.filter((s) => s.kind === 'tool' && s.status === 'done').length;
   const activeMicroStep = resolveActiveMicroStep(run);
+  const rail = resolveLiveStageRail(spans);
 
   const headerTitle = run.status === 'waiting_approval'
-    ? `等待确认「${run.pendingApproval?.targetText || '高危操作'}」`
-    : run.currentLabel || '正在执行任务';
+    ? t('workbenchTrace.waitingApproval', { target: run.pendingApproval?.targetText || t('workbenchTrace.highRiskAction') })
+    : run.currentLabel || t('workbenchTrace.runningDefault');
 
   return (
     <div
@@ -350,7 +470,9 @@ export function LiveSpanTimelineCard({
         </span>
         <span className="gwb-span-card__head-right">
           {completedTools > 0 ? (
-            <span className="gwb-span-card__count">已执行 {completedTools} 步</span>
+            <span className="gwb-span-card__count">
+              {t('workbenchTrace.stepsExecuted', { count: completedTools })}
+            </span>
           ) : null}
           {elapsedSec > 0 ? (
             <span className="gwb-span-card__timer">{elapsedSec.toFixed(1)}s</span>
@@ -361,6 +483,35 @@ export function LiveSpanTimelineCard({
         </span>
       </button>
 
+      {run.status === 'running' ? (
+        <div
+          className="gwb-stage-rail"
+          role="progressbar"
+          aria-valuemin={1}
+          aria-valuemax={rail.segments.length}
+          aria-valuenow={rail.activeIndex + 1}
+          aria-label={t(`workbenchTrace.stageRail.${rail.segments[rail.activeIndex]}`)}
+          data-testid="workbench-live-stage-rail"
+        >
+          {rail.segments.map((segKey, segIdx) => {
+            const state =
+              segIdx < rail.activeIndex
+                ? 'done'
+                : segIdx === rail.activeIndex
+                  ? 'active'
+                  : 'pending';
+            return (
+              <div key={segKey} className={`gwb-stage-rail__seg is-${state}`}>
+                <span className="gwb-stage-rail__bar" aria-hidden="true" />
+                <span className="gwb-stage-rail__label">
+                  {t(`workbenchTrace.stageRail.${segKey}`)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
       {expanded ? (
         <div className="gwb-span-card__list" data-testid="workbench-live-automation-list">
           {spans.map((span, idx) => (
@@ -368,6 +519,7 @@ export function LiveSpanTimelineCard({
               key={span.id || `${span.kind}-${idx}`}
               span={span}
               isLast={!activeMicroStep && idx === spans.length - 1}
+              nowMs={nowMs}
             />
           ))}
           {activeMicroStep ? (
@@ -399,7 +551,7 @@ export function LiveSpanTimelineCard({
         />
       ) : (
         <div className="gwb-exec-card__foot">
-          <span className="gwb-exec-card__foot-hint">按 Esc 可中止当前执行</span>
+          <span className="gwb-exec-card__foot-hint">{t('workbenchTrace.abortHint')}</span>
           <div className="gwb-exec-card__foot-actions">
             <button
               type="button"
@@ -408,7 +560,7 @@ export function LiveSpanTimelineCard({
               disabled={run.status === 'stopping'}
             >
               <Square size={10} />
-              中止
+              {t('workbenchTrace.abort')}
             </button>
           </div>
         </div>

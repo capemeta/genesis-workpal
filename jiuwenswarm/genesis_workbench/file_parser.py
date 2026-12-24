@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from hashlib import sha256
 import io
 import mimetypes
 import os
@@ -448,17 +449,13 @@ def is_forbidden_download_suffix(path: Path) -> bool:
 
 
 def _normalize_table_headers(raw_headers: list[Any]) -> list[str]:
+    if len(raw_headers) > 512:
+        raise WorkbenchError(413, "TABLE_TOO_WIDE", "数据列超过 512 列，请选择必要字段重新导出")
     headers: list[str] = []
-    seen: dict[str, int] = {}
-    for idx, cell in enumerate(raw_headers, start=1):
-        label = str(cell if cell is not None else "").strip()[:120]
-        if not label:
-            label = f"列{idx}"
-        if label in seen:
-            seen[label] += 1
-            label = f"{label}_{seen[label]}"
-        else:
-            seen[label] = 1
+    for cell in raw_headers:
+        label = str(cell if cell is not None else "").strip()
+        if not label or len(label) > 120 or label in headers:
+            raise WorkbenchError(400, "TABLE_COLUMN_CONFLICT", "表头为空、过长或重复，请核对后重新导出")
         headers.append(label)
     return headers
 
@@ -470,10 +467,63 @@ def _stringify_cell(value: Any) -> Any:
         return value
     if hasattr(value, "isoformat"):
         try:
-            return value.isoformat(sep=" ", timespec="seconds")
+            return value.isoformat(sep=" ")
         except TypeError:
             return value.isoformat()
-    return str(value).strip()
+    return str(value)
+
+
+def _xlsx_values(sheet):
+    """Pair typed cells with original numeric tokens, without loading the sheet in memory."""
+    from decimal import Decimal
+    from openpyxl.xml.functions import iterparse
+
+    def numbers(stream):
+        # Keep at most one XML row. Openpyxl converts decimal tokens to binary floats.
+        parent = None
+        for event, node in iterparse(stream, events=("start", "end")):
+            if event == "start":
+                if node.tag.endswith("}sheetData"):
+                    parent = node
+            elif node.tag.endswith("}row") and parent is not None:
+                for cell in node:
+                    if cell.get("t", "n") == "n":
+                        raw = cell.findtext("{*}v")
+                        if raw:
+                            yield cell.get("r"), raw
+                parent.clear()
+
+    sheet.reset_dimensions()
+    with sheet.parent._archive.open(sheet._worksheet_path) as stream:
+        tokens = iter(numbers(stream))
+        current = None
+        for row in sheet.rows:
+            values = []
+            for cell in row:
+                if cell.data_type in {"f", "e"}:
+                    raise WorkbenchError(400, "WORKBOOK_FORMULA", "存在公式或错误值，请导出为纯值表格")
+                value = cell.value
+                if type(value) is float:
+                    while current is None or current[0] != cell.coordinate:
+                        current = next(tokens, None)
+                        if current is None:
+                            raise WorkbenchError(400, "INVALID_TABLE_FILE", "无法核对工作簿数值")
+                    raw = current[1]
+                    if Decimal(raw) != Decimal(str(value)):
+                        value = raw
+                values.append(value)
+            yield values
+
+
+def _unique_object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Ambiguous JSON object")
+    return data
+
+
+def _invalid_number(token):
+    raise ValueError("Non-finite number")
 
 
 def extract_records_from_table_file(
@@ -511,8 +561,11 @@ def extract_records_from_table_file(
     truncated = False
     chosen_sheet = ""
 
+    with resolved.open("rb") as stream:
+        raw_bytes = stream.read(MAX_FILE_BYTES + 1)
+    if len(raw_bytes) != size:
+        raise WorkbenchError(400, "TABLE_FILE_CHANGED", "文件读取期间发生变化，请重新导出")
     if suffix in {".csv", ".tsv"}:
-        raw_bytes = resolved.read_bytes()
         text = None
         for encoding in ("utf-8-sig", "gb18030", "utf-8"):
             try:
@@ -521,23 +574,24 @@ def extract_records_from_table_file(
             except UnicodeDecodeError:
                 continue
         if text is None:
-            text = raw_bytes.decode("utf-8", errors="replace")
+            raise WorkbenchError(400, "INVALID_TABLE_ENCODING", "无法无损读取文件，请导出 UTF-8 表格")
         delimiter = "\t" if suffix == ".tsv" else ","
         reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-        raw_rows = [row for row in reader if any(str(c).strip() for c in row)]
+        raw_rows = [row for row in reader if row]
         if len(raw_rows) < 1:
             raise WorkbenchError(400, "EMPTY_TABLE_FILE", "表格文件没有可解析的表头或数据")
-        headers = _normalize_table_headers(raw_rows[0][:40])
+        headers = _normalize_table_headers(raw_rows[0])
         for row in raw_rows[1:]:
             if len(records) >= cap:
                 truncated = True
                 break
-            padded = [*row[: len(headers)], *([""] * max(0, len(headers) - len(row)))]
-            records.append({headers[i]: str(padded[i]).strip() for i in range(len(headers))})
+            if len(row) != len(headers):
+                raise WorkbenchError(400, "TABLE_COLUMN_CONFLICT", "列数与表头不符，请核对文件")
+            records.append(dict(zip(headers, row)))
     elif suffix == ".xlsx":
         from openpyxl import load_workbook
 
-        wb = load_workbook(resolved, read_only=True, data_only=True)
+        wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=False)
         try:
             if sheet_name and sheet_name in wb.sheetnames:
                 ws = wb[sheet_name]
@@ -547,9 +601,8 @@ def extract_records_from_table_file(
                 ws = wb.active
             chosen_sheet = ws.title
             headers: list[str] | None = None
-            for row in ws.iter_rows(values_only=True):
-                vals = list(row[:40])
-                if not any(v is not None and str(v).strip() for v in vals):
+            for vals in _xlsx_values(ws):
+                if not any(v is not None for v in vals):
                     continue
                 if headers is None:
                     while vals and (vals[-1] is None or not str(vals[-1]).strip()):
@@ -561,6 +614,8 @@ def extract_records_from_table_file(
                 if len(records) >= cap:
                     truncated = True
                     break
+                if any(v is not None for v in vals[len(headers):]):
+                    raise WorkbenchError(400, "TABLE_COLUMN_CONFLICT", "数据列超过表头，请核对文件")
                 padded = [*vals[: len(headers)], *([None] * max(0, len(headers) - len(vals)))]
                 records.append({headers[i]: _stringify_cell(padded[i]) for i in range(len(headers))})
         finally:
@@ -569,35 +624,26 @@ def extract_records_from_table_file(
             raise WorkbenchError(400, "EMPTY_TABLE_FILE", "Excel 工作表没有可识别的表头行")
     elif suffix == ".json":
         try:
-            parsed = json.loads(resolved.read_text(encoding="utf-8-sig"))
+            parsed = json.loads(raw_bytes.decode("utf-8-sig"), parse_float=str,
+                                object_pairs_hook=_unique_object, parse_constant=_invalid_number)
         except ValueError as exc:
             raise WorkbenchError(400, "INVALID_JSON_FILE", "JSON 数据文件格式无效") from exc
         if isinstance(parsed, list):
             items = parsed
         elif isinstance(parsed, dict):
-            items = next(
-                (
-                    candidate
-                    for candidate in (
-                        parsed.get("items"),
-                        parsed.get("rows"),
-                        parsed.get("records"),
-                        parsed.get("list"),
-                        parsed.get("data"),
-                        parsed.get("data", {}).get("items") if isinstance(parsed.get("data"), dict) else None,
-                        parsed.get("data", {}).get("rows") if isinstance(parsed.get("data"), dict) else None,
-                        parsed.get("data", {}).get("records") if isinstance(parsed.get("data"), dict) else None,
-                        parsed.get("data", {}).get("list") if isinstance(parsed.get("data"), dict) else None,
-                    )
-                    if isinstance(candidate, list)
-                ),
-                None,
-            )
-            if items is None:
-                raise WorkbenchError(400, "INVALID_JSON_FILE", "JSON 文件中未找到记录数组")
+            containers = [parsed]
+            if isinstance(parsed.get("data"), dict):
+                containers.append(parsed["data"])
+            candidates = [obj[name] for obj in containers for name in ("items", "rows", "records", "list", "data")
+                          if isinstance(obj.get(name), list)]
+            if len(candidates) != 1:
+                raise WorkbenchError(400, "INVALID_JSON_FILE", "JSON 文件需要唯一的记录数组")
+            items = candidates[0]
         else:
             raise WorkbenchError(400, "INVALID_JSON_FILE", "JSON 文件必须是对象数组或包含记录数组的对象")
         valid_rows = [row for row in items if isinstance(row, dict)]
+        if len(valid_rows) != len(items):
+            raise WorkbenchError(400, "INVALID_JSON_FILE", "记录数组包含非对象行")
         if len(valid_rows) > cap:
             truncated = True
         records = valid_rows[:cap]
@@ -612,6 +658,7 @@ def extract_records_from_table_file(
         "filename": resolved.name,
         "file_path": str(resolved),
         "format": suffix.lstrip("."),
+        "file_digest": sha256(raw_bytes).hexdigest(),
         **({"sheet_name": chosen_sheet} if chosen_sheet else {}),
         "row_count": len(records),
         "truncated": truncated,

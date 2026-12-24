@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from fractions import Fraction
+from hashlib import sha256
+from .batch_store import MAX_GROUPS, desktop_job
 import json
 import math
 from pathlib import Path
 import re
 from typing import Any
 
-from jiuwenswarm.genesis_workbench.datasets import load_dataset, resolve_field_path, save_dataset
+from jiuwenswarm.genesis_workbench.datasets import FieldBindings, ReadResult, SNAPSHOT_KINDS, is_masked, load_dataset, save_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.measurement import as_decimal, numeric_result, require_matching_inputs, result_status
 
 _DATE_PREFIX = re.compile(r"^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?=$|[T\s])")
 _ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -26,20 +30,25 @@ def _clean_opt_col(col: str | None) -> str | None:
     stripped = str(col).strip()
     return stripped or None
 _VALID_TIME_BUCKETS = frozenset({"day", "week", "month", "quarter"})
-_VALID_METRICS = frozenset({"count", "sum", "avg", "min", "max"})
+_VALID_METRICS = frozenset({"count", "sum", "avg", "min", "max", "ratio"})
 _VALID_CHART_TYPES = frozenset({"auto", "line", "bar", "horizontal_bar", "donut", "pie", "stacked_bar"})
 
 
 def _time_key(value: Any, unit: str) -> str | None:
-    match = _DATE_PREFIX.match(value.strip()) if isinstance(value, str) else None
+    text = value.strip() if isinstance(value, str) else ""
+    match = _DATE_PREFIX.match(text)
     if not match:
         return None
     try:
         day = date(*(int(field) for field in match.groups()))
+        if match.end() < len(text):
+            # Use the source's calendar date, after validating the timestamp syntax.
+            datetime.fromisoformat(day.isoformat() + text[match.end():])
+        if unit == "week":
+            day -= timedelta(days=day.weekday())
     except ValueError:
         return None
     if unit == "week":
-        day -= timedelta(days=day.weekday())
         return day.isoformat()
     if unit == "month":
         return day.isoformat()[:7]
@@ -100,13 +109,10 @@ def _extract_source_coverage(session_dir: Path, source_metadata: dict[str, Any])
         page_ev = target.get("page_evidence") if isinstance(target.get("page_evidence"), dict) else None
         if source_kind == "visible_table":
             expected_rows = page_ev.get("total_rows") if page_ev else None
-            if page_ev and page_ev.get("total_pages") == 1 and expected_rows == total_records:
-                status = "complete"
-            else:
-                status = "partial"
+            status = "partial" if expected_rows is not None and expected_rows > total_records else "unknown"
             channel = "visible_table"
         elif source_kind == "exported_file":
-            status = "complete"
+            status = "unknown"
             channel = "exported_file"
             expected_rows = total_records
         elif source_kind == "vision_extract":
@@ -120,6 +126,14 @@ def _extract_source_coverage(session_dir: Path, source_metadata: dict[str, Any])
         captured_rows = total_records
         captured_pages = pages_fetched
         reason = None
+    if source_metadata.get("source_kind") == "aggregation" and status == "complete" and (
+        (source_metadata.get("derivation") or {}).get("status") != "verified"
+    ):
+        status = "unknown"
+        reason = "CALCULATION_UNVERIFIED"
+    if source_metadata.get("source_kind") == "sql_query" and status == "complete":
+        status = "unknown"
+        reason = "来源快照覆盖已核对，SQL 输出范围仍需单独核验"
     out: dict[str, Any] = {
         "status": status,
         "channel": channel,
@@ -180,6 +194,19 @@ def _summarize_counts(rows: list[dict[str, Any]], grouped: bool, metric: str = "
     return summary
 
 
+def _group_label(present: bool, value: Any, labels: dict[str, str]) -> str:
+    """Keep absent, null, blank and literal labels distinct in all projections."""
+    if not present:
+        return "（缺少字段）"
+    if value is None:
+        return "（空值）"
+    if value == "":
+        return "（空字符串）"
+    code = str(value).strip()
+    return labels.get(code, code) if code else "（仅空白）"
+
+
+@desktop_job
 def analyze_dataset(
     session_dir: Path,
     dataset_id: str,
@@ -193,6 +220,11 @@ def analyze_dataset(
     sort_by: str = "auto",
     top_n: int | None = None,
     value_labels: dict[str, str] | None = None,
+    denominator_column: str | None = None,
+    unit_column: str | None = None,
+    from_date: str | None = None,
+    until_date: str | None = None,
+    _persist: bool = True,
 ) -> dict[str, Any]:
     """Deterministically aggregate a saved dataset by group and/or time bucket.
 
@@ -205,23 +237,31 @@ def analyze_dataset(
     date_column = _clean_opt_col(date_column)
     value_column = _clean_opt_col(value_column)
     time_bucket = _clean_opt_col(time_bucket)
+    denominator_column = _clean_opt_col(denominator_column)
+    unit_column = _clean_opt_col(unit_column)
     clean_metric = str(metric or "count").strip().lower()
     if clean_metric not in _VALID_METRICS:
-        raise WorkbenchError(400, "INVALID_METRIC", "统计指标仅支持 count、sum、avg、min 或 max")
+        raise WorkbenchError(400, "INVALID_METRIC", "统计指标仅支持 count、sum、avg、min、max 或 ratio")
     if (bool(date_column) != bool(time_bucket)) or (time_bucket is not None and time_bucket not in _VALID_TIME_BUCKETS):
         raise WorkbenchError(400, "INVALID_TIME_BUCKET", "请同时提供日期列及统计粒度 day、week、month 或 quarter")
     if clean_metric != "count" and not value_column:
         raise WorkbenchError(400, "VALUE_COLUMN_REQUIRED", f"计算 {clean_metric} 时必须指定数值列 value_column")
     if clean_metric == "count" and value_column:
         value_column = None
-    if not records:
+    if not records and (source.get("coverage") or {}).get("status") != "complete":
         raise WorkbenchError(400, "EMPTY_DATASET", "数据集没有记录可供统计")
-    for column in (date_column, group_column, value_column):
-        if column is not None and (
-            not column
-            or len(column) > 120
-            or not any(resolve_field_path(row, column)[0] for row in records)
-        ):
+    if (clean_metric == "ratio") != bool(denominator_column):
+        raise WorkbenchError(400, "DENOMINATOR_REQUIRED", "比率必须指定分子列与分母列")
+    for bound in (from_date, until_date):
+        if bound is not None and (not date_column or not _ISO_DAY_RE.fullmatch(bound) or _time_key(bound, "day") is None):
+            raise WorkbenchError(400, "INVALID_DATE_BOUNDARY", "日期边界必须为有效的 YYYY-MM-DD，并指定日期列")
+    if from_date and until_date and from_date >= until_date:
+        raise WorkbenchError(400, "INVALID_DATE_BOUNDARY", "起始日期必须早于结束日期")
+    columns = tuple(dict.fromkeys(c for c in (
+        date_column, group_column, value_column, denominator_column, unit_column,
+    ) if c is not None))
+    for column in columns:
+        if not column or len(column) > 120:
             raise WorkbenchError(400, "ANALYSIS_COLUMN_NOT_FOUND", f"所选统计列 '{column}' 不在已采集的数据中")
     if top_n is not None and (type(top_n) is not int or not 2 <= top_n <= 50):
         raise WorkbenchError(400, "INVALID_TOP_N", "top_n 须为 2 至 50 的整数")
@@ -233,129 +273,259 @@ def analyze_dataset(
             key_s = str(k).strip()
             val_s = str(v).strip()
             if key_s and val_s:
-                clean_labels[key_s] = val_s[:80]
+                if key_s in clean_labels or val_s in clean_labels.values() or len(key_s) > 80 or len(val_s) > 80:
+                    raise WorkbenchError(400, "INVALID_VALUE_LABELS", "字典映射必须唯一且标签长度不能超过 80 个字符")
+                clean_labels[key_s] = val_s
 
+    totals: dict[tuple[str | None, str | None], list[Fraction]] = {}
     counts: Counter[tuple[str | None, str | None]] = Counter()
-    numeric_values: dict[tuple[str | None, str | None], list[float]] = defaultdict(list)
-    excluded = 0
-    for row in records:
-        if date_column and time_bucket:
-            _, raw_date = resolve_field_path(row, date_column)
-            period = _time_key(raw_date, time_bucket)
-        else:
-            period = None
-        if date_column and period is None:
-            excluded += 1
-            continue
-        if group_column:
-            _, group = resolve_field_path(row, group_column)
-        else:
-            group = None
-        if isinstance(group, (dict, list)):
-            raise WorkbenchError(
-                400,
-                "INVALID_GROUP_VALUE",
-                f"分组列 '{group_column}' 是嵌套对象或数组，请改用其子字段路径（如 {group_column}.deptName）或先用 workbench_inspect_dataset 查看嵌套路径",
-            )
-        label = (str(group).strip() or None) if group is not None else None
-        if label is not None and clean_labels:
-            label = clean_labels.get(label, label)
-        key = (period, label)
-        if clean_metric != "count" and value_column:
-            _, raw_val = resolve_field_path(row, value_column)
-            num = _parse_numeric(raw_val)
-            if num is None:
-                excluded += 1
-                continue
-            numeric_values[key].append(num)
-        counts[key] += 1
-
-    if not counts:
+    included = sha256()
+    valid_inputs = group_present = True
+    exclusions: Counter[str] = Counter()
+    units: set[str] = set()
+    label_origins: dict[str, tuple[bool, str, str]] = {}
+    bindings = FieldBindings()
+    unseen = set(columns)
+    for index, row in enumerate(records):
+        values = {column: bindings.read(row, column) for column in columns}
+        if unseen:
+            unseen.difference_update(k for k, (present, _) in values.items() if present)
         if date_column:
-            raise WorkbenchError(400, "NO_DATED_RECORDS", "所选日期列没有可识别的日期")
-        raise WorkbenchError(400, "NO_NUMERIC_RECORDS", "所选数值列没有可计算的数值")
+            day = _time_key(values[date_column][1], "day")
+            if day is None:
+                exclusions["invalid_date"] += 1
+                continue
+            if (from_date and day < from_date) or (until_date and day >= until_date):
+                exclusions["outside_date_range"] += 1
+                continue
+        period = _time_key(values[date_column][1], time_bucket) if date_column else None
+        present, group = values[group_column] if group_column else (True, None)
+        if isinstance(group, (dict, list)):
+            raise WorkbenchError(400, "INVALID_GROUP_VALUE", f"分组列 '{group_column}' 需要使用标量字段，可通过 workbench_inspect_dataset 查看子字段")
+        label = _group_label(present, group, clean_labels) if group_column else None
+        if label is not None:
+            if len(str(group)) > 256 or (len(label_origins) >= MAX_GROUPS and label not in label_origins):
+                raise WorkbenchError(413, "GROUP_LIMIT", "分组过多或过长，请选择更粗的分组维度")
+            origin = (present, type(group).__name__, str(group))
+            if label_origins.setdefault(label, origin) != origin:
+                raise WorkbenchError(409, "AMBIGUOUS_GROUP_LABEL", "不同分组的显示名称相同，请核对分组列和字典")
+        if unit_column:
+            unit_value = values[unit_column][1]
+            if not isinstance(unit_value, str) or not unit_value.strip():
+                exclusions["missing_unit"] += 1
+                continue
+            if units and unit_value.strip() not in units:
+                raise WorkbenchError(400, "MIXED_MEASUREMENT_UNITS", "数值包含不同单位或币种，请按单位分别计算")
+            units.add(unit_value.strip())
+        raw_value = 1 if clean_metric == "count" else values[value_column][1]
+        number = as_decimal(raw_value)
+        denominator = as_decimal(values[denominator_column][1]) if denominator_column else 1
+        if number is None or denominator is None:
+            exclusions["invalid_number"] += 1
+            continue
+        if denominator_column and denominator < 0:
+            exclusions["invalid_denominator"] += 1
+            continue
+        if denominator_column and denominator == 0 and number != 0:
+            exclusions["invalid_denominator"] += 1
+            continue
+        key = (period, label)
+        if len(totals) >= MAX_GROUPS and key not in totals:
+            raise WorkbenchError(413, "GROUP_LIMIT", "分组超过 10000，请选择更粗的分组维度")
+        number, denominator = Fraction(number), Fraction(denominator)
+        bucket = totals.setdefault(key, [Fraction(0), number, number, Fraction(0)])
+        bucket[0] += number
+        bucket[1] = min(number, bucket[1])
+        bucket[2] = max(number, bucket[2])
+        bucket[3] += denominator
+        counts[key] += 1
+        included.update(index.to_bytes(8, "big"))
+        if not present:
+            group_present = False
+        if any(is_masked(value) for _, value in values.values()):
+            valid_inputs = False
+
+    if records and unseen:
+        raise WorkbenchError(400, "ANALYSIS_COLUMN_NOT_FOUND", "所选统计列不在已采集的数据中")
+
+    def build_metric(count: int, total: Fraction, minimum: Fraction, maximum: Fraction, denominator: Fraction) -> Any:
+        if clean_metric == "count":
+            return count
+        if clean_metric == "ratio":
+            return numeric_result(total / denominator * 100, 2) if denominator else None
+        if clean_metric == "avg":
+            return numeric_result(total / count, 4) if count else None
+        return numeric_result({"min": minimum, "max": maximum, "sum": total}[clean_metric])
+
+    def key_order(key: tuple[str | None, str | None]) -> tuple[str, str]:
+        return key[0] or "", key[1] or ""
+
+    # Control scan starts at the original snapshot. Do not reuse the primary admission decisions.
+    controls = {}
+    admitted = sha256()
+    rejected: Counter[str] = Counter()
+    control_units = set()
+    control_paths = FieldBindings()
+    for index, row in enumerate(records):
+        date_value = control_paths.read(row, date_column)[1] if date_column else None
+        day = _time_key(date_value, "day") if date_column else None
+        unit = control_paths.read(row, unit_column)[1] if unit_column else None
+        measure = as_decimal(control_paths.read(row, value_column)[1]) if value_column else 1
+        base = as_decimal(control_paths.read(row, denominator_column)[1]) if denominator_column else 1
+        if date_column and day is None:
+            rejected["invalid_date"] += 1
+        elif day and not ((from_date is None or from_date <= day) and (until_date is None or day < until_date)):
+            rejected["outside_date_range"] += 1
+        elif unit_column and not (isinstance(unit, str) and unit.strip()):
+            rejected["missing_unit"] += 1
+        else:
+            if unit_column:
+                control_units.add(unit.strip())
+            if measure is None or base is None:
+                rejected["invalid_number"] += 1
+                continue
+            if base < 0 or (not base and measure):
+                rejected["invalid_denominator"] += 1
+                continue
+            label = _group_label(*control_paths.read(row, group_column), clean_labels) if group_column else None
+            key = (_time_key(date_value, time_bucket) if date_column else None, label)
+            x, y = Fraction(measure), Fraction(base)
+            if key not in totals:
+                raise WorkbenchError(409, "CALCULATION_CHECK_FAILED", "分组复算不一致")
+            if key not in controls:
+                controls[key] = [x, x, x, y, 1]
+            else:
+                total, low, high, denom, n = controls[key]
+                controls[key] = [total + x, min(low, x), max(high, x), denom + y, n + 1]
+            admitted.update(index.to_bytes(8, "big"))
+    if admitted.digest() != included.digest() or rejected != exclusions or control_units != units:
+        raise WorkbenchError(409, "CALCULATION_CHECK_FAILED", "两次复算的纳入范围或单位不一致")
+    if set(totals) != set(controls) or any([*value, counts[key]] != controls[key] for key, value in totals.items()):
+        raise WorkbenchError(409, "CALCULATION_CHECK_FAILED", "独立复算与分组统计有差异")
 
     rows: list[dict[str, Any]] = []
-    for (period, label), cnt in counts.items():
-        if clean_metric == "count":
-            val: int | float = cnt
-        else:
-            vals = numeric_values[(period, label)]
-            if clean_metric == "sum":
-                val = _round_metric(sum(vals))
-            elif clean_metric == "avg":
-                val = _round_metric(sum(vals) / len(vals))
-            elif clean_metric == "min":
-                val = _round_metric(min(vals))
-            else:
-                val = _round_metric(max(vals))
-        row_item: dict[str, Any] = {"period": period, "group": label, "count": cnt}
+    for key, values in totals.items():
+        row_item: dict[str, Any] = {"period": key[0], "group": key[1], "count": counts[key]}
         if clean_metric != "count":
-            row_item["value"] = val
+            row_item["value"] = build_metric(counts[key], *values)
+        if denominator_column:
+            row_item.update(numerator=numeric_result(values[0]), denominator=numeric_result(values[3]))
+        elif clean_metric == "avg":
+            row_item["numerator"] = numeric_result(values[0])
         rows.append(row_item)
 
-    # Fold long tail into "其他" for pure categorical additive metrics when top_n is requested.
-    if top_n is not None and not time_bucket and group_column and len(rows) > top_n and clean_metric in {"count", "sum"}:
-        rows.sort(key=lambda item: (-float(item.get("value", item["count"])), str(item["group"] or "")))
-        head = rows[: top_n - 1]
-        tail = rows[top_n - 1 :]
-        other_count = sum(int(item["count"]) for item in tail)
-        existing_labels = {str(item.get("group") or "") for item in head}
-        other_label = "其他汇总" if "其他" in existing_labels else "其他"
-        other_row: dict[str, Any] = {"period": None, "group": other_label, "count": other_count}
-        if clean_metric != "count":
-            other_row["value"] = _round_metric(sum(float(item.get("value", 0)) for item in tail))
-        rows = [*head, other_row]
+    grand_count = sum(counts.values())
+    grand_total = sum((v[0] for v in totals.values()), Fraction(0))
+    grand_denominator = sum((v[3] for v in totals.values()), Fraction(0))
+    grand_value = build_metric(
+        grand_count, grand_total, min((v[1] for v in totals.values()), default=None),
+        max((v[2] for v in totals.values()), default=None), grand_denominator,
+    ) if grand_count or clean_metric == "count" else None
+
+    def sort_value(row: dict[str, Any]) -> Fraction:
+        return Fraction(as_decimal(row.get("value", row["count"])) or 0)
 
     clean_sort = str(sort_by or "auto").strip().lower()
-    if clean_sort == "value_desc":
-        rows.sort(key=lambda item: (-float(item.get("value", item["count"])), str(item["group"] or "")))
-    elif clean_sort == "value_asc":
-        rows.sort(key=lambda item: (float(item.get("value", item["count"])), str(item["group"] or "")))
+    if clean_sort in {"value_desc", "value_asc"} or (clean_sort == "auto" and group_column and not time_bucket and clean_metric != "count"):
+        sign = -1 if clean_sort != "value_asc" else 1
+        rows.sort(key=lambda row: (row.get("value", 0) is None, sign * sort_value(row), *key_order((row["period"], row["group"]))))
     elif clean_sort == "label_asc":
-        rows.sort(key=lambda item: (str(item["group"] or ""), str(item["period"] or "")))
-    elif clean_sort == "period_asc" or time_bucket:
-        rows.sort(key=lambda item: (item["period"] or "", item["group"] or ""))
-    elif group_column and clean_metric != "count":
-        rows.sort(key=lambda item: (-float(item.get("value", item["count"])), str(item["group"] or "")))
+        rows.sort(key=lambda row: (row["group"] or "", row["period"] or ""))
     else:
-        rows.sort(key=lambda item: (item["period"] or "", item["group"] or ""))
+        rows.sort(key=lambda row: key_order((row["period"], row["group"])))
 
-    # Attach exact percent for pure categorical additive breakdowns.
-    if not time_bucket and group_column and clean_metric in {"count", "sum"}:
-        total_val = sum(float(item.get("value", item["count"])) for item in rows if float(item.get("value", item["count"])) > 0)
-        if total_val > 0 and all(float(item.get("value", item["count"])) >= 0 for item in rows):
-            for item in rows:
-                item["percent"] = round((float(item.get("value", item["count"])) / total_val) * 100.0, 2)
+    if not time_bucket and group_column and clean_metric in {"count", "sum"} and grand_total > 0 and all(sort_value(row) >= 0 for row in rows):
+        for row in rows:
+            row["percent"] = numeric_result(sort_value(row) / grand_total * 100, 2)
 
-    agg_meta: dict[str, Any] = {
-        "date_column": date_column,
-        "group_column": group_column,
-        "unit": time_bucket,
-        "row_count": len(records),
-        "excluded_count": excluded,
+    excluded = sum(exclusions.values())
+    agg_meta = {
+        "date_column": date_column, "group_column": group_column, "unit": time_bucket,
+        "row_count": len(records), "excluded_count": excluded, "metric": clean_metric, "value_column": value_column,
     }
-    if clean_metric != "count" or value_column is not None:
-        agg_meta["metric"] = clean_metric
-        agg_meta["value_column"] = value_column
-
+    coverage = _extract_source_coverage(session_dir, source)
+    # Coverage belongs to the immediate input grain, never to an ancestor's raw snapshot.
+    if source["source_kind"] not in SNAPSHOT_KINDS:
+        coverage.update(status="unknown" if coverage["status"] == "complete" else coverage["status"])
+        if source.get("input_dataset_ids"):
+            coverage.update(reason="DERIVED_SCOPE_UNVERIFIED", capturedRows=len(records))
+            coverage.pop("expectedRows", None)
+    checks = {
+        "direct_snapshot": ReadResult.from_dataset(source).scope == "snapshot",
+        "immutable_input": bool(source.get("records_sha256")),
+        "keyed_recalculation": True,
+        "row_accounting": grand_count + excluded == len(records),
+        "valid_inputs": excluded == exclusions["outside_date_range"] and valid_inputs,
+        "group_present": group_present,
+        "independent_denominator": not denominator_column or (
+            bindings.paths.get(denominator_column, denominator_column) != bindings.paths.get(value_column, value_column)
+        ),
+        "known_unit": clean_metric == "count" or (len(units) == 1 and unit_column not in {
+            value_column, denominator_column,
+        }),
+        "defined_result": grand_value is not None and all(row.get("value", 0) is not None for row in rows),
+        "label_mapping": not clean_labels,
+    }
+    definition = {
+        "group_column": group_column, "date_column": date_column, "time_bucket": time_bucket,
+        "metric": clean_metric, "value_column": value_column, "sort_by": clean_sort, "top_n": top_n,
+        "value_labels": clean_labels, "denominator_column": denominator_column, "unit_column": unit_column,
+        "from_date": from_date, "until_date": until_date,
+    }
+    if bindings.paths:
+        definition["field_paths"] = json.dumps(
+            [bindings.paths.get(key) for key in columns if "." in key], ensure_ascii=False, separators=(",", ":"),
+        )
+    derivation = {
+        "version": 1, "input_digests": [source.get("records_sha256")], "definition": definition,
+        "checks": checks, "status": result_status(coverage["status"], checks),
+        "excluded": dict(exclusions), "total": grand_value, "included_rows": grand_count,
+        "grain": (source.get("collection") or {}).get("grain") or "row",
+        "input_unit": next(iter(units), None),
+        "measure_unit": "%" if clean_metric == "ratio" else next(iter(units), None),
+        **({"numerator": numeric_result(grand_total), "denominator": numeric_result(grand_denominator)}
+           if denominator_column else {}),
+    }
+    if not _persist:
+        return {"rows": rows, "derivation": derivation, "coverage": coverage}
     metadata, _, sample = save_dataset(
-        session_dir,
-        json.dumps(rows, ensure_ascii=False),
-        name=name,
-        source_app_id=source["source_app_id"],
-        source_url=source["source_url"],
-        pages_fetched=source["pages_fetched"],
-        source_kind="aggregation",
-        input_dataset_ids=(dataset_id,),
-        aggregation=agg_meta,
+        session_dir, json.dumps(rows, ensure_ascii=False), name=name,
+        source_app_id=source["source_app_id"], source_url=source["source_url"], pages_fetched=source["pages_fetched"],
+        source_kind="aggregation", input_dataset_ids=(dataset_id,), aggregation=agg_meta, derivation=derivation,
     )
+    summary = _summarize_counts(rows, bool(group_column), metric=clean_metric) if clean_metric == "count" else {}
+    if clean_metric != "count" and group_column and not time_bucket:
+        summary["groups"] = [
+            {"label": row["group"], "value": row["value"], **({"percent": row["percent"]} if "percent" in row else {})}
+            for row in sorted(rows, key=lambda row: (row["value"] is None, -sort_value(row), row["group"] or ""))[:100]
+        ]
+        summary["total_groups"] = len(rows)
+    if top_n and "groups" in summary:
+        summary["groups"] = summary["groups"][:top_n]
     return {
-        **metadata,
-        "sample_records": sample,
-        "summary": _summarize_counts(rows, bool(group_column), metric=clean_metric),
-        "coverage": _extract_source_coverage(session_dir, source),
+        **metadata, "sample_records": sample, "coverage": coverage,
+        "summary": {
+            **summary,
+            "total": grand_value, "included_rows": grand_count, "exclusions": dict(exclusions),
+        },
     }
+
+
+def read_calculation(
+    session_dir: Path, metadata: dict[str, Any], rows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Recompute a published aggregation over its pinned source before reuse."""
+    evidence = metadata.get("derivation")
+    if metadata["source_kind"] != "aggregation" or not evidence:
+        return None
+    source_id = metadata["input_dataset_ids"][0]
+    source, _ = load_dataset(session_dir, source_id)
+    require_matching_inputs(evidence, [source])
+    definition = {key: value for key, value in evidence["definition"].items() if key != "field_paths"}
+    replay = analyze_dataset(session_dir, source_id, metadata["name"], **definition, _persist=False)
+    if replay["rows"] != rows or replay["derivation"] != evidence:
+        raise WorkbenchError(409, "CALCULATION_CHECK_FAILED", "已保存结果与当前复算不一致")
+    return evidence
 
 
 _PERIOD_COL_HINTS = frozenset({
@@ -555,9 +725,16 @@ def build_chart_spec(
     metadata, raw_rows = load_dataset(session_dir, dataset_id)
     coverage = _extract_source_coverage(session_dir, metadata)
     if metadata["source_kind"] == "aggregation":
+        evidence = read_calculation(session_dir, metadata, raw_rows)
         details = metadata["aggregation"]
         rows = raw_rows
+        if not rows:
+            raise WorkbenchError(400, "EMPTY_DATASET", "当前结果没有可绘图的统计分组，可用表格查看")
+        if (isinstance((evidence or {}).get("total"), str)
+                or any(row.get("value", 0) is None or isinstance(row.get("value"), str) for row in rows)):
+            raise WorkbenchError(400, "CHART_VALUES_REQUIRE_TABLE", "部分数值无定义或超出图表精度，请查看核验表格")
     elif metadata["source_kind"] == "sql_query":
+        evidence = None
         details, rows = _infer_sql_chart_input(
             metadata,
             raw_rows,
@@ -582,6 +759,9 @@ def build_chart_spec(
             )
         values = {(row["period"], row["group"]): row.get("value", row["count"]) for row in rows}
         counts_map = {(row["period"], row["group"]): int(row["count"]) for row in rows}
+        period_inputs: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in rows:
+            period_inputs[row["period"]].append(row)
         is_additive = metric in {"count", "sum"}
         has_negative = any(float(row.get("value", row["count"])) < 0 for row in rows)
         if clean_chart_type in {"donut", "pie", "horizontal_bar"}:
@@ -605,11 +785,18 @@ def build_chart_spec(
             if not present:
                 return 0
             if metric in {"count", "sum"}:
-                return _round_metric(sum(present))
+                return numeric_result(sum(Fraction(as_decimal(values[(period, g)])) for g in groups if (period, g) in values))
             if metric == "min":
-                return _round_metric(min(present))
+                return min(present)
             if metric == "max":
-                return _round_metric(max(present))
+                return max(present)
+            if evidence and metric in {"avg", "ratio"}:
+                entries = period_inputs[period]
+                numerator = sum(Fraction(as_decimal(row["numerator"])) for row in entries)
+                if metric == "ratio":
+                    denominator = sum(Fraction(as_decimal(row["denominator"])) for row in entries)
+                    return numeric_result(numerator / denominator * 100, 2)
+                return numeric_result(numerator / sum(row["count"] for row in entries), 4)
             # Weighted average across groups in the period using exact row counts.
             total_w = sum(counts_map.get((period, g), 0) for g in groups if (period, g) in values)
             if total_w <= 0:
@@ -619,7 +806,7 @@ def build_chart_spec(
 
         return {
             "chartType": chosen_type,
-            "title": metadata["name"],
+            "title": metric if evidence else metadata["name"],
             "dateColumn": details["date_column"],
             "unit": details["unit"],
             "metric": metric,
@@ -627,14 +814,15 @@ def build_chart_spec(
             "rowCount": details["row_count"],
             "excludedCount": details["excluded_count"],
             **(
-                {"total": _round_metric(sum(float(row.get("value", row["count"])) for row in rows))}
+                {"total": evidence["total"] if evidence else _round_metric(sum(float(row.get("value", row["count"])) for row in rows))}
                 if is_additive
                 else {}
             ),
             "coverage": coverage,
             "supportedViews": supported_views,
             "points": [
-                {"period": period, "count": _period_point_value(period)}
+                {"period": period, "count": values[(period, None)] if evidence and not details["group_column"]
+                 else _period_point_value(period)}
                 for period in periods
             ],
             **(
@@ -644,7 +832,7 @@ def build_chart_spec(
                         "series": [
                             {
                                 "label": group,
-                                "counts": [values.get((period, group), 0) for period in periods],
+                                "counts": [values.get((period, group), 0 if metric == "count" else None) for period in periods],
                             }
                             for group in groups
                         ],
@@ -672,24 +860,28 @@ def build_chart_spec(
     if len(sorted_rows) > top_n and metric in {"count", "sum"}:
         head = sorted_rows[: top_n - 1]
         tail = sorted_rows[top_n - 1 :]
-        folded_val = _round_metric(sum(float(item.get("value", item["count"])) for item in tail))
+        folded_val = numeric_result(sum(Fraction(as_decimal(item.get("value", item["count"]))) for item in tail))
         folded_cnt = sum(int(item["count"]) for item in tail)
         existing_labels = {str(item.get("group") or "") for item in head}
-        other_label = "其他汇总" if "其他" in existing_labels else "其他"
+        other_label = "其他"
+        suffix = 0
+        while other_label in existing_labels:
+            suffix += 1
+            other_label = "其他汇总" if suffix == 1 else f"其他汇总 {suffix}"
         sorted_rows = [*head, {"period": None, "group": other_label, "count": folded_cnt, "value": folded_val}]
     elif len(sorted_rows) > 20:
         if metric in {"count", "sum"}:
             raise WorkbenchError(400, "CHART_LIMIT", "分类图表最多展示 20 个分组，请缩小范围或指定 top_n")
         raise WorkbenchError(400, "CHART_LIMIT", "均值/极值图表最多展示 20 个分组，请先缩小范围或通过 SQL 筛选前 20 项")
 
-    raw_vals = [float(item.get("value", item["count"])) for item in sorted_rows]
+    raw_vals = [Fraction(as_decimal(item.get("value", item["count"]))) for item in sorted_rows]
     additive_non_neg = metric in {"count", "sum"} and all(v >= 0 for v in raw_vals)
     total_val = sum(raw_vals) if additive_non_neg else None
     can_donut = additive_non_neg and total_val is not None and total_val > 0
     categories: list[dict[str, Any]] = []
     for item in sorted_rows:
         val = item.get("value", item["count"])
-        pct = round((float(val) / total_val) * 100.0, 2) if total_val and total_val > 0 else None
+        pct = numeric_result(Fraction(as_decimal(val)) / total_val * 100, 2) if total_val and total_val > 0 else None
         categories.append(
             {
                 "label": item.get("group"),
@@ -721,13 +913,13 @@ def build_chart_spec(
 
     return {
         "chartType": chosen_type,
-        "title": metadata["name"],
+        "title": metric if evidence else metadata["name"],
         "groupColumn": details["group_column"],
         "metric": metric,
         **({"valueColumn": resolved_value_column} if resolved_value_column else {}),
         "rowCount": details["row_count"],
         "excludedCount": details["excluded_count"],
-        **({"total": _round_metric(total_val)} if total_val is not None else {}),
+        **({"total": evidence["total"] if evidence else numeric_result(total_val)} if total_val is not None else {}),
         "coverage": coverage,
         "supportedViews": supported_views,
         "categories": categories,
