@@ -1488,6 +1488,9 @@ export async function streamWorkbenchRuntimeTurnApi(
     mode: WorkbenchExecMode;
     user_prompt: string;
     resume_on_current_page?: boolean;
+    resume_ticket_id?: string;
+    nav_choice?: { token: string; option_id: string };
+    tab_choice?: { token: string; option_id: string };
     observed_recipe_id?: string;
     explicit_skill_slug?: string;
     method_revision?: string;
@@ -1495,7 +1498,7 @@ export async function streamWorkbenchRuntimeTurnApi(
     captured_apis?: ElectronWorkbenchCapturedApiSummary[];
     referenced_tabs?: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot; apis?: ElectronWorkbenchCapturedApiSummary[] }>;
     mentioned_apps?: Array<{ app_id: string; title: string }>;
-    open_tabs?: Array<{ app_id: string; title: string; url: string }>;
+    open_tabs?: Array<{ tab_id: string; app_id: string; title: string; url?: string }>;
     attachments?: WorkbenchParsedAttachment[];
   },
   onFrame: (frame: WorkbenchRuntimeSseFrame) => void,
@@ -1568,6 +1571,35 @@ export async function submitWorkbenchTabOpenApi(payload: {
 } & ({ tab_id: string } | { error: 'TAB_OPEN_FAILED' | 'AMBIGUOUS_TAB' | 'DESKTOP_REQUIRED' }),
 signal: AbortSignal): Promise<{ ok: boolean }> {
   return requestJson<{ ok: boolean }>('/runtime/browser-open', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export async function submitWorkbenchFormInspectApi(payload: {
+  wb_session_id: string;
+  turn_id: string;
+  inspect_id: string;
+  tab_id: string;
+  url?: string;
+  title?: string;
+  fill_guard?: string | null;
+  forms?: Array<{
+    fieldId: string;
+    tag?: string;
+    inputType?: string;
+    name?: string;
+    label?: string;
+    placeholder?: string;
+    required?: boolean;
+    disabled?: boolean;
+    currentValue?: string;
+    options?: Array<{ value: string; text: string }>;
+  }>;
+  error?: 'FORM_INSPECT_FAILED' | 'DESKTOP_REQUIRED' | 'TAB_NOT_FOUND' | 'TAB_BUSY' | 'ORIGIN_MISMATCH';
+}, signal: AbortSignal): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/runtime/form-inspected', {
     method: 'POST',
     body: JSON.stringify(payload),
     signal,

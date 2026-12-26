@@ -295,6 +295,18 @@ function matches(
   return !pending.size && (plan.charts ? expectedCharts.every((id) => plotted.has(String(id))) : plotted.size === 0);
 }
 
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const raw = String(value).trim();
+  if (!/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function verificationSummary(raw: unknown, answer: string, requested?: TaskContract, ctx?: Context): Verdict {
   const invalid: Verdict = { outcome: 'incomplete', text: i18n.t('workbenchVerification.unmet') };
   if (!record(raw) || raw.version !== 2 || !Array.isArray(raw.missing) ||
@@ -316,13 +328,23 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
   }
   const verified = raw.status === 'verified';
   if (verified !== !!requested || (!verified && raw.status !== 'observed')) return invalid;
+  const rawSqlSummaries = Array.isArray(raw.sql_summaries) ? raw.sql_summaries : [];
+  if (!verified && !raw.sources.length && !raw.facts.length && !rawSqlSummaries.length) {
+    const hostSummary = typeof raw.host_summary === 'string' ? raw.host_summary.trim() : '';
+    return {
+      outcome: 'observed',
+      text: hostSummary || i18n.t('workbenchVerification.actionObservedDetail'),
+    };
+  }
   const seen = new Set<string>();
   for (const item of [...raw.sources, ...raw.facts]) {
     if (!record(item) || typeof item.dataset_id !== 'string' || !dataset.test(item.dataset_id) ||
         seen.has(item.dataset_id)) return invalid;
     seen.add(item.dataset_id);
   }
-  const lines = [i18n.t(verified ? 'workbenchVerification.verified' : 'workbenchVerification.observed')];
+  const heading = i18n.t(verified ? 'workbenchVerification.verified' : 'workbenchVerification.observed').replace(/[：:]\s*$/, '');
+  const sections = [`### ${heading}`];
+  const sourceBlocks: string[] = [];
   for (const source of raw.sources) {
     if (!Number.isSafeInteger(source.rows) || source.rows < 0 || !Array.isArray(source.filters) ||
         !record(source.binding) || source.app !== source.binding.app_id || source.url !== source.binding.url) return invalid;
@@ -330,32 +352,195 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
     if (strings(values) && canonical(Object.keys(values).sort()) !== canonical([...source.filters].sort())) return invalid;
     const filters = strings(values) ? Object.entries(values).map(([key, value]) => key + ' = ' + JSON.stringify(value)) : [];
     const appLabel = typeof source.app_name === 'string' && source.app_name.trim() ? source.app_name.trim() : source.app;
-    lines.push([appLabel, i18n.t('workbenchVerification.rows', { count: source.rows }),
-      filters.length ? filters.join(' · ') : i18n.t(values ? 'workbenchVerification.noFilters' : 'workbenchVerification.hidden'),
-    ].join(' · '));
+    const rowsLabel = i18n.t('workbenchVerification.rows', { count: source.rows });
+    const scopeLabel = filters.length
+      ? filters.join(' · ')
+      : i18n.t(values ? 'workbenchVerification.noFilters' : 'workbenchVerification.hidden');
+    sourceBlocks.push(`> **${escapeMarkdownCell(String(appLabel))}** · **${rowsLabel}**  \n> ${scopeLabel}`);
   }
+  if (sourceBlocks.length) sections.push(sourceBlocks.join('\n\n'));
   for (const fact of raw.facts) {
     if (typeof fact.metric !== 'string' || !Array.isArray(fact.comparisons)) return invalid;
+    const metricLabel = i18n.t(`workbenchVerification.metric.${fact.metric}`);
     const fieldLabel = typeof fact.field_label === 'string' && fact.field_label.trim() ? fact.field_label.trim() : fact.field;
     const groupLabel = typeof fact.group_label === 'string' && fact.group_label.trim() ? fact.group_label.trim() : fact.group;
-    lines.push([i18n.t(`workbenchVerification.metric.${fact.metric}`), fieldLabel, groupLabel, ...fact.comparisons,
-      fact.total, fact.unit, fact.denominator != null ? `(${fact.numerator} / ${fact.denominator})` : '',
-    ].filter(Boolean).join(' · '));
-    if (fact.group || (record(fact.definition) && fact.definition.time_bucket)) {
-      const breakdown = fact.breakdown;
-      if (!record(breakdown) || !Array.isArray(breakdown.items) || typeof breakdown.count !== 'number' ||
-          !Number.isSafeInteger(breakdown.count) || breakdown.count < 0 ||
-          breakdown.items.length !== Math.min(100, breakdown.count) ||
-          (breakdown.count > 100 && verified && !requested?.formats.includes('xlsx'))) return invalid;
-      const rows = [];
-      for (const row of breakdown.items) {
-        if (!record(row) || typeof row.period !== 'string' || !(row.label === null || typeof row.label === 'string') ||
-            typeof row.value !== 'string' || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(row.value)) return invalid;
-        const group = fact.group ? row.label ?? i18n.t('workbenchVerification.blank') : '';
-        rows.push([row.period, group, row.value, fact.unit].filter(Boolean).join(' · '));
+    const unitLabel = typeof fact.unit === 'string' && fact.unit.trim() ? fact.unit.trim() : '';
+    const valueText = [fact.total, unitLabel].filter(Boolean).join(' · ');
+    const ratioDetail = fact.denominator != null ? ` (${fact.numerator} / ${fact.denominator})` : '';
+    const hasTimeBucket = Boolean(record(fact.definition) && fact.definition.time_bucket);
+    const hasBreakdown = Boolean(fact.group || hasTimeBucket);
+
+    if (!hasBreakdown) {
+      const titleParts = [metricLabel, fieldLabel, ...fact.comparisons].filter(Boolean).join(' · ');
+      const suffix = valueText ? `：**${valueText}**${ratioDetail}` : ratioDetail;
+      sections.push(`- **${titleParts}**${suffix}`);
+      continue;
+    }
+
+    const breakdown = fact.breakdown;
+    if (!record(breakdown) || !Array.isArray(breakdown.items) || typeof breakdown.count !== 'number' ||
+        !Number.isSafeInteger(breakdown.count) || breakdown.count < 0 ||
+        breakdown.items.length !== Math.min(100, breakdown.count) ||
+        (breakdown.count > 100 && verified && !requested?.formats.includes('xlsx'))) return invalid;
+
+    const headerMeta = [metricLabel, fieldLabel, groupLabel !== fieldLabel ? groupLabel : '', ...fact.comparisons].filter(Boolean).join(' · ');
+    const totalBadge = valueText ? `（${valueText}${ratioDetail}）` : ratioDetail;
+    const tableLines: string[] = [`#### ${headerMeta}${totalBadge}`];
+
+    const parsedRows: Array<{ period: string; group: string; value: string; numeric: number | null }> = [];
+    for (const row of breakdown.items) {
+      if (!record(row) || typeof row.period !== 'string' || !(row.label === null || typeof row.label === 'string') ||
+          typeof row.value !== 'string' || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(row.value)) return invalid;
+      const group = fact.group ? row.label ?? i18n.t('workbenchVerification.blank') : '';
+      parsedRows.push({
+        period: row.period,
+        group,
+        value: row.value,
+        numeric: parseFiniteNumber(row.value),
+      });
+    }
+
+    if (parsedRows.length) {
+      // Sort categorical breakdowns descending by value when all rows are shown; keep chronological order for time series.
+      const rows = !hasTimeBucket && breakdown.count <= 100
+        ? [...parsedRows].sort((a, b) => (b.numeric ?? Number.NEGATIVE_INFINITY) - (a.numeric ?? Number.NEGATIVE_INFINITY))
+        : parsedRows;
+      const totalNumeric = parseFiniteNumber(fact.total);
+      const showShare =
+        (fact.metric === 'count' || fact.metric === 'sum') &&
+        totalNumeric !== null &&
+        totalNumeric > 0 &&
+        rows.every((r) => r.numeric !== null && r.numeric >= 0);
+      const showPeriod = hasTimeBucket || rows.some((r) => Boolean(r.period));
+      const showGroup = Boolean(fact.group);
+      const valueColLabel = unitLabel ? `${metricLabel} (${unitLabel})` : metricLabel;
+
+      const headers: string[] = [];
+      const aligns: string[] = [];
+      if (showPeriod) {
+        headers.push(escapeMarkdownCell(i18n.t('workbenchVerification.periodCol')));
+        aligns.push('---');
       }
-      if (rows.length) lines.push(rows.join('\n'));
-      if (breakdown.count > 100) lines.push(i18n.t('workbenchVerification.preview', { count: breakdown.count }));
+      if (showGroup) {
+        headers.push(escapeMarkdownCell(String(groupLabel || i18n.t('workbenchVerification.groupCol'))));
+        aligns.push('---');
+      }
+      headers.push(escapeMarkdownCell(valueColLabel));
+      aligns.push('---:');
+      if (showShare) {
+        headers.push(escapeMarkdownCell(i18n.t('workbenchVerification.percentCol')));
+        aligns.push('---:');
+      }
+
+      tableLines.push('');
+      tableLines.push(`| ${headers.join(' | ')} |`);
+      tableLines.push(`| ${aligns.join(' | ')} |`);
+      for (const row of rows) {
+        const cells: string[] = [];
+        if (showPeriod) cells.push(escapeMarkdownCell(row.period));
+        if (showGroup) cells.push(escapeMarkdownCell(row.group));
+        cells.push(escapeMarkdownCell(row.value));
+        if (showShare && totalNumeric !== null && row.numeric !== null) {
+          cells.push(`${((row.numeric / totalNumeric) * 100).toFixed(1)}%`);
+        }
+        tableLines.push(`| ${cells.join(' | ')} |`);
+      }
+    }
+    if (breakdown.count > 100) {
+      tableLines.push('');
+      tableLines.push(`> ${i18n.t('workbenchVerification.preview', { count: breakdown.count })}`);
+    }
+    sections.push(tableLines.join('\n'));
+  }
+  if (!verified && rawSqlSummaries.length > 0) {
+    for (const summary of rawSqlSummaries.slice(0, 4)) {
+      if (!record(summary) || typeof summary.dataset_id !== 'string' || !dataset.test(summary.dataset_id)) {
+        return invalid;
+      }
+      const totalRecords = typeof summary.total_records === 'number' && Number.isSafeInteger(summary.total_records) && summary.total_records >= 0
+        ? summary.total_records
+        : 0;
+      const summaryName = typeof summary.name === 'string' && summary.name.trim()
+        ? summary.name.trim()
+        : i18n.t('workbenchVerification.sqlSummaryTitle');
+      const cols = Array.isArray(summary.columns)
+        ? summary.columns.filter((c): c is string => typeof c === 'string' && Boolean(c.trim())).slice(0, 20)
+        : [];
+      const previewRows = Array.isArray(summary.preview_rows)
+        ? summary.preview_rows.filter((r): r is Record<string, unknown> => record(r)).slice(0, 20)
+        : [];
+      const sourceNotes = Array.isArray(summary.source_notes)
+        ? summary.source_notes.filter((n): n is Record<string, unknown> => record(n))
+        : [];
+
+      const sqlLines: string[] = [
+        `#### ${escapeMarkdownCell(summaryName)}（${i18n.t('workbenchVerification.sqlSummaryRows', { count: totalRecords })}）`,
+      ];
+      const partialNames: string[] = [];
+      const singlePageCapNames: string[] = [];
+      for (const note of sourceNotes) {
+        const appLabel = typeof note.app_name === 'string' && note.app_name.trim() ? note.app_name.trim() : '-';
+        const noteRows = typeof note.rows === 'number' ? note.rows : 0;
+        const capturedAt = typeof note.captured_at === 'string' ? note.captured_at.slice(0, 19).replace('T', ' ') : '';
+        const covStatus = typeof note.coverage_status === 'string' ? note.coverage_status : 'unknown';
+        const menuParts = Array.isArray(note.menu_path)
+          ? note.menu_path.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
+          : [];
+        const menuSuffix = menuParts.length ? `（${menuParts.join(' › ')}）` : '';
+        if (covStatus !== 'complete') {
+          partialNames.push(appLabel);
+        }
+        if (note.suspected_single_page_cap === true) {
+          singlePageCapNames.push(`${appLabel}（${noteRows} 条）`);
+        }
+        sqlLines.push(
+          `- ${i18n.t('workbenchVerification.sqlSummarySourceLine', {
+            app: `${escapeMarkdownCell(appLabel)}${menuSuffix}`,
+            count: noteRows,
+            time: capturedAt || '-',
+          })}`,
+        );
+      }
+      if (partialNames.length > 0) {
+        sqlLines.push(
+          `> ${i18n.t('workbenchVerification.partialSourceWarning', {
+            apps: Array.from(new Set(partialNames)).join('、'),
+          })}`,
+        );
+      }
+      if (singlePageCapNames.length > 0) {
+        sqlLines.push(
+          `> ${i18n.t('workbenchVerification.singlePageCapWarning', {
+            apps: Array.from(new Set(singlePageCapNames)).join('、'),
+          })}`,
+        );
+      }
+      if (totalRecords === 0) {
+        sqlLines.push(`> ${i18n.t('workbenchVerification.zeroRowSqlWarning')}`);
+      }
+      if (cols.length > 0 && previewRows.length > 0) {
+        sqlLines.push('');
+        sqlLines.push(`| ${cols.map((c) => escapeMarkdownCell(c)).join(' | ')} |`);
+        sqlLines.push(`| ${cols.map(() => '---').join(' | ')} |`);
+        for (const row of previewRows) {
+          const cells = cols.map((col) => {
+            const val = row[col];
+            if (val === null || val === undefined) return '';
+            return escapeMarkdownCell(String(val).slice(0, 120));
+          });
+          sqlLines.push(`| ${cells.join(' | ')} |`);
+        }
+        if (totalRecords > previewRows.length) {
+          sqlLines.push('');
+          sqlLines.push(
+            `> ${i18n.t('workbenchVerification.sqlSummaryPreviewNote', {
+              shown: previewRows.length,
+              total: totalRecords,
+            })}`,
+          );
+        }
+      }
+      sections.push(sqlLines.join('\n'));
     }
   }
   if (requested && (!validDigest(ctx.digest) || raw.contract_digest !== ctx.digest ||
@@ -363,7 +548,7 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
   const candidate = raw.candidate;
   return {
     outcome: verified ? 'completed' : 'observed',
-    text: lines.join('\n\n'),
+    text: sections.join('\n\n'),
     candidate: !verified && validPlan(candidate) && matches(raw, candidate, ctx, raw.sources, raw.facts) ? candidate : undefined,
   };
 }

@@ -21,6 +21,7 @@ TRUST_DOMAIN="${WORKPAL_RELEASE_TRUST_DOMAIN:-workpal-production}"
 API_BASE_URL="${WORKPAL_UPDATE_API_BASE_URL:-}"
 PORTAL_URL="${WORKPAL_UPDATE_PORTAL_URL:-}"
 APT_SOURCE_URI="${WORKPAL_APT_SOURCE_URI:-}"
+GENESIS_ENV_CONFIG_PATH="${GENESIS_ENV_CONFIG_PATH:-}"
 OUT_DIR=""
 BUILD_ARGS=()
 
@@ -49,6 +50,7 @@ while [[ $# -gt 0 ]]; do
         --api-base-url) API_BASE_URL="${2:?}"; shift 2 ;;
         --portal-url) PORTAL_URL="${2:?}"; shift 2 ;;
         --apt-source-uri) APT_SOURCE_URI="${2:?}"; shift 2 ;;
+        --genesis-env-config) GENESIS_ENV_CONFIG_PATH="${2:?}"; shift 2 ;;
         --out-dir) OUT_DIR="${2:?}"; shift 2 ;;
         --frontend-dist|--electron-dir|--node-dir|--python-bin) BUILD_ARGS+=("$1" "${2:?}"); shift 2 ;;
         --skip-pyinstaller|--skip-mcp-install|--skip-backend-verify) BUILD_ARGS+=("$1"); shift ;;
@@ -122,6 +124,9 @@ readarray -t DERIVED < <("${PYTHON_BIN}" -c \
 export WORKPAL_DISPLAY_VERSION="${DERIVED[0]}"
 export WORKPAL_NATIVE_VERSION="${DERIVED[1]}"
 export WORKPAL_INSTALL_DESCRIPTION_DIR="${RELEASE_DIR}"
+if [[ -n "${GENESIS_ENV_CONFIG_PATH}" ]]; then
+    export GENESIS_ENV_CONFIG_PATH
+fi
 
 echo "==> Release build: edition=${EDITION} target=${TARGET} display=${WORKPAL_DISPLAY_VERSION} native=${WORKPAL_NATIVE_VERSION}"
 bash "${PROJECT_ROOT}/packaging/linux/build.sh" --target "${TARGET}" --format deb "${BUILD_ARGS[@]}"

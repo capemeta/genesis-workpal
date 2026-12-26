@@ -54,16 +54,38 @@ export interface GenesisSsoLaunchResponse {
   message?: string;
 }
 
+export type GenesisAuthConfigFieldSource = 'default' | 'packaged' | 'env' | 'override';
+
 export interface GenesisAuthConfig {
   auth_issuer: string;
   platform_base_url: string;
   assistant_web_url: string;
   studio_web_url: string;
+  admin_web_url?: string;
   client_id: string;
   scopes: string;
   redirect_uri: string;
   effective_redirect_uri: string;
+  environment_name?: string;
+  config_locked?: boolean;
+  has_local_overrides?: boolean;
+  has_packaged_env?: boolean;
+  field_sources?: Record<string, GenesisAuthConfigFieldSource>;
 }
+
+export type GenesisAuthConfigEditableKey =
+  | 'auth_issuer'
+  | 'platform_base_url'
+  | 'assistant_web_url'
+  | 'studio_web_url'
+  | 'admin_web_url'
+  | 'client_id'
+  | 'scopes'
+  | 'redirect_uri';
+
+export type GenesisAuthConfigUpdatePayload = Partial<Record<GenesisAuthConfigEditableKey, string>> & {
+  reset_fields?: GenesisAuthConfigEditableKey[];
+};
 
 export type GenesisAuthSessionStatus = 'signed_out' | 'authenticated' | 'needs_refresh' | 'expired';
 
@@ -212,11 +234,17 @@ export function fetchGenesisAuthStatus(): Promise<GenesisAuthStatusResponse> {
 }
 
 export function updateGenesisAuthConfig(
-  updates: Partial<Omit<GenesisAuthConfig, 'effective_redirect_uri'>>,
+  updates: GenesisAuthConfigUpdatePayload,
 ): Promise<{ ok: boolean; config: GenesisAuthConfig }> {
   return requestJson<{ ok: boolean; config: GenesisAuthConfig }>('/config', {
     method: 'PUT',
     body: JSON.stringify(updates),
+  });
+}
+
+export function resetGenesisAuthConfig(): Promise<{ ok: boolean; config: GenesisAuthConfig }> {
+  return requestJson<{ ok: boolean; config: GenesisAuthConfig }>('/config', {
+    method: 'DELETE',
   });
 }
 
@@ -230,9 +258,11 @@ export function probeGenesisAuthConnectivity(
 }
 
 export function startGenesisLogin(): Promise<GenesisLoginStartResponse> {
+  const clientSurface =
+    typeof window !== 'undefined' && Boolean(window.jiuwenDesktop?.openAppLink) ? 'desktop' : 'web';
   return requestJson<GenesisLoginStartResponse>('/login/start', {
     method: 'POST',
-    body: JSON.stringify({ origin: window.location.origin }),
+    body: JSON.stringify({ origin: window.location.origin, client_surface: clientSurface }),
   });
 }
 

@@ -248,6 +248,11 @@ class WorkbenchTurnEventCollector:
     captured_pages: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     image_attachments: dict[str, str] = field(default_factory=dict)
     open_tab: Callable[..., Awaitable[dict[str, Any]]] | None = None
+    inspect_target_form: Callable[[str], Awaitable[Any]] | None = None
+    inspected_target_forms: dict[str, Any] = field(default_factory=dict)
+    active_egress_envelope: Any = None
+    vision_egress_allowed: bool = True
+    delegate_tab_task: Callable[..., Awaitable[dict[str, Any]]] | None = None
     open_app_titles: dict[str, str] = field(default_factory=dict)
     browser_read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pagination_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -269,6 +274,7 @@ class WorkbenchTurnEventCollector:
     evidence: TurnEvidence = field(default_factory=TurnEvidence)
     unverified_full_capture: bool = False
     fatal_full_capture: bool = False
+    hard_collection_failure: bool = False
     collection_failure_reason: str = ""
     requested_full_scope: bool = False
     verified_source_capture: bool = False
@@ -278,6 +284,8 @@ class WorkbenchTurnEventCollector:
     unverified_page_reads: set[tuple[str | None, str | None, str]] = field(default_factory=set)
     pending_effects: list[dict[str, Any]] = field(default_factory=list)
     fill_plan: list[dict[str, Any]] = field(default_factory=list)
+    fill_plan_target_tab_id: str | None = None
+    fill_plan_target_app_name: str = ""
     risk_findings: list[dict[str, Any]] = field(default_factory=list)
     requires_human_submit: bool = False
     field_labels: dict[str, str] = field(default_factory=dict)
@@ -326,6 +334,8 @@ class WorkbenchTurnEventCollector:
                 reason = str(coverage.get("reason") or "").strip()
                 if reason and not self.collection_failure_reason:
                     self.collection_failure_reason = reason
+                if reason not in {"", "VISIBLE_VIEW_ONLY", "VIRTUAL_VIEWPORT_ONLY", "FULL_SCOPE_UNVERIFIED", "PAGE_COUNTS_ONLY"}:
+                    self.hard_collection_failure = True
         payload = {
             "dataset_id": result.dataset_id, "name": dataset["name"], "read_scope": result.scope,
             "coverage": {
@@ -376,12 +386,37 @@ class WorkbenchTurnEventCollector:
             for meta in self.evidence.results.values()
         )
 
+    @property
+    def can_deliver_multi_source_observed(self) -> bool:
+        """Allow observed multi-source SQL / cross-tab fill delivery (including mixed JSP DOM sources with warnings)."""
+        intent = self.evidence.intent
+        if intent is None or intent.route != "multi_source":
+            return False
+        if self.evidence.contract or self.hard_collection_failure or not self.evidence.sources:
+            return False
+        if any(issue == "CALCULATION_CONFLICT" for issue in self.calculation_issues.values()):
+            return False
+        has_sql = any(
+            meta.get("source_kind") == "sql_query"
+            for meta in self.evidence.results.values()
+        )
+        if intent.fill_target is not None:
+            if self.evidence.fill_plan_count <= 0:
+                return False
+            return has_sql or len(intent.tab_plans) == 1
+        return has_sql
+
+    @property
+    def can_deliver_any_observed_review(self) -> bool:
+        return self.can_deliver_observed_review or self.can_deliver_multi_source_observed
+
     def fail_collection(
         self, code: str, *, required_full: bool, channel: str = "", detail: dict[str, Any] | None = None,
     ) -> None:
         if required_full or self.requested_full_scope:
             self.unverified_full_capture = True
             self.fatal_full_capture = True
+            self.hard_collection_failure = True
             if code and not self.collection_failure_reason:
                 self.collection_failure_reason = str(code).strip()
         counts = {key: detail[key] for key in ("expected_rows", "conflicting_rows", "conflicting_page", "captured_rows")
@@ -559,26 +594,233 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             result = {"ok": False, "code": "IMAGE_ATTACHMENT_NOT_AVAILABLE", "error": "图片附件无法读取"}
         return json.dumps(result, ensure_ascii=False)
 
-    def workbench_propose_fill_plan(
+    async def workbench_inspect_target_form(
+        target_tab_id: str,
+        target_app_id: str | None = None,
+    ) -> str:
+        from jiuwenswarm.genesis_workbench.resume_ticket import InspectedTargetForm
+
+        if collector.exec_mode != "guided_auto" or "fill" not in collector.runtime_permissions:
+            return json.dumps(
+                {"ok": False, "code": "READ_ONLY_POLICY_BLOCKED", "error": "仅在自动操作模式且具备填表权限时允许读取目标表单"},
+                ensure_ascii=False,
+            )
+        tid = str(target_tab_id or "").strip()
+        if not tid:
+            return json.dumps({"ok": False, "code": "INVALID_TAB_ID", "error": "请提供有效的目标 tab_id"}, ensure_ascii=False)
+        eff_app = str(target_app_id or "").strip() or collector.read_target_tabs.get(tid, "")
+        if not eff_app or not collector.origins_for_tab(eff_app, tid):
+            return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标标签未在本轮获得授权"}, ensure_ascii=False)
+        if collector.check_runtime_access is not None:
+            try:
+                await collector.check_runtime_access()
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+        if collector.inspect_target_form is None:
+            return json.dumps({"ok": False, "code": "DESKTOP_REQUIRED", "error": "读取目标标签表单需在桌面客户端工作台中运行"}, ensure_ascii=False)
+        try:
+            inspected: InspectedTargetForm = await collector.inspect_target_form(tid)
+        except WorkbenchError as exc:
+            return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+        collector.emit_step(
+            tool_op="inspect_page",
+            label=f"读取「{inspected.app_name}」目标表单",
+            summary=f"识别 {len(inspected.forms_for_prompt)} 个可填字段",
+        )
+        return json.dumps(inspected.to_llm_payload(), ensure_ascii=False)
+
+    async def workbench_delegate_tab_task(
+        tab_id: str,
+        goal: str,
+        menu_path: list[str] | None = None,
+        expected_outputs: list[str] | None = None,
+        lookup_hints: dict[str, Any] | None = None,
+        max_steps: int = 8,
+        timeout_s: float = 60.0,
+    ) -> str:
+        if collector.check_runtime_access is not None:
+            try:
+                await collector.check_runtime_access()
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+        if collector.delegate_tab_task is None:
+            return json.dumps(
+                {"ok": False, "code": "DELEGATE_UNAVAILABLE", "error": "当前会话未启用跨页签专用助理委派"},
+                ensure_ascii=False,
+            )
+        try:
+            res = await collector.delegate_tab_task(
+                tab_id=str(tab_id or "").strip(),
+                goal=str(goal or "").strip(),
+                menu_path=list(menu_path or []),
+                expected_outputs=list(expected_outputs or ["dataset"]),
+                lookup_hints=lookup_hints if isinstance(lookup_hints, dict) else {},
+                max_steps=int(max_steps or 8),
+                timeout_s=float(timeout_s or 60.0),
+            )
+        except WorkbenchError as exc:
+            return json.dumps(
+                {"ok": False, "code": exc.code, "error": exc.message, "detail": exc.detail},
+                ensure_ascii=False,
+            )
+        if isinstance(res, str):
+            return res
+        return json.dumps(res, ensure_ascii=False)
+
+    async def workbench_propose_fill_plan(
         fill_plan: list[dict[str, Any]] | None = None,
         risk_findings: list[dict[str, Any]] | None = None,
         requires_human_submit: bool = True,
+        target_tab_id: str | None = None,
+        source_dataset_id: str | None = None,
     ) -> str:
+        from jiuwenswarm.genesis_workbench.resume_ticket import check_cross_app_write_boundary
+
+        eff_tab_id = str(target_tab_id or "").strip() or collector.context_tab_id
+        is_cross_tab = bool(eff_tab_id and collector.context_tab_id and eff_tab_id != collector.context_tab_id)
+        eff_app_id = collector.app_id
+        eff_app_name = collector.app_name
+        target_url_path = ""
+        target_fill_guard: str | None = None
+        valid_field_ids: frozenset[str] | None = None
+        source_app_ids: list[str] = [collector.app_id]
+        source_app_name = ""
+        clean_source_ds: str | None = None
+        source_scalar_values: set[str] | None = None
+
+        if collector.check_runtime_access is not None:
+            try:
+                await collector.check_runtime_access()
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+
+        if source_dataset_id:
+            clean_source_ds = str(source_dataset_id).strip()
+            try:
+                await collector.require_dataset_sources([clean_source_ds])
+                src_meta, src_rows = await asyncio.to_thread(load_dataset, collector.session_dir, clean_source_ds)
+                src_aid = str(src_meta.get("source_app_id") or "").strip()
+                if src_aid:
+                    source_app_ids.append(src_aid)
+                source_app_name = (
+                    str(src_meta.get("source_app_name") or "").strip()
+                    or collector.evidence.app_names.get(src_aid, "")
+                    or src_aid
+                )[:80]
+                # Collect normalized scalar values from source dataset for P0-3 fill provenance verification.
+                val_pool: set[str] = set()
+                for row in (src_rows if isinstance(src_rows, list) else [])[:500]:
+                    if not isinstance(row, dict):
+                        continue
+                    for rv in row.values():
+                        if rv is None or isinstance(rv, (dict, list)):
+                            continue
+                        s_val = str(rv).strip()
+                        if s_val:
+                            val_pool.add(s_val)
+                            val_pool.add(s_val.replace(",", ""))
+                        if isinstance(rv, (int, float)) and not isinstance(rv, bool):
+                            val_pool.add(f"{rv:g}")
+                source_scalar_values = val_pool
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+
+        for ev_src in collector.evidence.sources.values():
+            ev_aid = str(ev_src.get("source_app_id") or "").strip()
+            if ev_aid:
+                source_app_ids.append(ev_aid)
+
+        if is_cross_tab:
+            if collector.exec_mode != "guided_auto" or "fill" not in collector.runtime_permissions:
+                return json.dumps(
+                    {"ok": False, "code": "READ_ONLY_POLICY_BLOCKED", "error": "仅在自动操作模式且具备填表权限时允许跨标签预填"},
+                    ensure_ascii=False,
+                )
+            eff_app_id = collector.read_target_tabs.get(eff_tab_id or "", "")
+            if not eff_app_id or not collector.origins_for_tab(eff_app_id, eff_tab_id):
+                return json.dumps(
+                    {"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标标签未在本轮获得授权"},
+                    ensure_ascii=False,
+                )
+            inspected = collector.inspected_target_forms.get(eff_tab_id or "")
+            if inspected is None or not inspected.fill_guard:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "code": "TARGET_FORM_NOT_INSPECTED",
+                        "error": "请先调用 workbench_inspect_target_form 读取目标标签表单后再生成预填建议",
+                    },
+                    ensure_ascii=False,
+                )
+            try:
+                check_cross_app_write_boundary(
+                    source_app_ids=source_app_ids,
+                    target_app_id=eff_app_id,
+                    egress_envelope=collector.active_egress_envelope,
+                )
+            except WorkbenchError as exc:
+                return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
+            eff_app_name = inspected.app_name or collector.evidence.app_names.get(eff_app_id) or eff_app_id
+            target_url_path = inspected.url_path
+            target_fill_guard = inspected.fill_guard
+            valid_field_ids = inspected.valid_field_ids
+
         clean_plan: list[dict[str, str]] = []
+        dropped_field_ids: list[str] = []
+        seen_field_ids: set[str] = set()
         for item in (fill_plan or [])[:40]:
             if not isinstance(item, dict):
                 continue
             label = str(item.get("label") or "").strip()[:80]
             field_id = str(item.get("field_id") or "").strip()[:80]
-            if not field_id or _SECRET_FIELD_RE.search(label) or _SECRET_FIELD_RE.search(field_id):
+            if not field_id or field_id in seen_field_ids or _SECRET_FIELD_RE.search(label) or _SECRET_FIELD_RE.search(field_id):
+                if field_id:
+                    dropped_field_ids.append(field_id)
                 continue
+            if valid_field_ids is not None and field_id not in valid_field_ids:
+                dropped_field_ids.append(field_id)
+                continue
+            seen_field_ids.add(field_id)
+            clean_val = str(item.get("value") or "")[:500]
+            provenance: str | None = None
+            if source_scalar_values is not None and clean_val.strip():
+                norm_val = clean_val.strip()
+                norm_num = norm_val.replace(",", "")
+                is_numeric_val = bool(re.fullmatch(r"-?\d+(?:\.\d+)?", norm_num))
+                if is_numeric_val:
+                    # Numeric values MUST match exactly (prevent "12500" falsely matching "125000"!).
+                    try:
+                        norm_g = f"{float(norm_num):g}"
+                    except ValueError:
+                        norm_g = norm_num
+                    matched = norm_val in source_scalar_values or norm_num in source_scalar_values or norm_g in source_scalar_values
+                else:
+                    matched = (
+                        norm_val in source_scalar_values
+                        or (
+                            len(norm_val) >= 4
+                            and any(sv and (sv in norm_val or norm_val in sv) for sv in source_scalar_values if len(sv) >= 4)
+                        )
+                    )
+                provenance = "dataset_matched" if matched else "ai_inferred"
             clean_plan.append(
                 {
                     "field_id": field_id,
                     "label": label or field_id,
-                    "value": str(item.get("value") or "")[:500],
+                    "value": clean_val,
                     "source_reason": str(item.get("source_reason") or "AI 分析提取")[:200],
+                    **({"provenance": provenance} if provenance else {}),
                 },
+            )
+        if is_cross_tab and not clean_plan:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "code": "FILL_PLAN_EMPTY_AFTER_VALIDATION",
+                    "error": "所有预填字段均不在目标表单白名单内或属于受保护字段，请核对 workbench_inspect_target_form 返回的 field_id",
+                    "dropped_field_ids": dropped_field_ids[:20],
+                },
+                ensure_ascii=False,
             )
         clean_risks: list[dict[str, Any]] = []
         for rf in (risk_findings or [])[:20]:
@@ -596,22 +838,40 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 },
             )
         collector.fill_plan = clean_plan
+        collector.fill_plan_target_tab_id = eff_tab_id
+        collector.fill_plan_target_app_name = eff_app_name if is_cross_tab else ""
         collector.risk_findings = clean_risks
         collector.requires_human_submit = bool(requires_human_submit)
-        collector.emit_event(
-            "ui.fill_plan",
-            {
-                "fill_plan": clean_plan,
-                "risk_findings": clean_risks,
-                "requires_human_submit": bool(requires_human_submit),
-            },
-        )
+        collector.evidence.fill_plan_target_tab = eff_tab_id
+        collector.evidence.fill_plan_count = len(clean_plan)
+        event_payload: dict[str, Any] = {
+            "fill_plan": clean_plan,
+            "risk_findings": clean_risks,
+            "requires_human_submit": bool(requires_human_submit),
+        }
+        if is_cross_tab:
+            event_payload.update({
+                "target_tab_id": eff_tab_id,
+                "target_app_id": eff_app_id,
+                "target_app_name": eff_app_name,
+                "target_url_path": target_url_path,
+                "target_fill_guard": target_fill_guard,
+            })
+        elif eff_tab_id:
+            event_payload["target_tab_id"] = eff_tab_id
+        if clean_source_ds:
+            event_payload["source_dataset_id"] = clean_source_ds
+        if source_app_name:
+            event_payload["source_app_name"] = source_app_name
+        collector.emit_event("ui.fill_plan", event_payload)
         return json.dumps(
             {
                 "ok": True,
                 "fill_count": len(clean_plan),
                 "risk_count": len(clean_risks),
                 "requires_human_submit": bool(requires_human_submit),
+                **({"target_tab_id": eff_tab_id, "target_app_name": eff_app_name} if is_cross_tab else {}),
+                **({"dropped_field_ids": dropped_field_ids[:20]} if dropped_field_ids else {}),
             },
             ensure_ascii=False,
         )
@@ -726,6 +986,10 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             ids = list(datasets.values()) if isinstance(datasets, dict) else datasets
             if isinstance(ids, list) and all(isinstance(item, str) for item in ids):
                 await collector.require_dataset_sources(ids)
+            is_multi_source = bool(
+                collector.evidence.intent is not None and collector.evidence.intent.route == "multi_source"
+            )
+            effective_save = True if is_multi_source else bool(save_as_dataset)
             with guard(ids):
                 result = await asyncio.to_thread(
                     query_datasets,
@@ -733,7 +997,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     datasets,
                     sql,
                     name,
-                    save_as_dataset=save_as_dataset,
+                    save_as_dataset=effective_save,
                     preview_limit=preview_limit,
                 )
         except WorkbenchError as exc:
@@ -927,7 +1191,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         filename: str | None = None,
         overview_dataset_id: str | None = None,
     ) -> str:
-        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+        if collector.full_scope_unverified and not collector.can_deliver_any_observed_review:
             return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
         ids = [
             section["dataset_id"] for section in sections
@@ -981,7 +1245,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         embed_charts: bool = True,
         record_embedded: bool = True,
     ) -> str:
-        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+        if collector.full_scope_unverified and not collector.can_deliver_any_observed_review:
             return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
         ids = [
             section["dataset_id"] for section in sections
@@ -1115,6 +1379,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         dataset_id: str = "",
         dataset_ids: list[str] | None = None,
         overview_dataset_id: str | None = None,
+        embed_charts: bool = False,
+        record_embedded: bool = True,
     ) -> str:
         clean_multi_ids = [
             ds.strip() for ds in (dataset_ids or [])
@@ -1137,6 +1403,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         filename=None if collector.evidence.contract else (filename or None),
                         overview_dataset_id=overview_dataset_id,
                         field_labels=dict(collector.field_labels) if collector.field_labels else None,
+                        embed_charts=bool(embed_charts),
                     )
                 if collector.check_runtime_access is not None:
                     await collector.check_runtime_access()
@@ -1152,9 +1419,12 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 collector.note_calculation(sec_meta, terminal=True, emit_card=False)
             if report_info["verification"] != "verified":
                 collector.calculation_issues["excel_report"] = "CALCULATION_UNVERIFIED"
-            summary_label = f"Excel（共 {report_info['sheets_count']} 个工作表 · {report_info['total_records']} 条记录）"
+            charts_count = int(report_info.get("charts_embedded") or 0)
+            chart_suffix = f" · 内嵌 {charts_count} 张图表" if charts_count else ""
+            summary_label = f"Excel（共 {report_info['sheets_count']} 个工作表 · {report_info['total_records']} 条记录{chart_suffix}）"
+            embedded_ids = report_info.get("embedded_dataset_ids") if (embed_charts and record_embedded) else None
             delivery = json.loads(_deliver_file(
-                report_info["file_path"], summary_label, checked_output=True, dataset_ids=clean_multi_ids,
+                report_info["file_path"], summary_label, checked_output=True, dataset_ids=clean_multi_ids, embedded=embedded_ids,
             ))
             if delivery.get("ok"):
                 collector.report_failures.discard(("checked-output", "xlsx"))
@@ -1293,9 +1563,9 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         embedded: list[str] | None = None,
     ) -> str:
         """Register any generated PPTX/DOCX/PDF/XLSX file as a downloadable sidebar artifact card."""
-        if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+        if collector.full_scope_unverified and not collector.can_deliver_any_observed_review:
             return json.dumps({"ok": False, "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED"}, ensure_ascii=False)
-        if collector.calculation_pending and not checked_output and not collector.can_deliver_observed_review:
+        if collector.calculation_pending and not checked_output and not collector.can_deliver_any_observed_review:
             return json.dumps({"ok": False, "code": "CALCULATION_UNVERIFIED"}, ensure_ascii=False)
         candidate = Path(str(file_path or "").strip())
         if not candidate.is_absolute():
@@ -1507,14 +1777,55 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         ),
         LocalFunction(
             card=ToolCard(
+                name="workbench_delegate_tab_task",
+                description="将指定已授权目标标签页上的领域子任务受限委派给该系统的专用助理（单层 max_depth=1，只读导航/采集/表单探测，数据落盘到当前主会话）。",
+                input_params={
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "tab_id": {"type": "string", "description": "已授权的目标工作台标签页 tab_id"},
+                        "goal": {"type": "string", "description": "独立清晰的目标系统子任务描述"},
+                        "menu_path": {"type": "array", "items": {"type": "string"}},
+                        "expected_outputs": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": ["dataset", "form_inspection", "summary"]},
+                        },
+                        "lookup_hints": {"type": "object", "description": "可选扁平标量查询线索（<= 2 KiB，不含敏感字段）"},
+                        "max_steps": {"type": "integer", "minimum": 1, "maximum": 8},
+                        "timeout_s": {"type": "number", "minimum": 5, "maximum": 90},
+                    },
+                    "required": ["tab_id", "goal"],
+                },
+            ),
+            func=workbench_delegate_tab_task,
+        ),
+        LocalFunction(
+            card=ToolCard(
+                name="workbench_inspect_target_form",
+                description="读取指定已授权目标标签页的可填表单字段（field_id/label/options）并由桌面端签发表单防漂移护栏。跨标签预填前须先调用本工具，再将返回的 field_id 传入 workbench_propose_fill_plan。",
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        "target_tab_id": {"type": "string", "description": "目标工作台标签页 tab_id"},
+                        "target_app_id": {"type": "string", "description": "可选，目标应用 ID"},
+                    },
+                    "required": ["target_tab_id"],
+                },
+            ),
+            func=workbench_inspect_target_form,
+        ),
+        LocalFunction(
+            card=ToolCard(
                 name="workbench_propose_fill_plan",
-                description="生成结构化表单预填建议（fill_plan）与合规风险提示（risk_findings），在左侧页面高亮展示等待用户复核。",
+                description="生成结构化表单预填建议（fill_plan）与合规风险提示（risk_findings），支持当前标签或已授权目标标签（target_tab_id），在工作台高亮展示等待用户复核提交。",
                 input_params={
                     "type": "object",
                     "properties": {
                         "fill_plan": {"type": "array", "items": {"type": "object"}},
                         "risk_findings": {"type": "array", "items": {"type": "object"}},
                         "requires_human_submit": {"type": "boolean"},
+                        "target_tab_id": {"type": "string", "description": "可选，跨标签预填时的目标 tab_id（需已通过 workbench_inspect_target_form 采集表单）"},
+                        "source_dataset_id": {"type": "string", "description": "可选，数据来源数据集 ID（ds_*）"},
                     },
                 },
             ),
@@ -1815,6 +2126,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             "description": "多统计结果数据集 ID 列表，一次性合并导出为单份多 Sheet Excel 报表",
                         },
                         "overview_dataset_id": {"type": "string", "description": "可选，原始源数据集 ID（用于统计总览页展示来源与记录规模）"},
+                        "embed_charts": {"type": "boolean", "default": False, "description": "是否在多 Sheet Excel 的各维度工作表中嵌入原生 Excel 图表"},
+                        "record_embedded": {"type": "boolean", "default": True},
                     },
                 },
             ),
@@ -2122,6 +2435,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             scope_filters: dict[str, str] | None = None,
             record_key: str | list[str] | None = None,
             max_records: int = 10000,
+            source_app_name: str | None = None,
+            source_menu_path: list[str] | None = None,
         ) -> str:
             if fetch_all_pages and collector.exec_mode != "guided_auto":
                 collector.fail_collection("READ_ONLY_POLICY_BLOCKED", required_full=True)
@@ -2251,6 +2566,9 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                                          consistency="changed", status="partial")
 
                 def _save_and_discover() -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+                    eff_app_name = source_app_name or collector.evidence.app_names.get(target or "", "") or (
+                        collector.app_name if target == collector.app_id else ""
+                    )
                     meta, _, samp = save_dataset(
                         collector.session_dir,
                         json.dumps(parsed["records"], ensure_ascii=False),
@@ -2258,6 +2576,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         source_app_id=target or "temporary",
                         source_url=str(parsed.get("source_url") or ""),
                         pages_fetched=max(1, int(parsed.get("pages_fetched") or 1)),
+                        source_app_name=eff_app_name or None,
+                        source_menu_path=source_menu_path or None,
                         source_kind="api_capture",
                         source_tab_id=exact_tab,
                         coverage=parsed.get("coverage"),
@@ -2416,6 +2736,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             expected_row: dict[str, str] | None = None,
             record_key: str | list[str] | None = None,
             max_records: int = DOM_MAX_ROWS,
+            source_app_name: str | None = None,
+            source_menu_path: list[str] | None = None,
         ) -> str:
             target = collector.read_target_tabs.get(tab_id, "") if tab_id else target_app_id or collector.app_id
             if tab_id and target_app_id and target != target_app_id:
@@ -2466,9 +2788,11 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     return await _collect_paginated_table(
                         target, dataset_name, plan, tab_id=tab_id, mode=mode, columns=columns,
                         max_pages=max_pages, max_records=max_records,
+                        source_app_name=source_app_name, source_menu_path=source_menu_path,
                     )
             return await _capture_visible_table(
                 target, dataset_name, plan, tab_id=tab_id, expected_url=expected_url, expected_row=expected_row,
+                source_app_name=source_app_name, source_menu_path=source_menu_path,
             )
 
         async def _collect_paginated_table(
@@ -2481,6 +2805,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             mode: str,
             columns: list[str] | None,
             max_records: int,
+            source_app_name: str | None = None,
+            source_menu_path: list[str] | None = None,
         ) -> str:
             origins = collector.origins_for_tab(target_app_id, tab_id)
             if not origins:
@@ -2573,6 +2899,9 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     if not response["records"] or any(not isinstance(row, dict) or set(row) != allowed
                                                       for row in response["records"]):
                         raise WorkbenchError(409, "TABLE_HEADERS_UNSUPPORTED", "无法核实选取字段")
+                eff_app_name = source_app_name or collector.evidence.app_names.get(target_app_id or "", "") or (
+                    collector.app_name if target_app_id == collector.app_id else ""
+                )
                 metadata, _, sample = await asyncio.to_thread(
                     save_dataset,
                     collector.session_dir,
@@ -2583,6 +2912,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     pages_fetched=max(1, int(response.get("pages_fetched") or 1)),
                     source_kind="visible_table",
                     source_tab_id=exact_tab,
+                    source_app_name=eff_app_name or None,
+                    source_menu_path=source_menu_path or None,
                     coverage=response.get("coverage"),
                 )
             except WorkbenchError as exc:
@@ -2610,6 +2941,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             tab_id: str | None = None,
             expected_url: str | None = None,
             expected_row: dict[str, str] | None = None,
+            source_app_name: str | None = None,
+            source_menu_path: list[str] | None = None,
         ) -> str:
             tab_id = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
             check_key = (tab_id, expected_url, json.dumps(expected_row, sort_keys=True))
@@ -2668,6 +3001,9 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 if page_key is not None and page_key in collector.captured_pages:
                     collector.unverified_page_reads.discard(check_key)
                     return json.dumps({"ok": True, "already_captured": True, **collector.captured_pages[page_key]}, ensure_ascii=False)
+                eff_app_name = source_app_name or collector.evidence.app_names.get(target_app_id or "", "") or (
+                    collector.app_name if target_app_id == collector.app_id else ""
+                )
                 metadata, _, sample = await asyncio.to_thread(
                     save_dataset,
                     collector.session_dir,
@@ -2679,6 +3015,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     source_kind="visible_table",
                     page_fingerprint=fingerprint if isinstance(fingerprint, str) else None,
                     source_tab_id=exact_tab,
+                    source_app_name=eff_app_name or None,
+                    source_menu_path=source_menu_path or None,
                     page_evidence=page_evidence,
                     coverage={
                         "status": "partial" if type(expected_rows) is int and expected_rows > row_count else "unknown",
@@ -2749,6 +3087,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             "max_pages": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 50},
                             "target_app_id": {"type": "string"},
                             "tab_id": {"type": "string"},
+                            "source_app_name": {"type": "string"},
+                            "source_menu_path": {"type": "array", "items": {"type": "string", "maxLength": 60}, "maxItems": 5},
                         },
                         "required": ["req_id", "dataset_name"],
                     },
@@ -2895,6 +3235,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                                      "description": "page_total 仅读页面声明总数，无需协同模式。其余批采使用协同模式 collect_all_pages=true。count 本地自动遍历只返回计数；project 只保存 columns 及业务键；detail 保存明细。禁止逐页请求模型。"},
                             "columns": {"type": "array", "minItems": 1, "maxItems": 40,
                                         "items": {"type": "string", "maxLength": 120}},
+                            "source_app_name": {"type": "string"},
+                            "source_menu_path": {"type": "array", "items": {"type": "string", "maxLength": 60}, "maxItems": 5},
                         },
                         "required": ["dataset_name"],
                     },

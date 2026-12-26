@@ -15,6 +15,7 @@ const { createShareImageExporter } = require('./share_image_export.cjs');
 const { registerDisplayMediaHandler } = require('./display_media_picker.cjs');
 const { registerMediaDevicePermissions } = require('./media_device_permissions.cjs');
 const { createApplicationPresentation } = require('./application_presentation.cjs');
+const { detectLocalApp, openLocalApp } = require('./local_apps.cjs');
 const {
   SHARED_BROWSER_PARTITION,
   panelIdentity,
@@ -348,6 +349,12 @@ function spawnService(name, ports, extraArgs = []) {
   const defaultTasksDir = resolveDefaultTasksDir();
   if (defaultTasksDir) {
     env.JIUWENSWARM_TASKS_DIR = defaultTasksDir;
+  }
+  if (!String(env.GENESIS_ENV_CONFIG_PATH || '').trim()) {
+    const packagedGenesisEnv = path.join(__dirname, 'genesis-env.json');
+    if (fs.existsSync(packagedGenesisEnv)) {
+      env.GENESIS_ENV_CONFIG_PATH = packagedGenesisEnv;
+    }
   }
   // AgentServer only opens the loopback HTTP listener consumed by the workbench
   // runtime proxy when this flag is set (or http_server.enabled is true). The
@@ -3329,6 +3336,23 @@ function registerIpcHandlers() {
     mainWindow.minimize();
     return true;
   });
+  registerHandler('desktop:focus-window', () => {
+    if (quitRequested || !mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    if (process.platform === 'darwin') {
+      app.focus({ steal: true });
+      mainWindow.focus();
+    } else if (process.platform === 'win32') {
+      const wasAlwaysOnTop = mainWindow.isAlwaysOnTop();
+      if (!wasAlwaysOnTop) mainWindow.setAlwaysOnTop(true);
+      mainWindow.focus();
+      if (!wasAlwaysOnTop) mainWindow.setAlwaysOnTop(false);
+    } else {
+      mainWindow.focus();
+    }
+    return true;
+  });
   registerHandler('desktop:toggle-fullscreen-window', () => {
     mainWindow.setFullScreen(!mainWindow.isFullScreen());
     return true;
@@ -3504,6 +3528,8 @@ function registerIpcHandlers() {
     '.hta', '.scr', '.com', '.pif', '.lnk', '.reg', '.app', '.command', '.sh',
     '.dmg', '.pkg', '.jar',
   ]);
+  registerHandler('desktop:detect-local-app', appId => detectLocalApp(appId));
+  registerHandler('desktop:open-local-app', appId => openLocalApp(appId));
   registerHandler('desktop:open-local-file', async rawPath => {
     if (typeof rawPath !== 'string' || !rawPath.trim()) {
       return { ok: false, error: 'missing_path' };

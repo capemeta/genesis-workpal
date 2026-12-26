@@ -43,7 +43,7 @@ test('market pages share the 1400px centered design surface', async () => {
   assert.match(markup, /pt-16/);
 });
 
-test('cache notice raises a persistent right-side info toast and hides on fresh cache', async () => {
+test('cache notice renders inline status text without raising a toast and hides on fresh cache', async () => {
   const { CatalogCacheNotice } =
     await import('../node_modules/.cache/market-visual-contract/marketplace/CatalogCacheNotice.js');
   const { ToastStack } =
@@ -73,30 +73,32 @@ test('cache notice raises a persistent right-side info toast and hides on fresh 
   };
 
   try {
-    // Normal refresh on fresh cache: no notice toast.
+    // Normal refresh on fresh cache: no notice rendered.
     await renderNotice({ state: 'fresh', refreshing: true, complete: true });
     assert.equal(queryNotice(), null);
 
-    // Stale cache: persistent info toast in the right stack, with close always present.
+    // Stale cache: subtle inline status text inside the page, never a floating toast.
     await renderNotice({ state: 'stale', refreshing: true, updated_at: 1789522670.483113 });
-    const bubble = queryNotice();
-    assert.ok(bubble, 'stale cache raises the notice toast');
-    assert.match(bubble.className, /ui-toast--info/);
-    assert.match(bubble.textContent, /当前显示旧缓存/);
-    assert.match(bubble.textContent, /上次更新时间/);
-    assert.doesNotMatch(bubble.textContent, /1789522670/);
-    assert.ok(bubble.closest('.ui-toast-stack--right'), 'notice renders in the full-screen right stack');
-    assert.ok(bubble.querySelector('[data-testid="ui-toast-close"]'), 'close is always visible');
+    const notice = queryNotice();
+    assert.ok(notice, 'stale cache renders inline notice');
+    assert.equal(notice.tagName, 'P');
+    assert.equal(notice.getAttribute('data-variant'), 'stale');
+    assert.match(notice.textContent, /当前显示旧缓存/);
+    assert.match(notice.textContent, /上次更新时间/);
+    assert.doesNotMatch(notice.textContent, /1789522670/);
+    assert.equal(notice.closest('.ui-toast-stack'), null, 'notice must not render inside toast stack');
+    assert.equal(document.querySelector('.ui-toast'), null, 'no floating toast is opened');
 
-    // Refresh failure reuses the same toast in place with the failure copy.
+    // Refresh failure switches to error variant inline without opening a toast.
     await renderNotice({ state: 'fresh', refreshing: false, error: 'refresh_failed' });
-    assert.match(queryNotice().textContent, /目录刷新失败/);
+    const errorNotice = queryNotice();
+    assert.ok(errorNotice);
+    assert.equal(errorNotice.getAttribute('data-variant'), 'error');
+    assert.match(errorNotice.textContent, /目录刷新失败/);
+    assert.equal(document.querySelector('.ui-toast'), null);
 
-    // Back to fresh: the notice collapses (after the exit animation completes).
+    // Back to fresh: inline notice disappears immediately.
     await renderNotice({ state: 'fresh', refreshing: true, complete: true });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 260));
-    });
     assert.equal(queryNotice(), null);
 
     await act(async () => root.unmount());

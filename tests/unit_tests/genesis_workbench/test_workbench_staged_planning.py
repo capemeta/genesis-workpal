@@ -380,8 +380,23 @@ async def test_staged_data_guided_navigation_to_data_execution_and_stage_events(
             return True, json.dumps({"seq": 5, "apis": []})
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
-            return True, json.dumps({"ok": True, "navigated": True, "url": ORIGIN + "/cert/apply", "nav_start_seq": 6})
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/cert/apply",
@@ -471,7 +486,10 @@ async def test_staged_data_guided_navigation_to_data_execution_and_stage_events(
         assert done_data["verification"]["navigation_via_spa_click"] is True
         assert len(done_data["verification"]["facts"]) == 3
         assert any(d["format"] == "docx" for d in done_data["verification"]["deliveries"])
-        assert any(name == "workbench_navigate_menu" and args.get("label") == "证明申请" for name, args in browser_calls)
+        assert any(
+            name == "workbench_nav_act" and args.get("candidate_id") == "main:1" and args.get("expect_list_api") is True
+            for name, args in browser_calls
+        )
 
 
 async def test_staged_data_unsafe_menu_write_effect_blocks_data_stage(tmp_path, monkeypatch):
@@ -495,7 +513,17 @@ async def test_staged_data_unsafe_menu_write_effect_blocks_data_stage(tmp_path, 
             return True, json.dumps({"seq": 3, "apis": []})
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
             return False, json.dumps({
                 "ok": False,
                 "error": "UNSAFE_WRITE_REQUEST_DETECTED",
@@ -831,9 +859,17 @@ async def test_staged_navigation_blocked_logs_sanitized_subreason_without_leakin
             return True, json.dumps({"seq": 4, "apis": []})
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
-            if args.get("label") == "云证明工作台":
-                return True, json.dumps({"ok": True, "navigated": True, "nav_start_seq": 5})
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
             return False, json.dumps({
                 "error": "WORKBENCH_IDENTITY_CHANGED",
                 "reason": "localStorage_changed",
@@ -1433,8 +1469,23 @@ async def test_source_binding_experiments_b_c_d_e_prevent_multi_source_and_phant
                 return True, json.dumps({"seq": 5, "apis": []})
             if tool_name == "workbench_list_visible_links":
                 return True, json.dumps({"links": []})
-            if tool_name == "workbench_navigate_menu":
-                return True, json.dumps({"ok": True, "navigated": True, "url": ORIGIN + "/cert/apply", "nav_start_seq": 6})
+            if tool_name == "workbench_nav_scan":
+                return True, json.dumps({
+                    "generation": 1,
+                    "candidates": [{
+                        "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                        "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
+                        "unsafe": False,
+                    }],
+                    "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                }, ensure_ascii=False)
+            if tool_name == "workbench_nav_act":
+                return True, json.dumps({
+                    "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
+                    "effect": {"url_changed": True},
+                })
+            if tool_name == "workbench_nav_verify":
+                return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
             if tool_name == "workbench_page_profile":
                 return True, json.dumps({
                     "url": ORIGIN + "/cert/apply",
@@ -1956,8 +2007,23 @@ async def test_observed_exhausted_api_delivers_docx_with_human_note_supports_fol
     async def fake_read(tool_name: str, args: dict):
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
-            return True, json.dumps({"ok": True, "url": ORIGIN + "/staging/proofApply", "new_apis": 1})
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": "/staging/proofApply", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 6,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/staging/proofApply",
@@ -3519,165 +3585,1012 @@ async def test_p0b_all_empty_group_bounded_self_heal_and_guardrails(tmp_path, mo
     assert rejected == {}
 
 
-async def test_p1_bounded_readonly_navigation_self_heal_and_safety_boundaries(tmp_path):
-    """P1:
-    1. Leaf menu typo repairs once using visible available_menus without re-clicking expanded parent.
-    2. Parent menu typo repairs once and preserves remaining child menu path.
-    3. Safety boundaries: NEVER triggers on unsafe_effect=True, AMBIGUOUS_MENU_TARGET, hallucinated/unsafe
-       LLM menu labels, or when planner_model is None (ObservedRecipe deterministic fast-path).
+async def test_staged_discovering_settles_past_meta_only_getrouters_and_stops_with_source_not_found(
+    tmp_path, monkeypatch,
+):
+    from jiuwenswarm.genesis_workbench import runtime_bridge as rb_mod
+
+    monkeypatch.setattr(rb_mod, "_DISCOVER_SETTLE_INTERVAL_S", 0.0)
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    prompt = "打开云证明工作台下的证明申请菜单，统计记录数"
+
+    async def fake_invoke(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "staged_data" in sys_txt or "deferred_goals" in sys_txt:
+            if "目标页面" in sys_txt or "bind" in sys_txt.lower() or "already navigated" in sys_txt.lower():
+                return SimpleNamespace(content=json.dumps({
+                    "route": "data",
+                    "full_scope": True,
+                    "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+                    "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_biz_1", "all_pages": True}],
+                }, ensure_ascii=False))
+            return SimpleNamespace(content=json.dumps({
+                "route": "staged_data",
+                "full_scope": True,
+                "navigation": {"menu_path": ["云证明工作台", "证明申请"], "target_hint": "证明申请"},
+                "deferred_goals": [
+                    {"quote": "统计记录数", "kind": "metric", "metric_kind": "count"},
+                ],
+            }, ensure_ascii=False))
+        # Stage 3 binding response when business list API has settled.
+        return SimpleNamespace(content=json.dumps({
+            "route": "data",
+            "full_scope": True,
+            "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+            "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_biz_1", "all_pages": True}],
+        }, ensure_ascii=False))
+
+    router_api = {
+        "reqId": "req_routers",
+        "method": "GET",
+        "urlPath": "/cloudcertify/getRouters",
+        "itemsPath": "data",
+        "itemCount": 12,
+        "sampleKeys": ["path", "component", "name"],
+    }
+    biz_api = {
+        "reqId": "req_biz_1",
+        "method": "GET",
+        "urlPath": "/cloudcertify/cert/application/list?pageNum=1&pageSize=10",
+        "itemsPath": "rows",
+        "totalCount": 2,
+        "itemCount": 2,
+        "sampleKeys": ["id", "itemName"],
+        "detectedPageParam": "pageNum",
+    }
+
+    # Case 1: first probe only sees /getRouters + 0 tables; settle retry observes real business API + table.
+    profile_calls = {"n": 0}
+
+    async def browser_settles(tool: str, args: dict):
+        if tool == "workbench_list_apis":
+            if profile_calls["n"] == 0:
+                return True, json.dumps({"ok": True, "seq": 10, "apis": []})
+            apis = [router_api] if profile_calls["n"] == 1 else [router_api, biz_api]
+            return True, json.dumps({"ok": True, "seq": 12, "apis": apis})
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{"id": "main:1", "label": "证明申请", "kind": "link", "visible": True, "href_path": "/staging/proofApply"}],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            })
+        if tool == "workbench_nav_act":
+            return True, json.dumps({
+                "ok": True, "via": "goto", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
+                "effect": {"doc_replaced": True, "url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            profile_calls["n"] += 1
+            if profile_calls["n"] == 1:
+                return True, json.dumps({"url": ORIGIN + "/staging/proofApply", "title": "证明申请", "tables": [], "apis": [router_api]})
+            return True, json.dumps({
+                "url": ORIGIN + "/staging/proofApply", "title": "证明申请",
+                "tables": [{"headers": ["事项名称"], "rowCount": 2}],
+                "apis": [router_api, biz_api],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True, "records": [{"id": 1, "itemName": "测试"}, {"id": 2, "itemName": "核准"}],
+                "pages_fetched": 1, "source_url": ORIGIN + "/cloudcertify/cert/application/list",
+                "coverage": {
+                    "status": "unknown", "traversal": "exhausted", "captured_pages": 1,
+                    "captured_rows": 2, "expected_rows": 2, "channel": "api_capture",
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build_ok(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser_settles
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build_ok)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_m15_settle_ok")
+        resp = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m15_ok",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/index", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp.status_code == 200
+        events = _parse_sse_frames(resp.text)
+    assert profile_calls["n"] == 2
+    assert any(e == "turn.done" for e, _ in events), f"Expected turn.done after settle, got {[e for e, _ in events]}"
+
+    # Case 2: even after settle retries, only /getRouters + 0 tables exist -> stop with sourceNotFound (not clarify!).
+    profile_calls_fail = {"n": 0}
+
+    async def browser_meta_only(tool: str, args: dict):
+        if tool == "workbench_page_profile":
+            profile_calls_fail["n"] += 1
+            return True, json.dumps({"url": ORIGIN + "/staging/proofApply", "title": "证明申请", "tables": [], "apis": [router_api]})
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"ok": True, "seq": 10, "apis": [router_api] if profile_calls_fail["n"] > 0 else []})
+        return await browser_settles(tool, args)
+
+    async def fake_build_fail(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser_meta_only
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build_fail)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_m15_meta_only")
+        resp = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m15_meta",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/index", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp.status_code == 200
+        events2 = _parse_sse_frames(resp.text)
+    assert profile_calls_fail["n"] == 3  # initial probe + 2 settle retries
+    blocked = [p for e, p in events2 if e == "turn.incomplete"]
+    assert len(blocked) == 1
+    assert blocked[0].get("detail_key") == "workbenchPlan.sourceNotFound"
+    assert blocked[0].get("recovery", {}).get("action") == "continue_on_current_page"
+
+
+async def test_m2_choose_menu_and_confirm_menu_roundtrip_with_one_time_nav_token(tmp_path, monkeypatch):
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    prompt = "打开云视频预约下的云视频预约待审核，统计记录数"
+
+    biz_api = {
+        "reqId": "req_reviewed_1",
+        "method": "GET",
+        "urlPath": "/cloudvideo/appoint/reviewed/list?pageNum=1&pageSize=10",
+        "itemsPath": "rows",
+        "totalCount": 2,
+        "itemCount": 2,
+        "sampleKeys": ["id", "title"],
+        "detectedPageParam": "pageNum",
+    }
+
+    async def fake_invoke(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "candidate_id" in sys_txt and "target_menu_path" in user_txt:
+            # LLM attempts to substitute a contrast-conflicting menu -> must be blocked to choose_menu!
+            return SimpleNamespace(content=json.dumps({"action": "open", "candidate_id": "main:1", "confidence": "high"}))
+        if "staged_data" in sys_txt or "deferred_goals" in sys_txt:
+            if "目标页面" in sys_txt or "bind" in sys_txt.lower() or "already navigated" in sys_txt.lower():
+                return SimpleNamespace(content=json.dumps({
+                    "route": "data",
+                    "full_scope": True,
+                    "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+                    "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_reviewed_1", "all_pages": True}],
+                }, ensure_ascii=False))
+            return SimpleNamespace(content=json.dumps({
+                "route": "staged_data",
+                "full_scope": True,
+                "navigation": {"menu_path": ["云视频预约", "云视频预约待审核"], "target_hint": "云视频预约待审核"},
+                "deferred_goals": [{"quote": "统计记录数", "kind": "metric", "metric_kind": "count"}],
+            }, ensure_ascii=False))
+        return SimpleNamespace(content=json.dumps({
+            "route": "data",
+            "full_scope": True,
+            "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+            "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_reviewed_1", "all_pages": True}],
+        }, ensure_ascii=False))
+
+    acted_ids: list[str] = []
+
+    async def browser(tool: str, args: dict):
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"ok": True, "seq": 5, "apis": [biz_api] if acted_ids else []})
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [
+                    {"id": "main:1", "label": "云视频预约已审核", "kind": "link", "visible": True, "path": ["云视频预约"], "href_path": "/cloudvideoappointeviewedlist", "region": "sidebar"},
+                    {"id": "main:2", "label": "首页", "kind": "link", "visible": True, "href_path": "/home", "region": "sidebar"},
+                    {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
+                ],
+                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+            })
+        if tool == "workbench_nav_act":
+            acted_ids.append(str(args.get("candidate_id")))
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/cloudvideoappointeviewedlist", "nav_start_seq": 5,
+                "effect": {"url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            return True, json.dumps({
+                "url": ORIGIN + "/cloudvideoappointeviewedlist", "title": "云视频预约已审核",
+                "tables": [{"headers": ["标题"], "rowCount": 2}],
+                "apis": [biz_api],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True, "records": [{"id": 1, "title": "A"}, {"id": 2, "title": "B"}],
+                "pages_fetched": 1, "source_url": ORIGIN + "/cloudvideo/appoint/reviewed/list",
+                "coverage": {
+                    "status": "unknown", "traversal": "exhausted", "captured_pages": 1,
+                    "captured_rows": 2, "expected_rows": 2, "channel": "api_capture",
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_m2_choose_e2e")
+        # Turn 1: contrast conflict pauses with choose_menu + one-time nav_token, without clicking!
+        resp1 = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m2_t1",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp1.status_code == 200
+        events1 = _parse_sse_frames(resp1.text)
+        inc1 = [p for e, p in events1 if e == "turn.incomplete"]
+        assert len(inc1) == 1
+        assert inc1[0]["detail_key"] == "workbenchPlan.chooseMenu"
+        rec = inc1[0]["recovery"]
+        assert rec["action"] == "choose_menu"
+        assert rec["nav_token"].startswith("navt_")
+        assert rec["options"][0]["label"] == "云视频预约已审核"
+        assert rec["target_tab_id"] == TAB_A
+        assert acted_ids == []
+
+        # Turn 2: user selects opt_1 via nav_choice -> navigates directly to chosen option and completes!
+        resp2 = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m2_t2",
+            "user_prompt": prompt,
+            "nav_choice": {"token": rec["nav_token"], "option_id": rec["options"][0]["id"]},
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp2.status_code == 200
+        events2 = _parse_sse_frames(resp2.text)
+        assert any(e == "turn.done" for e, _ in events2), f"Expected turn.done, got {[e for e, _ in events2]}"
+        assert acted_ids == ["main:1"]
+
+        # Turn 3: replaying the already-consumed token must be rejected with workbenchPlan.expired.
+        resp3 = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m2_t3",
+            "user_prompt": prompt,
+            "nav_choice": {"token": rec["nav_token"], "option_id": rec["options"][0]["id"]},
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp3.status_code == 200
+        events3 = _parse_sse_frames(resp3.text)
+        inc3 = [p for e, p in events3 if e == "turn.incomplete"]
+        assert len(inc3) == 1
+        assert inc3[0]["detail_key"] == "workbenchPlan.expired"
+
+
+async def test_m2_confirm_menu_open_then_confirm_resumes_on_opened_page(tmp_path, monkeypatch):
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    prompt = "打开办事处信息菜单，统计记录数"
+
+    org_api = {
+        "reqId": "req_org_1",
+        "method": "GET",
+        "urlPath": "/org/list?pageNum=1&pageSize=10",
+        "itemsPath": "rows",
+        "totalCount": 2,
+        "itemCount": 2,
+        "sampleKeys": ["id", "name"],
+        "detectedPageParam": "pageNum",
+    }
+
+    async def fake_invoke(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "candidate_id" in sys_txt and "target_menu_path" in user_txt:
+            return SimpleNamespace(content=json.dumps({"action": "open", "candidate_id": "main:1", "confidence": "high"}))
+        if (
+            '"user_confirmed_on_target_page": true' in user_txt
+            or '"user_confirmed_on_target_page":true' in user_txt
+            or "staged_plan" in user_txt
+        ):
+            return SimpleNamespace(content=json.dumps({
+                "route": "data",
+                "full_scope": True,
+                "context": ["打开办事处信息菜单"],
+                "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+                "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_org_1", "all_pages": True}],
+            }, ensure_ascii=False))
+        return SimpleNamespace(content=json.dumps({
+            "route": "staged_data",
+            "full_scope": True,
+            "navigation": {"menu_path": ["办事处信息"], "target_hint": "办事处信息"},
+            "deferred_goals": [{"quote": "统计记录数", "kind": "metric", "metric_kind": "count"}],
+        }, ensure_ascii=False))
+
+    nav_acts: list[str] = []
+
+    async def browser(tool: str, args: dict):
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"ok": True, "seq": 8, "apis": [org_api] if nav_acts else []})
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [
+                    {"id": "main:1", "label": "机构信息", "kind": "link", "visible": True, "href_path": "/org", "region": "sidebar"},
+                    {"id": "main:2", "label": "首页", "kind": "link", "visible": True, "href_path": "/home", "region": "sidebar"},
+                    {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
+                ],
+                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+            })
+        if tool == "workbench_nav_act":
+            nav_acts.append(str(args.get("candidate_id")))
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/org", "nav_start_seq": 8,
+                "effect": {"url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            return True, json.dumps({
+                "url": ORIGIN + "/org", "title": "机构信息",
+                "tables": [{"headers": ["名称"], "rowCount": 2}],
+                "apis": [org_api],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True, "records": [{"id": 1, "name": "机构A"}, {"id": 2, "name": "机构B"}],
+                "pages_fetched": 1, "source_url": ORIGIN + "/org/list",
+                "coverage": {
+                    "status": "unknown", "traversal": "exhausted", "captured_pages": 1,
+                    "captured_rows": 2, "expected_rows": 2, "channel": "api_capture",
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_m2_confirm_e2e")
+        # Turn 1: Tier C semantic match opens /org, verifies landing, then pauses with confirm_menu.
+        resp1 = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m2_c1",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp1.status_code == 200
+        events1 = _parse_sse_frames(resp1.text)
+        inc1 = [p for e, p in events1 if e == "turn.incomplete"]
+        assert len(inc1) == 1
+        assert inc1[0]["detail_key"] == "workbenchPlan.confirmMenu"
+        rec = inc1[0]["recovery"]
+        assert rec["action"] == "confirm_menu"
+        assert rec["options"][0]["label"] == "机构信息"
+        assert [a["label"] for a in rec.get("alternatives", [])] == ["首页", "后台管理"]
+        assert nav_acts == ["main:1"]
+
+        # Turn 2: User clicks "Yes, continue" -> already_open=True resumes directly on /org without re-navigating!
+        resp2 = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_m2_c2",
+            "user_prompt": prompt,
+            "nav_choice": {"token": rec["nav_token"], "option_id": rec["options"][0]["id"]},
+            "page_snapshot": {"url": ORIGIN + "/org", "title": "机构信息"},
+            "captured_apis": [org_api],
+        })
+        assert resp2.status_code == 200
+        events2 = _parse_sse_frames(resp2.text)
+        done2 = [p for e, p in events2 if e == "turn.done"]
+        assert len(done2) == 1, f"Expected turn.done, got {[e for e, _ in events2]}"
+        assert nav_acts == ["main:1"]  # Did NOT click again!
+        # M3: verified turn promotes user-confirmed mapping into persistent NavMemoryStore & emits nav_fingerprint.
+        rc = done2[0].get("recipe_candidate") or {}
+        assert rc.get("nav_fingerprint", {}).get("label") == "机构信息"
+        assert rc.get("nav_fingerprint", {}).get("href_path") == "/org"
+
+        # Turn 3 in a BRAND-NEW session: hits persisted memory at Tier A without confirm_menu or LLM repair!
+        ctx_next = await _bind(client, "wb_m3_memory_reuse_e2e")
+        resp3 = await client.post(API + "/turn", json={
+            **ctx_next,
+            "turn_request_id": "req_m3_reuse_1",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp3.status_code == 200
+        events3 = _parse_sse_frames(resp3.text)
+        assert not any(e == "turn.incomplete" for e, _ in events3), f"Unexpected block: {events3}"
+        assert any(e == "turn.done" for e, _ in events3), f"Expected turn.done, got {[e for e, _ in events3]}"
+        assert nav_acts == ["main:1", "main:1"]  # Clicked directly via memory without asking!
+
+
+async def test_m3_reject_confirm_menu_persists_rejection_and_disabling_memory_skips_writes(tmp_path, monkeypatch):
+    from jiuwenswarm.genesis_workbench.navigation import NavMemoryStore
+
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    prompt = "打开办事处信息菜单，统计记录数"
+    hall_api = {
+        "reqId": "req_hall_1",
+        "method": "GET",
+        "urlPath": "/hall/list?pageNum=1&pageSize=10",
+        "itemsPath": "rows",
+        "totalCount": 1,
+        "itemCount": 1,
+        "sampleKeys": ["id", "name"],
+        "detectedPageParam": "pageNum",
+    }
+
+    stage1_contexts: list[dict] = []
+
+    async def fake_invoke(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "candidate_id" in sys_txt and "target_menu_path" in user_txt:
+            return SimpleNamespace(content=json.dumps({"action": "open", "candidate_id": "main:1", "confidence": "high"}))
+        if "staged_plan" in user_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "data",
+                "full_scope": True,
+                "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+                "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_hall_1", "all_pages": True}],
+            }, ensure_ascii=False))
+        try:
+            stage1_contexts.append(json.loads(user_txt))
+        except ValueError:
+            pass
+        return SimpleNamespace(content=json.dumps({
+            "route": "staged_data",
+            "full_scope": True,
+            "navigation": {"menu_path": ["办事处信息"], "target_hint": "办事处信息"},
+            "deferred_goals": [{"quote": "统计记录数", "kind": "metric", "metric_kind": "count"}],
+        }, ensure_ascii=False))
+
+    clicked: list[str] = []
+
+    async def browser(tool: str, args: dict):
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"ok": True, "seq": 9, "apis": [hall_api] if "main:2" in clicked else []})
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [
+                    {"id": "main:1", "label": "机构信息", "kind": "link", "visible": True, "href_path": "/org", "region": "sidebar"},
+                    {"id": "main:2", "label": "办事大厅", "kind": "link", "visible": True, "href_path": "/hall", "region": "sidebar"},
+                    {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
+                ],
+                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+            })
+        if tool == "workbench_nav_act":
+            cid = str(args.get("candidate_id"))
+            clicked.append(cid)
+            url = ORIGIN + ("/hall" if cid == "main:2" else "/org")
+            return True, json.dumps({"ok": True, "via": "click", "url": url, "nav_start_seq": 9, "effect": {"url_changed": True}})
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            return True, json.dumps({
+                "url": ORIGIN + "/hall", "title": "办事大厅",
+                "tables": [{"headers": ["名称"], "rowCount": 1}],
+                "apis": [hall_api],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True, "records": [{"id": 1, "name": "大厅A"}],
+                "pages_fetched": 1, "source_url": ORIGIN + "/hall/list",
+                "coverage": {
+                    "status": "unknown", "traversal": "exhausted", "captured_pages": 1,
+                    "captured_rows": 1, "expected_rows": 1, "channel": "api_capture",
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_m3_reject_e2e")
+        # Turn 1: LLM proposes 机构信息 -> confirm_menu.
+        resp1 = await client.post(API + "/turn", json={
+            **ctx, "turn_request_id": "req_m3_r1", "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        rec = next(p for e, p in _parse_sse_frames(resp1.text) if e == "turn.incomplete")["recovery"]
+        alt_hall = next(opt for opt in rec["alternatives"] if opt["label"] == "办事大厅")
+
+        # Turn 2: User rejects 机构信息 and selects alternative 办事大厅 -> even if rejected page had
+        # captured_apis, Stage-1 planner receives apis=[] and nav_target_override=["办事大厅"].
+        stale_org_api = {
+            "reqId": "req_stale_org", "method": "GET", "urlPath": "/org/list?pageNum=1",
+            "itemsPath": "rows", "totalCount": 5, "itemCount": 5, "sampleKeys": ["id", "name"],
+        }
+        resp2 = await client.post(API + "/turn", json={
+            **ctx, "turn_request_id": "req_m3_r2", "user_prompt": prompt,
+            "nav_choice": {"token": rec["nav_token"], "option_id": alt_hall["id"]},
+            "page_snapshot": {"url": ORIGIN + "/org", "title": "机构信息"}, "captured_apis": [stale_org_api],
+        })
+        assert any(e == "turn.done" for e, _ in _parse_sse_frames(resp2.text))
+        ctx_payload = stage1_contexts[-1].get("available", stage1_contexts[-1])
+        assert ctx_payload["apis"] == []
+        assert ctx_payload.get("nav_target_override") == ["办事大厅"]
+
+        mem_store = NavMemoryStore(tmp_path, owner_key=runtime_bridge._active_owner_key(), app_id=APP)
+        entry = mem_store.lookup(ORIGIN, ["办事处信息"])
+        assert entry is not None
+        assert entry.fingerprint.label == "办事大厅"
+        assert "机构信息" in mem_store.rejected_labels(ORIGIN, ["办事处信息"])
+
+        # With WORKPAL_NAV_MEMORY=0, memory is neither read nor written.
+        monkeypatch.setenv("WORKPAL_NAV_MEMORY", "0")
+        assert runtime_bridge._open_nav_memory(runtime_bridge._active_owner_key(), APP) is None
+
+
+async def test_non_data_routes_reuse_nav_engine_with_generalized_planning_copy(tmp_path, monkeypatch):
+    """Items 1 + 2:
+    - Pre-planning progress copy never hardcodes '统计维度' before route is known.
+    - TaskIntent.parse allows optional `navigation` on navigation/action/general, still rejects on data/answer.
+    - Pure `route='navigation'` executes via NavigationEngine and finishes directly with 0 DeepAgent turns.
+    - `route='action'` navigates first, refreshes target page, and passes arrival context to DeepAgent.
+    - `route='navigation'` with Tier C confirm_menu promotes user choice to NavMemoryStore and reuses next session.
     """
-    from unittest.mock import AsyncMock
-    from jiuwenswarm.genesis_workbench.runtime_bridge import _run_guided_navigation
-    from jiuwenswarm.genesis_workbench.task_planning import NavigationTarget
-    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+    from jiuwenswarm.genesis_workbench.navigation import NavMemoryStore
 
-    async def _allow():
-        return None
+    # 1. TaskIntent.parse contract check for optional navigation on non-data routes.
+    nav_intent = TaskIntent.parse(
+        "打开云视频预约下的云视频预约待审核",
+        {
+            "route": "navigation",
+            "navigation": {"menu_path": ["云视频预约", "云视频预约待审核"], "target_hint": "云视频预约待审核"},
+            "goals": [{"quote": "打开云视频预约下的云视频预约待审核", "kind": "navigation"}],
+        },
+    )
+    assert nav_intent.navigation is not None
+    assert nav_intent.navigation.menu_path == ["云视频预约", "云视频预约待审核"]
 
-    def _make_collector(browser_fn):
-        return WorkbenchTurnEventCollector(
-            session_dir=tmp_path,
-            app_id="app_cert",
-            app_name="政务数据协同平台",
-            allowed_origins=["https://app.example.test"],
-            exec_mode="guided_auto",
-            read_registered_browser=browser_fn,
-            read_targets={"app_cert": ["https://app.example.test"]},
-            context_tab_id=TAB_A,
-            read_target_tabs={TAB_A: "app_cert"},
-            check_runtime_access=_allow,
-            runtime_permissions=frozenset({"navigate", "read_api_data", "inspect_page"}),
+    act_intent = TaskIntent.parse(
+        "打开证明申请页并填写表单",
+        {
+            "route": "action",
+            "navigation": {"menu_path": ["证明申请"], "target_hint": "证明申请"},
+            "goals": [{"quote": "打开证明申请页并填写表单", "kind": "action"}],
+        },
+    )
+    assert act_intent.navigation is not None and act_intent.navigation.menu_path == ["证明申请"]
+
+    with pytest.raises(ValueError, match="Unexpected navigation target"):
+        TaskIntent.parse(
+            "你好",
+            {
+                "route": "answer",
+                "answer": "你好",
+                "navigation": {"menu_path": ["首页"], "target_hint": "首页"},
+                "goals": [{"quote": "你好", "kind": "answer"}],
+            },
         )
 
-    # 1. Leaf typo repair: ["云证明工作台", "证明申请统计"] -> ["云证明工作台", "证明申请"] (parent NOT re-clicked!)
-    leaf_clicks: list[tuple[str, str]] = []
+    # 2. SSE E2E: pure navigation (0 DeepAgent), action (nav -> DeepAgent), and confirm_menu memory promotion.
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    deep_agent_queries: list[str] = []
+    acted_ids: list[str] = []
 
-    async def leaf_browser(tool: str, args: dict):
+    async def fake_invoke(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "candidate_id" in sys_txt and "target_menu_path" in user_txt:
+            return SimpleNamespace(content=json.dumps({"action": "open", "candidate_id": "main:3", "confidence": "high"}))
+        if "审批通过" in user_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "navigation",
+                "navigation": {"menu_path": ["审批通过"], "target_hint": "审批通过"},
+                "goals": [{"quote": "打开审批通过列表", "kind": "navigation"}],
+            }, ensure_ascii=False))
+        if "有什么功能" in user_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "general",
+                "navigation": {"menu_path": ["机构信息"], "target_hint": "机构信息"},
+                "goals": [{"quote": "打开机构信息页看看有什么功能", "kind": "general"}],
+            }, ensure_ascii=False))
+        if "填写表单" in user_txt:
+            quote = "打开证明申请页并填写表单（跳过工具）" if "跳过工具" in user_txt else "打开证明申请页并填写表单"
+            return SimpleNamespace(content=json.dumps({
+                "route": "action",
+                "navigation": {"menu_path": ["云证明工作台", "证明申请"], "target_hint": "证明申请"},
+                "goals": [{"quote": quote, "kind": "action"}],
+            }, ensure_ascii=False))
+        if "办事处信息" in user_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "navigation",
+                "navigation": {"menu_path": ["办事处信息"], "target_hint": "办事处信息"},
+                "goals": [{"quote": "打开办事处信息页面", "kind": "navigation"}],
+            }, ensure_ascii=False))
+        return SimpleNamespace(content=json.dumps({
+            "route": "navigation",
+            "navigation": {"menu_path": ["云视频预约", "云视频预约待审核"], "target_hint": "云视频预约待审核"},
+            "goals": [{"quote": "打开云视频预约下的云视频预约待审核", "kind": "navigation"}],
+        }, ensure_ascii=False))
+
+    async def browser(tool: str, args: dict):
         if tool == "workbench_list_apis":
-            return True, json.dumps({"ok": True, "seq": 1, "apis": []})
-        if tool == "workbench_list_visible_links":
-            return True, json.dumps({"ok": True, "links": []})
-        if tool == "workbench_navigate_menu":
-            label = args.get("label", "")
-            leaf_clicks.append((label, args.get("expected_parent", "")))
-            if label == "云证明工作台":
-                return True, json.dumps({"ok": True, "nav_start_seq": 2, "url": "https://app.example.test/index"})
-            if label == "证明申请统计":
-                return True, json.dumps({
-                    "ok": False,
-                    "error": "NOT_A_NAVIGATION_MENU",
-                    "available_menus": ["首页", "云证明工作台", "证明申请", "删除记录"],
-                })
-            if label == "证明申请":
-                return True, json.dumps({"ok": True, "nav_start_seq": 3, "url": "https://app.example.test/staging/proofApply"})
-        return True, json.dumps({"ok": True})
-
-    leaf_model = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(
-        content=json.dumps({"matched_menu": "证明申请", "replaces_entire_remaining": True}, ensure_ascii=False),
-    )))
-    ok, reason, meta = await _run_guided_navigation(
-        _make_collector(leaf_browser),
-        NavigationTarget(menu_path=["云证明工作台", "证明申请统计"], target_hint="证明申请统计"),
-        planner_model=leaf_model,
-        prompt="打开云证明工作台下的证明申请统计",
-    )
-    assert ok is True
-    assert reason == ""
-    assert leaf_clicks == [
-        ("云证明工作台", ""),
-        ("证明申请统计", "云证明工作台"),
-        ("证明申请", "云证明工作台"),
-    ]
-    assert meta["resolved_menu_path"] == ["云证明工作台", "证明申请"]
-    assert leaf_model.invoke.await_count == 1
-
-    # 2. Parent typo repair: ["证明工作台", "证明申请"] -> ["云证明工作台", "证明申请"]
-    parent_clicks: list[str] = []
-
-    async def parent_browser(tool: str, args: dict):
-        if tool == "workbench_list_apis":
-            return True, json.dumps({"ok": True, "seq": 1, "apis": []})
-        if tool == "workbench_list_visible_links":
-            return True, json.dumps({"ok": True, "links": []})
-        if tool == "workbench_navigate_menu":
-            label = args.get("label", "")
-            parent_clicks.append(label)
-            if label == "证明工作台":
-                return True, json.dumps({
-                    "ok": False,
-                    "error": "NOT_A_NAVIGATION_MENU",
-                    "available_menus": ["首页", "云证明工作台"],
-                })
-            return True, json.dumps({"ok": True, "nav_start_seq": 4, "url": "https://app.example.test/staging/proofApply"})
-        return True, json.dumps({"ok": True})
-
-    parent_model = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(
-        content=json.dumps({"matched_menu": "云证明工作台", "replaces_entire_remaining": False}, ensure_ascii=False),
-    )))
-    ok2, _, meta2 = await _run_guided_navigation(
-        _make_collector(parent_browser),
-        NavigationTarget(menu_path=["证明工作台", "证明申请"], target_hint="证明申请"),
-        planner_model=parent_model,
-        prompt="打开证明工作台下的证明申请",
-    )
-    assert ok2 is True
-    assert parent_clicks == ["证明工作台", "云证明工作台", "证明申请"]
-    assert meta2["resolved_menu_path"] == ["云证明工作台", "证明申请"]
-
-    # 3. Safety boundary: unsafe_effect=True MUST NEVER call planner_model and MUST record pending_operations.
-    async def unsafe_browser(tool: str, args: dict):
-        if tool == "workbench_list_apis":
-            return True, json.dumps({"ok": True, "seq": 1, "apis": []})
-        if tool == "workbench_list_visible_links":
-            return True, json.dumps({"ok": True, "links": []})
-        if tool == "workbench_navigate_menu":
+            return True, json.dumps({"ok": True, "seq": 10, "apis": []})
+        if tool == "workbench_nav_scan":
             return True, json.dumps({
-                "ok": False,
-                "error": "UNSAFE_WRITE_REQUEST_DETECTED",
-                "unsafe_effect": True,
-                "available_menus": ["首页", "证明申请"],
+                "generation": 1,
+                "candidates": [
+                    {"id": "main:1", "label": "云视频预约待审核", "kind": "link", "visible": True, "path": ["云视频预约"], "href_path": "/cloudvideoappointlist", "region": "sidebar"},
+                    {"id": "main:2", "label": "证明申请", "kind": "link", "visible": True, "path": ["云证明工作台"], "href_path": "/staging/proofApply", "region": "sidebar"},
+                    {"id": "main:3", "label": "机构信息", "kind": "link", "visible": True, "href_path": "/org", "region": "sidebar"},
+                    {"id": "main:4", "label": "审批通过", "kind": "link", "visible": True, "href_path": "/approved", "region": "sidebar"},
+                ],
+                "stats": {"candidates": 4, "visible": 4, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool == "workbench_nav_act":
+            cid = str(args.get("candidate_id"))
+            acted_ids.append(cid)
+            url_map = {
+                "main:1": "/cloudvideoappointlist",
+                "main:2": "/staging/proofApply",
+                "main:3": "/org",
+                "main:4": "/approved",
+            }
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + url_map.get(cid, "/home"), "nav_start_seq": 10,
+                "effect": {"url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            last_cid = acted_ids[-1] if acted_ids else ""
+            if last_cid == "main:3":
+                return True, json.dumps({
+                    "url": ORIGIN + "/org", "title": "机构信息",
+                    "text_excerpt": "机构信息维护与查询模块", "tables": [], "apis": [],
+                }, ensure_ascii=False)
+            return True, json.dumps({
+                "url": ORIGIN + "/staging/proofApply", "title": "证明申请",
+                "text_excerpt": "证明申请表单页", "tables": [], "apis": [],
+            }, ensure_ascii=False)
+        return True, json.dumps({"ok": True})
+
+    seen_context_rails: list[str] = []
+
+    class FakeAgent:
+        def __init__(self, rail, collector):
+            self._rail = rail
+            self._collector = collector
+
+        async def stream(self, inputs: dict):
+            q = str(inputs.get("query") or "")
+            deep_agent_queries.append(q)
+            seen_context_rails.append(str(getattr(self._rail, "_turn_context_text", "") or ""))
+            if "填写表单" in q and "跳过工具" not in q:
+                # Simulate DeepAgent executing a real page-fill step after landing on the target form page.
+                self._collector.step_counter += 1
+            yield {"type": "answer", "payload": {"content": "当前页已打开，请确认待填字段内容。"}}
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser
+        return FakeAgent(entry.context_rail, collector)
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        # Case A: pure navigation -> 0 DeepAgent turns, generalized planning copy (no '统计维度').
+        ctx_nav = await _bind(client, "wb_pure_nav_e2e")
+        r_nav = await client.post(API + "/turn", json={
+            **ctx_nav, "turn_request_id": "req_pure_nav_1",
+            "user_prompt": "打开云视频预约下的云视频预约待审核",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        assert r_nav.status_code == 200
+        frames_nav = _parse_sse_frames(r_nav.text)
+        planning_stages = [p for e, p in frames_nav if e == "turn.stage" and p.get("stage_id") == "planning"]
+        assert planning_stages and all("统计维度" not in str(p.get("detail") or "") for p in planning_stages)
+        finals_nav = [p.get("text", "") for e, p in frames_nav if e == "text.final"]
+        assert any("云视频预约待审核" in t for t in finals_nav), finals_nav
+        done_nav = [p for e, p in frames_nav if e == "turn.done"]
+        assert len(done_nav) == 1
+        assert done_nav[0]["verification"]["status"] == "observed"
+        assert "云视频预约待审核" in str(done_nav[0]["verification"].get("host_summary") or "")
+        assert deep_agent_queries == []
+        assert acted_ids == ["main:1"]
+
+        # Case B: action route with menu -> navigates first, refreshes snapshot + context rail, hands arrival context to DeepAgent.
+        ctx_act = await _bind(client, "wb_action_nav_e2e")
+        r_act = await client.post(API + "/turn", json={
+            **ctx_act, "turn_request_id": "req_action_nav_1",
+            "user_prompt": "打开证明申请页并填写表单",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        assert r_act.status_code == 200
+        frames_act = _parse_sse_frames(r_act.text)
+        assert any(e == "turn.done" for e, _ in frames_act), frames_act
+        assert acted_ids == ["main:1", "main:2"]
+        assert len(deep_agent_queries) == 1
+        assert "已通过菜单导航引擎到达目标页" in deep_agent_queries[0]
+        assert "/staging/proofApply" in deep_agent_queries[0]
+        assert "/staging/proofApply" in seen_context_rails[0]
+        assert "证明申请表单页" in seen_context_rails[0]
+
+        # Case B2: action route where DeepAgent executes NO tool after pre-navigation MUST NOT forge completion.
+        ctx_act_noop = await _bind(client, "wb_action_nav_noop_e2e")
+        r_act_noop = await client.post(API + "/turn", json={
+            **ctx_act_noop, "turn_request_id": "req_action_nav_noop_1",
+            "user_prompt": "打开证明申请页并填写表单（跳过工具）",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        frames_act_noop = _parse_sse_frames(r_act_noop.text)
+        assert any(e == "turn.incomplete" and p.get("code") == "WORKBENCH_REQUIREMENTS_UNMET" for e, p in frames_act_noop), frames_act_noop
+        assert not any(e == "turn.done" for e, _ in frames_act_noop)
+
+        # Case C: pure navigation Tier C confirm_menu -> user confirms -> promotes memory -> reused next session!
+        ctx_cm = await _bind(client, "wb_pure_nav_confirm_e2e")
+        r_cm1 = await client.post(API + "/turn", json={
+            **ctx_cm, "turn_request_id": "req_pure_cm_1",
+            "user_prompt": "打开办事处信息页面",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        rec = next(p for e, p in _parse_sse_frames(r_cm1.text) if e == "turn.incomplete")["recovery"]
+        assert rec["action"] == "confirm_menu" and rec["options"][0]["label"] == "机构信息"
+
+        r_cm2 = await client.post(API + "/turn", json={
+            **ctx_cm, "turn_request_id": "req_pure_cm_2",
+            "user_prompt": "打开办事处信息页面",
+            "nav_choice": {"token": rec["nav_token"], "option_id": rec["options"][0]["id"]},
+            "page_snapshot": {"url": ORIGIN + "/org", "title": "机构信息"}, "captured_apis": [],
+        })
+        frames_cm2 = _parse_sse_frames(r_cm2.text)
+        assert any(e == "turn.done" for e, _ in frames_cm2), frames_cm2
+        assert len(deep_agent_queries) == 2  # Still 0 DeepAgent turns for pure navigation!
+        mem_store = NavMemoryStore(tmp_path, owner_key=runtime_bridge._active_owner_key(), app_id=APP)
+        assert mem_store.lookup(ORIGIN, ["办事处信息"]) is not None
+
+        # Next brand-new session reuses persisted memory directly at Tier A with 0 confirmation!
+        ctx_cm_next = await _bind(client, "wb_pure_nav_mem_reuse")
+        r_cm3 = await client.post(API + "/turn", json={
+            **ctx_cm_next, "turn_request_id": "req_pure_cm_3",
+            "user_prompt": "打开办事处信息页面",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        frames_cm3 = _parse_sse_frames(r_cm3.text)
+        assert not any(e == "turn.incomplete" for e, _ in frames_cm3), frames_cm3
+        assert any(e == "turn.done" for e, _ in frames_cm3), frames_cm3
+        assert any("已按已确认记忆" in p.get("text", "") for e, p in frames_cm3 if e == "text.final")
+
+        # Case D: menu label containing execution-claim words ("审批通过") must NOT trip claims_execution veto.
+        ctx_lbl = await _bind(client, "wb_pure_nav_claim_word")
+        r_lbl = await client.post(API + "/turn", json={
+            **ctx_lbl, "turn_request_id": "req_pure_lbl_1",
+            "user_prompt": "打开审批通过列表",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        frames_lbl = _parse_sse_frames(r_lbl.text)
+        assert any(e == "turn.done" for e, _ in frames_lbl), frames_lbl
+        assert any("审批通过" in p.get("text", "") for e, p in frames_lbl if e == "text.final")
+
+        # Case E: general route with menu -> navigates first, updates context rail, hands off to DeepAgent cleanly.
+        ctx_gen = await _bind(client, "wb_general_nav_e2e")
+        r_gen = await client.post(API + "/turn", json={
+            **ctx_gen, "turn_request_id": "req_general_nav_1",
+            "user_prompt": "打开机构信息页看看有什么功能",
+            "page_snapshot": {"url": ORIGIN + "/home", "title": "首页"}, "captured_apis": [],
+        })
+        frames_gen = _parse_sse_frames(r_gen.text)
+        assert any(e == "turn.done" for e, _ in frames_gen), frames_gen
+        assert len(deep_agent_queries) == 3
+        assert "/org" in deep_agent_queries[2]
+        assert "机构信息维护与查询模块" in seen_context_rails[2]
+
+
+async def test_spa_post_nav_settles_past_stale_home_table_and_binding_clarify_maps_to_source_field_unresolved(
+    tmp_path, monkeypatch,
+):
+    """Regression for wb_1522a64f: SPA transition stale DOM/API + Stage-2 binding diagnostic code."""
+    from jiuwenswarm.genesis_workbench import runtime_bridge as rb_mod
+
+    monkeypatch.setattr(rb_mod, "_DISCOVER_SETTLE_INTERVAL_S", 0.0)
+    bridge, app = _setup_runtime(tmp_path, monkeypatch)
+    prompt = "打开云证明工作台下的证明申请菜单，统计记录数并按颁证部门和状态统计"
+
+    stale_home_api = {
+        "reqId": "req_home_stale",
+        "method": "GET",
+        "urlPath": "/cloudcertify/home/tasks",
+        "itemsPath": "rows",
+        "totalCount": 5,
+        "itemCount": 5,
+        "sampleKeys": ["taskId", "taskName", "startDeptName"],
+    }
+    fresh_biz_api = {
+        "reqId": "req_proof_list",
+        "method": "GET",
+        "urlPath": "/cloudcertify/cert/application/list?pageNum=1&pageSize=10",
+        "itemsPath": "rows",
+        "totalCount": 2,
+        "itemCount": 2,
+        "sampleKeys": ["id", "deptName", "status"],
+        "detectedPageParam": "pageNum",
+    }
+
+    seen_bind_apis: list[list[str]] = []
+
+    async def fake_invoke_settle(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        user_txt = str(messages[1].get("content") or "") if isinstance(messages, list) and len(messages) > 1 else ""
+        if "faithful" in sys_txt and "safe_answer" in sys_txt:
+            return SimpleNamespace(content=json.dumps({"faithful": True, "safe_answer": True}))
+        if "deferred_goals" in sys_txt and "already navigated" not in sys_txt.lower() and "目标页面" not in sys_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "staged_data",
+                "full_scope": True,
+                "navigation": {"menu_path": ["云证明工作台", "证明申请"], "target_hint": "证明申请"},
+                "deferred_goals": [{"quote": "统计记录数", "kind": "metric", "metric_kind": "count"}],
+            }, ensure_ascii=False))
+        seen_bind_apis.append([
+            "req_proof_list" if "req_proof_list" in user_txt else "",
+            "req_home_stale" if "req_home_stale" in user_txt else "",
+        ])
+        return SimpleNamespace(content=json.dumps({
+            "route": "data",
+            "full_scope": True,
+            "goals": [{"quote": "统计记录数", "kind": "metric", "metric": {"metric": "count"}}],
+            "sources": [{"kind": "api", "tab_id": TAB_A, "req_id": "req_proof_list", "all_pages": True}],
+        }, ensure_ascii=False))
+
+    probe_n = {"n": 0}
+    seen_since_seqs: list[dict[str, Any]] = []
+
+    async def browser_spa_stale_then_fresh(tool: str, args: dict):
+        if tool == "workbench_list_apis":
+            seen_since_seqs.append(dict(args))
+            if probe_n["n"] == 0:
+                return True, json.dumps({"ok": True, "seq": 10, "apis": []})
+            # Probe 1: SPA route chunk still loading -> post-nav since_seq=10 has NO APIs yet!
+            if probe_n["n"] == 1:
+                return True, json.dumps({"ok": True, "seq": 10, "apis": []})
+            # Probe 2 (settle retry 1): real list API arrived!
+            return True, json.dumps({"ok": True, "seq": 12, "apis": [fresh_biz_api]})
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{"id": "main:1", "label": "证明申请", "kind": "link", "visible": True, "href_path": "/staging/proofApply"}],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            })
+        if tool == "workbench_nav_act":
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
+                "effect": {"doc_replaced": False, "url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "medium"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            probe_n["n"] += 1
+            if probe_n["n"] == 1:
+                # Stale home table STILL mounted during SPA transition + stale prof.apis!
+                return True, json.dumps({
+                    "url": ORIGIN + "/staging/proofApply", "title": "首页",
+                    "tables": [{"headers": ["任务编号", "名称", "流程发起人", "接收时间", "操作"], "rowCount": 5}],
+                    "apis": [stale_home_api],
+                })
+            return True, json.dumps({
+                "url": ORIGIN + "/staging/proofApply", "title": "证明申请",
+                "tables": [{"headers": ["事项名称", "颁证部门", "状态"], "rowCount": 2}],
+                "apis": [fresh_biz_api],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True,
+                "records": [{"id": 1, "deptName": "上犹县", "status": "已超时"}, {"id": 2, "deptName": "自然资源局", "status": "已超时"}],
+                "pages_fetched": 1,
+                "source_url": ORIGIN + "/cloudcertify/cert/application/list",
+                "coverage": {
+                    "status": "complete", "traversal": "exhausted", "captured_pages": 1,
+                    "captured_rows": 2, "expected_rows": 2, "channel": "api_capture",
+                },
             })
         return True, json.dumps({"ok": True})
 
-    never_called_model = SimpleNamespace(invoke=AsyncMock())
-    unsafe_collector = _make_collector(unsafe_browser)
-    ok3, reason3, _ = await _run_guided_navigation(
-        unsafe_collector,
-        NavigationTarget(menu_path=["证明申请"], target_hint="证明申请"),
-        planner_model=never_called_model,
-        prompt="打开证明申请",
-    )
-    assert ok3 is False
-    assert reason3 == "navigationBlocked"
-    assert never_called_model.invoke.await_count == 0
-    assert len(unsafe_collector.evidence.pending_operations) == 1
+    async def fake_build_settle(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke_settle)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser_spa_stale_then_fresh
+        return SimpleNamespace()
 
-    # 4. Safety boundary: hallucinated or unsafe label from LLM is strictly rejected (0 extra clicks).
-    hallucinate_clicks: list[str] = []
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build_settle)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_spa_stale_settle")
+        resp = await client.post(API + "/turn", json={
+            **ctx,
+            "turn_request_id": "req_spa_stale_1",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/index", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp.status_code == 200
+        events = _parse_sse_frames(resp.text)
+    assert probe_n["n"] == 2  # Settled past stale home table & waited for fresh_biz_api!
+    assert any(e == "turn.done" for e, _ in events), events
+    assert seen_bind_apis and all("req_proof_list" in row and "req_home_stale" not in row for row in seen_bind_apis)
 
-    async def miss_browser(tool: str, args: dict):
-        if tool == "workbench_list_apis":
-            return True, json.dumps({"ok": True, "seq": 1, "apis": []})
-        if tool == "workbench_list_visible_links":
-            return True, json.dumps({"ok": True, "links": []})
-        if tool == "workbench_navigate_menu":
-            hallucinate_clicks.append(args.get("label", ""))
-            return True, json.dumps({
-                "ok": False,
-                "error": "NOT_A_NAVIGATION_MENU",
-                "available_menus": ["首页", "证明申请", "删除记录"],
-            })
-        return True, json.dumps({"ok": True})
+    # Case 2: Stage-2 binding returns route="clarify" -> MUST emit sourceFieldUnresolved + continue_on_current_page + error stage!
+    async def fake_invoke_bind_clarify(messages, max_tokens=None, temperature=None):
+        sys_txt = str(messages[0].get("content") or "") if isinstance(messages, list) and messages else ""
+        if "deferred_goals" in sys_txt and "already navigated" not in sys_txt.lower() and "目标页面" not in sys_txt:
+            return SimpleNamespace(content=json.dumps({
+                "route": "staged_data",
+                "full_scope": True,
+                "navigation": {"menu_path": ["云证明工作台", "证明申请"], "target_hint": "证明申请"},
+                "deferred_goals": [{"quote": "统计记录数", "kind": "metric", "metric_kind": "count"}],
+            }, ensure_ascii=False))
+        return SimpleNamespace(content=json.dumps({
+            "route": "clarify",
+            "question": "当前接口未发现“状态”字段，请核对目标列表页后重试。",
+        }, ensure_ascii=False))
 
-    bad_nav_model = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(
-        content=json.dumps({"matched_menu": "删除记录", "replaces_entire_remaining": True}, ensure_ascii=False),
-    )))
-    ok4, reason4, _ = await _run_guided_navigation(
-        _make_collector(miss_browser),
-        NavigationTarget(menu_path=["证明申请统计"], target_hint="证明申请统计"),
-        planner_model=bad_nav_model,
-        prompt="打开证明申请统计",
-    )
-    assert ok4 is False
-    assert reason4 == "navigationBlocked"
-    assert hallucinate_clicks == ["证明申请统计"]  # Rejected unsafe label -> never clicked!
+    probe_n["n"] = 1  # Immediately return fresh_biz_api so we enter Stage-2 binding directly.
+
+    async def fake_build_clarify(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fake_invoke_bind_clarify)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = browser_spa_stale_then_fresh
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build_clarify)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx2 = await _bind(client, "wb_stage2_bind_clarify")
+        resp2 = await client.post(API + "/turn", json={
+            **ctx2,
+            "turn_request_id": "req_bind_clarify_1",
+            "user_prompt": prompt,
+            "page_snapshot": {"url": ORIGIN + "/index", "title": "首页"},
+            "captured_apis": [],
+        })
+        assert resp2.status_code == 200
+        events2 = _parse_sse_frames(resp2.text)
+    inc = [p for e, p in events2 if e == "turn.incomplete"]
+    assert len(inc) == 1
+    assert inc[0].get("detail_key") == "workbenchPlan.sourceFieldUnresolved"
+    assert inc[0].get("recovery", {}).get("action") == "continue_on_current_page"
+    assert "状态" in str(inc[0].get("question") or "")
+    binding_stages = [p for e, p in events2 if e == "turn.stage" and p.get("stage_id") == "binding"]
+    assert any(p.get("status") == "error" for p in binding_stages)
+
+
+
+
+

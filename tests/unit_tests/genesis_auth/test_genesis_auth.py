@@ -21,9 +21,11 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from jiuwenswarm.genesis_auth.config import (
+    DEFAULT_ADMIN_WEB_URL,
     GenesisAuthConfig,
     load_genesis_auth_config,
     prefer_ipv4_loopback,
+    reset_genesis_auth_config,
     save_genesis_auth_config,
 )
 from jiuwenswarm.genesis_auth.errors import GenesisAuthError
@@ -640,7 +642,8 @@ def test_router_renders_graceful_html_on_callback_error(isolated_auth_env: Path)
     html_text = fake.wfile.getvalue().decode("utf-8")
     assert "已取消登录授权" in html_text
     assert "· 启元AI WorkPal</title>" in html_text
-    assert "返回启元AI WorkPal</button>" in html_text
+    assert 'id="web-action" class="web-action" hidden' in html_text
+    assert "请返回 启元AI WorkPal 重新发起登录" in html_text
     assert "Traceback" not in html_text
 
 
@@ -982,3 +985,358 @@ def test_router_sso_launch_enforces_same_origin_and_safe_fallback(isolated_auth_
     assert bad_url.status_code == 400
     assert bad_url.json_body()["error"]["code"] == "INVALID_REQUEST"
 
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload"),
+    [
+        (400, {"error": "invalid_grant"}),
+        (401, {"error": "invalid_token"}),
+        (400, {"error": "expired_token"}),
+    ],
+)
+def test_refresh_treats_revoked_or_expired_token_responses_as_session_expired(
+    isolated_auth_env: Path,
+    status_code: int,
+    payload: dict[str, str],
+) -> None:
+    store = GenesisSessionStore()
+    original = _stored_workpal_session(store)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={
+                "authorization_endpoint": f"{original.issuer}/oauth2/authorize",
+                "token_endpoint": f"{original.issuer}/oauth2/token",
+            })
+        return httpx.Response(status_code, json=payload)
+
+    service = GenesisAuthService(store, _make_mock_client_factory(respond))
+    with pytest.raises(GenesisAuthError) as error:
+        service.refresh_session()
+    assert error.value.code == "SESSION_EXPIRED"
+    assert store.load() is None
+
+
+def test_concurrent_get_valid_session_single_flight_and_transient_backoff(
+    isolated_auth_env: Path,
+) -> None:
+    store = GenesisSessionStore()
+    original = _stored_workpal_session(store)
+    token_started, release_token = Event(), Event()
+    token_calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal token_calls
+        if request.method == "GET":
+            return httpx.Response(200, json={
+                "authorization_endpoint": f"{original.issuer}/oauth2/authorize",
+                "token_endpoint": f"{original.issuer}/oauth2/token",
+            })
+        token_calls += 1
+        token_started.set()
+        assert release_token.wait(timeout=5)
+        return httpx.Response(503, json={"error": "temporarily_unavailable"})
+
+    service = GenesisAuthService(store, _make_mock_client_factory(respond))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(service.get_valid_session)
+        assert token_started.wait(timeout=5)
+        followers = [pool.submit(service.get_valid_session) for _ in range(2)]
+        release_token.set()
+        for future in [first, *followers]:
+            with pytest.raises(GenesisAuthError) as error:
+                future.result(timeout=10)
+            assert error.value.code == "AUTH_SERVER_ERROR"
+    assert token_calls == 1
+
+    # While the transient backoff window is active, an unexpired token is reused without
+    # another IdP round-trip.
+    store.save(replace(original, expires_at=time.time() + 30, obtained_at=time.time()))
+    fallback = service.get_valid_session()
+    assert fallback.access_token == original.access_token
+    assert token_calls == 1
+
+
+def test_callback_html_omits_dead_button_for_desktop_and_shows_return_link_for_web(
+    isolated_auth_env: Path,
+) -> None:
+    from jiuwenswarm.genesis_auth.router import _render_callback_html
+
+    desktop_html = _render_callback_html(
+        success=True,
+        title="登录成功",
+        message="账号身份已安全同步至启元AI WorkPal。",
+        user_name="超级管理员",
+        user_subtitle="启元研发中心",
+        client_surface="desktop",
+    )
+    assert 'id="web-action" class="web-action" hidden' in desktop_html
+    assert 'id="desktop-guide" class="guide-panel">' in desktop_html
+    assert "超级管理员" in desktop_html
+    assert "启元研发中心" in desktop_html
+    assert 'onclick="window.close()"' not in desktop_html
+
+    web_html = _render_callback_html(
+        success=True,
+        title="登录成功",
+        message="账号身份已安全同步至启元AI WorkPal。",
+        user_name="张三",
+        client_surface="web",
+    )
+    assert 'id="web-action" class="web-action">' in web_html
+    assert 'id="desktop-guide" class="guide-panel" hidden' in web_html
+    assert 'href="/"' in web_html
+
+    # Script payload and HTML slots must escape untrusted input cleanly.
+    xss_html = _render_callback_html(
+        success=False,
+        title="未能完成登录",
+        message="</script><img src=x onerror=alert(1)>",
+        hint="<b>hint</b>",
+        detail="<script>bad()</script>",
+        client_surface="desktop",
+    )
+    assert "</script><img" not in xss_html
+    assert "\\u003c/script\\u003e" in xss_html
+    assert "&lt;b&gt;hint&lt;/b&gt;" in xss_html
+    assert 'id="web-action" class="web-action" hidden' in xss_html
+
+
+def test_start_login_records_client_surface_for_callback_rendering(
+    isolated_auth_env: Path,
+) -> None:
+    issuer = "http://127.0.0.1:9100/genesis-auth"
+
+    def discovery_only(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "issuer": issuer,
+                "authorization_endpoint": f"{issuer}/oauth2/authorize",
+                "token_endpoint": f"{issuer}/oauth2/token",
+            },
+        )
+
+    service = GenesisAuthService(
+        store=GenesisSessionStore(),
+        http_client_factory=_make_mock_client_factory(discovery_only),
+    )
+
+    desktop_flow = service.start_login(request_origin="http://127.0.0.1:5173", client_surface="desktop")
+    desktop_state = parse_qs(urlparse(desktop_flow["authorize_url"]).query)["state"][0]
+    assert service.get_flow_client_surface(desktop_state) == "desktop"
+
+    web_flow = service.start_login(request_origin="http://127.0.0.1:5173", client_surface="web")
+    web_state = parse_qs(urlparse(web_flow["authorize_url"]).query)["state"][0]
+    assert service.get_flow_client_surface(web_state) == "web"
+
+    unknown_flow = service.start_login(request_origin="http://127.0.0.1:5173", client_surface="invalid")
+    unknown_state = parse_qs(urlparse(unknown_flow["authorize_url"]).query)["state"][0]
+    assert service.get_flow_client_surface(unknown_state) == ""
+
+
+def test_layered_config_precedence_packaged_env_and_sparse_overrides(
+    isolated_auth_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GENESIS_AUTH_ISSUER", raising=False)
+    monkeypatch.delenv("GENESIS_PLATFORM_BASE_URL", raising=False)
+    monkeypatch.delenv("GENESIS_AUTH_CLIENT_ID", raising=False)
+
+    packaged_path = isolated_auth_env / "packaged-genesis-env.json"
+    packaged_path.write_text(
+        json.dumps(
+            {
+                "environment_name": "启元AI 预发环境",
+                "auth_issuer": "https://auth.staging.example.com/genesis-auth/",
+                "platform_base_url": "https://platform.staging.example.com/",
+                "assistant_web_url": "https://assistant.staging.example.com/genesis-assistant",
+                "studio_web_url": "https://studio.staging.example.com/genesis-studio",
+                "admin_web_url": "https://admin.staging.example.com/genesis-admin/",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GENESIS_ENV_CONFIG_PATH", str(packaged_path))
+    monkeypatch.setenv("GENESIS_ADMIN_WEB_URL", "https://admin-override.example.com/genesis-admin/")
+
+    loaded = load_genesis_auth_config()
+    assert loaded.environment_name == "启元AI 预发环境"
+    assert loaded.auth_issuer == "https://auth.staging.example.com/genesis-auth"
+    assert loaded.admin_web_url == "https://admin-override.example.com/genesis-admin"
+    assert loaded.has_packaged_env is True
+    assert loaded.has_local_overrides is False
+    assert loaded.field_sources["auth_issuer"] == "packaged"
+    assert loaded.field_sources["admin_web_url"] == "env"
+    assert loaded.field_sources["scopes"] == "default"
+
+    public_dict = loaded.to_public_dict("http://127.0.0.1:5173/api/genesis/auth/callback")
+    assert public_dict["admin_web_url"] == "https://admin-override.example.com/genesis-admin"
+    assert str(packaged_path) not in json.dumps(public_dict, ensure_ascii=False)
+
+    # Sparse save: changing only platform_base_url must not freeze untouched defaults on disk.
+    updated = save_genesis_auth_config(
+        {
+            "auth_issuer": "https://auth.staging.example.com/genesis-auth",
+            "platform_base_url": "https://platform-dev.example.com",
+        },
+    )
+    assert updated.has_local_overrides is True
+    assert updated.field_sources["platform_base_url"] == "override"
+    assert updated.field_sources["auth_issuer"] == "packaged"
+    disk_data = json.loads((isolated_auth_env / "auth" / "genesis_config.json").read_text(encoding="utf-8"))
+    assert disk_data == {"platform_base_url": "https://platform-dev.example.com"}
+
+    # Reverting an overridden field back to its base value clears that override automatically.
+    reverted = save_genesis_auth_config({"platform_base_url": "https://platform.staging.example.com/"})
+    assert reverted.has_local_overrides is False
+    assert reverted.field_sources["platform_base_url"] == "packaged"
+    assert not (isolated_auth_env / "auth" / "genesis_config.json").exists()
+
+    # Re-create an override and verify reset removes it cleanly.
+    save_genesis_auth_config({"platform_base_url": "https://platform-dev.example.com"})
+    assert (isolated_auth_env / "auth" / "genesis_config.json").exists()
+
+    # Reset removes local overrides cleanly and reverts to packaged + env layers.
+    restored = reset_genesis_auth_config()
+    assert restored.has_local_overrides is False
+    assert restored.platform_base_url == "https://platform.staging.example.com"
+    assert restored.admin_web_url == "https://admin-override.example.com/genesis-admin"
+    assert not (isolated_auth_env / "auth" / "genesis_config.json").exists()
+
+
+def test_config_locked_policy_ignores_overrides_and_blocks_mutations(
+    isolated_auth_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_genesis_auth_config({"admin_web_url": "http://127.0.0.1:9999/custom-admin"})
+    assert load_genesis_auth_config().admin_web_url == "http://127.0.0.1:9999/custom-admin"
+
+    packaged_path = isolated_auth_env / "locked-env.json"
+    packaged_path.write_text(
+        json.dumps(
+            {
+                "environment_name": "政企专有云",
+                "admin_web_url": "https://admin.corp.example.com/genesis-admin",
+                "config_locked": True,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GENESIS_ENV_CONFIG_PATH", str(packaged_path))
+
+    locked_cfg = load_genesis_auth_config()
+    assert locked_cfg.config_locked is True
+    assert locked_cfg.has_local_overrides is False
+    assert locked_cfg.admin_web_url == "https://admin.corp.example.com/genesis-admin"
+
+    with pytest.raises(GenesisAuthError) as save_err:
+        save_genesis_auth_config({"platform_base_url": "https://evil.example.com"})
+    assert save_err.value.code == "CONFIG_LOCKED"
+    assert save_err.value.http_status == 403
+
+    with pytest.raises(GenesisAuthError) as reset_err:
+        reset_genesis_auth_config()
+    assert reset_err.value.code == "CONFIG_LOCKED"
+    assert reset_err.value.http_status == 403
+
+    # Explicit env override can unlock when ops need emergency recovery.
+    monkeypatch.setenv("GENESIS_AUTH_CONFIG_LOCKED", "0")
+    unlocked_cfg = load_genesis_auth_config()
+    assert unlocked_cfg.config_locked is False
+    assert unlocked_cfg.admin_web_url == "http://127.0.0.1:9999/custom-admin"
+
+
+def test_config_router_put_delete_and_same_origin_guard(
+    isolated_auth_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _StubConfigHandler:
+        def __init__(self, command: str, body: dict[str, Any] | None, headers: dict[str, str]) -> None:
+            self.command = command
+            raw = json.dumps(body).encode("utf-8") if body is not None else b""
+            self.headers = {"Content-Length": str(len(raw)), "Host": "127.0.0.1:19199", **headers}
+            self.rfile = io.BytesIO(raw)
+            self.wfile = io.BytesIO()
+            self.status_code = 0
+
+        def send_response(self, code: int) -> None:
+            self.status_code = code
+
+        def send_header(self, _k: str, _v: str) -> None:
+            return None
+
+        def end_headers(self) -> None:
+            return None
+
+        def json_body(self) -> dict[str, Any]:
+            return json.loads(self.wfile.getvalue().decode("utf-8"))
+
+    service = GenesisAuthService(store=GenesisSessionStore())
+
+    # Cross-site PUT and DELETE are rejected with 403 FORBIDDEN_ORIGIN.
+    cross_put = _StubConfigHandler(
+        "PUT",
+        {"admin_web_url": "https://evil.example/admin"},
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert dispatch_genesis_auth_request(cross_put, urlparse("/api/genesis/auth/config"), service=service)
+    assert cross_put.status_code == 403
+    assert cross_put.json_body()["error"]["code"] == "FORBIDDEN_ORIGIN"
+
+    cross_delete = _StubConfigHandler(
+        "DELETE",
+        None,
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert dispatch_genesis_auth_request(cross_delete, urlparse("/api/genesis/auth/config"), service=service)
+    assert cross_delete.status_code == 403
+
+    # Same-origin PUT persists sparse override, and DELETE restores defaults.
+    ok_put = _StubConfigHandler(
+        "PUT",
+        {"admin_web_url": "http://127.0.0.1:8103/genesis-admin-custom/"},
+        {"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-site"},
+    )
+    assert dispatch_genesis_auth_request(ok_put, urlparse("/api/genesis/auth/config"), service=service)
+    assert ok_put.status_code == 200
+    assert ok_put.json_body()["config"]["admin_web_url"] == "http://127.0.0.1:8103/genesis-admin-custom"
+    assert ok_put.json_body()["config"]["has_local_overrides"] is True
+
+    ok_delete = _StubConfigHandler(
+        "DELETE",
+        None,
+        {"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-site"},
+    )
+    assert dispatch_genesis_auth_request(ok_delete, urlparse("/api/genesis/auth/config"), service=service)
+    assert ok_delete.status_code == 200
+    assert ok_delete.json_body()["config"]["admin_web_url"] == DEFAULT_ADMIN_WEB_URL
+    assert ok_delete.json_body()["config"]["has_local_overrides"] is False
+
+    # Locked policy rejects PUT via router with 403 CONFIG_LOCKED.
+    monkeypatch.setenv("GENESIS_AUTH_CONFIG_LOCKED", "true")
+    locked_put = _StubConfigHandler(
+        "PUT",
+        {"admin_web_url": "http://127.0.0.1:8103/other"},
+        {"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-site"},
+    )
+    assert dispatch_genesis_auth_request(locked_put, urlparse("/api/genesis/auth/config"), service=service)
+    assert locked_put.status_code == 403
+    assert locked_put.json_body()["error"]["code"] == "CONFIG_LOCKED"
+
+
+def test_sso_launch_supports_genesis_admin_fallback_and_rejects_credential_urls(
+    isolated_auth_env: Path,
+) -> None:
+    service = GenesisAuthService(store=GenesisSessionStore())
+    result = service.request_sso_launch(target_app="genesis-admin")
+    assert result["supported"] is False
+    assert result["reason"] == "not_authenticated"
+    assert result["launch_url"] == DEFAULT_ADMIN_WEB_URL
+
+    with pytest.raises(GenesisAuthError) as exc_info:
+        save_genesis_auth_config({"admin_web_url": "https://user:pass@admin.example.com/genesis-admin"})
+    assert exc_info.value.code == "INVALID_CONFIG"

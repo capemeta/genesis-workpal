@@ -3,13 +3,15 @@ type: D
 id: D-20261224-0905-workbench-menu-navigation-engine
 title: 应用助手菜单导航引擎设计方案
 slug: workbench-menu-navigation-engine
-status: draft
-stage: proposals
+status: shipped
+stage: archive
 author: caoshouling
 author_email: 1046757614@qq.com
 reviewers: []
 created: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-25
+approved-date: 2026-12-24
+archived-date: 2026-12-25
 domain: tooling
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web/frontend]
 tags: [workbench, navigation, menu, llm, vision, memory]
@@ -34,7 +36,7 @@ files:
 
 本文解决应用助手"按菜单路径打开目标页面"在老旧/模板化系统上失败（`WORKBENCH_PLAN_UNRESOLVED / workbenchPlan.navigationBlocked`）的问题，并把导航抽成可独立维护的引擎。阅读顺序：§2 问题与证据 → §4 总体方案与决策 → §5 详细设计 → §8 验证。取数逻辑（`staged_data` 之后）不在范围内。实际实施归档到 features，不回填本文。
 
-本文为草案，评审人未指定，尚无批准记录（见 §10）。
+本文为已交付归档的设计基线（`stage: archive` / `status: shipped`），保留开发前目标方案与决策依据；实际实施、验证证据、复查记录与后续遗留均归档于 `F_20261224_1106_workbench-menu-navigation-engine`。
 
 ## 2. 背景、目标与范围
 
@@ -78,7 +80,7 @@ files:
 
 ### 2.3 本次范围与非目标
 
-- 本次包含：导航引擎（感知、交互、验证、安全内核、策略阶梯、置信分级、确认卡、用户确认记忆、recipe 指纹、诊断）；`_run_guided_navigation` 的引擎薄壳与回退开关；真实 DOM 夹具回归套件；前端 `choose_menu`/`confirm_menu` 卡片及 zh/en 文案。
+- 本次包含：导航引擎（感知、交互、验证、安全内核、策略阶梯、置信分级、确认卡、用户确认记忆、recipe 指纹、诊断）；`_run_guided_navigation` 的引擎薄壳；真实 DOM 夹具回归套件；前端 `choose_menu`/`confirm_menu` 卡片及 zh/en 文案。开发阶段不保留旧引擎与旧导航工具兼容（见 D-09）。
 - 本次不包含：取数、核验、`staged_data` 流程；技能回放中按 URL 的 `navigate` 步骤；A2UI 渲染接入（协议保持中立，另立"通用询问卡"专题）；设置页的记忆管理界面；canvas/图片地图/Flash/ActiveX 菜单；自动接管 `window.open` 新窗口；等待用户确认期间保持回合挂起（见 §9.2）。
 
 ### 2.4 术语
@@ -87,19 +89,18 @@ files:
 - **指纹**：叶子 href 路径 + 祖先标签链 + 元素角色，用于记忆与回放的漂移检测。
 - **对比词**：区分页面语义的词（待/已/未、全部/我的、统计/明细/列表等），目标与候选的差异落在其中时禁止自动匹配。
 - **交互 / 无人值守**：引擎的两种运行模式，前者允许询问用户和调用模型，后者只允许精确或指纹命中。
-- **shadow 模式**：旧引擎负责执行，新引擎只做只读 scan 与匹配并记录"是否本可找到"，不执行任何点击。
 
 ## 3. 设计约束、假设与待决问题
 
 - 已确认约束与依赖：
   - 二开隔离：新代码放独立目录，上游文件只留薄插槽（AGENTS.md）。
   - `_run_guided_navigation` 返回契约 `(ok, reason, meta)`，`meta` 含 `nav_start_seq`、`url`、`resolved_menu_path`，以及 `collector.evidence.navigation_via_spa_click`（决定 `can_compile_skill`）必须保持并如实设置。
-  - 新增浏览器工具必须登记到：wrapper 的工具清单（`WORKBENCH_READ_ONLY_TOOLS` 仅放只读的 scan/verify/shot；`WORKBENCH_SCOPED_ONLY_TOOLS` 放全部）、工具 schema 与 `handleCustomTool` 分发、Python 侧 `_INTERNAL_BROWSER_TOOLS` 与 `_TOOL_FRIENDLY_LABELS`。`read_only` 策略下 `act` 因不在只读清单而不可用；`unrestricted` 策略下受限工具不暴露（与现有 `workbench_navigate_menu` 一致）。
+  - 新增浏览器工具必须登记到：wrapper 的工具清单（`WORKBENCH_READ_ONLY_TOOLS` 仅放只读的 scan/verify/shot；`WORKBENCH_SCOPED_ONLY_TOOLS` 放全部）、工具 schema 与 `handleCustomTool` 分发、Python 侧 `_INTERNAL_BROWSER_TOOLS` 与 `_TOOL_FRIENDLY_LABELS`。`read_only` 策略下 `act` 因不在只读清单而不可用；`unrestricted` 策略下受限工具不暴露（与旧导航工具一致）；旧 `workbench_navigate_menu` 工具已移除。
   - Web 展示文案走 `react-i18next` 并同步 `zh.json`/`en.json`；跨边界错误携带 `detail_key`。
   - 配置沿用 `WORKPAL_*` 环境变量约定（既有 `WORKPAL_PAGE_VISION`）。
   - 取数逻辑与核验链路不改。
 - 关键假设：
-  - 线上页面 DOM 与复现夹具一致（§2.1 推断）。核实方式：M1 内在用户环境用只读脚本导出该页侧栏结构（仅标签与标签名，不含数据）做一次比对；shadow 模式也提供持续证据。
+  - 线上页面 DOM 与复现夹具一致（§2.1 推断）。核实方式：M1 内在用户环境用只读脚本导出该页侧栏结构（仅标签与标签名，不含数据）做一次比对；真实站点上下文由 M1 夹具与用户复现提供。
   - 记忆存储沿用 `ObservedRecipeStore` 的目录与加锁约定（`workbench_skills/` 下按 owner×app 命名空间）。
   - scan 的 `frame` 标识与 `workbench_frame_snapshot` 的 `frame_id` 可对齐。核实方式：M1 spike（I-00）。不一致时 scan 自建标识并在 act 时校验页面代次。
   - CDP `Fetch` 拦截与现有 networkRing（`Network` 域监听）可共存。核实方式：I-00 spike，用夹具验证拦截 PUT 不影响接口采集。不成立则退回事后检测并在设计中降级 D-08。
@@ -112,12 +113,11 @@ files:
 
 ### 4.1 方案概览
 
-把导航拆成**浏览器原语**与 **Python 决策编排**两部分。浏览器侧只提供看（scan）、做（act）、验（verify）、守（safety），不含"选哪个"的决策，也不调用模型。Python 侧按策略阶梯决策、分级确认、记忆；LLM/VLM 只在这一层。`_run_guided_navigation` 保留签名，变为调用引擎的薄壳；旧实现整体保留，由开关回退。
+把导航拆成**浏览器原语**与 **Python 决策编排**两部分。浏览器侧只提供看（scan）、做（act）、验（verify）、守（safety），不含"选哪个"的决策，也不调用模型。Python 侧按策略阶梯决策、分级确认、记忆；LLM/VLM 只在这一层。`_run_guided_navigation` 保留签名，变为调用引擎的薄壳；旧实现与旧导航工具已删除。
 
 ```mermaid
 flowchart LR
-    RB["runtime_bridge._run_guided_navigation<br/>(薄壳, 签名不变)"] -->|"engine=v2"| E["navigation.engine<br/>状态机 + 预算 + 模式"]
-    RB -->|"engine=legacy"| L["现有实现(不改)"]
+    RB["runtime_bridge._run_guided_navigation<br/>(薄壳, 签名不变)"] --> E["navigation.engine<br/>状态机 + 预算 + 模式"]
     E --> ST["strategies: exact / structural / memory / llm / vision"]
     E --> PO["policy: 置信分级 + 对比词"]
     E --> ME["memory: 用户确认的映射"]
@@ -177,10 +177,10 @@ flowchart LR
 - 确认依据：安全策略变更，待评审人复核（§3 待决）。
 - 相关候选：R-09。
 
-#### D-09 引擎可开关，旧路径保留，并提供 shadow 灰度
+#### D-09 唯一新引擎，不保留旧路径与灰度开关
 
-- 选择与依据：环境变量 `WORKPAL_NAV_ENGINE = v2 | legacy | shadow`。`legacy` 走现有实现且不被本设计修改，保证回退行为一致；`shadow` 由旧引擎执行，新引擎只做只读 scan 与匹配并记录"本可命中/本会失败"，用于在真实系统上先量化覆盖面再切换。`v2` 为目标默认值，在 M1 验收夹具全部通过后切换。
-- 代价：保留两套路径一个版本周期。
+- 选择与依据：开发阶段统一采用新引擎与 `workbench_nav_*` 原语；删除旧的 `workbench_navigate_menu` 工具、wrapper 内的 `navigateMenu` 实现与 `_run_guided_navigation` 旧实现，不保留 `WORKPAL_NAV_ENGINE` 开关、legacy 或 shadow 路径。依据：需求方确认当前为开发阶段，不提供兼容层，减少双路径维护与误用；真实站点验证通过夹具与后续集成验收完成。
+- 代价：无法以环境变量回退到旧实现；需要保证新引擎回归与契约测试覆盖。
 - 相关候选：R-07。
 
 ### 4.3 替代方案与排除理由
@@ -205,8 +205,8 @@ flowchart LR
 | --- | --- | --- |
 | `jiuwenswarm/channels/desktop/electron/workbench_nav/` | scan、act、verify、shot、safety；纯浏览器原语 | 选哪个、问不问、记不记 |
 | `jiuwenswarm/genesis_workbench/navigation/` | 状态机、策略、置信分级、对比词、确认载荷、记忆、诊断 | 直接操作 DOM |
-| `target_mcp_wrapper.cjs` | 注册 `workbench_nav_*` 工具并分发 | 导航逻辑；旧 `workbench_navigate_menu` 保持不变 |
-| `runtime_bridge.py` | `_run_guided_navigation` 薄壳与开关；recovery 帧透传 | 导航决策 |
+| `target_mcp_wrapper.cjs` | 注册 `workbench_nav_*` 工具并分发 | 导航逻辑；旧 `workbench_navigate_menu` 已移除 |
+| `runtime_bridge.py` | `_run_guided_navigation` 薄壳；recovery 帧透传 | 导航决策 |
 | 前端 | 渲染 `choose_menu`/`confirm_menu`；回传选择 | 匹配与决策 |
 
 关键不变量：
@@ -217,7 +217,7 @@ flowchart LR
 - **I-4** 记忆命中不跳过指纹校验与到达验证。
 - **I-5** 取数入口、核验、`staged_data` 流程不因本设计改变；`POST` 查询在导航窗口内不被整体拦截。
 - **I-6** 给模型与诊断的内容不含业务数据、cookie、含敏感键的 query、PII 标签。
-- **I-7** `legacy` 路径代码与行为不因本设计改变。
+- **I-7** 导航只经 `workbench_nav_*` 原语与 Python 引擎完成，不保留旧导航引擎与旧工具兼容路径。
 
 ### 5.2 关键类与函数设计
 
@@ -235,8 +235,8 @@ flowchart LR
 
 | 函数 / 所属模块 | 签名与变更 | 职责与调用方 | 约束 |
 | --- | --- | --- | --- |
-| `runtime_bridge._run_guided_navigation` | 签名不变；按 `WORKPAL_NAV_ENGINE` 分派 / 修改 | 三个调用点：规划后导航、recipe 回放、重试路径 | recipe 回放显式 `mode=unattended` |
-| `task_planning.repair_navigation_path` | 修改 | 由 `LlmStrategy` 调用；改为接收完整候选并返回候选 ID | 语义近似结果不得自动采用，交 `ConfidencePolicy`；`legacy` 路径仍调用旧行为 |
+| `runtime_bridge._run_guided_navigation` | 签名不变；薄壳直接调用导航引擎 | 三个调用点：规划后导航、recipe 回放、重试路径 | recipe 回放显式 `mode=unattended` |
+| `task_planning.repair_navigation_path` | 修改 | 由 `LlmStrategy` 调用；改为接收完整候选并返回候选 ID | 语义近似结果不得自动采用，交 `ConfidencePolicy` |
 | `workbench_nav.scan(page, opts)` | 新增（JS） | 返回候选树与 `stats` | 只读；按 frame 执行；节点上限 3000、候选上限 200、单 frame ≤1.5s |
 | `workbench_nav.act(page, step, safety)` | 新增（JS） | 单步：展开 / 点击 / 悬停 / 兜底直达一个候选 | 点击前后过安全内核；窗口内按 D-08 拦截；检测新开页并上报 |
 | `workbench_nav.verify(page, expected)` | 新增（JS） | 返回 `landing_signals` 与 `contradictions` | 无副作用 |
@@ -254,7 +254,6 @@ flowchart LR
 | `workbench_nav_act` | 同上 | `{generation, candidate_id, via: click\|hover\|goto, expect_list_api?}` → `{ok, url, nav_start_seq, effect, opened_new_page?}` | 候选已过期返回 `STALE_SCAN`；`unsafe_effect:true` 表示不可恢复 |
 | `workbench_nav_verify` | 同上 | `{expected:{href_path?, labels[], known_href_paths[]}}` → `{signals[], contradictions[]}` | 无副作用 |
 | `workbench_nav_shot` | `VisionStrategy` | `{clip?}` → `{data_url}` | 受 `WORKPAL_PAGE_VISION` 约束的调用在 Python 侧完成；此工具只截图 |
-| `workbench_navigate_menu`（旧） | 旧引擎 | 不变 | 不变 |
 
 **候选字段（草案）**
 
@@ -286,7 +285,6 @@ flowchart LR
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
-| `WORKPAL_NAV_ENGINE` | `legacy`；M1 夹具验收后改为 `v2` | `v2` / `legacy` / `shadow`，回退与灰度开关 |
 | `WORKPAL_NAV_LLM` | `1` | `0` 时只用 S0–S2 与人工 |
 | `WORKPAL_NAV_MEMORY` | `1` | `0` 时不读不写记忆 |
 | `WORKPAL_PAGE_VISION` | 既有，默认 `local` | S4 完全沿用：经 `vision_ocr._page_vision_caller`，策略为 `VISION_DISABLED` 或无可用端点时静默跳过 S4；不新增视觉开关 |
@@ -315,7 +313,7 @@ flowchart LR
 
 ### 5.7 正常执行流程
 
-1. `_run_guided_navigation` 按 `WORKPAL_NAV_ENGINE` 分派；`v2` 在第一次交互前记录 `nav_start_seq` 并调用引擎。
+1. `_run_guided_navigation` 直接调用导航引擎，并在第一次交互前记录 `nav_start_seq`。
 2. 引擎 scan 得到候选树；S0 精确匹配沿路径逐级展开并点击；未命中依次 S1、S2。
 3. 仍未解决且模式为交互：S3（有界 LLM 循环）；候选为空且视觉可用：S4。
 4. 每次叶子 act 后 verify；通过则返回 `ok` 与 `resolved_menu_path`，recipe 沉淀 `nav_fingerprint`。
@@ -387,7 +385,7 @@ flowchart LR
 
 **安全与授权边界**：安全内核对所有策略统一生效：同源与 `allowedOrigins`（含每个 frame）；排除区；导航窗口内按 D-08 事前拦截；预算。给模型的输入过 PII/secret 过滤；诊断只记计数与分类。
 
-**可观测性**：`[workbench.diag]` 增加 `strategy`、`tier`、候选数（总/可见/折叠/按区域）、`frames`、`rounds`、`failure_class`、`landing_signals`、`memory`（hit/miss/drift）、`post_during_nav`、`ms`；`shadow` 模式记录 `would_match`。用于判断各策略命中占比、确认卡触发率、记忆命中率与 `PERCEPTION_EMPTY` 占比，决定是否收缩或加强 S3/S4。
+**可观测性**：`[workbench.diag]` 增加 `strategy`、`tier`、候选数（总/可见/折叠/按区域）、`frames`、`rounds`、`failure_class`、`landing_signals`、`memory`（hit/miss/drift）、`post_during_nav`、`ms`。用于判断各策略命中占比、确认卡触发率、记忆命中率与 `PERCEPTION_EMPTY` 占比，决定是否收缩或加强 S3/S4。
 
 ## 6. 影响面与实施设计
 
@@ -399,14 +397,14 @@ flowchart LR
 | I-01 | `tests/electron/workbench_nav/` | 真实 DOM 夹具套件（Playwright，本机已装浏览器），首个夹具为用户 JSP 片段 | 无；产出 V-01/V-02 |
 | I-02 | `channels/desktop/electron/workbench_nav/` | scan/act/verify/shot/safety 原语 | I-00、I-01 |
 | I-03 | `target_mcp_wrapper.cjs` 与 `runtime_bridge._INTERNAL_BROWSER_TOOLS`/`_TOOL_FRIENDLY_LABELS` | 注册 `workbench_nav_*`，只读/受限清单与分发；`package.json` 的 `check` 脚本纳入新文件 | I-02 |
-| I-04 | `genesis_workbench/navigation/` | 引擎、`ExactStrategy`、`StructuralStrategy`、`BrowserPrimitives`、诊断、shadow 模式 | I-03 |
-| I-05 | `runtime_bridge._run_guided_navigation` | 薄壳 + 开关 + 契约保持；recipe 回放标 `unattended` | I-04 |
+| I-04 | `genesis_workbench/navigation/` | 引擎、精确与结构化策略、`BrowserPrimitives`、诊断 | I-03 |
+| I-05 | `runtime_bridge._run_guided_navigation` | 薄壳 + 契约保持；recipe 回放标 `unattended`；删除旧引擎与旧工具 | I-04 |
 | I-06 | `navigation/policy.py` + 前端卡片 | 置信分级、对比词、`choose_menu`/`confirm_menu`、`nav_token`、zh/en | I-04 |
 | I-07 | `navigation/memory.py` + `observed_recipes.py` | 记忆存储与规则；recipe 增加可选 `nav_fingerprint` | I-06 |
 | I-08 | `navigation/strategies/llm.py` + `task_planning.repair_navigation_path` | 候选 ID 协议的有界循环；v2 下不再自动采用语义近似 | I-06 |
 | I-09 | `navigation/strategies/vision.py` + `workbench_nav_shot` | 视觉兜底，经 `_page_vision_caller` | I-08 |
 
-里程碑：M1 = I-00–I-05（解决当前问题，可单独发版，先以 `shadow` 观察再切 `v2`）；M2 = I-06；M3 = I-07；M4 = I-08–I-09。
+里程碑：M1 = I-00–I-05（解决当前问题，可单独发版）；M2 = I-06；M3 = I-07；M4 = I-08–I-09。
 
 ### 6.2 文档同步
 
@@ -416,10 +414,10 @@ flowchart LR
 
 ## 7. 兼容与迁移
 
-- 影响对象：已存 recipe、旧前端、既有导航调用点。旧工具 `workbench_navigate_menu` 与旧实现不修改。
-- 处理策略：新引擎通过开关分派，`legacy` 与改动前一致；recipe 新字段可选，旧数据按现状回放；旧前端不识别新 `recovery.action` 时仍显示既有"修改原始要求"。
-- 必要步骤：先以 `shadow` 在真实使用中收集 `would_match`，达标后切 `v2`。
-- 回退边界：`WORKPAL_NAV_ENGINE=legacy` 即回到旧实现；记忆文件可整体删除，不影响 recipe；新增工具保留不影响旧路径。
+- 影响对象：已存 recipe、既有导航调用点。旧工具 `workbench_navigate_menu` 与旧导航实现已删除，不保留兼容路径。
+- 处理策略：导航统一走新引擎；recipe 新字段可选，旧数据缺失字段时按现状回放；旧前端不识别新 `recovery.action` 时仍显示既有"修改原始要求"。
+- 必要步骤：上线前以夹具与真实站点集成验收覆盖新引擎行为（不再提供开关灰度）。
+- 回退边界：仅可通过代码回滚恢复旧实现；记忆文件可整体删除，不影响 recipe。
 
 ## 8. 验证设计与通过条件
 
@@ -443,10 +441,10 @@ flowchart LR
 | NAV-V-14 | recipe 回放（含旧 recipe 无指纹） | 集成 | 新 recipe 精确/指纹命中零确认；旧 recipe 行为与现状一致 | 集成 |
 | NAV-V-15 | LLM 循环给出越权 ID / 超预算 | 单测 | 丢弃越权；预算耗尽返回失败；候选与 prompt 不含 PII/敏感 query | 单测 |
 | NAV-V-16 | 契约保持 | 回归 | `(ok, reason, meta)`、`nav_start_seq`、`navigation_via_spa_click`、`can_compile_skill` 与取数入口行为不变；MPA 刷新后可采集到新接口 | 回归 + 集成 |
-| NAV-V-17 | `WORKPAL_NAV_ENGINE=legacy` | 回归 | 行为与改动前一致，现有 `target_mcp_wrapper_policy` 测试通过 | 回归 |
+| NAV-V-17 | 旧引擎与旧工具已删除 | 回归 | wrapper 不再注册 `workbench_navigate_menu`，无 legacy/shadow 分支；导航默认走新引擎，既有导航用例改用 `workbench_nav_*` 通过 | 回归 |
 | NAV-V-18 | 前端卡片 | 前端测试 | `choose_menu`/`confirm_menu` 渲染、i18n 键 zh/en 对称、旧前端忽略未知动作 | 前端单测 |
-| NAV-V-19 | 折叠 href 的静态路径 | 单测 | v2 的候选匹配可命中折叠项的 href（`label` 字段正确使用） | 单测 |
-| NAV-V-20 | `WORKPAL_NAV_ENGINE=shadow` | 夹具 + 集成 | 旧引擎执行；新引擎无任何点击或写操作；诊断含 `would_match` | 集成 |
+| NAV-V-19 | 折叠 href 的静态路径 | 单测 | 候选匹配可命中折叠项的 href（`label` 字段正确使用） | 单测 |
+| NAV-V-20 | 不保留 shadow 灰度 | — | 开发阶段取消 legacy/shadow 开关，由夹具与真实站点集成验证覆盖 | — |
 | NAV-V-21 | `WORKPAL_PAGE_VISION` 为禁用值或无本机端点 | 单测 | S4 被静默跳过并进入人工路径，不发起任何外发请求 | 单测 |
 
 验证准备：夹具使用 `page.route` 对 `https://app.example.test/**` 返回静态 HTML，不依赖外网；浏览器取本机已安装的 Chromium 或 Edge，不下载。
@@ -457,7 +455,7 @@ flowchart LR
 
 | 风险 / 触发条件 | 对本次方案的影响 | 已有应对措施 | 核实或验证方式 |
 | --- | --- | --- | --- |
-| 线上 DOM 与夹具不一致 | 根因推断部分失效 | M1 内做一次只读侧栏结构比对；shadow 模式持续取证 | §3 假设、NAV-V-20 |
+| 线上 DOM 与夹具不一致 | 根因推断部分失效 | M1 内做一次只读侧栏结构比对；夹具与真实站点集成验证 | §3 假设 |
 | 放开感知后误点同名元素 | 错页风险上升 | 排除区、歧义上报、到达验证、对比词、事前拦截 | NAV-V-07/09/10 |
 | CDP Fetch 拦截与 networkRing 冲突或拖慢页面 | D-08 事前拦截不可用 | I-00 spike；不可用则退回事后检测并降级 D-08 | I-00、NAV-V-07 |
 | POST 写动词启发式误伤读接口 | 个别导航失败（安全失败） | 仅作用于导航窗口；失败分类明确；诊断计数 | NAV-V-07 |
@@ -478,10 +476,12 @@ flowchart LR
 | 日期 | 评审人 / 确认方 | 评审或修订主题 | 结论 | 修改与依据 |
 | --- | --- | --- | --- | --- |
 | 2026-12-24 | 需求提出人（会话用户） | 方案方向、独立模块、确认策略、记忆、视觉兜底 | 对待确认项无异议，授权按最佳实践决策；**非正式评审批准** | 据此采用 §4.2 的决策；黑名单拆分与视觉数据外发仍待评审人复核 |
-| 2026-12-24 | 作者自查（无评审人） | 对照代码核实后的修订 | 修正三处与现状不符的设计 | ① D-08：原"拦截所有非 GET"与现有口径冲突（POST 视为读，老系统用 POST 查询），改为拦截 DELETE/PUT/PATCH 并对 POST 做路径写动词启发式；② 视觉开关已核实为 `WORKPAL_PAGE_VISION`，S4 改走 `_page_vision_caller`；③ wrapper 无法接管新窗口，改为 `target=_blank` 当前页打开 + `NEW_PAGE_OPENED`；另：旧工具不做垫片、保持不变；新增 `shadow` 灰度、I-00 spike、`NOT_PRESENT` 与 `PERCEPTION_EMPTY` 的判定规则 |
+| 2026-12-24 | 作者自查（无评审人） | 对照代码核实后的修订 | 修正三处与现状不符的设计 | ① D-08：原"拦截所有非 GET"与现有口径冲突（POST 视为读，老系统用 POST 查询），改为拦截 DELETE/PUT/PATCH 并对 POST 做路径写动词启发式；② 视觉开关已核实为 `WORKPAL_PAGE_VISION`，S4 改走 `_page_vision_caller`；③ wrapper 无法接管新窗口，改为 `target=_blank` 当前页打开 + `NEW_PAGE_OPENED`；另：I-00 spike、`NOT_PRESENT` 与 `PERCEPTION_EMPTY` 的判定规则 |
+| 2026-12-24 | 需求提出人（会话用户） | 兼容策略调整 | 开发阶段不保留 legacy/shadow 兼容，代码保持干净 | D-09 改为唯一新引擎：删除 `WORKPAL_NAV_ENGINE` 开关、legacy/shadow 路径、旧引擎、`workbench_navigate_menu` 工具与 wrapper `navigateMenu`；相关测试迁移到 `workbench_nav_*` |
+| 2026-12-25 | 需求提出人（会话用户） | 设计状态收口归档 | 确认进入 `shipped` 并由 `active/` 归档至 `archive/` | M1–M4 及配套通用化演进已落地，实际实现、测试证据与真实站点验收遗留归档至 `F_20261224_1106_workbench-menu-navigation-engine` |
 
 ## 11. 参考与交接
 
 - 关联设计：D-20261209-1528-workbench-universal-multitab-and-atomic-tools、D-20261207-2255-workbench-skill-runtime-unification、D-20261220-0810-workbench-web-workflows。已检索这些设计，未发现关于菜单导航的既有决定，本设计作为独立新决定。
-- 开发交接：已确认范围见 §2.3；关键决策 D-01–D-09；待决事项：评审人指定、安全策略复核、I-00 spike 结论；验收场景 NAV-V-01–V-21。里程碑 M1 可单独发版。
-- 关联实施归档：尚无。
+- 开发交接：已确认范围见 §2.3；关键决策 D-01–D-09；验收场景 NAV-V-01–V-21。
+- 关联实施归档：`F_20261224_1106_workbench-menu-navigation-engine`。

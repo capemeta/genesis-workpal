@@ -35,6 +35,12 @@ from jiuwenswarm.genesis_workbench.history_store import (
     session_storage_for_owner,
     update_session_meta,
 )
+from jiuwenswarm.genesis_workbench.local_apps import (
+    ALLOWED_LOCAL_APP_IDS,
+    detect_local_app,
+    is_loopback_client,
+    open_local_app,
+)
 from jiuwenswarm.genesis_workbench.models import MAX_DOCK_ITEMS
 from jiuwenswarm.genesis_workbench.platform_client import (
     WorkbenchPlatformClient,
@@ -162,6 +168,31 @@ def dispatch_genesis_workbench_request(
             wb_platform=wb_platform,
         ):
             return True
+
+        # GET /api/genesis/workbench/local-apps/<app_id>/status
+        # POST /api/genesis/workbench/local-apps/<app_id>/open
+        if subpath.startswith("/local-apps/"):
+            if not is_loopback_client(handler):
+                _write_json(
+                    handler,
+                    403,
+                    WorkbenchError(403, "LOOPBACK_ONLY", "仅允许本机请求访问本地应用接口").to_dict(),
+                )
+                return True
+            parts = [unquote(part).strip().lower() for part in subpath[len("/local-apps/"):].split("/") if part]
+            if len(parts) == 2:
+                app_id, action = parts
+                if app_id not in ALLOWED_LOCAL_APP_IDS:
+                    _write_json(handler, 404, WorkbenchError(404, "UNSUPPORTED_APP", "不支持的本地应用").to_dict())
+                    return True
+                if method == "GET" and action == "status":
+                    _write_json(handler, 200, detect_local_app(app_id))
+                    return True
+                if method == "POST" and action == "open":
+                    result = open_local_app(app_id)
+                    status = 200 if result.get("ok") else (404 if result.get("error") == "not_installed" else 500)
+                    _write_json(handler, status, result)
+                    return True
 
         # GET /api/genesis/workbench/catalog
         if method == "GET" and subpath == "/catalog":

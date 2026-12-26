@@ -27,7 +27,8 @@ param(
     [string]$TufMetadataBaseUrl = "",
     [switch]$AutoUpdateEnabled,
     [string]$SourceRef = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$GenesisEnvConfigPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,6 +171,13 @@ $BuildArgs = @(
     "-WorkpalInstallDescriptionDir", $ReleaseDir,
     "-WorkpalAppId", $AppId
 )
+$ResolvedGenesisEnvConfig = $GenesisEnvConfigPath
+if ([string]::IsNullOrWhiteSpace($ResolvedGenesisEnvConfig)) {
+    $ResolvedGenesisEnvConfig = $env:GENESIS_ENV_CONFIG_PATH
+}
+if (-not [string]::IsNullOrWhiteSpace($ResolvedGenesisEnvConfig)) {
+    $BuildArgs += @("-GenesisEnvConfigPath", $ResolvedGenesisEnvConfig)
+}
 if ($HasCodeSigningCert) {
     $BuildArgs += @(
         "-RequireSigning",

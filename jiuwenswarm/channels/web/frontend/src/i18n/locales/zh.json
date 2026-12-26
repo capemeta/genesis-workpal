@@ -809,6 +809,25 @@
     "parseError": "规划结果未通过结构校验，尚未执行。可点击编辑微调描述后重试。",
     "navigationRequired": "当前处于仅查看模式，无法自动打开目标菜单。请先手动打开以下页面，或切换到协同模式后继续：",
     "navigationBlocked": "无法自动安全进入目标菜单（可能为复杂菜单、存在歧义或含操作风险）。请手动打开以下页面后点击继续：",
+    "chooseMenu": "检测到多个可能匹配的菜单，或当前页面没有完全同名的菜单。请选择要打开的目标菜单：",
+    "confirmMenu": "已为你打开最可能匹配的页面，请确认是否为目标页面后继续：",
+    "confirmOpenedMenu": "是，继续执行",
+    "chooseAnotherMenu": "不是，换一个",
+    "filterMenuPlaceholder": "筛选菜单名称...",
+    "noMatchingMenuOption": "没有匹配的菜单项",
+    "ambiguousTab": "检测到该应用已打开多个标签页，请选择本次要使用的目标标签：",
+    "chooseTabHint": "选择「{{app}}」的目标标签页",
+    "tabUnavailable": "未能定位或打开目标系统标签页，请先打开对应系统后重试：",
+    "navOnTargetApp": "在「{{app}}」确认菜单",
+    "crossTabFillTarget": "目标系统：{{app}}",
+    "crossTabFillSource": "数据来源：{{app}}",
+    "switchAndFillTarget": "切换至「{{app}}」并高亮预填",
+    "crossTabFillBanner": "已从「{{source}}」预填 {{count}} 项字段（蓝色高亮，人工核验后提交）",
+    "crossTabFillReturn": "返回「{{source}}」",
+    "crossTabFillUndo": "撤销预填",
+    "crossTabFillReadOnly": "目标系统「{{app}}」当前为只读模式，请先切换为「自动操作」后再预填表单",
+    "crossTabFillTargetClosed": "目标标签页「{{app}}」已关闭，请重新打开后再次生成预填建议",
+    "crossTabFillStale": "目标页面「{{app}}」已跳转或表单已变化，预填已取消，请确认停留在目标表单页后重试",
     "browserUnavailable": "当前未连接到桌面端浏览器页签，无法自动打开目标菜单。请确认桌面客户端已打开目标页面后重试，或手动打开以下页面后点击继续：",
     "catalogUnavailable": "当前无法连接启元平台应用目录以核验页面权限，暂无法自动操作目标页面。请确认平台服务正常后新建对话重试，或手动打开以下页面：",
     "bindingFailed": "已自动进入目标页面，但将统计维度绑定到页面接口字段时未通过校验。您可以直接点击继续在当前页重试，或微调描述后重试：",
@@ -821,6 +840,7 @@
     "continueOnCurrentPage": "已打开页面，继续执行",
     "openTargetPageFirst": "当前页面地址尚未变化，请先在左侧打开目标菜单页面后再点击继续。",
     "retry": "重试",
+    "policyBlocked": "受企业助理或数据出境策略限制，本次未能执行：",
     "clarify": "需要你确认，尚未执行。",
     "unsupported": "当前无法完整处理这个组合。请分开说明技能、数据来源和交付要求，尚未执行。",
     "source": "来源或读取权限不明确。请打开目标页、选择关联标签或检查助理的 MCP 配置。跨页采集需要协同模式。",
@@ -842,6 +862,7 @@
     "outcome": {
       "completed": "已完成统计并核验一致",
       "observed": "统计已完成",
+      "actionObserved": "已完成页面操作",
       "observedBadge": "实时采集 · 建议核对",
       "blocked": "未执行 · 需先完成前置条件或确认",
       "incomplete": "本轮未能完整完成，请勿直接作为正式结论",
@@ -881,6 +902,15 @@
     "visibility": "范围限当前账号可访问的查询结果，不代表组织全量。",
     "filesVerified": "交付文件已完成数据复算核验",
     "reviewOnly": "基于当前页面实时采集并自动计算，如需调整维度或筛选可直接回复。",
+    "sqlSummaryTitle": "多系统联合计算汇总",
+    "sqlSummaryRows": "共 {{count}} 条结果",
+    "sqlSummarySourceLine": "来源 **{{app}}** · {{count}} 条 · 采集时间 {{time}}",
+    "sqlSummaryPreviewNote": "仅预览前 {{shown}} 条（共 {{total}} 条），完整结果可导出 Excel 或报告查看。",
+    "partialSourceWarning": "注意：{{apps}} 来源于页面实时或部分覆盖采集，请结合原系统核对完整范围。",
+    "singlePageCapWarning": "分页口径提醒：{{apps}} 仅抓取到第 1 页且条数恰好落在常见整页上限，后端未返回总条数，请核对是否存在后续页。",
+    "zeroRowSqlWarning": "关联查询返回 0 条结果，请核对跨系统关联字段（如编码前后空格、日期/类型格式差异）或筛选条件，切勿将空关联误判为无差异。",
+    "fillProvenanceMatched": "已核对来源数据",
+    "fillProvenanceAiInferred": "AI 推算值·请重点核对",
     "evidence": "查看来源及核验摘要",
     "reopen": "请先返回原标签重新采集",
     "removeAttachments": "请先移除附件再确认清单",
@@ -889,6 +919,10 @@
     "unmet": "证据不足，任务尚未核验。请核对来源、统计口径和交付文件。",
     "reply": "仅为模型回答，未经业务核验",
     "observed": "统计明细摘要：",
+    "periodCol": "时间",
+    "groupCol": "分类",
+    "percentCol": "占比",
+    "actionObservedDetail": "已按要求完成当前页面操作，可在页面中核对实际状态。",
     "verified": "已按确认的清单核验，清单外的要求未核验。",
     "rows": "{{count}} 条",
     "candidate": "确认查询范围与统计口径",
@@ -11435,7 +11469,28 @@
         "delegateOutputTooLarge": "只读委派输出超出预算体积上限。",
         "delegateStepBudgetExceeded": "只读委派超出最大步数预算。",
         "delegateTimeout": "只读委派超时已中止，主报告已保留。",
-        "delegateExfiltrationBlocked": "检测到诱导外发或敏感信息泄露，已拦截并保留主报告。"
+        "delegateExfiltrationBlocked": "检测到诱导外发或敏感信息泄露，已拦截并保留主报告。",
+        "delegateReservedField": "委派输出包含保留核验字段，已拦截。"
+      }
+    },
+    "delegate": {
+      "defaultLabel": "领域专用助理委派",
+      "rowsCollected": "{{count}} 条",
+      "badges": {
+        "officialForced": "官方强制",
+        "official": "官方专员",
+        "shared": "共享专员",
+        "personal": "个人专员",
+        "intranetCompliant": "内网合规",
+        "localCompliant": "本地合规"
+      },
+      "errors": {
+        "forcedTargetUnavailable": "目标应用配置了企业强制专用助理，但当前不可用或已被吊销，请前往助理中心同步后重试。",
+        "enterpriseResolutionExpired": "目标应用的企业助理策略缓存已过期，请联网刷新企业策略后重试。",
+        "clientVersionTooLow": "目标应用要求的官方专用助理需要升级客户端版本后方可执行。",
+        "blockedByPolicy": "当前目标应用受企业助理策略限制，已阻止执行。",
+        "invalidHints": "委派查询线索格式无效或包含敏感字段。",
+        "datasetOwnershipMismatch": "委派返回的数据集与目标应用或页签归属不一致，已拦截。"
       }
     },
     "bindingSection": {
@@ -11480,5 +11535,13 @@
       "copyBtn": "复制",
       "copiedBtn": "已复制"
     }
+  },
+  "workbenchDock": {
+    "caption": "常用",
+    "keepAliveSuffix": "（运行保活中）",
+    "wpsLabel": "WPS Office",
+    "wpsTooltip": "打开 WPS Office",
+    "wpsNotInstalled": "未检测到本机安装的 WPS Office",
+    "wpsOpenFailed": "启动 WPS Office 失败，请重试"
   }
 }

@@ -30,7 +30,8 @@ param(
     [switch]$ReuseBackend,
     [string]$WorkpalNativeVersion = "",
     [string]$WorkpalInstallDescriptionDir = "",
-    [string]$WorkpalAppId = ""
+    [string]$WorkpalAppId = "",
+    [string]$GenesisEnvConfigPath = $(if ($env:GENESIS_ENV_CONFIG_PATH) { $env:GENESIS_ENV_CONFIG_PATH } else { "" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -792,6 +793,7 @@ Copy-Item -Path (Join-Path $DesktopDir "display_media_picker.cjs") -Destination 
 Copy-Item -Path (Join-Path $DesktopDir "media_device_permissions.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "application_presentation.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "local_apps.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "application_presentation_children.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "application_transition.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "presentation_preload.cjs") -Destination $AppDir -Force
@@ -801,6 +803,12 @@ if (-not (Test-Path -LiteralPath $WorkpalUpdatesSrc -PathType Container)) {
     throw "WorkPal desktop update module is missing: $WorkpalUpdatesSrc"
 }
 Copy-Item -Path $WorkpalUpdatesSrc -Destination (Join-Path $AppDir "workpal_updates") -Recurse -Force
+# Workbench menu-navigation primitives are a directory module required by target_mcp_wrapper.cjs.
+$WorkbenchNavSrc = Join-Path $DesktopDir "workbench_nav"
+if (-not (Test-Path -LiteralPath $WorkbenchNavSrc -PathType Container)) {
+    throw "Workbench navigation module is missing: $WorkbenchNavSrc"
+}
+Copy-Item -Path $WorkbenchNavSrc -Destination (Join-Path $AppDir "workbench_nav") -Recurse -Force
 if (-not [string]::IsNullOrWhiteSpace($WorkpalInstallDescriptionDir)) {
     $WorkpalUpdateDir = Join-Path $AppDir "workpal-update"
     New-Item -ItemType Directory -Path $WorkpalUpdateDir -Force | Out-Null
@@ -815,6 +823,21 @@ if (-not [string]::IsNullOrWhiteSpace($WorkpalInstallDescriptionDir)) {
     if (Test-Path -LiteralPath $TufRootSource -PathType Leaf) {
         Copy-Item -Path $TufRootSource -Destination (Join-Path $WorkpalUpdateDir "tuf-root.json") -Force
     }
+}
+if (-not [string]::IsNullOrWhiteSpace($GenesisEnvConfigPath)) {
+    if (-not (Test-Path -LiteralPath $GenesisEnvConfigPath -PathType Leaf)) {
+        throw "Genesis packaged environment config file not found: $GenesisEnvConfigPath"
+    }
+    try {
+        $ParsedGenesisEnv = Get-Content -LiteralPath $GenesisEnvConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $ParsedGenesisEnv -or $ParsedGenesisEnv -is [System.Array] -or $ParsedGenesisEnv -isnot [PSCustomObject]) {
+            throw "Genesis environment config must be a JSON object."
+        }
+    } catch {
+        throw "Invalid Genesis packaged environment config JSON ($GenesisEnvConfigPath): $($_.Exception.Message)"
+    }
+    Copy-Item -Path $GenesisEnvConfigPath -Destination (Join-Path $AppDir "genesis-env.json") -Force
+    Write-Host "  Bundled genesis-env.json from $GenesisEnvConfigPath" -ForegroundColor Gray
 }
 
 # Copy logo for window icon
@@ -919,6 +942,7 @@ $RequiredFiles = @(
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
     (Join-Path $AppDir "workbench_views.cjs"),
+    (Join-Path $AppDir "local_apps.cjs"),
     (Join-Path $AppDir "workbench_recording.cjs"),
     (Join-Path $AppDir "workbench_targets.cjs"),
     (Join-Path $AppDir "workbench_session_preload.cjs"),
@@ -931,6 +955,7 @@ $RequiredFiles = @(
     (Join-Path $AppDir "application_presentation_children.cjs"),
     (Join-Path $AppDir "application_transition.cjs"),
     (Join-Path $AppDir "presentation_preload.cjs"),
+    (Join-Path $AppDir "target_mcp_wrapper.cjs"),
     (Join-Path $AppDir "dist\index.html"),
     (Join-Path $AppDir "dist\bubble.html"),
     (Join-Path $AppDir "node_modules\@playwright\mcp\package.json"),
@@ -941,7 +966,14 @@ $RequiredFiles = @(
     (Join-Path $AppDir "workpal_updates\platform.cjs"),
     (Join-Path $AppDir "workpal_updates\verification.cjs"),
     (Join-Path $AppDir "workpal_updates\ipc.cjs"),
-    (Join-Path $AppDir "workpal_updates\package.json")
+    (Join-Path $AppDir "workpal_updates\package.json"),
+    (Join-Path $AppDir "workbench_nav\index.cjs"),
+    (Join-Path $AppDir "workbench_nav\scan.cjs"),
+    (Join-Path $AppDir "workbench_nav\scan_dom.cjs"),
+    (Join-Path $AppDir "workbench_nav\act.cjs"),
+    (Join-Path $AppDir "workbench_nav\verify.cjs"),
+    (Join-Path $AppDir "workbench_nav\shot.cjs"),
+    (Join-Path $AppDir "workbench_nav\safety.cjs")
 )
 if (-not [string]::IsNullOrWhiteSpace($WorkpalInstallDescriptionDir)) {
     $RequiredFiles += Join-Path $AppDir "workpal-update\install-description.json"
@@ -961,6 +993,22 @@ if (-not $FrontendOnly) {
 foreach ($RequiredFile in $RequiredFiles) {
     if (-not (Test-Path -LiteralPath $RequiredFile -PathType Leaf)) {
         throw "Required assembled file is missing: $RequiredFile"
+    }
+}
+
+$SmokeNode = $null
+$BundledSmokeNode = Join-Path $BackendDir "runtime\node-runtime\node.exe"
+if ((-not $FrontendOnly) -and (Test-Path -LiteralPath $BundledSmokeNode -PathType Leaf)) {
+    $SmokeNode = $BundledSmokeNode
+} else {
+    $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($NodeCmd) { $SmokeNode = $NodeCmd.Source }
+}
+if ($SmokeNode) {
+    $WrapperPath = Join-Path $AppDir "target_mcp_wrapper.cjs"
+    & $SmokeNode -e "const w = require(process.argv[1]); if (!w || typeof w.createNetworkRingCollector !== 'function') { process.exit(1); }" $WrapperPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged target_mcp_wrapper.cjs smoke-require failed: $WrapperPath"
     }
 }
 

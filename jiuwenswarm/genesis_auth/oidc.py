@@ -25,6 +25,7 @@ from jiuwenswarm.genesis_auth.config import (
     load_genesis_auth_config,
     normalize_client_id,
     prefer_ipv4_loopback,
+    reset_genesis_auth_config,
     save_genesis_auth_config,
 )
 from jiuwenswarm.genesis_auth.errors import (
@@ -54,6 +55,18 @@ _DISCOVERY_TTL_SECONDS = 300.0
 _JWKS_TTL_SECONDS = 300.0
 _CLOCK_SKEW_SECONDS = 60.0
 _MAX_PENDING_FLOWS = 24
+_DEFINITIVE_REFRESH_REJECTION_ERRORS = {"invalid_grant", "invalid_token", "expired_token"}
+_TRANSIENT_REFRESH_ERROR_CODES = {
+    "AUTH_TIMEOUT",
+    "AUTH_UNREACHABLE",
+    "AUTH_SERVER_ERROR",
+    "AUTH_SESSION_BUSY",
+    "DISCOVERY_FAILED",
+    "INVALID_CLIENT_OR_REDIRECT",
+}
+_REFRESH_BACKOFF_BASE_SECONDS = 5.0
+_REFRESH_BACKOFF_MAX_SECONDS = 60.0
+_REFRESH_FLIGHT_WAIT_SECONDS = 45.0
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -251,6 +264,7 @@ class _LoginFlow:
     issuer: str
     client_id: str
     session_generation: str
+    client_surface: str = ""
     created_at: float = field(default_factory=time.time)
     status: str = "pending"
     error: dict[str, Any] | None = None
@@ -261,6 +275,16 @@ class _LoginFlow:
 
 
 HttpClientFactory = Callable[[float], httpx.Client]
+
+
+@dataclass
+class _RefreshFlight:
+    """Single-flight coordination for one in-process token renewal."""
+
+    identity: AuthSessionIdentity
+    done: threading.Event = field(default_factory=threading.Event)
+    record: GenesisSessionRecord | None = None
+    error: GenesisAuthError | None = None
 
 
 def _default_http_client(timeout: float) -> httpx.Client:
@@ -288,6 +312,48 @@ class GenesisAuthService:
         self._jwks_cache: tuple[str, float, dict[str, Any]] | None = None
         self._last_error: dict[str, Any] | None = None
         self._runtime_auth_issues: dict[str, tuple[AuthSessionIdentity, str]] = {}
+        self._refresh_coord_lock = threading.Lock()
+        self._refresh_flight: _RefreshFlight | None = None
+        self._refresh_backoff_identity: AuthSessionIdentity | None = None
+        self._refresh_backoff_until = 0.0
+        self._refresh_backoff_error: GenesisAuthError | None = None
+        self._refresh_backoff_failures = 0
+
+    def _refresh_backoff_error_for(self, identity: AuthSessionIdentity) -> GenesisAuthError | None:
+        """Return the cached transient refresh failure while its backoff window is active."""
+        with self._refresh_coord_lock:
+            if (
+                self._refresh_backoff_identity == identity
+                and self._refresh_backoff_error is not None
+                and time.monotonic() < self._refresh_backoff_until
+            ):
+                return self._refresh_backoff_error
+            return None
+
+    def _record_refresh_backoff(self, identity: AuthSessionIdentity, error: GenesisAuthError) -> None:
+        """Record a refresh failure so retries back off instead of hammering a struggling IdP."""
+        if error.code not in _TRANSIENT_REFRESH_ERROR_CODES:
+            self._clear_refresh_backoff()
+            return
+        with self._refresh_coord_lock:
+            if self._refresh_backoff_identity == identity:
+                self._refresh_backoff_failures += 1
+            else:
+                self._refresh_backoff_identity = identity
+                self._refresh_backoff_failures = 1
+            delay = min(
+                _REFRESH_BACKOFF_MAX_SECONDS,
+                _REFRESH_BACKOFF_BASE_SECONDS * (2 ** (self._refresh_backoff_failures - 1)),
+            )
+            self._refresh_backoff_until = time.monotonic() + delay
+            self._refresh_backoff_error = error
+
+    def _clear_refresh_backoff(self) -> None:
+        with self._refresh_coord_lock:
+            self._refresh_backoff_identity = None
+            self._refresh_backoff_until = 0.0
+            self._refresh_backoff_error = None
+            self._refresh_backoff_failures = 0
 
     def get_config(self) -> GenesisAuthConfig:
         """Return current active configuration."""
@@ -302,6 +368,16 @@ class GenesisAuthService:
         self._last_error = None
         self._clear_models_cache_safe()
         return updated
+
+    def reset_config(self) -> GenesisAuthConfig:
+        """Clear local configuration overrides and invalidate caches."""
+        restored = reset_genesis_auth_config()
+        with self._cache_lock:
+            self._discovery_cache = None
+            self._jwks_cache = None
+        self._last_error = None
+        self._clear_models_cache_safe()
+        return restored
 
     def resolve_redirect_uri(self, request_origin: str = "") -> str:
         """Determine the exact OAuth callback URI.
@@ -389,7 +465,7 @@ class GenesisAuthService:
             logger.debug("Deferred legacy session encryption migration: %s", type(exc).__name__)
             return expected_record
 
-    def start_login(self, request_origin: str = "") -> dict[str, Any]:
+    def start_login(self, request_origin: str = "", client_surface: str = "") -> dict[str, Any]:
         """Validate Auth server reachability and start a new OIDC PKCE flow.
 
         Pre-fetching OIDC discovery ensures that an unreachable or misconfigured
@@ -405,6 +481,10 @@ class GenesisAuthService:
         auth_endpoint = metadata.get("authorization_endpoint")
         if not isinstance(auth_endpoint, str) or not auth_endpoint:
             raise make_discovery_error(cfg.auth_issuer, "缺少 authorization_endpoint")
+
+        normalized_surface = (client_surface or "").strip().lower()
+        if normalized_surface not in {"desktop", "web"}:
+            normalized_surface = ""
 
         redirect_uri = self.resolve_redirect_uri(request_origin)
         flow_id = secrets.token_urlsafe(18)
@@ -422,6 +502,7 @@ class GenesisAuthService:
             issuer=cfg.auth_issuer,
             client_id=cfg.client_id,
             session_generation=session_generation,
+            client_surface=normalized_surface,
         )
         self._register_flow(flow)
         self._last_error = None
@@ -582,6 +663,7 @@ class GenesisAuthService:
             self._mark_flow_failed(flow, err)
             return False, None, err
         self._clear_models_cache_safe()
+        self._clear_refresh_backoff()
         return True, record, None
 
     @contextmanager
@@ -661,14 +743,26 @@ class GenesisAuthService:
                     return self._refresh_in_place(cfg, current) if should_probe else current
                 self._store.clear()
                 self._clear_models_cache_safe()
+                self._clear_refresh_backoff()
                 err = make_refresh_failed_error("会话已过期，请重新登录")
                 self._last_error = err.to_dict()
                 raise err
 
-            metadata = self._fetch_discovery(cfg, force=False)
+            if not force:
+                cached_failure = self._refresh_backoff_error_for(current.auth_identity)
+                if cached_failure is not None:
+                    raise cached_failure
+
+            try:
+                metadata = self._fetch_discovery(cfg, force=False)
+            except GenesisAuthError as exc:
+                self._record_refresh_backoff(current.auth_identity, exc)
+                raise
             token_endpoint = metadata.get("token_endpoint")
             if not isinstance(token_endpoint, str) or not token_endpoint:
-                raise make_discovery_error(cfg.auth_issuer, "缺少 token_endpoint")
+                err = make_discovery_error(cfg.auth_issuer, "缺少 token_endpoint")
+                self._record_refresh_backoff(current.auth_identity, err)
+                raise err
 
             try:
                 with self._http_factory(cfg.http_timeout_seconds) as client:
@@ -684,15 +778,18 @@ class GenesisAuthService:
             except httpx.TimeoutException as exc:
                 err = make_auth_timeout_error(cfg.auth_issuer, str(exc))
                 self._last_error = err.to_dict()
+                self._record_refresh_backoff(current.auth_identity, err)
                 raise err from exc
             except httpx.HTTPError as exc:
                 err = make_auth_unreachable_error(cfg.auth_issuer, str(exc))
                 self._last_error = err.to_dict()
+                self._record_refresh_backoff(current.auth_identity, err)
                 raise err from exc
 
             if response.status_code >= 500 or response.status_code == 429:
                 err = make_auth_server_error(response.status_code)
                 self._last_error = err.to_dict()
+                self._record_refresh_backoff(current.auth_identity, err)
                 raise err
 
             if response.status_code != 200:
@@ -701,20 +798,28 @@ class GenesisAuthService:
                 except ValueError:
                     error_payload = None
                 oauth_err = error_payload.get("error") if isinstance(error_payload, dict) else None
-                if oauth_err == "invalid_grant" and response.status_code == 400:
+                if (
+                    isinstance(oauth_err, str)
+                    and oauth_err in _DEFINITIVE_REFRESH_REJECTION_ERRORS
+                    and response.status_code in {400, 401}
+                ):
                     self._store.clear()
                     self._clear_models_cache_safe()
+                    self._clear_refresh_backoff()
                     err = make_refresh_failed_error("认证中心确认刷新授权已失效")
                 elif oauth_err in ("invalid_client", "unauthorized_client", "unsupported_grant_type"):
-                    if current.is_access_token_unexpired():
-                        return self._refresh_in_place(cfg, current) if should_probe else current
-                    err = make_invalid_client_or_redirect_error(
+                    config_err = make_invalid_client_or_redirect_error(
                         current.client_id or cfg.client_id,
                         self.resolve_redirect_uri(),
                         oauth_err,
                     )
+                    self._record_refresh_backoff(current.auth_identity, config_err)
+                    if current.is_access_token_unexpired():
+                        return self._refresh_in_place(cfg, current) if should_probe else current
+                    err = config_err
                 else:
                     err = make_auth_server_error(response.status_code)
+                    self._record_refresh_backoff(current.auth_identity, err)
                 self._last_error = err.to_dict()
                 raise err
 
@@ -752,6 +857,7 @@ class GenesisAuthService:
             )
             self._store.save(rotated)
             self._last_error = None
+            self._clear_refresh_backoff()
             self.clear_platform_auth_issue()
             return self._refresh_in_place(cfg, rotated) if should_probe else rotated
 
@@ -782,28 +888,88 @@ class GenesisAuthService:
         self.clear_platform_auth_issue()
         return updated
 
+    def _acquire_refresh_flight(
+        self,
+        record: GenesisSessionRecord,
+    ) -> tuple[_RefreshFlight | None, bool]:
+        with self._refresh_coord_lock:
+            flight = self._refresh_flight
+            if flight is None:
+                flight = _RefreshFlight(identity=record.auth_identity)
+                self._refresh_flight = flight
+                return flight, True
+            if flight.identity == record.auth_identity:
+                return flight, False
+            return None, True
+
+    def _finish_refresh_flight(
+        self,
+        flight: _RefreshFlight,
+        *,
+        record: GenesisSessionRecord | None = None,
+        error: GenesisAuthError | None = None,
+    ) -> None:
+        flight.record = record
+        flight.error = error
+        with self._refresh_coord_lock:
+            if self._refresh_flight is flight:
+                self._refresh_flight = None
+        flight.done.set()
+
+    def _await_refresh_flight(
+        self,
+        flight: _RefreshFlight,
+        record: GenesisSessionRecord,
+    ) -> GenesisSessionRecord:
+        if not flight.done.wait(timeout=_REFRESH_FLIGHT_WAIT_SECONDS):
+            raise make_auth_timeout_error(self.get_config().auth_issuer, "等待本机令牌刷新超时")
+        if flight.record is not None and flight.record.auth_identity == record.auth_identity:
+            return flight.record
+        if flight.error is not None:
+            current = self._store.load()
+            if (
+                current is not None
+                and current.auth_identity == record.auth_identity
+                and current.is_access_token_unexpired()
+            ):
+                return current
+            raise flight.error
+        current = self._store.load()
+        if current is not None and current.auth_identity == record.auth_identity:
+            return current
+        raise make_refresh_failed_error("未登录启元 AI")
+
     def get_valid_session(self) -> GenesisSessionRecord:
         """Return the current identity and usable token for downstream WorkPal consumers.
 
-        Proactively rotates the token before expiry. If the auth server suffers a
-        transient network/5xx hiccup during proactive renewal while the current
-        access_token is still unexpired, falls back to the unexpired token so
-        in-flight conversations are never interrupted.
+        Proactively rotates the token before expiry. Concurrent callers share a
+        single in-process refresh attempt, and transient auth-server failures are
+        retried with backoff. If the current access_token is still unexpired when
+        renewal fails transiently, it is returned so conversations are not interrupted.
         """
         record = self._load_active_session()
         if record is None:
             raise make_refresh_failed_error("未登录启元 AI")
         if record.is_access_token_valid():
             return record
+
+        flight, is_leader = self._acquire_refresh_flight(record)
+        if flight is not None and not is_leader:
+            if record.is_access_token_unexpired():
+                return record
+            return self._await_refresh_flight(flight, record)
+
         try:
-            return self.refresh_session(
+            result = self.refresh_session(
                 force=False,
                 stale_access_token=record.access_token,
                 probe_platform=False,
                 expected_identity=record.auth_identity,
             )
         except GenesisAuthError as exc:
-            if exc.code in {"AUTH_UNREACHABLE", "AUTH_TIMEOUT", "AUTH_SERVER_ERROR", "AUTH_SESSION_BUSY"}:
+            if flight is not None:
+                self._finish_refresh_flight(flight, error=exc)
+            if exc.code in _TRANSIENT_REFRESH_ERROR_CODES:
                 current = self._store.load()
                 if (
                     current is not None
@@ -812,6 +978,21 @@ class GenesisAuthService:
                 ):
                     return current
             raise
+        except Exception as exc:
+            if flight is not None:
+                issuer = ""
+                try:
+                    issuer = self.get_config().auth_issuer
+                except Exception:
+                    pass
+                self._finish_refresh_flight(
+                    flight,
+                    error=make_auth_unreachable_error(issuer, type(exc).__name__),
+                )
+            raise
+        if flight is not None:
+            self._finish_refresh_flight(flight, record=result)
+        return result
 
     def get_valid_access_token(self) -> str:
         """Return a usable Bearer access token for downstream WorkPal consumers."""
@@ -960,6 +1141,8 @@ class GenesisAuthService:
                 resolved_fallback = cfg.studio_web_url
             elif cleaned_target == "genesis-assistant":
                 resolved_fallback = cfg.assistant_web_url
+            elif cleaned_target == "genesis-admin":
+                resolved_fallback = cfg.admin_web_url
 
         if resolved_fallback and not _is_safe_http_url(resolved_fallback):
             raise GenesisAuthError(
@@ -1181,6 +1364,7 @@ class GenesisAuthService:
             self._last_error = None
             self.clear_platform_auth_issue()
         self._clear_models_cache_safe()
+        self._clear_refresh_backoff()
 
         revoked_remote = False
         logout_url: str | None = None
@@ -1248,6 +1432,8 @@ class GenesisAuthService:
             auth_issuer=issuer,
             platform_base_url=platform_url,
             assistant_web_url=cfg.assistant_web_url,
+            studio_web_url=cfg.studio_web_url,
+            admin_web_url=cfg.admin_web_url,
             client_id=normalize_client_id(str((overrides or {}).get("client_id") or cfg.client_id).strip()),
             scopes=cfg.scopes,
             redirect_uri=cfg.redirect_uri,
@@ -1337,6 +1523,18 @@ class GenesisAuthService:
             if item is not None:
                 item.status = "expired"
                 item.error = make_state_expired_error().to_dict()
+
+    def get_flow_client_surface(self, state: str) -> str:
+        """Return the normalized client surface ('desktop', 'web', or '') for a login state."""
+        normalized_state = (state or "").strip()
+        if not normalized_state:
+            return ""
+        with self._flows_lock:
+            flow_id = self._flow_id_by_state.get(normalized_state)
+            if not flow_id:
+                return ""
+            flow = self._flows_by_id.get(flow_id)
+            return flow.client_surface if flow is not None else ""
 
     def _consume_flow_by_state(self, state: str) -> _LoginFlow | None:
         if not state:

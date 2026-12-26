@@ -21,12 +21,21 @@ set -euo pipefail
 
 TEST=false
 FRONTEND_ONLY=false
+GENESIS_ENV_CONFIG_PATH="${GENESIS_ENV_CONFIG_PATH:-}"
 
-for arg in "$@"; do
-    case "$arg" in
-        --test) TEST=true ;;
-        --frontend-only) FRONTEND_ONLY=true ;;
-        *) echo "ERROR: unknown argument: $arg" >&2; exit 1 ;;
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --test) TEST=true; shift ;;
+        --frontend-only) FRONTEND_ONLY=true; shift ;;
+        --genesis-env-config)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --genesis-env-config requires a file path" >&2
+                exit 1
+            fi
+            GENESIS_ENV_CONFIG_PATH="$2"
+            shift 2
+            ;;
+        *) echo "ERROR: unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 
@@ -303,12 +312,19 @@ cp "$DESKTOP_DIR/display_media_picker.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/media_device_permissions.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/preload.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/application_presentation.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/local_apps.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/application_presentation_children.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/application_transition.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/presentation_preload.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/target_mcp_wrapper.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/macos_update.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/install_macos_update.sh" "$APP_DIR/"
+# Workbench menu-navigation primitives are a directory module required by target_mcp_wrapper.cjs.
+if [ ! -d "$DESKTOP_DIR/workbench_nav" ]; then
+    echo "ERROR: Workbench navigation module is missing: $DESKTOP_DIR/workbench_nav" >&2
+    exit 1
+fi
+cp -R "$DESKTOP_DIR/workbench_nav" "$APP_DIR/workbench_nav"
 
 # Copy logo.icns for window icon
 cp "$FRONTEND_DIR/public/genesis/logo.icns" "$APP_DIR/logo.icns"
@@ -320,6 +336,17 @@ fi
 
 # Copy frontend dist
 cp -R "$FRONTEND_DIR/dist" "$APP_DIR/dist"
+
+# Bundle optional read-only Genesis environment profile
+if [ -n "$GENESIS_ENV_CONFIG_PATH" ]; then
+    if [ ! -f "$GENESIS_ENV_CONFIG_PATH" ]; then
+        echo "ERROR: Genesis packaged environment config file not found: $GENESIS_ENV_CONFIG_PATH" >&2
+        exit 1
+    fi
+    python3 -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data, dict), "JSON root must be an object"' "$GENESIS_ENV_CONFIG_PATH"
+    cp "$GENESIS_ENV_CONFIG_PATH" "$APP_DIR/genesis-env.json"
+    echo "  Bundled genesis-env.json from $GENESIS_ENV_CONFIG_PATH"
+fi
 
 # Copy PyInstaller backend output (skip if FrontendOnly)
 if [ "$FRONTEND_ONLY" = false ]; then
@@ -384,17 +411,24 @@ if [ ! -d "$APP_DIR/node_modules/@playwright/mcp" ]; then
     exit 1
 fi
 
-REQUIRED_FILES=(main.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs workbench_views.cjs workbench_recording.cjs workbench_targets.cjs workbench_session_preload.cjs
+REQUIRED_FILES=(main.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs local_apps.cjs browser_panels.cjs workbench_views.cjs workbench_recording.cjs workbench_targets.cjs workbench_session_preload.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
     media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html
-    node_modules/@playwright/mcp/package.json node_modules/@playwright/mcp/cli.js)
+    node_modules/@playwright/mcp/package.json node_modules/@playwright/mcp/cli.js
+    workbench_nav/index.cjs workbench_nav/scan.cjs workbench_nav/scan_dom.cjs workbench_nav/act.cjs workbench_nav/verify.cjs workbench_nav/shot.cjs workbench_nav/safety.cjs)
 for required in "${REQUIRED_FILES[@]}"; do
     if [ ! -f "$APP_DIR/$required" ]; then
         echo "ERROR: required Electron resource missing: $required" >&2
         exit 1
     fi
 done
+if command -v node >/dev/null 2>&1; then
+    node -e "const w = require(process.argv[1]); if (!w || typeof w.createNetworkRingCollector !== 'function') { process.exit(1); }" "$APP_DIR/target_mcp_wrapper.cjs" || {
+        echo "ERROR: packaged target_mcp_wrapper.cjs smoke-require failed" >&2
+        exit 1
+    }
+fi
 
 # Test build: write .test marker file
 if [ "$TEST" = true ]; then

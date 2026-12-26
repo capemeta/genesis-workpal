@@ -80,6 +80,7 @@ export interface WorkbenchFillPlanItem {
   label: string;
   value: string;
   source_reason: string;
+  provenance?: 'dataset_matched' | 'ai_inferred';
 }
 
 export interface WorkbenchStepAction {
@@ -258,12 +259,30 @@ export interface WorkbenchExpertDraft {
 
 export type WorkbenchStepChannel = 'UI' | 'API' | 'Python';
 
-export type WorkbenchExecutionSpanKind = 'reasoning' | 'note' | 'tool' | 'stage';
+export type WorkbenchExecutionSpanKind = 'reasoning' | 'note' | 'tool' | 'stage' | 'delegate';
+
+export interface WorkbenchDelegateSpanMeta {
+  delegateId: string;
+  targetAppId: string;
+  targetAppName: string;
+  targetTabId: string;
+  tier: 'L0' | 'L1' | 'L2';
+  assistantName: string;
+  assistantSource: 'official' | 'shared' | 'personal' | 'general';
+  selection: 'forced' | 'default' | 'optional';
+  modelEgressZone: 'local' | 'intranet' | 'external' | 'unknown';
+  datasetCount?: number;
+  rowCount?: number;
+  stepsUsed?: number;
+  errorCode?: string | null;
+}
 
 export interface WorkbenchExecutionSpan {
   id: string;
   kind: WorkbenchExecutionSpanKind;
   status: 'running' | 'done' | 'error' | 'skipped';
+  parentSpanId?: string;
+  delegateMeta?: WorkbenchDelegateSpanMeta;
   content?: string;
   toolName?: string;
   toolKind?: 'browser' | 'mcp' | 'tool';
@@ -476,6 +495,7 @@ export interface WorkbenchObservedRecipeCandidate {
   app_name: string;
   original_prompt: string;
   menu_path: string[];
+  nav_fingerprint?: Record<string, unknown> | null;
   target_url_path: string;
   api_url_path: string;
   items_path: string;
@@ -499,6 +519,7 @@ export interface WorkbenchObservedRecipe {
   app_name: string;
   original_prompt: string;
   menu_path: string[];
+  nav_fingerprint?: Record<string, unknown> | null;
   target_url_path: string;
   api_url_path: string;
   items_path: string;
@@ -539,11 +560,52 @@ export interface WorkbenchFlowProposal {
   created_at?: string;
 }
 
+export interface WorkbenchNavMenuOption {
+  id: string;
+  label: string;
+  path?: string[];
+}
+
+export interface WorkbenchNavChoice {
+  token: string;
+  option_id: string;
+}
+
+export interface WorkbenchTabChoiceOption {
+  id: string;
+  app_id: string;
+  app_name: string;
+  title: string;
+  url_path: string;
+}
+
+export interface WorkbenchTabChoice {
+  token: string;
+  option_id: string;
+}
+
 export interface WorkbenchTurnRecovery {
-  action: 'continue_on_current_page' | 'switch_guided_mode' | 'edit_prompt' | 'retry';
+  action:
+    | 'continue_on_current_page'
+    | 'switch_guided_mode'
+    | 'edit_prompt'
+    | 'retry'
+    | 'choose_menu'
+    | 'confirm_menu'
+    | 'choose_tab';
+  question_key?: string;
+  nav_token?: string;
+  options?: WorkbenchNavMenuOption[];
+  alternatives?: WorkbenchNavMenuOption[];
   target_menu?: string[];
   original_prompt?: string;
   blocked_url?: string;
+  target_tab_id?: string;
+  target_app_id?: string;
+  target_app_name?: string;
+  tab_token?: string;
+  tab_options?: WorkbenchTabChoiceOption[];
+  resume_ticket_id?: string;
 }
 
 export interface WorkbenchAssistantMessage {
@@ -627,6 +689,12 @@ export interface WorkbenchAssistantMessage {
   fillPlan?: WorkbenchFillPlanItem[];
   fillAppliedCount?: number | null;
   fillPlanGuard?: string | null;
+  fillPlanTargetTabId?: string | null;
+  fillPlanTargetAppId?: string | null;
+  fillPlanTargetAppName?: string | null;
+  fillPlanTargetUrlPath?: string | null;
+  fillPlanSourceDatasetId?: string | null;
+  fillPlanSourceAppName?: string | null;
   requiresHumanSubmit?: boolean;
   stepTrace?: WorkbenchStepTraceItem[];
   timeline?: WorkbenchExecutionSpan[];

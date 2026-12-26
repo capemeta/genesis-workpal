@@ -13,6 +13,7 @@ import logging
 import mimetypes
 from pathlib import Path
 import re
+from threading import Event
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 from urllib.parse import quote, urlsplit
@@ -82,11 +83,31 @@ from jiuwenswarm.genesis_workbench.platform_client import get_workbench_platform
 from jiuwenswarm.genesis_workbench.reconciliation import REPORT_MIME_TYPES, find_report
 from jiuwenswarm.genesis_workbench.runtime_execution import ExecutionSession, WorkbenchExecution, await_claimed_work
 from jiuwenswarm.genesis_workbench.store import get_workbench_store
+from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+from jiuwenswarm.genesis_workbench.multi_source import (
+    MultiSourceContext,
+    authorize_open_tabs as _ms_authorize_open_tabs,
+    prepare_fill_target as _ms_prepare_fill_target,
+    resolve_tab_for_plan as _ms_resolve_tab_for_plan,
+    run_multi_source_collection as _ms_run_multi_source_collection,
+)
+from jiuwenswarm.genesis_workbench.resume_ticket import (
+    FORM_INSPECT_TIMEOUT_S,
+    RESUME_TICKET_PATTERN,
+    CrossTabResumeStore,
+    CrossTabResumeTicket,
+    FormInspectReceipt,
+    InspectedTargetForm,
+    PendingFormInspect,
+)
 from jiuwenswarm.genesis_workbench.tab_opening import (
     TAB_ID_PATTERN,
     PendingTabOpen,
+    TabChoiceTokenStore,
     TabOpenReceipt,
     compatible_temporary_origins,
+    safe_tab_url_path,
+    sanitize_open_tabs,
     validate_open_url,
 )
 from jiuwenswarm.genesis_workbench.workbench_context_rail import WorkbenchContextRail
@@ -137,7 +158,13 @@ from jiuwenswarm.genesis_workbench.task_entries import FavoriteRequest, set_favo
 from jiuwenswarm.genesis_workbench.task_drafts import DraftStore, RevisionRequest, SaveDraft, Trial, prepare_trial
 from jiuwenswarm.genesis_workbench.flow_contract import FlowError, parse_json
 from jiuwenswarm.genesis_workbench.task_planning import _unique
-from jiuwenswarm.genesis_workbench.task_execution import execute_data, execute_mcp, inspect_mcp, read_budget, validate_sources
+from jiuwenswarm.genesis_workbench.task_execution import (
+    execute_data,
+    execute_mcp,
+    inspect_mcp,
+    read_budget,
+    validate_sources,
+)
 from jiuwenswarm.genesis_workbench.task_planning import (
     McpRead,
     NavigationTarget,
@@ -145,6 +172,7 @@ from jiuwenswarm.genesis_workbench.task_planning import (
     RequirementConflict,
     ReuseRead,
     SourceContractError,
+    TabReadPlan,
     TaskIntent,
     TaskPlan,
     api_catalog,
@@ -152,7 +180,6 @@ from jiuwenswarm.genesis_workbench.task_planning import (
     digest,
     interpret,
     map_source_error_to_plan_reason,
-    repair_navigation_path,
     summarize_intent_for_progress,
 )
 from jiuwenswarm.genesis_workbench.verification import TaskContract, TurnEvidence, claims_execution, request_hints
@@ -335,11 +362,16 @@ _SSE_HEARTBEAT_S = 15.0
 _MAX_TURN_ITERATIONS = 100
 _BROWSER_CONNECT_TIMEOUT_S = 30
 _BROWSER_LIST_TOOLS_TIMEOUT_S = 15
+_DISCOVER_SETTLE_INTERVAL_S = 1.2
+_DISCOVER_SETTLE_MAX_RETRIES = 2
 _INTERNAL_BROWSER_TOOLS = frozenset({
     "workbench_switch_target",
     "workbench_follow_visible_link",
     "workbench_list_visible_links",
-    "workbench_navigate_menu",
+    "workbench_nav_scan",
+    "workbench_nav_act",
+    "workbench_nav_verify",
+    "workbench_nav_shot",
     "workbench_reload_current_page",
     "workbench_read_visible_table",
     "workbench_list_apis",
@@ -390,7 +422,10 @@ _TOOL_FRIENDLY_LABELS: dict[str, str] = {
     "workbench_open_tab": "打开联动标签页",
     "workbench_list_page_links": "提取页面链接",
     "workbench_follow_link": "进入页面链接",
-    "workbench_navigate_menu": "打开菜单页面",
+    "workbench_nav_scan": "识别页面菜单",
+    "workbench_nav_act": "执行菜单操作",
+    "workbench_nav_verify": "核对到达页面",
+    "workbench_nav_shot": "截取导航区域",
     "workbench_frame_click": "点击子框架控件",
     "workbench_list_read_targets": "查看已授权目标",
     "workbench_import_downloaded_file": "解析下载表格文件",
@@ -566,6 +601,18 @@ _SURFACED_COLLECTION_REASON_KEYS = frozenset({
 })
 
 
+def _open_nav_memory(owner_key: str, app_id: str) -> Any:
+    """Open persistent navigation memory when ``WORKPAL_NAV_MEMORY`` is enabled."""
+    from jiuwenswarm.genesis_workbench.navigation import NavMemoryStore, memory_enabled
+
+    if not memory_enabled() or not owner_key or not app_id:
+        return None
+    try:
+        return NavMemoryStore(get_workspace_root_dir(), owner_key=owner_key, app_id=app_id)
+    except WorkbenchError:
+        return None
+
+
 async def _run_guided_navigation(
     collector: WorkbenchTurnEventCollector,
     navigation: NavigationTarget,
@@ -573,183 +620,32 @@ async def _run_guided_navigation(
     planner_model: Any = None,
     prompt: str = "",
     diag_context: dict[str, str] | None = None,
+    mode: str = "interactive",
+    tab_id: str | None = None,
+    session_decisions: Any = None,
+    authorized_override: bool = False,
+    memory: Any = None,
+    origin: str = "",
+    expected_fingerprint: Any = None,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """Stateless bounded navigator for staged_data; never touches DeepAgent history."""
-    if collector.read_registered_browser is None:
-        if not collector.allowed_origins:
-            return False, "catalogUnavailable", {"error": "CATALOG_UNAVAILABLE"}
-        return False, "browserUnavailable", {"error": "BROWSER_UNAVAILABLE"}
-    if "navigate" not in collector.runtime_permissions:
-        return False, "navigationRequired", {"error": "NAVIGATE_PERMISSION_MISSING"}
+    """Open ``navigation.menu_path`` through the navigation engine; contract unchanged."""
+    from jiuwenswarm.genesis_workbench.navigation import run_guided_navigation
 
-    menu_path = list(navigation.menu_path)
-    queue = list(menu_path)
-    allowed_labels = list(menu_path)
-    completed_prefix: list[str] = []
-    nav_start_seq = 0
-    step_count = 0
-    max_steps = 8 if planner_model is not None else 6
-    deadline = time.monotonic() + (35.0 if planner_model is not None else 30.0)
-    repair_attempts = 0
-    last_url = ""
-
-    async def _call_nav_tool(tool_name: str, label: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-        nonlocal step_count
-        if step_count >= max_steps or time.monotonic() >= deadline:
-            return False, {"error": "NAVIGATION_BUDGET_EXCEEDED"}
-        step_count += 1
-        if collector.check_runtime_access is not None:
-            await collector.check_runtime_access()
-        span_id = f"nav_tool_{step_count}_{uuid.uuid4().hex[:6]}"
-        started = time.monotonic()
-        collector.emit_event(
-            "tool.start",
-            {
-                "span_id": span_id,
-                "tool_name": tool_name,
-                "kind": "browser",
-                "label": label,
-                "page_activity": True,
-            },
-        )
-        ok = False
-        parsed: dict[str, Any] = {}
-        try:
-            async with collector.browser_read_lock:
-                raw_ok, raw_text = await asyncio.wait_for(
-                    collector.read_registered_browser(tool_name, args),
-                    timeout=max(2.0, min(12.0, deadline - time.monotonic())),
-                )
-            parsed = _parse_browser_json_payload(raw_text)
-            ok = bool(raw_ok and not parsed.get("error") and parsed.get("ok") is not False)
-            return ok, parsed
-        except TimeoutError:
-            parsed = {"error": "NAVIGATION_TIMEOUT"}
-            return False, parsed
-        finally:
-            duration_ms = max(0, int((time.monotonic() - started) * 1000))
-            if ok:
-                preview = "已完成"
-            else:
-                err_code = str(parsed.get("error") or "未命中目标")
-                err_reason = str(parsed.get("reason") or "").strip()
-                safe_reason = err_reason if re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", err_reason) else ""
-                preview = f"{err_code} ({safe_reason})" if safe_reason else err_code
-            collector.emit_event(
-                "tool.end",
-                {
-                    "span_id": span_id,
-                    "tool_name": tool_name,
-                    "kind": "browser",
-                    "label": label,
-                    "status": "done" if ok else "error",
-                    "duration_ms": duration_ms,
-                    "result_preview": preview,
-                },
-            )
-
-    # Record initial networkRing seq before dispatching any navigation action.
-    ok_seq, seq_payload = await _call_nav_tool("workbench_list_apis", "检查页面接口基线", {})
-    if ok_seq and isinstance(seq_payload.get("seq"), int):
-        nav_start_seq = seq_payload["seq"]
-
-    # Prefer static same-origin links first when the leaf target already exists as an <a href>.
-    leaf_label = menu_path[-1]
-    ok_links, links_payload = await _call_nav_tool(
-        "workbench_list_visible_links",
-        "查找静态导航链接",
-        {"query": leaf_label},
+    result = await run_guided_navigation(
+        collector,
+        list(navigation.menu_path),
+        mode=mode,
+        planner_model=planner_model,
+        prompt=prompt,
+        diag_context=diag_context,
+        tab_id=tab_id,
+        session_decisions=session_decisions,
+        authorized_override=authorized_override,
+        memory=memory,
+        origin=origin,
+        expected_fingerprint=expected_fingerprint,
     )
-    if ok_links and isinstance(links_payload.get("links"), list):
-        norm_leaf = leaf_label.strip().lower()
-        exact_links = [
-            item for item in links_payload["links"]
-            if isinstance(item, dict)
-            and isinstance(item.get("url"), str)
-            and str(item.get("text") or "").strip().lower() == norm_leaf
-        ]
-        if len(exact_links) == 1:
-            ok_follow, follow_res = await _call_nav_tool(
-                "workbench_follow_visible_link",
-                f"进入「{leaf_label}」",
-                {"url": exact_links[0]["url"]},
-            )
-            if ok_follow:
-                return True, "", {"nav_start_seq": nav_start_seq, "url": follow_res.get("url")}
-
-    # Otherwise activate SPA menus step-by-step along the user-requested menu_path.
-    parent_hint = ""
-    cursor = 0
-    while cursor < len(queue):
-        menu_label = queue[cursor]
-        is_leaf = cursor == len(queue) - 1
-        ok_nav, nav_res = await _call_nav_tool(
-            "workbench_navigate_menu",
-            f"打开菜单「{menu_label}」",
-            {
-                "label": menu_label,
-                **({"expected_parent": parent_hint} if parent_hint else {}),
-                "allowed_labels": allowed_labels,
-                **({"expect_list_api": True} if is_leaf else {}),
-            },
-        )
-        if nav_res.get("unsafe_effect") is True:
-            collector.evidence.pending_operations[f"nav_{cursor}_{uuid.uuid4().hex[:6]}"] = (
-                "workbench_navigate_menu",
-                collector.context_tab_id or "",
-            )
-            return False, "navigationBlocked", nav_res
-        if not ok_nav:
-            # If a parent group is already expanded and the next child is visible, allow continuing once.
-            if not is_leaf and nav_res.get("error") == "NAVIGATION_NO_EFFECT":
-                completed_prefix.append(menu_label)
-                parent_hint = menu_label
-                cursor += 1
-                continue
-            # P1: Bounded 1-shot read-only menu repair strictly on NOT_A_NAVIGATION_MENU with visible safe menus.
-            avail_menus = nav_res.get("available_menus")
-            if (
-                planner_model is not None
-                and repair_attempts == 0
-                and nav_res.get("error") == "NOT_A_NAVIGATION_MENU"
-                and isinstance(avail_menus, list)
-                and len(avail_menus) > 0
-                and step_count < max_steps
-                and deadline - time.monotonic() > 5.0
-            ):
-                repair_attempts += 1
-                matched_menu, replaces_rest = await repair_navigation_path(
-                    planner_model,
-                    prompt,
-                    completed_prefix=completed_prefix,
-                    failed_menu=menu_label,
-                    remaining_after_failed=queue[cursor + 1:],
-                    available_menus=[str(m) for m in avail_menus if isinstance(m, str)],
-                    diag_context=diag_context,
-                )
-                if matched_menu:
-                    if replaces_rest:
-                        queue = [*queue[:cursor], matched_menu]
-                    else:
-                        queue = [*queue[:cursor], matched_menu, *queue[cursor + 1:]]
-                    if matched_menu not in allowed_labels:
-                        allowed_labels.append(matched_menu)
-                    continue
-            return False, "navigationBlocked", {"failed_menu": menu_label, **nav_res}
-        collector.evidence.navigation_via_spa_click = True
-        if nav_start_seq == 0 and isinstance(nav_res.get("nav_start_seq"), int):
-            nav_start_seq = nav_res["nav_start_seq"]
-        if isinstance(nav_res.get("url"), str) and nav_res["url"]:
-            last_url = nav_res["url"]
-        completed_prefix.append(menu_label)
-        parent_hint = menu_label
-        cursor += 1
-
-    return True, "", {
-        "nav_start_seq": nav_start_seq,
-        "resolved_menu_path": list(queue),
-        **({"url": last_url} if last_url else {}),
-    }
+    return result.as_tuple()
 
 
 def _classify_tool_span(raw_tool_name: str) -> tuple[str, str, str]:
@@ -1320,71 +1216,27 @@ async def _invoke_pagination(browser_client: BrowserMoveStdioClient, tool: MCPTo
         raise
 
 
-class _WorkbenchBrowserRouter:
-    """Route browser tools to an exact authorized tab without changing desktop focus."""
+def _authorize_open_tabs(
+    app_id: str,
+    raw_open_tabs: list[dict[str, str]],
+    agent: WorkbenchAgentOption,
+    *,
+    context_tab_id: str | None = None,
+    require_current_catalog: bool = True,
+) -> tuple[list[dict[str, str]], dict[str, list[str]]]:
+    """Zero-trust server-side authorization of client-reported open tabs."""
+    return _ms_authorize_open_tabs(
+        app_id,
+        raw_open_tabs,
+        agent,
+        resolve_read_targets=_resolve_read_targets,
+        web_origin=_web_origin,
+        context_tab_id=context_tab_id,
+        require_current_catalog=require_current_catalog,
+    )
 
-    def __init__(
-        self,
-        primary: BrowserMoveStdioClient,
-        collector: WorkbenchTurnEventCollector,
-        build_config: Callable[[str, str, list[str]], McpServerConfig | None],
-    ) -> None:
-        self.primary = primary
-        self.collector = collector
-        self.build_config = build_config
-        self.secondary: tuple[str, McpServerConfig, BrowserMoveStdioClient] | None = None
 
-    async def close_secondary(self) -> None:
-        if self.secondary is not None:
-            _, _, client = self.secondary
-            self.secondary = None
-            with CancelScope(shield=True):
-                await client.disconnect(timeout=5)
-
-    async def call_tool(self, tool_name: str, arguments: dict[str, Any], *, timeout: float = NO_TIMEOUT) -> Any:
-        from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
-
-        args = dict(arguments)
-        tab_id = args.pop("tab_id", None)
-        async with self.collector.browser_read_lock:
-            if self.collector.check_runtime_access is not None:
-                try:
-                    await self.collector.check_runtime_access()
-                except WorkbenchError as exc:
-                    return self._error(exc.code, exc.message)
-                permission = _BROWSER_STEP_PERMISSIONS.get(tool_name)
-                if permission and permission not in self.collector.runtime_permissions:
-                    return self._error("WORKBENCH_REPLAY_NOT_ALLOWED", "助理无权执行此页面操作")
-            if tab_id is None:
-                return await self.primary.call_tool(tool_name, args, timeout=timeout)
-            app_id = self.collector.read_target_tabs.get(tab_id, "")
-            origins = self.collector.origins_for_tab(app_id, tab_id)
-            if not origins:
-                return self._error("TARGET_NOT_AUTHORIZED", "请使用本轮已授权的工作台 tab_id。")
-            if tab_id == self.collector.context_tab_id:
-                return await self.primary.call_tool(tool_name, args, timeout=timeout)
-            config = self.build_config(tab_id, app_id, origins)
-            if config is None:
-                return self._error("WORKBENCH_BROWSER_UNAVAILABLE", "目标标签的浏览器连接不可用。")
-            if self.secondary is None or self.secondary[:2] != (tab_id, config):
-                await self.close_secondary()
-                client = BrowserMoveStdioClient(config)
-                connected = False
-                try:
-                    connected = await client.connect(timeout=_BROWSER_CONNECT_TIMEOUT_S)
-                finally:
-                    if not connected:
-                        with CancelScope(shield=True):
-                            await client.disconnect(timeout=5)
-                if not connected:
-                    return self._error("WORKBENCH_BROWSER_UNAVAILABLE", "无法连接目标标签，请确认它仍然打开且空闲。")
-                self.secondary = (tab_id, config, client)
-            return await self.secondary[2].call_tool(tool_name, args, timeout=timeout)
-
-    @staticmethod
-    def _error(code: str, message: str) -> McpToolResult:
-        error = f"{code}: {message}"
-        return McpToolResult(success=False, data={"result": error}, error=error)
+_WorkbenchBrowserRouter = WorkbenchBrowserPool
 
 
 @dataclass
@@ -1405,7 +1257,9 @@ class _WorkbenchSessionEntry:
     collector: WorkbenchTurnEventCollector | None = None
     active_task: asyncio.Task[None] | None = None
     active_turn_id: str | None = None
+    active_cancel_event: Event | None = None
     pending_tab_open: PendingTabOpen | None = None
+    pending_form_inspect: PendingFormInspect | None = None
     last_used: float = field(default_factory=time.monotonic)
     verification_only: bool = False
     declared_skills: tuple[str, ...] = ()
@@ -1421,6 +1275,28 @@ class _WorkbenchSessionEntry:
     fallback_prior_history: list[dict[str, Any]] = field(default_factory=list)
     continued_from_session_id: str | None = None
     continued_history_active: bool = False
+    nav_tokens: Any = field(default=None)
+    tab_tokens: TabChoiceTokenStore | None = field(default=None)
+    resume_tickets: CrossTabResumeStore | None = field(default=None)
+    cached_model_entry: dict[str, Any] | None = None
+    cached_model_zone: str = "unknown"
+
+    def get_nav_tokens(self) -> Any:
+        if self.nav_tokens is None:
+            from jiuwenswarm.genesis_workbench.navigation.ask import NavTokenStore
+
+            self.nav_tokens = NavTokenStore()
+        return self.nav_tokens
+
+    def get_tab_tokens(self) -> TabChoiceTokenStore:
+        if self.tab_tokens is None:
+            self.tab_tokens = TabChoiceTokenStore()
+        return self.tab_tokens
+
+    def get_resume_tickets(self) -> CrossTabResumeStore:
+        if self.resume_tickets is None:
+            self.resume_tickets = CrossTabResumeStore()
+        return self.resume_tickets
 
 
 class WorkbenchRuntimeBridge:
@@ -1532,6 +1408,8 @@ class WorkbenchRuntimeBridge:
         entry = self._retire_session(wb_session_id)
         if entry is None:
             return
+        if entry.active_cancel_event is not None:
+            entry.active_cancel_event.set()
         if entry.active_task is not None and not entry.active_task.done():
             entry.active_task.cancel()
             await asyncio.gather(entry.active_task, return_exceptions=True)
@@ -1661,21 +1539,13 @@ class WorkbenchRuntimeBridge:
         # preview must not launch a browser, require click support or open any MCP.
         collector.browser_snapshot_available = bool(collector.context_tab_id and collector.allowed_origins)
 
-    def _build_model(self) -> Any:
+    def _build_model_with_entry(self) -> tuple[Any, dict[str, Any], str]:
+        from jiuwenswarm.genesis_models.catalog import classify_model_egress_zone
+        from jiuwenswarm.genesis_workbench.egress_policy import collect_runtime_model_candidates
         from jiuwenswarm.server.runtime.agent_adapter.model_factory import build_model_from_entry
 
         cfg = get_config() or {}
-        models_section = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
-        candidates: list[dict[str, Any]] = []
-        defaults = models_section.get("defaults")
-        if isinstance(defaults, dict):
-            candidates.append(defaults)
-        elif isinstance(defaults, list):
-            candidates.extend(item for item in defaults if isinstance(item, dict))
-        backups = models_section.get("backups")
-        if isinstance(backups, list):
-            candidates.extend(item for item in backups if isinstance(item, dict))
-
+        candidates = collect_runtime_model_candidates(cfg)
         for item in candidates:
             mcc = item.get("model_client_config")
             mco = item.get("model_config_obj")
@@ -1683,8 +1553,13 @@ class WorkbenchRuntimeBridge:
                 continue
             if not str(mcc.get("model_name") or "").strip():
                 continue
-            return build_model_from_entry(dict(mcc), dict(mco) if isinstance(mco, dict) else {})
+            model = build_model_from_entry(dict(mcc), dict(mco) if isinstance(mco, dict) else {})
+            return model, item, classify_model_egress_zone(item)
         raise RuntimeError("未找到可用的默认模型配置（models.defaults）")
+
+    def _build_model(self) -> Any:
+        model, _, _ = self._build_model_with_entry()
+        return model
 
     async def _build_deep_agent(
         self,
@@ -1694,12 +1569,24 @@ class WorkbenchRuntimeBridge:
         allowed_origins: list[str],
         collector: WorkbenchTurnEventCollector,
     ) -> Any:
+        from jiuwenswarm.genesis_models.catalog import classify_model_egress_zone
+        from jiuwenswarm.genesis_workbench.egress_policy import resolve_active_model_entry
+
         skills_dir = self._resolve_skills_dir()
         model = self._build_model()
         entry.planner_model = model
+        try:
+            active_entry, _ = resolve_active_model_entry(get_config() or {})
+        except Exception:
+            active_entry = None
+        entry.cached_model_entry = active_entry
+        entry.cached_model_zone = classify_model_egress_zone(active_entry) if active_entry is not None else "unknown"
 
         allowed = permitted_tools(
-            collector.runtime_permissions, guided=entry.exec_mode == "guided_auto", knowledge=bool(agent.knowledge_bases),
+            collector.runtime_permissions,
+            guided=entry.exec_mode == "guided_auto",
+            knowledge=bool(agent.knowledge_bases),
+            allow_tab_delegation=True,
         )
         mcps: list[McpServerConfig] = []
         browser_tools: list[MCPTool] = []
@@ -1746,7 +1633,32 @@ class WorkbenchRuntimeBridge:
                         return None
                     return config.model_copy(update={"params": {**config.params, "cwd": str(entry.session_dir)}})
 
-                router = _WorkbenchBrowserRouter(client, collector, build_tab_config)
+                async def read_browser(
+                    browser_client: BrowserMoveStdioClient, tool_name: str, args: dict[str, Any],
+                ) -> tuple[bool, str]:
+                    card = cards.get(tool_name)
+                    if card is None:
+                        return False, ""
+                    tool = MCPTool(mcp_client=browser_client, tool_info=card)
+                    if tool_name == "workbench_collect_paginated_table":
+                        result = await _invoke_pagination(browser_client, tool, args)
+                    else:
+                        result = await tool.invoke(args)
+                    return bool(getattr(result, "success", True)), tool.render_for_llm(result)
+
+                router = WorkbenchBrowserPool(
+                    client,
+                    collector,
+                    build_tab_config,
+                    read_client_fn=read_browser,
+                    browser_step_permissions=_BROWSER_STEP_PERMISSIONS,
+                    connect_timeout_s=_BROWSER_CONNECT_TIMEOUT_S,
+                    diag_context=lambda: {
+                        "session": entry.wb_session_id,
+                        "turn": collector.turn_id or "-",
+                        "req": "-",
+                    },
+                )
                 entry.browser_router = router
                 for name, card in cards.items():
                     if entry.verification_only and name not in {"workbench_list_apis", "browser_snapshot"}:
@@ -1766,33 +1678,14 @@ class WorkbenchRuntimeBridge:
                         tool_info=card.model_copy(update={"input_params": {**schema, "properties": properties}}),
                     ))
 
-                async def read_browser(
-                    browser_client: BrowserMoveStdioClient, tool_name: str, args: dict[str, Any],
-                ) -> tuple[bool, str]:
-                    card = cards.get(tool_name)
-                    if card is None:
-                        return False, ""
-                    tool = MCPTool(mcp_client=browser_client, tool_info=card)
-                    if tool_name == "workbench_collect_paginated_table":
-                        result = await _invoke_pagination(browser_client, tool, args)
-                    else:
-                        result = await tool.invoke(args)
-                    return bool(getattr(result, "success", True)), tool.render_for_llm(result)
-
                 async def read_primary(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
                     return await read_browser(client, tool_name, args)
-
-                async def read_secondary(tab_id: str, tool_name: str, args: dict[str, Any]) -> tuple[bool, str] | None:
-                    secondary = router.secondary
-                    if secondary is not None and secondary[0] == tab_id:
-                        return await read_browser(secondary[2], tool_name, args)
-                    return None
 
                 async def release_browser() -> None:
                     await client.disconnect(timeout=5)
 
                 collector.read_registered_browser = read_primary
-                collector.read_secondary_browser = read_secondary
+                collector.read_secondary_browser = router.read_tab_unlocked
                 collector.release_registered_browser = release_browser
             if not entry.verification_only and not entry.bound:
                 if callable(on_progress):
@@ -1975,6 +1868,8 @@ class WorkbenchRuntimeBridge:
         entry = self._sessions.get(wb_session_id)
         if entry is None or (turn_id and entry.active_turn_id != turn_id):
             return {"ok": True, "cancelled": False}
+        if entry.active_cancel_event is not None:
+            entry.active_cancel_event.set()
         if entry.active_task is not None and not entry.active_task.done():
             entry.active_task.cancel()
             return {"ok": True, "cancelled": True}
@@ -1996,6 +1891,14 @@ class WorkbenchRuntimeBridge:
         if entry is None or entry.active_turn_id != receipt.turn_id or entry.pending_tab_open is None:
             return False
         return entry.pending_tab_open.resolve(receipt)
+
+    async def complete_form_inspect(self, receipt: FormInspectReceipt) -> bool:
+        if not await self.owns_active_session(receipt.wb_session_id):
+            return False
+        entry = self._sessions.get(receipt.wb_session_id)
+        if entry is None or entry.active_turn_id != receipt.turn_id or entry.pending_form_inspect is None:
+            return False
+        return entry.pending_form_inspect.resolve(receipt)
 
     def _reverify_context_cached(self, payload: dict[str, Any]) -> ExecutionSession:
         """Re-check session binding/owner/agent using the catalog already refreshed in this turn."""
@@ -2032,6 +1935,39 @@ class WorkbenchRuntimeBridge:
                         if not isinstance(payload["resume_on_current_page"], bool):
                             raise WorkbenchError(409, "WORKBENCH_REQUEST_CONFLICT", "Unsupported task fields")
                         payload_fields += ("resume_on_current_page",)
+                    if "resume_ticket_id" in payload:
+                        raw_rt = payload["resume_ticket_id"]
+                        if not isinstance(raw_rt, str) or not re.fullmatch(RESUME_TICKET_PATTERN, raw_rt):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "断点续跑票据标识无效")
+                        payload_fields += ("resume_ticket_id",)
+                    if "nav_choice" in payload:
+                        raw_nc = payload["nav_choice"]
+                        if (
+                            not isinstance(raw_nc, dict)
+                            or not isinstance(raw_nc.get("token"), str)
+                            or not re.fullmatch(r"navt_[0-9a-f]{24}", raw_nc["token"])
+                            or not isinstance(raw_nc.get("option_id"), str)
+                            or not re.fullmatch(r"opt_[0-9a-zA-Z_-]{1,24}", raw_nc["option_id"])
+                            or set(raw_nc.keys()) - {"token", "option_id"}
+                        ):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "菜单选择参数无效")
+                        payload_fields += ("nav_choice",)
+                    if "tab_choice" in payload:
+                        raw_tc = payload["tab_choice"]
+                        if (
+                            not isinstance(raw_tc, dict)
+                            or not isinstance(raw_tc.get("token"), str)
+                            or not re.fullmatch(r"wbtab_[0-9a-f]{24}", raw_tc["token"])
+                            or not isinstance(raw_tc.get("option_id"), str)
+                            or not re.fullmatch(r"topt_[0-9a-zA-Z_-]{1,24}", raw_tc["option_id"])
+                            or set(raw_tc.keys()) - {"token", "option_id"}
+                        ):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "标签选择参数无效")
+                        payload_fields += ("tab_choice",)
+                    if "open_tabs" in payload:
+                        if not isinstance(payload["open_tabs"], list):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "打开标签参数无效")
+                        payload_fields += ("open_tabs",)
                     if "observed_recipe_id" in payload:
                         if not isinstance(payload["observed_recipe_id"], str) or not re.fullmatch(
                             r"wbr_[0-9a-f]{16}", payload["observed_recipe_id"],
@@ -2198,7 +2134,7 @@ class WorkbenchRuntimeBridge:
         page_snapshot = payload.get("page_snapshot") if isinstance(payload.get("page_snapshot"), dict) else {}
         captured_apis = payload.get("captured_apis") if isinstance(payload.get("captured_apis"), list) else []
         raw_referenced_tabs = payload.get("referenced_tabs") if isinstance(payload.get("referenced_tabs"), list) else []
-        open_tabs = payload.get("open_tabs") if isinstance(payload.get("open_tabs"), list) else []
+        open_tabs = sanitize_open_tabs(payload.get("open_tabs"))
         referenced_tabs, mentioned_tabs = resolve_mentioned_open_tabs(
             user_prompt,
             open_tabs,
@@ -2251,6 +2187,16 @@ class WorkbenchRuntimeBridge:
                     catalog_titles[app_key] = app_title
         else:
             catalog_entries, open_app_targets, catalog_titles = [], {}, {}
+        authorized_open_tabs, authorized_open_origins = await asyncio.to_thread(
+            _authorize_open_tabs,
+            app_id,
+            open_tabs,
+            agent,
+            context_tab_id=context_tab_id,
+            require_current_catalog=True,
+        )
+        if runtime_session is not None and runtime_session.origins:
+            authorized_open_origins[app_id] = list(runtime_session.origins)
         expert_origins = {_web_origin(url) for url in agent.allowed_origins or []}
         allowed_origins = read_targets.get(app_id, [])
         if _web_origin(page_snapshot.get("url")) not in allowed_origins:
@@ -2663,8 +2609,64 @@ class WorkbenchRuntimeBridge:
                 opened_targets[target_key] = result
                 return result
 
+            async def _inspect_target_form(target_tid: str) -> InspectedTargetForm:
+                if exec_mode != "guided_auto" or "fill" not in collector.runtime_permissions:
+                    raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "仅在自动操作模式且具备填表权限时允许读取目标表单")
+                eff_app = collector.read_target_tabs.get(target_tid, "")
+                eff_origins = collector.origins_for_tab(eff_app, target_tid) if eff_app else []
+                if not eff_app or not eff_origins:
+                    raise WorkbenchError(403, "TARGET_NOT_AUTHORIZED", "目标标签未在本轮获得授权")
+                if entry.pending_form_inspect is not None:
+                    raise WorkbenchError(409, "FORM_INSPECT_IN_PROGRESS", "已有目标表单采集正在进行中")
+                pending_fi = PendingFormInspect.create(turn_id, target_tid, eff_origins)
+                entry.pending_form_inspect = pending_fi
+                _emit("browser.inspect_form.requested", {
+                    "wb_session_id": wb_session_id,
+                    "turn_id": turn_id,
+                    "inspect_id": pending_fi.inspect_id,
+                    "tab_id": target_tid,
+                    "expected_origins": list(eff_origins),
+                    "timeout_ms": int(FORM_INSPECT_TIMEOUT_S * 1000),
+                })
+                try:
+                    receipt = await asyncio.wait_for(pending_fi.future, timeout=FORM_INSPECT_TIMEOUT_S)
+                except TimeoutError as exc:
+                    raise WorkbenchError(504, "FORM_INSPECT_TIMEOUT", "读取目标标签表单超时，请确认该标签页处于响应状态。") from exc
+                finally:
+                    if entry.pending_form_inspect is pending_fi:
+                        entry.pending_form_inspect = None
+                if receipt.error:
+                    err_map = {
+                        "DESKTOP_REQUIRED": "读取目标标签表单需在启元桌面客户端工作台中运行。",
+                        "TAB_NOT_FOUND": "目标标签页已关闭或不存在。",
+                        "TAB_BUSY": "目标标签页正忙（录制或拾取中），请稍后再试。",
+                        "ORIGIN_MISMATCH": "目标标签页当前域名与已授权范围不匹配，已拦截。",
+                    }
+                    raise WorkbenchError(409, receipt.error, err_map.get(receipt.error, "无法读取目标标签页表单。"))
+                actual_origin = _web_origin(receipt.url)
+                if not actual_origin or actual_origin.lower() not in {o.lower() for o in eff_origins}:
+                    raise WorkbenchError(409, "ORIGIN_MISMATCH", "目标标签页当前域名超出授权范围，已拒绝签发预填护栏。")
+                if not receipt.fill_guard:
+                    raise WorkbenchError(409, "TARGET_FORM_EMPTY", "目标页面未发现可填表单字段，请先在目标系统打开具体表单页。")
+                eff_app_name = (
+                    collector.evidence.app_names.get(eff_app)
+                    or catalog_titles.get(eff_app)
+                    or (app_name if eff_app == app_id else eff_app)
+                )
+                inspected = InspectedTargetForm.from_receipt(
+                    receipt, app_id=eff_app, app_name=eff_app_name,
+                )
+                if not inspected.valid_field_ids:
+                    raise WorkbenchError(409, "TARGET_FORM_EMPTY", "目标页面未发现可安全预填的表单字段。")
+                collector.inspected_target_forms[target_tid] = inspected
+                return inspected
+
             opened_targets: dict[tuple[str | None, str | None, bool], dict[str, Any] | None] = {}
             collector.open_tab = _open_tab if exec_mode == "guided_auto" else None
+            collector.inspect_target_form = _inspect_target_form
+            collector.inspected_target_forms.clear()
+            collector.fill_plan_target_tab_id = None
+            collector.fill_plan_target_app_name = ""
             collector.open_app_titles = dict(catalog_titles)
             collector.step_counter = 0
             collector.turn_id = turn_id
@@ -2686,6 +2688,8 @@ class WorkbenchRuntimeBridge:
                     collector.evidence.app_names.setdefault(ref_app_id, ref_title.strip()[:80])
             collector.unverified_full_capture = False
             collector.fatal_full_capture = False
+            collector.hard_collection_failure = False
+            collector.collection_failure_reason = ""
             collector.stopped_pagers.clear()
             collector.verified_source_capture = False
             collector.calculation_issues.clear()
@@ -2849,6 +2853,8 @@ class WorkbenchRuntimeBridge:
                     collector.runtime_permissions, guided=exec_mode == "guided_auto",
                     knowledge=bool(agent.knowledge_bases), route=intent.route,
                     callable_flows=bool(callable_flows_by_id),
+                    has_fill_target=bool(intent.fill_target is not None),
+                    allow_tab_delegation=bool(collector.delegate_tab_task is not None),
                 )
                 if allowed and raw == "run_workbench_automation_skill":
                     args = _parse_tool_args_obj(call.tool_args)
@@ -2922,9 +2928,17 @@ class WorkbenchRuntimeBridge:
                 phase: str = "preflight",
                 recovery: dict[str, Any] | None = None,
             ) -> None:
-                stage_tracker.finish("blocked" if phase == "preflight" else "error")
+                interactive_guidance_reasons = {
+                    "clarify", "review", "reviewSnapshot", "reviewDraft",
+                    "navigationRequired", "chooseMenu", "confirmMenu", "ambiguousTab",
+                }
+                is_policy_or_fault = (
+                    phase != "preflight"
+                    or reason not in interactive_guidance_reasons
+                )
+                stage_tracker.finish("error" if is_policy_or_fault else "blocked")
                 _log_workbench_diag(
-                    level=logging.INFO if reason in {"clarify", "review", "reviewSnapshot", "reviewDraft", "navigationRequired"} else logging.WARNING,
+                    level=logging.INFO if reason in interactive_guidance_reasons else logging.WARNING,
                     session_id=wb_session_id,
                     turn_id=turn_id,
                     req_id=safe_req_id,
@@ -2941,8 +2955,13 @@ class WorkbenchRuntimeBridge:
                     and not collector.evidence.sources
                     and not collector.delivered_artifacts
                 )
+                emitted_code = (
+                    exc.code
+                    if isinstance(exc, WorkbenchError) and exc.code
+                    else "WORKBENCH_PLAN_UNRESOLVED"
+                )
                 _emit("turn.incomplete", {
-                    "code": "WORKBENCH_PLAN_UNRESOLVED",
+                    "code": emitted_code,
                     "discard_summary": True,
                     "recoverable": True,
                     "detail_key": "workbenchPlan." + reason,
@@ -2954,12 +2973,15 @@ class WorkbenchRuntimeBridge:
 
             read_timeout = None
             used_recipe_fast_path = False
+            completed_direct_nav_reply: str | None = None
 
             async def planned_stream(inputs: dict):
                 nonlocal requirements, data_run
                 intent = collector.evidence.intent
                 if intent and intent.route == "answer":
                     yield {"type": "answer", "payload": {"content": intent.answer}}
+                elif completed_direct_nav_reply is not None:
+                    yield {"type": "answer", "payload": {"content": completed_direct_nav_reply}}
                 elif intent and intent.route == "data":
                     heal_model = (
                         None
@@ -3030,10 +3052,40 @@ class WorkbenchRuntimeBridge:
 
             async def _run_agent() -> None:
                 nonlocal reasoning_span_seq, active_reasoning_span_id, next_plan, data_run, requirements, read_timeout
-                nonlocal used_recipe_fast_path
+                nonlocal used_recipe_fast_path, completed_direct_nav_reply
                 nonlocal api_choices, binding, page_snapshot
                 nonlocal app_catalog, available_flows, callable_flows, callable_flows_by_id, explicit_body, hints
                 try:
+                    # Fail-fast primary-app enterprise forced-blocker & egress gate BEFORE
+                    # browser MCP attach (~7s) and Stage-1 LLM planning (~12s) so real policy
+                    # blocks return immediately without leaking page snapshots to non-compliant LLMs.
+                    from jiuwenswarm.genesis_workbench.delegation_bridge import (
+                        preflight_primary_app_policy,
+                    )
+
+                    early_preflight_url = str(page_snapshot.get("url") or "")
+                    try:
+                        preflight_primary_app_policy(
+                            wb_session_id=wb_session_id,
+                            turn_id=turn_id,
+                            owner_key=owner_key,
+                            app_id=app_id,
+                            app_name=app_name,
+                            context_tab_id=context_tab_id,
+                            current_url=early_preflight_url,
+                            collector=collector,
+                            cached_model_entry=entry.cached_model_entry,
+                        )
+                    except WorkbenchError as early_policy_exc:
+                        stop_plan(
+                            "policyBlocked",
+                            early_policy_exc.message,
+                            stage="preflight",
+                            exc=early_policy_exc,
+                            recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                        )
+                        return
+
                     # Build/reuse DeepAgent inside the streaming task so turn.started and live
                     # preparation progress reach the UI immediately instead of blocking for 20-30s.
                     if needs_build:
@@ -3106,6 +3158,31 @@ class WorkbenchRuntimeBridge:
                         else:
                             stage_tracker.finish("done", "运行环境已就绪")
 
+                        # Re-validate egress once _build_deep_agent populates entry.cached_model_entry
+                        # before recipe fast-path or Stage-1 LLM planning sends any page content.
+                        if entry.cached_model_entry is not None:
+                            try:
+                                preflight_primary_app_policy(
+                                    wb_session_id=wb_session_id,
+                                    turn_id=turn_id,
+                                    owner_key=owner_key,
+                                    app_id=app_id,
+                                    app_name=app_name,
+                                    context_tab_id=context_tab_id,
+                                    current_url=str(page_snapshot.get("url") or ""),
+                                    collector=collector,
+                                    cached_model_entry=entry.cached_model_entry,
+                                )
+                            except WorkbenchError as post_build_policy_exc:
+                                stop_plan(
+                                    "policyBlocked",
+                                    post_build_policy_exc.message,
+                                    stage="preflight",
+                                    exc=post_build_policy_exc,
+                                    recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                )
+                                return
+
                     # Fail fast before burning 20s+ on LLM planning when the org catalog is
                     # confirmed unreachable and the request clearly requires live page/data work.
                     if (
@@ -3158,9 +3235,36 @@ class WorkbenchRuntimeBridge:
 
                     # Discover AI-callable saved data recipes and automation flows across authorized open apps.
                     if not fixed and not contract:
+                        flow_read_targets: dict[str, list[str]] = dict(read_targets)
+                        flow_read_target_tabs: dict[str, str] = dict(collector.read_target_tabs)
+                        flow_app_titles: dict[str, str] = {**catalog_titles, **selected_apps, app_id: app_name}
+                        # Include uniquely open or session-pinned authorized_open_tabs so A->B saved flows
+                        # can be discovered without requiring explicit @mention.
+                        open_by_app: dict[str, list[dict[str, str]]] = {}
+                        for item in authorized_open_tabs:
+                            open_by_app.setdefault(item["app_id"], []).append(item)
+                        live_open_ids = {item["tab_id"] for item in authorized_open_tabs}
+                        for o_app, o_items in open_by_app.items():
+                            if o_app in flow_read_target_tabs.values():
+                                continue
+                            o_origins = authorized_open_origins.get(o_app) or []
+                            if not o_origins:
+                                continue
+                            chosen_o_tid: str | None = None
+                            pinned_o = entry.get_tab_tokens().lookup_pinned_tab(o_app, live_open_ids)
+                            if pinned_o:
+                                chosen_o_tid = pinned_o
+                            elif len(o_items) == 1:
+                                chosen_o_tid = o_items[0]["tab_id"]
+                            if chosen_o_tid:
+                                flow_read_targets[o_app] = list(o_origins)
+                                flow_read_target_tabs[chosen_o_tid] = o_app
+                                collector.read_targets.setdefault(o_app, list(o_origins))
+                                collector.read_target_tabs.setdefault(chosen_o_tid, o_app)
+                                read_targets.setdefault(o_app, list(o_origins))
                         draft_bindings_by_app: dict[str, dict[str, Any]] = {}
-                        for target_app in set(collector.read_target_tabs.values()):
-                            if target_app and target_app in read_targets:
+                        for target_app in set(flow_read_target_tabs.values()):
+                            if target_app and target_app in flow_read_targets:
                                 try:
                                     draft_bindings_by_app[target_app] = await asyncio.to_thread(
                                         self.execution.draft_binding, target_app, agent_id, exec_mode,
@@ -3172,9 +3276,9 @@ class WorkbenchRuntimeBridge:
                             discover_callable_flows,
                             get_workspace_root_dir(),
                             owner_key=owner_key,
-                            read_targets=read_targets,
-                            read_target_tabs=collector.read_target_tabs,
-                            app_titles={**selected_apps, app_id: app_name},
+                            read_targets=flow_read_targets,
+                            read_target_tabs=flow_read_target_tabs,
+                            app_titles=flow_app_titles,
                             draft_bindings_by_app=draft_bindings_by_app,
                         )
                         callable_flows_by_id = {f.flow_id: f for f in callable_flows}
@@ -3220,17 +3324,30 @@ class WorkbenchRuntimeBridge:
                                 cur_url = str(prof_obj.get("url") or "") if ok_prof else ""
                                 ok_apis, apis_obj = await _call_tab_tool("workbench_list_apis", {})
                                 live_apis = apis_obj.get("apis") if (ok_apis and isinstance(apis_obj.get("apis"), list)) else []
-                                matched_api, _ = match_live_api_for_recipe(recipe, live_apis, cur_url)
+                                matched_api, _ = match_live_api_for_recipe(
+                                    recipe, live_apis, flow_entry.tab_id, current_page_url=cur_url,
+                                )
                                 if (
                                     matched_api is None
                                     and recipe.menu_path
                                     and exec_mode == "guided_auto"
-                                    and flow_entry.tab_id == context_tab_id
-                                    and flow_entry.app_id == app_id
                                 ):
+                                    from jiuwenswarm.genesis_workbench.navigation import NavFingerprint
+
+                                    flow_origin = _web_origin(cur_url) or (
+                                        target_origins[0] if len(target_origins) == 1 else ""
+                                    )
                                     nav_ok_c, _, nav_meta_c = await _run_guided_navigation(
                                         collector,
-                                        NavigationTarget(menu_path=list(recipe.menu_path), target_hint=recipe.menu_path[-1]),
+                                        NavigationTarget(
+                                            menu_path=list(recipe.menu_path),
+                                            target_hint=recipe.menu_path[-1],
+                                            tab_id=flow_entry.tab_id,
+                                        ),
+                                        mode="unattended",
+                                        tab_id=flow_entry.tab_id,
+                                        origin=flow_origin,
+                                        expected_fingerprint=NavFingerprint.from_dict(recipe.nav_fingerprint),
                                     )
                                     if nav_ok_c:
                                         since_seq = int(nav_meta_c.get("nav_start_seq") or 0)
@@ -3240,7 +3357,9 @@ class WorkbenchRuntimeBridge:
                                         )
                                         live_apis2 = apis_obj2.get("apis") if (ok_apis2 and isinstance(apis_obj2.get("apis"), list)) else []
                                         cur_url2 = str(nav_meta_c.get("url") or cur_url)
-                                        matched_api, _ = match_live_api_for_recipe(recipe, live_apis2 or live_apis, cur_url2)
+                                        matched_api, _ = match_live_api_for_recipe(
+                                            recipe, live_apis2 or live_apis, flow_entry.tab_id, current_page_url=cur_url2,
+                                        )
                                 if matched_api is None:
                                     return {
                                         "ok": False,
@@ -3380,29 +3499,32 @@ class WorkbenchRuntimeBridge:
 
                         collector.invoke_callable_flow = _invoke_callable_flow
 
-                    entry.context_rail.set_turn_context(
-                        app_id=app_id,
-                        app_name=app_name,
-                        exec_mode=exec_mode,
-                        browser_unavailable=browser_unavailable,
-                        page_snapshot=page_snapshot,
-                        captured_apis=captured_apis,
-                        referenced_tabs=referenced_tabs,
-                        mentioned_tabs=mentioned_tabs,
-                        open_apps=[
-                            {"app_id": target, "title": selected_apps[target]}
-                            for target in selected_apps if target in open_app_targets
-                        ],
-                        catalog_apps=catalog_entries,
-                        attachments=attachments,
-                        image_attachments=collector.image_attachments,
-                        prior_history=entry.fallback_prior_history,
-                        continued_history_notice=entry.continued_history_active,
-                        explicit_skill_slug=explicit_skill_slug,
-                        explicit_skill_body=explicit_body,
-                        app_skills_catalog=app_catalog,
-                        callable_flows_section=format_callable_flows_section(callable_flows),
-                    )
+                    def _sync_turn_context_rail() -> None:
+                        entry.context_rail.set_turn_context(
+                            app_id=app_id,
+                            app_name=app_name,
+                            exec_mode=exec_mode,
+                            browser_unavailable=browser_unavailable,
+                            page_snapshot=page_snapshot,
+                            captured_apis=captured_apis,
+                            referenced_tabs=referenced_tabs,
+                            mentioned_tabs=mentioned_tabs,
+                            open_apps=[
+                                {"app_id": target, "title": selected_apps[target]}
+                                for target in selected_apps if target in open_app_targets
+                            ],
+                            catalog_apps=catalog_entries,
+                            attachments=attachments,
+                            image_attachments=collector.image_attachments,
+                            prior_history=entry.fallback_prior_history,
+                            continued_history_notice=entry.continued_history_active,
+                            explicit_skill_slug=explicit_skill_slug,
+                            explicit_skill_body=explicit_body,
+                            app_skills_catalog=app_catalog,
+                            callable_flows_section=format_callable_flows_section(callable_flows),
+                        )
+
+                    _sync_turn_context_rail()
                     if not fixed and not contract and (runtime_session is None or entry.planner_model is None):
                         hints = request_hints(user_prompt)
                         collector.requested_reconciliation = hints.reconcile
@@ -3424,6 +3546,19 @@ class WorkbenchRuntimeBridge:
                     active_recipe: ObservedRecipe | None = None
                     recipe_drifted = False
                     active_menu_path: list[str] = []
+                    active_nav_fingerprint: dict[str, Any] | None = None
+                    pending_nav_memories: list[tuple[str, Any]] = []
+                    memory_hit_turns: list[tuple[str, str, list[str]]] = []
+                    non_data_nav_handled = False
+                    _nav_memory_stores: dict[str, Any] = {}
+
+                    def _open_nav_memory_for_app(target_app: str) -> Any:
+                        key_app = str(target_app or app_id).strip() or app_id
+                        if key_app not in _nav_memory_stores:
+                            _nav_memory_stores[key_app] = _open_nav_memory(owner_key, key_app)
+                        return _nav_memory_stores[key_app]
+
+                    nav_memory_store = _open_nav_memory_for_app(app_id)
                     if fixed and "draft_trial" not in payload and not (token and prior_plan and prior_plan.draft_id):
                         stop_plan("expired")
                         return
@@ -3490,6 +3625,8 @@ class WorkbenchRuntimeBridge:
                                 stop_plan("draftInvalid", stage="planning", exc=exc)
                                 return
                             active_menu_path = list(active_recipe.menu_path)
+                            if isinstance(active_recipe.nav_fingerprint, dict):
+                                active_nav_fingerprint = dict(active_recipe.nav_fingerprint)
                             if (active_recipe.menu_path or active_recipe.full_scope) and exec_mode != "guided_auto":
                                 stop_plan(
                                     "sourcePermission",
@@ -3685,11 +3822,18 @@ class WorkbenchRuntimeBridge:
                                     stage_tracker.finish("done", f"已加载常用任务「{active_recipe.name}」，准备打开目标菜单")
                                     menu_desc = " → ".join(active_recipe.menu_path)
                                     stage_tracker.start("navigating", "打开目标菜单页面", menu_desc)
+                                    from jiuwenswarm.genesis_workbench.navigation import NavFingerprint
+
                                     nav_t0 = time.monotonic()
                                     nav_ok, nav_reason, nav_meta = await _run_guided_navigation(
                                         collector,
                                         NavigationTarget(menu_path=list(active_recipe.menu_path), target_hint=active_recipe.menu_path[-1]),
+                                        diag_context=diag_ctx,
+                                        mode="unattended",
+                                        expected_fingerprint=NavFingerprint.from_dict(active_recipe.nav_fingerprint),
                                     )
+                                    if nav_ok and isinstance(nav_meta.get("nav_fingerprint"), dict):
+                                        active_nav_fingerprint = dict(nav_meta["nav_fingerprint"])
                                     if collector.evidence.pending_operations:
                                         stage_tracker.finish("error")
                                         _emit("turn.incomplete", {
@@ -3704,11 +3848,13 @@ class WorkbenchRuntimeBridge:
                                         })
                                         return
                                     if not nav_ok:
+                                        nav_err = str(nav_meta.get("error") or "").strip()
                                         stop_plan(
                                             nav_reason,
                                             menu_desc or None,
                                             stage="navigating",
                                             duration_ms=int((time.monotonic() - nav_t0) * 1000),
+                                            exc=ValueError(f"nav_failed={nav_err}") if nav_err else None,
                                             recovery={
                                                 "action": "continue_on_current_page",
                                                 "target_menu": list(active_recipe.menu_path),
@@ -3952,14 +4098,18 @@ class WorkbenchRuntimeBridge:
                                     api_choices = drift_ctx["apis"]
                                 if intent.route == "clarify":
                                     stop_plan(
-                                        "clarify",
+                                        "sourceFieldUnresolved",
                                         intent.question,
                                         stage="binding",
-                                        recovery={"action": "edit_prompt", "original_prompt": active_recipe.original_prompt},
+                                        recovery={
+                                            "action": "continue_on_current_page",
+                                            "original_prompt": active_recipe.original_prompt,
+                                            "blocked_url": str(page_snapshot.get("url") or ""),
+                                        },
                                     )
                                     return
                         else:
-                            stage_tracker.start("planning", "解析任务目标与当前页面", "正在拆解任务目标、统计维度与交付要求")
+                            stage_tracker.start("planning", "解析任务目标与当前页面", "正在理解任务意图、目标页面与执行方式")
                             history, _ = await asyncio.to_thread(_resolve_prior_history, 6)
                             prior_user_requests = [item.get("content", "")[:1200] for item in history if item.get("role") == "user"]
                             prior_clarify = ""
@@ -3986,6 +4136,99 @@ class WorkbenchRuntimeBridge:
                                 else None
                             )
                             resume_on_current_page = payload.get("resume_on_current_page") is True
+                            chosen_tab_choice: Any = None
+                            raw_tab_choice = payload.get("tab_choice")
+                            if isinstance(raw_tab_choice, dict):
+                                resolved_tab = entry.get_tab_tokens().consume(
+                                    token=str(raw_tab_choice.get("token") or ""),
+                                    option_id=str(raw_tab_choice.get("option_id") or ""),
+                                    session_id=wb_session_id,
+                                )
+                                if resolved_tab is None:
+                                    stop_plan(
+                                        "expired",
+                                        stage="preflight",
+                                        recovery={"action": "retry", "original_prompt": user_prompt},
+                                    )
+                                    return
+                                tab_origins = authorized_open_origins.get(resolved_tab.app_id) or read_targets.get(resolved_tab.app_id, [])
+                                live_authorized_tab_ids = {item["tab_id"] for item in authorized_open_tabs}
+                                if context_tab_id:
+                                    live_authorized_tab_ids.add(context_tab_id)
+                                if not tab_origins or (open_tabs and resolved_tab.tab_id not in live_authorized_tab_ids):
+                                    entry.get_tab_tokens().unpin_tab(resolved_tab.app_id, resolved_tab.tab_id)
+                                    stop_plan(
+                                        "expired",
+                                        stage="preflight",
+                                        recovery={"action": "retry", "original_prompt": user_prompt},
+                                    )
+                                    return
+                                chosen_tab_choice = resolved_tab
+                                collector.read_target_tabs[resolved_tab.tab_id] = resolved_tab.app_id
+                                collector.read_targets[resolved_tab.app_id] = list(tab_origins)
+                                read_targets[resolved_tab.app_id] = list(tab_origins)
+                                if resolved_tab.app_name:
+                                    collector.evidence.app_names[resolved_tab.app_id] = resolved_tab.app_name[:80]
+                                if not any(item.get("tab_id") == resolved_tab.tab_id for item in referenced_tabs):
+                                    referenced_tabs.append({
+                                        "tab_id": resolved_tab.tab_id,
+                                        "app_id": resolved_tab.app_id,
+                                        "title": resolved_tab.title or resolved_tab.app_name,
+                                    })
+                            authorized_nav_override: list[str] | None = None
+                            chosen_nav_choice: Any = None
+                            nav_choice_is_secondary = False
+                            raw_nav_choice = payload.get("nav_choice")
+                            if isinstance(raw_nav_choice, dict):
+                                resolved_choice = entry.get_nav_tokens().consume(
+                                    token=str(raw_nav_choice.get("token") or ""),
+                                    option_id=str(raw_nav_choice.get("option_id") or ""),
+                                    session_id=wb_session_id,
+                                )
+                                if resolved_choice is None:
+                                    stop_plan(
+                                        "expired",
+                                        stage="navigating",
+                                        recovery={"action": "retry", "original_prompt": user_prompt},
+                                    )
+                                    return
+                                chosen_nav_choice = resolved_choice
+                                choice_tab_id = resolved_choice.target_tab_id or context_tab_id
+                                nav_choice_is_secondary = bool(
+                                    resolved_choice.target_tab_id and resolved_choice.target_tab_id != context_tab_id
+                                )
+                                choice_app_id = collector.read_target_tabs.get(choice_tab_id or "", "") or app_id
+                                choice_mem_store = _open_nav_memory_for_app(choice_app_id)
+                                if (
+                                    resolved_choice.rejected_option is not None
+                                    and choice_mem_store is not None
+                                    and resolved_choice.requested_menu_path
+                                ):
+                                    choice_origins = collector.origins_for_tab(choice_app_id, choice_tab_id) or allowed_origins
+                                    rej_origin = resolved_choice.origin or (
+                                        _web_origin(str(page_snapshot.get("url") or ""))
+                                        if choice_tab_id == context_tab_id
+                                        else ""
+                                    )
+                                    if not rej_origin and len(choice_origins) == 1:
+                                        rej_origin = next(iter(choice_origins))
+                                    if rej_origin:
+                                        try:
+                                            await asyncio.to_thread(
+                                                choice_mem_store.record_rejection,
+                                                origin=rej_origin,
+                                                requested_path=list(resolved_choice.requested_menu_path),
+                                                rejected_label=resolved_choice.rejected_option.label,
+                                            )
+                                        except Exception:
+                                            pass
+                                if resolved_choice.already_open:
+                                    if not nav_choice_is_secondary:
+                                        resume_on_current_page = True
+                                        active_menu_path = list(resolved_choice.selected.full_menu_path)
+                                        active_nav_fingerprint = resolved_choice.selected.to_fingerprint().to_dict()
+                                else:
+                                    authorized_nav_override = resolved_choice.selected.full_menu_path
                             is_followup_turn = bool(prior_user_requests or prior_full_summary)
                             resume_tables: list[Any] = []
                             resume_pagination: dict[str, Any] | None = None
@@ -4041,11 +4284,58 @@ class WorkbenchRuntimeBridge:
                                                 )
                                 except Exception:
                                     pass
+                            if chosen_nav_choice is not None and chosen_nav_choice.already_open:
+                                choice_tab_id = chosen_nav_choice.target_tab_id or context_tab_id
+                                choice_app_id = (
+                                    collector.read_target_tabs.get(choice_tab_id or "", "")
+                                    or next(
+                                        (
+                                            it["app_id"]
+                                            for it in authorized_open_tabs
+                                            if it.get("tab_id") == choice_tab_id
+                                        ),
+                                        "",
+                                    )
+                                    or app_id
+                                )
+                                choice_origins = (
+                                    collector.origins_for_tab(choice_app_id, choice_tab_id)
+                                    or authorized_open_origins.get(choice_app_id)
+                                    or allowed_origins
+                                )
+                                choice_origin = chosen_nav_choice.origin or (
+                                    _web_origin(str(page_snapshot.get("url") or ""))
+                                    if choice_tab_id == context_tab_id
+                                    else ""
+                                )
+                                if not choice_origin and len(choice_origins) == 1:
+                                    choice_origin = next(iter(choice_origins))
+                                if choice_origin and chosen_nav_choice.requested_menu_path:
+                                    from jiuwenswarm.genesis_workbench.navigation import PendingNavMemory
+
+                                    pending_nav_memories.append((
+                                        choice_app_id,
+                                        PendingNavMemory(
+                                            origin=choice_origin,
+                                            requested_path=chosen_nav_choice.requested_menu_path,
+                                            resolved_path=tuple(
+                                                chosen_nav_choice.selected.full_menu_path
+                                                if nav_choice_is_secondary
+                                                else (active_menu_path or chosen_nav_choice.selected.full_menu_path)
+                                            ),
+                                            fingerprint=chosen_nav_choice.selected.to_fingerprint(),
+                                        ),
+                                    ))
                             has_reusable_ctx = bool(
                                 isinstance(prior_prompt_summary, dict)
                                 and prior_prompt_summary.get("reusable_dataset_id")
                             )
-                            if has_reusable_ctx and len(api_choices) > 5:
+                            primary_nav_override = authorized_nav_override if not nav_choice_is_secondary else None
+                            if primary_nav_override:
+                                # User explicitly chose a different target menu on the primary tab: do not expose
+                                # stale/rejected page APIs to Stage-1 planning.
+                                prompt_apis = []
+                            elif has_reusable_ctx and len(api_choices) > 5:
                                 # Keep aligned and list APIs first so follow-up planning stays compact & fast.
                                 ranked_apis = sorted(
                                     api_choices,
@@ -4060,15 +4350,32 @@ class WorkbenchRuntimeBridge:
                                 prompt_apis = api_choices
                             prompt_page_limit = 800 if has_reusable_ctx else 2500
                             prompt_skills = [*declared_skills, *sorted(available_flows)][:16 if has_reusable_ctx else 32]
+                            prompt_open_tabs = [
+                                {
+                                    "tab_id": item["tab_id"],
+                                    "app_id": item["app_id"],
+                                    "app_name": (
+                                        collector.evidence.app_names.get(item["app_id"])
+                                        or catalog_titles.get(item["app_id"])
+                                        or item.get("title")
+                                        or item["app_id"]
+                                    )[:80],
+                                    "title": item.get("title", "")[:120],
+                                    "url_path": safe_tab_url_path(item.get("url")),
+                                }
+                                for item in authorized_open_tabs[:16]
+                            ]
                             context = {
                                 "app": app_name, "tab": context_tab_id, "tabs": collector.read_target_tabs,
+                                **({"open_tabs": prompt_open_tabs} if prompt_open_tabs else {}),
                                 "url": str(page_snapshot.get("url") or ""),
                                 "page": str(page_snapshot.get("textExcerpt") or "")[:prompt_page_limit],
                                 "apis": prompt_apis,
-                                **({"tables": resume_tables[:10]} if resume_tables else {}),
-                                **({"pagination": resume_pagination} if resume_pagination else {}),
+                                **({"nav_target_override": list(primary_nav_override)} if primary_nav_override else {}),
+                                **({"tables": resume_tables[:10]} if resume_tables and not primary_nav_override else {}),
+                                **({"pagination": resume_pagination} if resume_pagination and not primary_nav_override else {}),
                                 **({"user_confirmed_on_target_page": True} if resume_on_current_page and (api_choices or resume_tables) else {}),
-                                **({"prior_turn_summary": prior_prompt_summary} if prior_prompt_summary else {}),
+                                **({"prior_turn_summary": prior_prompt_summary} if prior_prompt_summary and not primary_nav_override else {}),
                                 **({"prior_assistant_clarification": prior_clarify} if prior_clarify else {}),
                                 "other_pages": [{"tab": item.get("tab_id"), "title": str(item.get("title"))[:120],
                                                  "text": str((item.get("snapshot") or {}).get("textExcerpt") or "")[:800]}
@@ -4087,37 +4394,116 @@ class WorkbenchRuntimeBridge:
                                 "attachments": [str(a.get("filename", ""))[:120] for a in attachments[:5] if isinstance(a, dict)],
                                 "prior_user_requests": prior_user_requests,
                             }
+                            resumed_ticket: CrossTabResumeTicket | None = None
+                            raw_resume_ticket_id = payload.get("resume_ticket_id")
+                            if (
+                                isinstance(raw_resume_ticket_id, str)
+                                and re.fullmatch(RESUME_TICKET_PATTERN, raw_resume_ticket_id.strip())
+                                and (isinstance(raw_nav_choice, dict) or resume_on_current_page)
+                            ):
+                                nav_tok_for_resume = (
+                                    str(raw_nav_choice.get("token") or "").strip() or None
+                                    if isinstance(raw_nav_choice, dict)
+                                    else None
+                                )
+                                resumed_ticket = entry.get_resume_tickets().consume(
+                                    ticket_id=raw_resume_ticket_id.strip(),
+                                    session_id=wb_session_id,
+                                    owner_key=owner_key,
+                                    user_prompt=user_prompt,
+                                    nav_token=nav_tok_for_resume,
+                                )
+                                _log_workbench_diag(
+                                    level=logging.INFO,
+                                    session_id=wb_session_id,
+                                    turn_id=turn_id,
+                                    req_id=safe_req_id,
+                                    stage="resume_ticket",
+                                    reason=(
+                                        f"hit completed={len(resumed_ticket.completed_steps)}"
+                                        if resumed_ticket is not None
+                                        else "expired_or_mismatch_fallback"
+                                    ),
+                                )
                             plan_t0 = time.monotonic()
                             diag_ctx = {"session": wb_session_id, "turn": turn_id, "req": safe_req_id}
                             schema_expanded_once = False
                             expanded_req_ids: set[str] = set()
-                            interpret_params = inspect.signature(interpret).parameters
-                            interpret_kwargs: dict[str, Any] = {}
-                            if "progress_callback" in interpret_params:
-                                interpret_kwargs["progress_callback"] = lambda _step, msg: stage_tracker.update(msg)
-                            if "diag_context" in interpret_params:
-                                interpret_kwargs["diag_context"] = diag_ctx
-                            for _plan_attempt in range(2):
+                            resumed_intent_ok = False
+                            if resumed_ticket is not None:
                                 try:
-                                    intent = await interpret(
-                                        entry.planner_model,
-                                        effective_query,
-                                        context,
-                                        **interpret_kwargs,
-                                    )
-                                except RequirementConflict as exc:
-                                    stop_plan(
-                                        str(exc),
-                                        stage="planning",
-                                        exc=exc,
-                                        duration_ms=int((time.monotonic() - plan_t0) * 1000),
-                                        recovery={"action": "edit_prompt", "original_prompt": user_prompt},
-                                    )
-                                    return
-                                except PlanningFailure as exc:
+                                    intent = TaskIntent.model_validate(resumed_ticket.intent_dump)
+                                    resumed_intent_ok = True
+                                except Exception:
+                                    resumed_ticket = None
+                            if not resumed_intent_ok:
+                                interpret_params = inspect.signature(interpret).parameters
+                                interpret_kwargs: dict[str, Any] = {}
+                                if "progress_callback" in interpret_params:
+                                    interpret_kwargs["progress_callback"] = lambda _step, msg: stage_tracker.update(msg)
+                                if "diag_context" in interpret_params:
+                                    interpret_kwargs["diag_context"] = diag_ctx
+                                for _plan_attempt in range(2):
+                                    try:
+                                        intent = await interpret(
+                                            entry.planner_model,
+                                            effective_query,
+                                            context,
+                                            **interpret_kwargs,
+                                        )
+                                    except RequirementConflict as exc:
+                                        stop_plan(
+                                            str(exc),
+                                            stage="planning",
+                                            exc=exc,
+                                            duration_ms=int((time.monotonic() - plan_t0) * 1000),
+                                            recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                        )
+                                        return
+                                    except PlanningFailure as exc:
+                                        if (
+                                            not schema_expanded_once
+                                            and exc.reason_code == "sourceFieldUnresolved"
+                                            and await _try_expand_truncated_api_schema(
+                                                collector,
+                                                context,
+                                                diag_ctx=diag_ctx,
+                                                expanded_req_ids=expanded_req_ids,
+                                            )
+                                        ):
+                                            schema_expanded_once = True
+                                            stage_tracker.update("检测到接口字段较多，正在展开完整字段目录重新匹配")
+                                            continue
+                                        plan_rec_action = (
+                                            "retry"
+                                            if exc.reason_code == "timeout"
+                                            else "continue_on_current_page"
+                                            if exc.reason_code in {"sourceMultiple", "sourceFieldUnresolved", "sourceMissing"}
+                                            else "edit_prompt"
+                                        )
+                                        stop_plan(
+                                            exc.reason_code,
+                                            stage="planning",
+                                            exc=exc,
+                                            duration_ms=int((time.monotonic() - plan_t0) * 1000),
+                                            recovery={
+                                                "action": plan_rec_action,
+                                                "original_prompt": user_prompt,
+                                            },
+                                        )
+                                        return
+                                    except Exception as exc:
+                                        stop_plan(
+                                            "invalid",
+                                            stage="planning",
+                                            exc=exc,
+                                            duration_ms=int((time.monotonic() - plan_t0) * 1000),
+                                            recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                        )
+                                        return
                                     if (
-                                        not schema_expanded_once
-                                        and exc.reason_code == "sourceFieldUnresolved"
+                                        intent.route == "clarify"
+                                        and not schema_expanded_once
                                         and await _try_expand_truncated_api_schema(
                                             collector,
                                             context,
@@ -4128,47 +4514,7 @@ class WorkbenchRuntimeBridge:
                                         schema_expanded_once = True
                                         stage_tracker.update("检测到接口字段较多，正在展开完整字段目录重新匹配")
                                         continue
-                                    plan_rec_action = (
-                                        "retry"
-                                        if exc.reason_code == "timeout"
-                                        else "continue_on_current_page"
-                                        if exc.reason_code in {"sourceMultiple", "sourceFieldUnresolved", "sourceMissing"}
-                                        else "edit_prompt"
-                                    )
-                                    stop_plan(
-                                        exc.reason_code,
-                                        stage="planning",
-                                        exc=exc,
-                                        duration_ms=int((time.monotonic() - plan_t0) * 1000),
-                                        recovery={
-                                            "action": plan_rec_action,
-                                            "original_prompt": user_prompt,
-                                        },
-                                    )
-                                    return
-                                except Exception as exc:
-                                    stop_plan(
-                                        "invalid",
-                                        stage="planning",
-                                        exc=exc,
-                                        duration_ms=int((time.monotonic() - plan_t0) * 1000),
-                                        recovery={"action": "edit_prompt", "original_prompt": user_prompt},
-                                    )
-                                    return
-                                if (
-                                    intent.route == "clarify"
-                                    and not schema_expanded_once
-                                    and await _try_expand_truncated_api_schema(
-                                        collector,
-                                        context,
-                                        diag_ctx=diag_ctx,
-                                        expanded_req_ids=expanded_req_ids,
-                                    )
-                                ):
-                                    schema_expanded_once = True
-                                    stage_tracker.update("检测到接口字段较多，正在展开完整字段目录重新匹配")
-                                    continue
-                                break
+                                    break
                             if isinstance(context.get("apis"), list):
                                 api_choices = context["apis"]
                             _log_workbench_diag(
@@ -4199,38 +4545,149 @@ class WorkbenchRuntimeBridge:
                                     recovery={"action": "edit_prompt", "original_prompt": user_prompt},
                                 )
                                 return
-                            if intent.route == "staged_data":
-                                used_staged_binding = True
-                                stage_tracker.finish("done", summarize_intent_for_progress(intent))
-                                staged_intent = intent
-                                nav_target = staged_intent.navigation
-                                if nav_target and nav_target.menu_path:
-                                    active_menu_path = list(nav_target.menu_path)
-                                menu_desc = " → ".join(nav_target.menu_path) if nav_target else ""
+                            nav_override_consumed = False
+
+                            async def _execute_guided_nav_stage(
+                                nav_target_obj: NavigationTarget | None,
+                                *,
+                                target_tab_id: str | None = None,
+                                target_app_id: str | None = None,
+                                allow_nav_override: bool = True,
+                                on_pause_recovery: Callable[[dict[str, Any]], None] | None = None,
+                            ) -> tuple[bool, dict[str, Any], str]:
+                                nonlocal active_menu_path, active_nav_fingerprint, nav_override_consumed
+                                eff_tab_id = (
+                                    target_tab_id
+                                    or (nav_target_obj.tab_id if nav_target_obj else None)
+                                    or (chosen_nav_choice.target_tab_id if chosen_nav_choice is not None else None)
+                                    or context_tab_id
+                                )
+                                eff_app_id = (
+                                    target_app_id
+                                    or collector.read_target_tabs.get(eff_tab_id or "", "")
+                                    or app_id
+                                )
+                                eff_app_name = (
+                                    collector.evidence.app_names.get(eff_app_id)
+                                    or catalog_titles.get(eff_app_id)
+                                    or (app_name if eff_app_id == app_id else eff_app_id)
+                                )
+                                is_secondary_tab = bool(eff_tab_id and eff_tab_id != context_tab_id)
+                                override_matches_tab = bool(
+                                    allow_nav_override
+                                    and not nav_override_consumed
+                                    and authorized_nav_override
+                                    and (
+                                        chosen_nav_choice is None
+                                        or not chosen_nav_choice.target_tab_id
+                                        or chosen_nav_choice.target_tab_id == eff_tab_id
+                                    )
+                                )
+                                if override_matches_tab:
+                                    nav_override_consumed = True
+                                effective_nav_target = (
+                                    NavigationTarget(
+                                        menu_path=list(authorized_nav_override),
+                                        target_hint=authorized_nav_override[-1],
+                                        tab_id=eff_tab_id,
+                                    )
+                                    if override_matches_tab and authorized_nav_override
+                                    else nav_target_obj
+                                )
+                                if effective_nav_target and effective_nav_target.menu_path:
+                                    active_menu_path = list(effective_nav_target.menu_path)
+                                menu_desc = " → ".join(effective_nav_target.menu_path) if effective_nav_target else ""
+                                stage_title = (
+                                    f"打开「{eff_app_name}」菜单页面" if is_secondary_tab else "打开目标菜单页面"
+                                )
+                                eff_origins = (
+                                    collector.origins_for_tab(eff_app_id, eff_tab_id)
+                                    if eff_tab_id
+                                    else list(allowed_origins)
+                                ) or list(allowed_origins)
+                                tab_url_hint = ""
+                                if not is_secondary_tab:
+                                    tab_url_hint = str(page_snapshot.get("url") or "")
+                                else:
+                                    for item in authorized_open_tabs:
+                                        if item.get("tab_id") == eff_tab_id and item.get("url"):
+                                            tab_url_hint = item["url"]
+                                            break
                                 if exec_mode != "guided_auto":
-                                    stage_tracker.start("navigating", "打开目标菜单页面", menu_desc)
+                                    stage_tracker.start("navigating", stage_title, menu_desc)
                                     stop_plan(
                                         "navigationRequired",
                                         menu_desc or None,
                                         stage="navigating",
                                         recovery={
                                             "action": "continue_on_current_page",
-                                            "target_menu": list(nav_target.menu_path) if nav_target else [],
+                                            "target_menu": list(effective_nav_target.menu_path) if effective_nav_target else [],
                                             "original_prompt": user_prompt,
-                                            "blocked_url": str(page_snapshot.get("url") or ""),
+                                            "blocked_url": tab_url_hint,
+                                            **({"target_tab_id": eff_tab_id} if eff_tab_id else {}),
+                                            **({"target_app_name": eff_app_name} if is_secondary_tab and eff_app_name else {}),
                                         },
                                     )
-                                    return
-                                stage_tracker.start("navigating", "打开目标菜单页面", menu_desc)
+                                    return False, {}, menu_desc
+                                stage_tracker.start("navigating", stage_title, menu_desc)
+                                nav_origin = _web_origin(tab_url_hint)
+                                if not nav_origin and len(eff_origins) == 1:
+                                    nav_origin = next(iter(eff_origins))
+                                eff_nav_memory = _open_nav_memory_for_app(eff_app_id)
                                 nav_ok, nav_reason, nav_meta = await _run_guided_navigation(
                                     collector,
-                                    nav_target,
+                                    effective_nav_target,
                                     planner_model=entry.planner_model,
                                     prompt=user_prompt,
                                     diag_context=diag_ctx,
+                                    tab_id=eff_tab_id,
+                                    session_decisions=entry.get_nav_tokens(),
+                                    authorized_override=override_matches_tab,
+                                    memory=eff_nav_memory,
+                                    origin=nav_origin,
+                                    expected_fingerprint=(
+                                        chosen_nav_choice.selected.to_fingerprint()
+                                        if override_matches_tab and chosen_nav_choice is not None
+                                        else None
+                                    ),
                                 )
                                 if nav_ok and isinstance(nav_meta.get("resolved_menu_path"), list) and nav_meta["resolved_menu_path"]:
                                     active_menu_path = list(nav_meta["resolved_menu_path"])
+                                if nav_ok and isinstance(nav_meta.get("nav_fingerprint"), dict):
+                                    active_nav_fingerprint = dict(nav_meta["nav_fingerprint"])
+                                if nav_ok and override_matches_tab and chosen_nav_choice is not None and not chosen_nav_choice.already_open:
+                                    from jiuwenswarm.genesis_workbench.navigation import NavFingerprint, PendingNavMemory
+
+                                    resolved_path_list = list(active_menu_path or chosen_nav_choice.selected.full_menu_path)
+                                    resolved_origin = _web_origin(str(nav_meta.get("url") or "")) or nav_origin
+                                    if chosen_nav_choice.requested_menu_path:
+                                        entry.get_nav_tokens().confirm_alias(
+                                            chosen_nav_choice.requested_menu_path,
+                                            resolved_path_list,
+                                            origin=resolved_origin,
+                                            tab_id=eff_tab_id,
+                                        )
+                                    fp_live = (
+                                        NavFingerprint.from_dict(active_nav_fingerprint)
+                                        or chosen_nav_choice.selected.to_fingerprint()
+                                    )
+                                    if resolved_origin and chosen_nav_choice.requested_menu_path:
+                                        pending_nav_memories.append((
+                                            eff_app_id,
+                                            PendingNavMemory(
+                                                origin=resolved_origin,
+                                                requested_path=chosen_nav_choice.requested_menu_path,
+                                                resolved_path=tuple(resolved_path_list),
+                                                fingerprint=fp_live,
+                                            ),
+                                        ))
+                                if (
+                                    nav_ok
+                                    and nav_meta.get("memory_hit") is True
+                                    and nav_origin
+                                    and isinstance(nav_meta.get("memory_requested_path"), list)
+                                ):
+                                    memory_hit_turns.append((eff_app_id, nav_origin, list(nav_meta["memory_requested_path"])))
                                 if collector.evidence.pending_operations:
                                     stage_tracker.finish("error")
                                     _emit("turn.incomplete", {
@@ -4243,8 +4700,59 @@ class WorkbenchRuntimeBridge:
                                         "detail_key": "workbenchRuntime.outcomeUnverified",
                                         "recoverable": True,
                                     })
-                                    return
+                                    return False, nav_meta, menu_desc
                                 if not nav_ok:
+                                    raw_nav_options = nav_meta.get("options")
+                                    if (
+                                        nav_reason in {"chooseMenu", "confirmMenu"}
+                                        and isinstance(raw_nav_options, list)
+                                        and raw_nav_options
+                                    ):
+                                        rec_action = "confirm_menu" if nav_reason == "confirmMenu" else "choose_menu"
+                                        req_path_for_issue = (
+                                            list(chosen_nav_choice.requested_menu_path)
+                                            if override_matches_tab and chosen_nav_choice is not None and chosen_nav_choice.requested_menu_path
+                                            else (
+                                                list(nav_target_obj.menu_path)
+                                                if nav_target_obj and nav_target_obj.menu_path
+                                                else (list(effective_nav_target.menu_path) if effective_nav_target else [])
+                                            )
+                                        )
+                                        issue_origin = _web_origin(str(nav_meta.get("url") or "")) or nav_origin
+                                        issued_recovery = entry.get_nav_tokens().issue(
+                                            session_id=wb_session_id,
+                                            turn_id=turn_id,
+                                            action=rec_action,
+                                            requested_menu_path=req_path_for_issue,
+                                            original_prompt=user_prompt,
+                                            raw_options=raw_nav_options,
+                                            raw_alternatives=(
+                                                nav_meta.get("alternatives")
+                                                if isinstance(nav_meta.get("alternatives"), list)
+                                                else None
+                                            ),
+                                            blocked_url=str(nav_meta.get("url") or tab_url_hint or ""),
+                                            target_tab_id=eff_tab_id,
+                                            origin=issue_origin,
+                                        )
+                                        if issued_recovery is not None:
+                                            if is_secondary_tab and eff_app_name:
+                                                issued_recovery["target_app_name"] = eff_app_name
+                                            if on_pause_recovery is not None:
+                                                on_pause_recovery(issued_recovery)
+                                            opened_path_list = nav_meta.get("resolved_menu_path")
+                                            hint_text = (
+                                                " → ".join(str(p) for p in opened_path_list if p)
+                                                if nav_reason == "confirmMenu" and isinstance(opened_path_list, list) and opened_path_list
+                                                else menu_desc
+                                            )
+                                            stop_plan(
+                                                nav_reason,
+                                                hint_text or None,
+                                                stage="navigating",
+                                                recovery=issued_recovery,
+                                            )
+                                            return False, nav_meta, menu_desc
                                     nav_err = str(nav_meta.get("error") or "").strip()
                                     nav_subreason = str(nav_meta.get("reason") or "").strip()
                                     raw_keys = nav_meta.get("changed_keys")
@@ -4258,50 +4766,251 @@ class WorkbenchRuntimeBridge:
                                         if nav_subreason
                                         else nav_err
                                     )
+                                    manual_rec: dict[str, Any] = {
+                                        "action": "continue_on_current_page",
+                                        "target_menu": list(effective_nav_target.menu_path) if effective_nav_target else [],
+                                        "original_prompt": user_prompt,
+                                        "blocked_url": tab_url_hint,
+                                        **({"target_tab_id": eff_tab_id} if eff_tab_id else {}),
+                                        **({"target_app_name": eff_app_name} if is_secondary_tab and eff_app_name else {}),
+                                    }
+                                    if on_pause_recovery is not None:
+                                        on_pause_recovery(manual_rec)
                                     stop_plan(
                                         nav_reason or "navigationBlocked",
                                         menu_desc or None,
                                         stage="navigating",
                                         exc=ValueError(f"nav_failed={nav_diag_detail}") if nav_diag_detail else None,
-                                        recovery={
-                                            "action": "continue_on_current_page",
-                                            "target_menu": list(nav_target.menu_path) if nav_target else [],
-                                            "original_prompt": user_prompt,
-                                            "blocked_url": str(page_snapshot.get("url") or ""),
-                                        },
+                                        recovery=manual_rec,
                                     )
+                                    return False, nav_meta, menu_desc
+                                disclosed = nav_meta.get("disclosed_match")
+                                if nav_meta.get("memory_hit") is True and isinstance(disclosed, dict) and disclosed.get("actual"):
+                                    stage_tracker.finish(
+                                        "done",
+                                        f"已按已确认记忆打开「{disclosed['actual']}」（对应请求：{disclosed.get('requested') or menu_desc}）",
+                                    )
+                                elif isinstance(disclosed, dict) and disclosed.get("actual") and disclosed.get("requested"):
+                                    stage_tracker.finish(
+                                        "done",
+                                        f"已打开「{disclosed['actual']}」（对应请求：{disclosed['requested']}）",
+                                    )
+                                else:
+                                    stage_tracker.finish("done", " → ".join(active_menu_path) if active_menu_path else menu_desc)
+                                return True, nav_meta, menu_desc
+
+                            from jiuwenswarm.genesis_workbench.delegation_bridge import (
+                                TurnDelegationCoordinator,
+                                TurnDelegationDeps,
+                            )
+
+                            def _build_multi_source_ctx() -> MultiSourceContext:
+                                return MultiSourceContext(
+                                    wb_session_id=wb_session_id,
+                                    turn_id=turn_id,
+                                    owner_key=owner_key,
+                                    app_id=app_id,
+                                    app_name=app_name,
+                                    context_tab_id=context_tab_id,
+                                    exec_mode=exec_mode,
+                                    user_prompt=user_prompt,
+                                    page_snapshot=page_snapshot,
+                                    authorized_open_tabs=authorized_open_tabs,
+                                    authorized_open_origins=authorized_open_origins,
+                                    read_targets=read_targets,
+                                    open_app_targets=open_app_targets,
+                                    catalog_titles=catalog_titles,
+                                    collector=collector,
+                                    tab_tokens=entry.get_tab_tokens(),
+                                    planner_model=entry.planner_model,
+                                    diag_ctx=diag_ctx,
+                                    stage_tracker=stage_tracker,
+                                    chosen_nav_choice=chosen_nav_choice,
+                                    stop_plan=stop_plan,
+                                    execute_guided_nav_stage=_execute_guided_nav_stage,
+                                    open_tab=_open_tab if exec_mode == "guided_auto" else None,
+                                    parse_browser_json=_parse_browser_json_payload,
+                                    merge_profile_api_alignments=_merge_profile_api_alignments,
+                                    workspace_root=get_workspace_root_dir(),
+                                    settle_max_retries=_DISCOVER_SETTLE_MAX_RETRIES,
+                                    settle_interval_s=_DISCOVER_SETTLE_INTERVAL_S,
+                                    resume_store=entry.get_resume_tickets(),
+                                    resumed_ticket=resumed_ticket,
+                                    resume_on_current_page=resume_on_current_page,
+                                    intent_dump=intent.model_dump(exclude_none=True),
+                                    inspect_target_form=_inspect_target_form,
+                                    resolve_tab_assistant=delegation_coord.resolve_tab_assistant,
+                                    validate_turn_egress=delegation_coord.validate_turn_egress,
+                                    execute_tab_delegation=delegation_coord.execute_plan_item_delegation,
+                                )
+
+                            delegation_coord = TurnDelegationCoordinator(TurnDelegationDeps(
+                                wb_session_id=wb_session_id,
+                                turn_id=turn_id,
+                                owner_key=owner_key,
+                                app_id=app_id,
+                                app_name=app_name,
+                                context_tab_id=context_tab_id,
+                                exec_mode=exec_mode,
+                                user_prompt=user_prompt,
+                                page_snapshot=page_snapshot,
+                                authorized_open_tabs=authorized_open_tabs,
+                                authorized_open_origins=authorized_open_origins,
+                                catalog_titles=catalog_titles,
+                                collector=collector,
+                                session_dir=entry.session_dir,
+                                planner_model=entry.planner_model,
+                                cached_model_entry=entry.cached_model_entry,
+                                nav_tokens=entry.get_nav_tokens(),
+                                diag_ctx=diag_ctx,
+                                cancel_event=entry.active_cancel_event,
+                                run_guided_navigation=_run_guided_navigation,
+                                open_nav_memory_for_app=_open_nav_memory_for_app,
+                                web_origin=_web_origin,
+                                inspect_target_form=_inspect_target_form,
+                                build_multi_source_ctx=_build_multi_source_ctx,
+                            ))
+                            collector.delegate_tab_task = delegation_coord.delegate_tab_task_tool
+
+                            # P0-1: Defense-in-depth re-check of primary-app forced-blocker, egress (Q-01),
+                            # and S4 vision gate before dispatching if URL changed or envelope was not yet established.
+                            if (
+                                collector.active_egress_envelope is None
+                                or str(page_snapshot.get("url") or "") != early_preflight_url
+                            ):
+                                try:
+                                    delegation_coord.preflight_primary_app()
+                                except WorkbenchError as pre_egress_exc:
+                                    stop_plan(
+                                        "policyBlocked",
+                                        pre_egress_exc.message,
+                                        stage="preflight",
+                                        exc=pre_egress_exc,
+                                        recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                    )
+                                    return
+
+                            if intent.route == "multi_source":
+                                non_data_nav_handled = True
+                                stage_tracker.finish("done", f"已识别跨 {len(intent.tab_plans)} 个系统联合分析计划")
+                                collector.evidence.intent = intent
+                                collector.requested_full_scope = bool(
+                                    intent.full_scope or any(p.full_scope for p in intent.tab_plans)
+                                )
+                                ms_ok, collected_catalog = await _ms_run_multi_source_collection(
+                                    _build_multi_source_ctx(), intent,
+                                )
+                                if not ms_ok:
+                                    return
+                                datasets_mapping = {item["alias"]: item["dataset_id"] for item in collected_catalog}
+                                if intent.fill_target is not None:
+                                    stage_tracker.start("analyzing", "整理数据并生成跨标签表单预填建议", f"已就绪 {len(collected_catalog)} 份数据集与目标表单")
+                                    inspected_forms_payload = [
+                                        form_obj.to_llm_payload()
+                                        for form_obj in collector.inspected_target_forms.values()
+                                    ]
+                                    query += (
+                                        "\n[Multi-source datasets & target form collected by host; DO NOT attempt raw browser writes]\n"
+                                        "Available datasets: "
+                                        + json.dumps(datasets_mapping, ensure_ascii=False)
+                                        + "\nCollected dataset schemas (row-free metadata):\n"
+                                        + json.dumps(collected_catalog, ensure_ascii=False)
+                                        + "\nInspected target form fields (use exact `field_id` in `workbench_propose_fill_plan` with `target_tab_id` and `source_dataset_id`):\n"
+                                        + json.dumps(inspected_forms_payload, ensure_ascii=False)
+                                        + "\nIf multiple datasets need joining/aggregation, call `workbench_query_datasets` with `save_as_dataset=true` first, "
+                                        "otherwise inspect the dataset with `workbench_inspect_dataset`, then call `workbench_propose_fill_plan`."
+                                    )
+                                else:
+                                    stage_tracker.start("analyzing", "多源 SQL 联合计算与交付", f"已就绪 {len(collected_catalog)} 份数据集，正在执行只读 SQL 关联分析")
+                                    query += (
+                                        "\n[Multi-source datasets collected by host; DO NOT attempt browser collection]\n"
+                                        "Use `workbench_query_datasets` with `datasets="
+                                        + json.dumps(datasets_mapping, ensure_ascii=False)
+                                        + "` and `save_as_dataset=true` to perform the requested SQL join/aggregation, "
+                                        "then generate any requested chart/docx/xlsx/pptx deliverables.\n"
+                                        "Collected dataset schemas (row-free metadata):\n"
+                                        + json.dumps(collected_catalog, ensure_ascii=False)
+                                    )
+                            elif intent.route == "staged_data":
+                                used_staged_binding = True
+                                stage_tracker.finish("done", summarize_intent_for_progress(intent))
+                                staged_intent = intent
+                                nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(staged_intent.navigation)
+                                if not nav_ok:
                                     return
                                 stage_tracker.start("discovering", "读取目标页面结构与接口")
                                 await collector.check_runtime_access()
                                 nav_start_seq = int(nav_meta.get("nav_start_seq") or 0)
-                                fresh_profile: dict[str, Any] = {}
-                                fresh_apis_raw: list[dict[str, Any]] = []
-                                if collector.read_registered_browser is not None:
-                                    async with collector.browser_read_lock:
-                                        ok_prof, prof_txt = await asyncio.wait_for(
-                                            collector.read_registered_browser("workbench_page_profile", {}),
-                                            timeout=12.0,
+                                from jiuwenswarm.genesis_workbench.navigation.policy import is_framework_meta_api
+
+                                async def _probe_target_page() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+                                    prof: dict[str, Any] = {}
+                                    apis_raw: list[dict[str, Any]] = []
+                                    ok_a = False
+                                    since_args = {"since_seq": nav_start_seq} if nav_start_seq > 0 else {}
+                                    if collector.read_registered_browser is not None:
+                                        async with collector.browser_read_lock:
+                                            ok_p, p_txt = await asyncio.wait_for(
+                                                collector.read_registered_browser("workbench_page_profile", since_args),
+                                                timeout=12.0,
+                                            )
+                                            if ok_p:
+                                                prof = _parse_browser_json_payload(p_txt)
+                                            ok_a, a_txt = await asyncio.wait_for(
+                                                collector.read_registered_browser(
+                                                    "workbench_list_apis",
+                                                    since_args,
+                                                ),
+                                                timeout=12.0,
+                                            )
+                                            if ok_a:
+                                                a_obj = _parse_browser_json_payload(a_txt)
+                                                if isinstance(a_obj.get("apis"), list):
+                                                    apis_raw = a_obj["apis"]
+                                    tbls = prof.get("tables") if isinstance(prof.get("tables"), list) else []
+                                    prof_apis = prof.get("apis") if isinstance(prof.get("apis"), list) else []
+                                    # Strictly honor post-navigation since_seq: never fall back to stale
+                                    # pre-navigation profile APIs when workbench_list_apis succeeded with [].
+                                    effective_apis = apis_raw if (nav_start_seq > 0 and ok_a) else (apis_raw or prof_apis)
+                                    merged = _merge_profile_api_alignments(effective_apis, prof_apis)
+                                    choices = api_catalog(context_tab_id, merged, referenced_tabs, trial=trial_requested)
+                                    return prof, apis_raw, tbls, choices
+
+                                fresh_profile, fresh_apis_raw, tables_summary, api_choices = await _probe_target_page()
+                                has_business_api = any(
+                                    not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
+                                    for a in api_choices
+                                )
+                                settle_retries = 0
+                                # After navigation, either a SPA cold boot (/getRouters before view mounts)
+                                # or an SPA async route transition (old home view's table temporarily still in DOM
+                                # while the target route chunk & list API load) needs a brief settle window.
+                                is_spa_post_nav = nav_start_seq > 0 and not bool(nav_meta.get("doc_replaced"))
+                                need_settle = (
+                                    collector.read_registered_browser is not None
+                                    and not has_business_api
+                                    and (not tables_summary or is_spa_post_nav)
+                                )
+                                if need_settle:
+                                    stage_tracker.update("等待目标页面数据接口与表格加载")
+                                    for _ in range(_DISCOVER_SETTLE_MAX_RETRIES):
+                                        if _DISCOVER_SETTLE_INTERVAL_S > 0:
+                                            await asyncio.sleep(_DISCOVER_SETTLE_INTERVAL_S)
+                                        await collector.check_runtime_access()
+                                        settle_retries += 1
+                                        fresh_profile, fresh_apis_raw, tables_summary, api_choices = await _probe_target_page()
+                                        has_business_api = any(
+                                            not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
+                                            for a in api_choices
                                         )
-                                        if ok_prof:
-                                            fresh_profile = _parse_browser_json_payload(prof_txt)
-                                        ok_api, api_txt = await asyncio.wait_for(
-                                            collector.read_registered_browser(
-                                                "workbench_list_apis",
-                                                {"since_seq": nav_start_seq} if nav_start_seq > 0 else {},
-                                            ),
-                                            timeout=12.0,
-                                        )
-                                        if ok_api:
-                                            api_obj = _parse_browser_json_payload(api_txt)
-                                            if isinstance(api_obj.get("apis"), list):
-                                                fresh_apis_raw = api_obj["apis"]
+                                        if has_business_api or (not is_spa_post_nav and tables_summary):
+                                            break
                                 fresh_url = str(nav_meta.get("url") or fresh_profile.get("url") or page_snapshot.get("url") or "")
                                 if isinstance(fresh_profile.get("enum_dictionaries"), list):
                                     collector.enum_dictionaries = [
                                         d for d in fresh_profile["enum_dictionaries"][:12]
                                         if isinstance(d, dict) and isinstance(d.get("map"), dict)
                                     ]
-                                tables_summary = fresh_profile.get("tables") if isinstance(fresh_profile.get("tables"), list) else []
                                 fresh_excerpt = str(fresh_profile.get("text_excerpt") or fresh_profile.get("textExcerpt") or "").strip()
                                 if not fresh_excerpt:
                                     summary_parts = [str(fresh_profile.get("title") or "").strip()]
@@ -4317,20 +5026,28 @@ class WorkbenchRuntimeBridge:
                                         "textExcerpt": fresh_excerpt[:2500],
                                     }
                                     binding = _compute_binding(fresh_url)
-                                fresh_profile_apis = fresh_profile.get("apis") if isinstance(fresh_profile.get("apis"), list) else []
-                                fresh_apis_merged = _merge_profile_api_alignments(
-                                    fresh_apis_raw or fresh_profile_apis,
-                                    fresh_profile_apis,
-                                )
-                                api_choices = api_catalog(context_tab_id, fresh_apis_merged, referenced_tabs, trial=trial_requested)
-                                if not api_choices and not tables_summary:
+                                if not tables_summary and not has_business_api:
+                                    _log_workbench_diag(
+                                        level=logging.INFO,
+                                        session_id=wb_session_id,
+                                        turn_id=turn_id,
+                                        req_id=safe_req_id,
+                                        stage="discovering",
+                                        reason=(
+                                            f"apis={len(api_choices)} meta_only={int(bool(api_choices))} "
+                                            f"tables=0 settle_retries={settle_retries} source_not_found=1"
+                                        ),
+                                        duration_ms=int((time.monotonic() - turn_t0) * 1000),
+                                    )
                                     stop_plan(
                                         "sourceNotFound",
                                         menu_desc or None,
                                         stage="discovering",
                                         recovery={
                                             "action": "continue_on_current_page",
-                                            "target_menu": list(nav_target.menu_path) if nav_target else [],
+                                            "target_menu": list(active_menu_path) or (
+                                                list(staged_intent.navigation.menu_path) if staged_intent.navigation else []
+                                            ),
                                             "original_prompt": user_prompt,
                                             "blocked_url": fresh_url,
                                         },
@@ -4375,6 +5092,7 @@ class WorkbenchRuntimeBridge:
                                     stage="discovering",
                                     reason=(
                                         f"apis={len(api_choices)} tables={len(tables_summary)} "
+                                        f"settle_retries={settle_retries} "
                                         f"top_keys={len(api_choices[0].get('sampleKeys') or []) if api_choices else 0} "
                                         f"observed_keys={api_choices[0].get('observedKeyCount', 0) if api_choices else 0} "
                                         f"truncated={int(bool(api_choices[0].get('schemaTruncated'))) if api_choices else 0} "
@@ -4499,12 +5217,13 @@ class WorkbenchRuntimeBridge:
                                     api_choices = fresh_context["apis"]
                                 if intent.route == "clarify":
                                     stop_plan(
-                                        "clarify",
+                                        "sourceFieldUnresolved",
                                         intent.question,
                                         stage="binding",
                                         recovery={
-                                            "action": "edit_prompt",
+                                            "action": "continue_on_current_page",
                                             "original_prompt": user_prompt,
+                                            "blocked_url": fresh_url,
                                         },
                                     )
                                     return
@@ -4525,10 +5244,152 @@ class WorkbenchRuntimeBridge:
                                     ),
                                     duration_ms=int((time.monotonic() - bind_t0) * 1000),
                                 )
-                            if intent.route != "data":
+                            elif intent.route in {"navigation", "action", "general"} and (
+                                (intent.navigation is not None and intent.navigation.menu_path)
+                                or authorized_nav_override
+                            ):
+                                non_data_nav_handled = True
+                                stage_tracker.finish("done", summarize_intent_for_progress(intent))
+                                if resume_on_current_page:
+                                    if intent.route == "navigation":
+                                        opened_label = (
+                                            " → ".join(active_menu_path)
+                                            if active_menu_path
+                                            else (
+                                                " → ".join(intent.navigation.menu_path)
+                                                if intent.navigation and intent.navigation.menu_path
+                                                else "目标页面"
+                                            )
+                                        )
+                                        collector.step_counter += 1
+                                        completed_direct_nav_reply = f"已确认并停留在「{opened_label}」页面。"
+                                    else:
+                                        _sync_turn_context_rail()
+                                else:
+                                    nav_target_tid = (
+                                        (intent.navigation.tab_id if intent.navigation else None)
+                                        or (chosen_nav_choice.target_tab_id if chosen_nav_choice is not None else None)
+                                        or context_tab_id
+                                    )
+                                    nav_target_aid = collector.read_target_tabs.get(nav_target_tid or "", "") or app_id
+                                    if (
+                                        intent.navigation is not None
+                                        and intent.navigation.app_hint
+                                        and not intent.navigation.tab_id
+                                        and (chosen_nav_choice is None or not chosen_nav_choice.target_tab_id)
+                                    ):
+                                        probe_plan = TabReadPlan(
+                                            alias="nav_target",
+                                            app_hint=intent.navigation.app_hint,
+                                            menu_path=list(intent.navigation.menu_path),
+                                            goal_hint=intent.navigation.target_hint or intent.navigation.menu_path[-1],
+                                        )
+                                        res_tid, res_aid, _ = await _ms_resolve_tab_for_plan(
+                                            _build_multi_source_ctx(), probe_plan,
+                                        )
+                                        if not res_tid:
+                                            return
+                                        nav_target_tid, nav_target_aid = res_tid, res_aid or app_id
+                                    is_sec_nav = bool(nav_target_tid and nav_target_tid != context_tab_id)
+                                    nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(
+                                        intent.navigation,
+                                        target_tab_id=nav_target_tid,
+                                        target_app_id=nav_target_aid,
+                                    )
+                                    if not nav_ok:
+                                        return
+                                    if intent.route in {"navigation", "general"}:
+                                        collector.step_counter += 1
+                                    fresh_url = str(nav_meta.get("url") or ("" if is_sec_nav else page_snapshot.get("url") or ""))
+                                    fresh_title = "" if is_sec_nav else str(page_snapshot.get("title") or "")
+                                    fresh_excerpt = "" if is_sec_nav else str(page_snapshot.get("textExcerpt") or "")
+                                    if is_sec_nav and nav_target_tid:
+                                        sec_origins = collector.origins_for_tab(nav_target_aid, nav_target_tid)
+                                        if collector.read_secondary_browser is not None and sec_origins:
+                                            try:
+                                                async with collector.browser_read_lock:
+                                                    p_sec = await asyncio.wait_for(
+                                                        collector.read_secondary_browser(nav_target_tid, "workbench_page_profile", {}),
+                                                        timeout=10.0,
+                                                    )
+                                                if p_sec is not None and p_sec[0]:
+                                                    p_obj = _parse_browser_json_payload(p_sec[1])
+                                                    cand_url = str(p_obj.get("url") or "").strip()
+                                                    if cand_url and _web_origin(cand_url) in sec_origins:
+                                                        fresh_url = cand_url
+                                                        fresh_title = str(p_obj.get("title") or fresh_title)
+                                            except Exception:
+                                                pass
+                                    elif collector.read_registered_browser is not None and allowed_origins:
+                                        try:
+                                            async with collector.browser_read_lock:
+                                                ok_p, p_txt = await asyncio.wait_for(
+                                                    collector.read_registered_browser("workbench_page_profile", {}),
+                                                    timeout=10.0,
+                                                )
+                                            if ok_p:
+                                                p_obj = _parse_browser_json_payload(p_txt)
+                                                cand_url = str(p_obj.get("url") or "").strip()
+                                                if cand_url and _web_origin(cand_url) in allowed_origins:
+                                                    fresh_url = cand_url
+                                                    fresh_title = str(p_obj.get("title") or fresh_title)
+                                                    cand_excerpt = str(p_obj.get("text_excerpt") or p_obj.get("textExcerpt") or "").strip()
+                                                    if cand_excerpt:
+                                                        fresh_excerpt = cand_excerpt[:2500]
+                                        except Exception:
+                                            pass
+                                    if not is_sec_nav and fresh_url and (not allowed_origins or _web_origin(fresh_url) in allowed_origins):
+                                        page_snapshot = {
+                                            **page_snapshot,
+                                            "url": fresh_url,
+                                            "title": fresh_title,
+                                            **({"textExcerpt": fresh_excerpt} if fresh_excerpt else {}),
+                                        }
+                                        binding = _compute_binding(fresh_url)
+                                    path_desc = " → ".join(active_menu_path) if active_menu_path else menu_desc
+                                    if intent.route == "navigation":
+                                        disclosed = nav_meta.get("disclosed_match")
+                                        if nav_meta.get("memory_hit") is True and isinstance(disclosed, dict) and disclosed.get("actual"):
+                                            completed_direct_nav_reply = (
+                                                f"已按已确认记忆为您打开「{path_desc or disclosed['actual']}」页面"
+                                                f"（对应请求：{disclosed.get('requested') or menu_desc}）。"
+                                            )
+                                        elif isinstance(disclosed, dict) and disclosed.get("actual") and disclosed.get("requested"):
+                                            completed_direct_nav_reply = (
+                                                f"已为您打开「{path_desc or disclosed['actual']}」页面"
+                                                f"（对应请求：{disclosed['requested']}）。"
+                                            )
+                                        else:
+                                            completed_direct_nav_reply = f"已为您打开「{path_desc or '目标'}」页面。"
+                                    else:
+                                        _sync_turn_context_rail()
+                                        query += (
+                                            f"\n[已通过菜单导航引擎到达目标页「{path_desc}」"
+                                            f"（{fresh_url}），请直接在当前页面完成后续操作，无需重复点击菜单]"
+                                        )
+                            if intent.route == "action" and intent.fill_target is not None:
+                                non_data_nav_handled = True
+                                stage_tracker.finish("done", summarize_intent_for_progress(intent))
+                                fill_ok_act, inspected_act = await _ms_prepare_fill_target(
+                                    _build_multi_source_ctx(), intent.fill_target,
+                                )
+                                if not fill_ok_act or inspected_act is None:
+                                    return
+                                query += (
+                                    "\n[Target form inspected by host for cross-tab prefill]\n"
+                                    "Use `workbench_propose_fill_plan` with `target_tab_id="
+                                    + json.dumps(inspected_act.tab_id, ensure_ascii=False)
+                                    + "` and exact `field_id` values from the schema below (never click submit):\n"
+                                    + json.dumps(inspected_act.to_llm_payload(), ensure_ascii=False)
+                                )
+                            if intent.route != "data" and not non_data_nav_handled:
                                 stage_tracker.finish("done", summarize_intent_for_progress(intent))
                         collector.evidence.intent = intent
-                        collector.requested_full_scope = bool(contract) or intent.full_scope
+                        collector.requested_full_scope = (
+                            bool(contract)
+                            or intent.full_scope
+                            or any(p.full_scope for p in intent.tab_plans)
+                        )
                         collector.requested_reconciliation = bool(intent.comparisons)
                         if intent.route == "data":
                             # Populate generic human-readable field labels from prior turn, recipe, host tableAlignment & staged hints.
@@ -4793,7 +5654,7 @@ class WorkbenchRuntimeBridge:
                             "recoverable": True,
                         })
                         return
-                    if collector.full_scope_unverified and not collector.can_deliver_observed_review:
+                    if collector.full_scope_unverified and not collector.can_deliver_any_observed_review:
                         raw_reason = str(getattr(collector, "collection_failure_reason", "") or "").strip()
                         detail_reason = (
                             raw_reason if raw_reason in _SURFACED_COLLECTION_REASON_KEYS else "FULL_SCOPE_UNVERIFIED"
@@ -4835,7 +5696,7 @@ class WorkbenchRuntimeBridge:
                             "detail_key": "workbenchCollection.reason.CALCULATION_UNVERIFIED", "recoverable": True,
                         })
                         return
-                    if collector.calculation_pending and not collector.can_deliver_observed_review:
+                    if collector.calculation_pending and not collector.can_deliver_any_observed_review:
                         codes = set(collector.calculation_issues.values())
                         reason = "CALCULATION_CONFLICT" if "CALCULATION_CONFLICT" in codes else "CALCULATION_UNVERIFIED"
                         _emit("turn.incomplete", {
@@ -4868,7 +5729,7 @@ class WorkbenchRuntimeBridge:
                             verification["candidate"] = None
                             if not (tool_span_seq or collector.step_counter or collector.delivered_artifacts):
                                 verification.update(status="incomplete", missing=["execution"])
-                        if verification["status"] == "reply" and (
+                        if verification["status"] == "reply" and completed_direct_nav_reply is None and (
                             claims_execution(final_text) or hints and not hints.advice
                             and not (collector.step_counter or tool_span_seq or collector.delivered_artifacts)
                             and (any(c.isdigit() for c in final_text) or re.search("一致|成功", final_text))
@@ -4894,6 +5755,21 @@ class WorkbenchRuntimeBridge:
                                 next_plan = TaskPlan.issue(
                                     user_prompt, intent, binding, TaskContract.parse(verification["candidate"]),
                                 )
+                        if completed_direct_nav_reply is not None and verification["status"] == "observed":
+                            verification["host_summary"] = completed_direct_nav_reply
+                        elif (
+                            intent is not None
+                            and intent.route == "multi_source"
+                            and intent.fill_target is not None
+                            and verification["status"] == "observed"
+                            and not verification.get("sql_summaries")
+                            and collector.fill_plan
+                        ):
+                            target_label = collector.fill_plan_target_app_name or intent.fill_target.app_hint
+                            verification["host_summary"] = (
+                                f"已基于采集数据生成「{target_label}」表单预填建议（共 {len(collector.fill_plan)} 项），"
+                                "请复核后点击切页高亮预填。"
+                            )
                         verification["request_id"] = payload.get("turn_request_id")
                         await collector.check_runtime_access()
                         if verification["status"] == "incomplete":
@@ -4980,10 +5856,45 @@ class WorkbenchRuntimeBridge:
                                 source_meta=first_src,
                                 page_url=str(page_snapshot.get("url") or ""),
                                 menu_path=active_menu_path,
+                                nav_fingerprint=active_nav_fingerprint,
                                 field_labels=collector.field_labels,
                                 replaces_recipe_id=active_recipe.recipe_id if (active_recipe and recipe_drifted) else None,
                                 replaces_recipe_name=active_recipe.name if (active_recipe and recipe_drifted) else None,
                             )
+                    if (verification or {}).get("status") in {"verified", "observed"} or (
+                        non_data_nav_handled and (verification or {}).get("status") == "reply"
+                    ):
+                        for mem_app_id, mem_pending in pending_nav_memories:
+                            target_mem = _open_nav_memory_for_app(mem_app_id)
+                            if target_mem is not None:
+                                try:
+                                    await asyncio.to_thread(
+                                        target_mem.record_user_confirmed,
+                                        origin=mem_pending.origin,
+                                        requested_path=mem_pending.requested_path,
+                                        resolved_path=mem_pending.resolved_path,
+                                        fingerprint=mem_pending.fingerprint,
+                                        confirmed_by="user",
+                                    )
+                                except Exception:
+                                    pass
+                        confirmed_keys = {
+                            (mem_app_id, mem_pending.origin, tuple(mem_pending.requested_path))
+                            for mem_app_id, mem_pending in pending_nav_memories
+                        }
+                        for hit_app_id, hit_origin, hit_path in memory_hit_turns:
+                            if (hit_app_id, hit_origin, tuple(hit_path)) in confirmed_keys:
+                                continue
+                            target_mem = _open_nav_memory_for_app(hit_app_id)
+                            if target_mem is not None:
+                                try:
+                                    await asyncio.to_thread(
+                                        target_mem.record_hit_success,
+                                        hit_origin,
+                                        hit_path,
+                                    )
+                                except Exception:
+                                    pass
                     _log_workbench_diag(
                         level=logging.INFO,
                         session_id=wb_session_id,
@@ -5083,6 +5994,7 @@ class WorkbenchRuntimeBridge:
             try:
                 await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, "turn.started", exec_mode)
                 entry.active_turn_id = turn_id
+                entry.active_cancel_event = Event()
                 task = asyncio.create_task(_run_agent())
                 entry.active_task = task
                 task.add_done_callback(lambda _finished: event_queue.put_nowait(None))
@@ -5148,7 +6060,11 @@ class WorkbenchRuntimeBridge:
                         )):
                             entry.pending_plan = next_plan
                             yield _sse_frame("ui.task_plan", next_plan.preview())
-                        allow_text = runtime_session is None or (ev_data.get("verification") or {}).get("status") == "reply"
+                        allow_text = (
+                            runtime_session is None
+                            or (ev_data.get("verification") or {}).get("status") == "reply"
+                            or completed_direct_nav_reply is not None
+                        )
                         if allow_text and checked_answer is not None and (
                             ev_type == "turn.done" or ev_data.get("code") == "WORKBENCH_ITERATION_LIMIT"
                         ):
@@ -5170,6 +6086,9 @@ class WorkbenchRuntimeBridge:
                 task = entry.active_task
                 entry.active_task = None
                 entry.active_turn_id = None
+                if entry.active_cancel_event is not None:
+                    entry.active_cancel_event.set()
+                    entry.active_cancel_event = None
                 entry.last_used = time.monotonic()
                 with CancelScope(shield=True):
                     if task is not None:
@@ -6234,6 +7153,17 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             return JSONResponse({"ok": False, "error": exc.code}, status_code=exc.status)
         return JSONResponse(
             {"ok": True} if accepted else {"ok": False, "error": "TAB_OPEN_NOT_PENDING"},
+            status_code=200 if accepted else 404,
+        )
+
+    @router.post("/form-inspected", dependencies=[Depends(_require_same_origin)])
+    async def complete_workbench_form_inspect(receipt: FormInspectReceipt) -> JSONResponse:
+        try:
+            accepted = await bridge.complete_form_inspect(receipt)
+        except WorkbenchError as exc:
+            return JSONResponse({"ok": False, "error": exc.code}, status_code=exc.status)
+        return JSONResponse(
+            {"ok": True} if accepted else {"ok": False, "error": "FORM_INSPECT_NOT_PENDING"},
             status_code=200 if accepted else 404,
         )
 

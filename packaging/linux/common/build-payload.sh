@@ -146,6 +146,13 @@ if [[ ! -d "${DESKTOP_DIR}/workpal_updates" ]]; then
 fi
 cp -a "${DESKTOP_DIR}/workpal_updates" "${APP_DIR}/workpal_updates"
 
+# Workbench menu-navigation primitives are a directory module required by target_mcp_wrapper.cjs.
+if [[ ! -d "${DESKTOP_DIR}/workbench_nav" ]]; then
+    echo "ERROR: Workbench navigation module is missing: ${DESKTOP_DIR}/workbench_nav" >&2
+    exit 1
+fi
+cp -a "${DESKTOP_DIR}/workbench_nav" "${APP_DIR}/workbench_nav"
+
 if [[ -n "${WORKPAL_INSTALL_DESCRIPTION_DIR:-}" ]]; then
     mkdir -p "${APP_DIR}/workpal-update"
     for update_file in install-description.json install-description.sig.json trust.json; do
@@ -155,6 +162,16 @@ if [[ -n "${WORKPAL_INSTALL_DESCRIPTION_DIR:-}" ]]; then
         fi
         cp "${WORKPAL_INSTALL_DESCRIPTION_DIR}/${update_file}" "${APP_DIR}/workpal-update/${update_file}"
     done
+fi
+
+if [[ -n "${GENESIS_ENV_CONFIG_PATH:-}" ]]; then
+    if [[ ! -f "${GENESIS_ENV_CONFIG_PATH}" ]]; then
+        echo "ERROR: Genesis packaged environment config file not found: ${GENESIS_ENV_CONFIG_PATH}" >&2
+        exit 1
+    fi
+    "${PYTHON_BIN:-python3}" -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data, dict), "JSON root must be an object"' "${GENESIS_ENV_CONFIG_PATH}"
+    cp "${GENESIS_ENV_CONFIG_PATH}" "${APP_DIR}/genesis-env.json"
+    echo "  Bundled genesis-env.json from ${GENESIS_ENV_CONFIG_PATH}"
 fi
 
 # Copy icons & loading logo
@@ -242,6 +259,13 @@ REQUIRED_PAYLOAD_PATHS=(
     "resources/app/workpal_updates/verification.cjs"
     "resources/app/workpal_updates/ipc.cjs"
     "resources/app/workpal_updates/package.json"
+    "resources/app/workbench_nav/index.cjs"
+    "resources/app/workbench_nav/scan.cjs"
+    "resources/app/workbench_nav/scan_dom.cjs"
+    "resources/app/workbench_nav/act.cjs"
+    "resources/app/workbench_nav/verify.cjs"
+    "resources/app/workbench_nav/shot.cjs"
+    "resources/app/workbench_nav/safety.cjs"
     "resources/app/logo.png"
     "resources/app/dist/index.html"
     "resources/backend/${BUILD_EXECUTABLE_NAME}"

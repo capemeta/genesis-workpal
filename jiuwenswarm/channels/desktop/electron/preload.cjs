@@ -46,6 +46,7 @@ const desktopApi = Object.freeze({
   apiBase: frontendOnly ? 'http://127.0.0.1:19000' : '',
   wsBase: frontendOnly ? 'ws://127.0.0.1:19000' : '',
   minimizeWindow: () => invoke('desktop:minimize-window'),
+  focusWindow: () => invoke('desktop:focus-window'),
   toggleFullscreenWindow: () => invoke('desktop:toggle-fullscreen-window'),
   closeWindow: () => invoke('desktop:close-window'),
   getCloseAction: () => invoke('desktop:get-close-action'),
@@ -85,6 +86,8 @@ const desktopApi = Object.freeze({
   selectLocalFiles: (allowMultiple, initialDir) => invoke('desktop:select-local-files', allowMultiple, initialDir),
   selectLocalFilePath: (initialPath, title) => invoke('desktop:select-local-file-path', initialPath, title),
   describeLocalFiles: paths => invoke('desktop:describe-local-files', paths),
+  detectLocalApp: appId => invoke('desktop:detect-local-app', appId),
+  openLocalApp: appId => invoke('desktop:open-local-app', appId),
   openLocalFile: filePath => invoke('desktop:open-local-file', filePath),
   showItemInFolder: filePath => invoke('desktop:show-item-in-folder', filePath),
   describeDroppedFiles: files => {

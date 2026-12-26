@@ -1,16 +1,21 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { toast } from '../../components/ui/Toast/toastStore';
+import { detectLocalWps, openLocalWps } from './localApps';
 import { WorkbenchAppIcon } from './WorkbenchAppIcon';
 import { resolveEffectiveIcon, useWorkbenchStore } from './useWorkbenchStore';
+import wpsIconUrl from './wps-icon.svg';
 
 interface WorkbenchRailDockProps {
   activeNav: string;
 }
 
 /**
- * Compact left-rail quick-launch dock (max 5 pinned apps).
- * Renders nothing when no apps are docked so pure-AI users see zero visual noise.
+ * Compact left-rail quick-launch dock (max 5 pinned apps + optional local WPS).
+ * Renders nothing when no apps are docked and WPS is not installed.
  */
 export function WorkbenchRailDock({ activeNav }: WorkbenchRailDockProps) {
+  const { t } = useTranslation();
   const initialized = useWorkbenchStore((s) => s.initialized);
   const orgApps = useWorkbenchStore((s) => s.orgApps);
   const personalApps = useWorkbenchStore((s) => s.personalApps);
@@ -20,11 +25,26 @@ export function WorkbenchRailDock({ activeNav }: WorkbenchRailDockProps) {
   const loadCatalog = useWorkbenchStore((s) => s.loadCatalog);
   const openApp = useWorkbenchStore((s) => s.openApp);
 
+  const [wpsInstalled, setWpsInstalled] = useState(false);
+  const openingWpsRef = useRef(false);
+
   useEffect(() => {
     if (!initialized) {
       void loadCatalog(true);
     }
   }, [initialized, loadCatalog]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void detectLocalWps().then((status) => {
+      if (!cancelled) {
+        setWpsInstalled(status.installed);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const dockedApps = useMemo(() => {
     const allAppsMap = new Map([...orgApps, ...personalApps].map((app) => [app.app_id, app]));
@@ -33,17 +53,51 @@ export function WorkbenchRailDock({ activeNav }: WorkbenchRailDockProps) {
       .filter((app): app is NonNullable<typeof app> => Boolean(app));
   }, [orgApps, personalApps, preferences.dock_ids]);
 
-  if (dockedApps.length === 0) {
+  const handleOpenWps = async () => {
+    if (openingWpsRef.current) return;
+    openingWpsRef.current = true;
+    try {
+      const result = await openLocalWps();
+      if (!result.ok) {
+        if (result.error === 'not_installed') {
+          setWpsInstalled(false);
+          toast.open({ content: t('workbenchDock.wpsNotInstalled'), variant: 'warning' });
+        } else {
+          toast.open({ content: t('workbenchDock.wpsOpenFailed'), variant: 'error' });
+        }
+      }
+    } finally {
+      openingWpsRef.current = false;
+    }
+  };
+
+  if (dockedApps.length === 0 && !wpsInstalled) {
     return null;
   }
 
   return (
     <div className="gwb-rail-dock" data-testid="workbench-rail-dock">
       <div className="gwb-rail-dock__divider" aria-hidden="true" />
-      <span className="gwb-rail-dock__caption">常用</span>
+      <span className="gwb-rail-dock__caption">{t('workbenchDock.caption')}</span>
       <div className="gwb-rail-dock__list">
+        {wpsInstalled ? (
+          <button
+            type="button"
+            className="gwb-rail-dock__item"
+            data-testid="workbench-rail-dock-wps"
+            title={t('workbenchDock.wpsTooltip')}
+            aria-label={t('workbenchDock.wpsLabel')}
+            onClick={() => {
+              void handleOpenWps();
+            }}
+          >
+            <span className="gwb-app-icon gwb-app-icon--sm gwb-app-icon--image" aria-hidden="true">
+              <img src={wpsIconUrl} alt="" className="gwb-app-icon__img" draggable={false} />
+            </span>
+          </button>
+        ) : null}
         {dockedApps.map((app) => {
-          const isOpen = openTabs.some((t) => t.appId === app.app_id);
+          const isOpen = openTabs.some((tItem) => tItem.appId === app.app_id);
           const isCurrent = activeNav === 'appMarket' && openTabs.some((tab) => tab.tabId === activeTabId && tab.appId === app.app_id);
           const icon = resolveEffectiveIcon(app, preferences);
           return (
@@ -51,7 +105,7 @@ export function WorkbenchRailDock({ activeNav }: WorkbenchRailDockProps) {
               key={app.app_id}
               type="button"
               className={`gwb-rail-dock__item${isCurrent ? ' gwb-rail-dock__item--active' : ''}`}
-              title={`${app.name}${isOpen ? '（运行保活中）' : ''}`}
+              title={`${app.name}${isOpen ? t('workbenchDock.keepAliveSuffix') : ''}`}
               aria-label={app.name}
               onClick={() => {
                 void openApp(app, { navigateToPage: true });

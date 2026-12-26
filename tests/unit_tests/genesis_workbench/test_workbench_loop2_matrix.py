@@ -209,8 +209,23 @@ async def test_t04_wide_table_truncated_schema_expands_once_and_delivers_exact_r
     async def fake_read(tool_name: str, args: dict):
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
-            return True, json.dumps({"ok": True, "url": ORIGIN + "/procurement/ledger", "new_apis": 1})
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "采购台账", "kind": "link", "visible": True,
+                    "path": ["采购管理"], "href_path": "/procurement/ledger", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/procurement/ledger", "nav_start_seq": 1,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/procurement/ledger",

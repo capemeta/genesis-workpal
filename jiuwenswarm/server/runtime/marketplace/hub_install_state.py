@@ -24,9 +24,16 @@ _LOCK_TIMEOUT = 5.0
 
 
 def normalize_install_source_id(source_id: str | None) -> str:
-    """Default Hub install provenance when ledger / callers omit ``source_id``."""
+    """Default Hub install provenance when ledger / callers omit ``source_id``.
+
+    私有 Hub 场景返回启元平台来源标识，公网默认保持 openjiuwen-hub 兼容旧台账。
+    """
     value = str(source_id or "").strip()
-    return value or OPENJIUWEN_HUB_SOURCE_ID
+    if value:
+        return value
+    from jiuwenswarm.genesis_platform_hub import hub_source_id
+
+    return hub_source_id()
 
 
 def ledger_key(source_id: str | None, asset_id: str) -> str:
@@ -116,7 +123,16 @@ class HubInstallStateStore:
                 continue
             record = HubInstallRecord.from_dict(value)
             if record is not None:
-                result[ledger_key(record.source_id, record.asset_id)] = record
+                key_source = record.source_id
+                try:
+                    from jiuwenswarm.genesis_platform_hub import hub_source_id, is_private_hub_configured
+
+                    if record.source_id == "openjiuwen-hub" and is_private_hub_configured():
+                        # 双标识兼容读取：私有 Hub 模式下旧默认来源视为当前平台来源
+                        key_source = hub_source_id()
+                except Exception:  # noqa: BLE001 - 策略模块异常时回退原键
+                    key_source = record.source_id
+                result[ledger_key(key_source, record.asset_id)] = record
         return result
 
     def _transaction(self, change) -> None:

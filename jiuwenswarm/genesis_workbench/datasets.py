@@ -297,6 +297,20 @@ def _read_metadata(directory: Path, *, expected_id: str | None = None) -> dict[s
     source_tab_id = metadata.get("source_tab_id")
     if source_kind in {"visible_table", "api_capture", "vision_extract", "mcp_snapshot"} and isinstance(source_tab_id, str) and re.fullmatch(r"tab_[a-f0-9]{32}", source_tab_id):
         summary["source_tab_id"] = source_tab_id
+    source_app_name = metadata.get("source_app_name")
+    if isinstance(source_app_name, str):
+        clean_app_name = source_app_name.strip()[:80]
+        if clean_app_name and not sensitive_field(clean_app_name):
+            summary["source_app_name"] = clean_app_name
+    raw_menu_path = metadata.get("source_menu_path")
+    if isinstance(raw_menu_path, list):
+        clean_menu = [
+            seg.strip()[:60]
+            for seg in raw_menu_path[:5]
+            if isinstance(seg, str) and seg.strip() and not sensitive_field(seg.strip())
+        ]
+        if clean_menu:
+            summary["source_menu_path"] = clean_menu
     evidence = _page_evidence(metadata.get("page_evidence"))
     if source_kind == "visible_table" and evidence:
         summary["page_evidence"] = evidence
@@ -713,6 +727,8 @@ def save_dataset(
     query_meta: dict[str, Any] | None = None,
     page_fingerprint: str | None = None,
     source_tab_id: str | None = None,
+    source_app_name: str | None = None,
+    source_menu_path: list[str] | tuple[str, ...] | None = None,
     page_evidence: dict[str, Any] | None = None,
     verified_coverage: bool = False,
     coverage: dict[str, Any] | None = None,
@@ -774,6 +790,18 @@ def save_dataset(
         metadata["page_fingerprint"] = page_fingerprint
     if source_kind in {"visible_table", "api_capture", "vision_extract"} and source_tab_id and re.fullmatch(r"tab_[a-f0-9]{32}", source_tab_id):
         metadata["source_tab_id"] = source_tab_id
+    if isinstance(source_app_name, str):
+        clean_app_name = source_app_name.strip()[:80]
+        if clean_app_name and not sensitive_field(clean_app_name):
+            metadata["source_app_name"] = clean_app_name
+    if isinstance(source_menu_path, (list, tuple)):
+        clean_menu = [
+            seg.strip()[:60]
+            for seg in list(source_menu_path)[:5]
+            if isinstance(seg, str) and seg.strip() and not sensitive_field(seg.strip())
+        ]
+        if clean_menu:
+            metadata["source_menu_path"] = clean_menu
     evidence = _page_evidence(page_evidence)
     if source_kind == "visible_table" and evidence and evidence["total_rows"] >= len(records):
         metadata["page_evidence"] = evidence

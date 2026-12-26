@@ -5,6 +5,9 @@ const SAFE_DIAG_VALUE_RE = /[^A-Za-z0-9_.:-]+/g;
 const GUIDANCE_DETAIL_KEYS = new Set([
   'workbenchPlan.clarify',
   'workbenchPlan.navigationRequired',
+  'workbenchPlan.chooseMenu',
+  'workbenchPlan.confirmMenu',
+  'workbenchPlan.ambiguousTab',
   'workbenchPlan.review',
   'workbenchPlan.reviewSnapshot',
   'workbenchPlan.reviewDraft',
@@ -66,14 +69,22 @@ export function formatWorkbenchSessionDiagnosticCode(sessionId: string | null | 
 export function shouldOfferUserDiagnosticCopy(
   message: Pick<
     WorkbenchAssistantMessage,
-    'errorCode' | 'errorDetailKey' | 'taskPlan' | 'historyVerification' | 'historyExecution'
+    'errorCode' | 'errorDetailKey' | 'taskPlan' | 'historyVerification' | 'historyExecution' | 'timeline'
   >,
   turnOutcome: WorkbenchTurnOutcome,
 ): boolean {
   if (turnOutcome !== 'failed' && turnOutcome !== 'incomplete' && turnOutcome !== 'blocked') return false;
   if (message.historyVerification === 'unknown' && message.historyExecution === 'ended') return false;
   if (message.errorCode && NON_FAULT_ERROR_CODES.has(message.errorCode)) return false;
-  if (message.errorDetailKey && GUIDANCE_DETAIL_KEYS.has(message.errorDetailKey)) return false;
   if (message.taskPlan) return false;
+  // Any concrete non-generic backend fault code (e.g. policy/egress/form errors) MUST
+  // always expose the diagnostic code copy button even if paired with a guidance detail key.
+  if (message.errorCode && message.errorCode !== 'WORKBENCH_PLAN_UNRESOLVED') {
+    return true;
+  }
+  if (message.errorDetailKey && GUIDANCE_DETAIL_KEYS.has(message.errorDetailKey)) {
+    // Clarify/guidance turns stay clutter-free unless an earlier tool or stage errored.
+    return Array.isArray(message.timeline) && message.timeline.some((span) => span?.status === 'error');
+  }
   return true;
 }

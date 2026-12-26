@@ -15,6 +15,7 @@ from jiuwenswarm.genesis_workbench.datasets import (
     ReadResult,
     is_clean_observed_aggregation,
     load_dataset,
+    sensitive_field,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
@@ -248,6 +249,8 @@ class TurnEvidence:
     navigation_via_spa_click: bool = False
     app_names: dict[str, str] = field(default_factory=dict)
     field_labels: dict[str, str] = field(default_factory=dict)
+    fill_plan_target_tab: str | None = None
+    fill_plan_count: int = 0
 
     def record_output(self, artifact: dict[str, Any], ids: list[str]) -> None:
         if not re.fullmatch(r"[a-f0-9]{64}", str(artifact.get("delivery_sha256"))) or not artifact.get("checked_artifact_ref"):
@@ -368,6 +371,18 @@ class TurnEvidence:
                 missing.append("chart")
         if self.intent:
             missing.extend(self.intent.gaps(self))
+            # P0-3: Multi-source joint analysis (>=2 systems, not pure fill) MUST execute
+            # a real SQL/reconciliation/aggregation calculation — never pretend observed via LLM hand-waving!
+            if (
+                self.intent.route == "multi_source"
+                and len(self.intent.tab_plans) >= 2
+                and self.intent.fill_target is None
+                and not any(
+                    str(r.get("source_kind") or "") in {"sql_query", "reconciliation", "aggregation"}
+                    for r in self.results.values()
+                )
+            ):
+                missing.append("metric")
         if hints and hints.action and not (self.sources or self.results or self.outputs):
             missing.append("execution")
         if (len({item["ref"] for item in self.deliveries}) != len(self.deliveries)
@@ -399,6 +414,8 @@ class TurnEvidence:
     def evaluate(self, directory: Path, prompt: str, has_answer: bool) -> dict[str, Any]:
         missing = self._missing(prompt, has_answer)
         facts = []
+        sql_summaries: list[dict[str, Any]] = []
+        is_multi_source = bool(self.intent is not None and self.intent.route == "multi_source")
         self.checked_datasets.clear()
         for key, meta in (self.sources | self.results).items():
             stored, rows = load_dataset(directory, key)
@@ -417,6 +434,8 @@ class TurnEvidence:
             result = stored.get("derivation") or {}
             is_verified_fact = result.get("status") == "verified"
             is_observed_fact = not self.contract and is_clean_observed_aggregation(stored, self.sources)
+            if is_multi_source and key in self.results and stored.get("source_kind") == "sql_query" and len(sql_summaries) < 4:
+                sql_summaries.append(self._build_sql_summary(key, stored, rows))
             if is_verified_fact or is_observed_fact:
                 definition = result["definition"]
                 grouped = definition.get("group_column") or definition.get("time_bucket")
@@ -441,6 +460,8 @@ class TurnEvidence:
                     "denominator": str(result["denominator"]) if result.get("denominator") is not None else None,
                     "comparisons": [item["left"] for item in definition.get("value_fields", [])],
                 })
+        if len(sql_summaries) > 1 and any(item.get("total_records", 0) > 0 for item in sql_summaries):
+            sql_summaries = [item for item in sql_summaries if item.get("total_records", 0) > 0]
         status = "incomplete" if missing else "verified" if self.contract else (
             "observed" if self.sources or self.results or self.outputs or self.count_observed else "reply"
         )
@@ -460,8 +481,97 @@ class TurnEvidence:
             **({"navigation_via_spa_click": True} if self.navigation_via_spa_click else {}),
             "version": 2, "turn_id": self.turn_id, "status": status, "missing": missing,
             "facts": facts, "sources": scopes, "deliveries": self.deliveries, "charts": sorted(self.charts),
+            **({"sql_summaries": sql_summaries} if sql_summaries else {}),
             "contract": plan, "contract_digest": sha256(json.dumps(
                 plan, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
             ).encode()).hexdigest() if plan else None,
             "candidate": self._candidate() if status == "observed" and (not self.intent or self.intent.route == "data") else None,
+        }
+
+    def _build_sql_summary(self, dataset_id: str, stored: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """Build a host-signed desensitized SQL summary for ``route='multi_source'``."""
+        raw_cols = [
+            str(col)[:80] for col in (stored.get("columns") or [])
+            if isinstance(col, str) and col.strip() and not sensitive_field(col)
+        ][:20]
+        if not raw_cols and rows:
+            raw_cols = [
+                str(col)[:80] for col in rows[0].keys()
+                if isinstance(col, str) and col.strip() and not sensitive_field(col)
+            ][:20]
+        preview_rows: list[dict[str, str | int | float | None]] = []
+        for row in rows[:20]:
+            if not isinstance(row, dict):
+                continue
+            item: dict[str, str | int | float | None] = {}
+            for col in raw_cols:
+                val = row.get(col)
+                if val is None or isinstance(val, (int, float)) and not isinstance(val, bool):
+                    item[col] = val
+                elif isinstance(val, bool):
+                    item[col] = "true" if val else "false"
+                else:
+                    item[col] = str(val)[:120]
+            preview_rows.append(item)
+        # Resolve leaf source datasets transitively so chained SQL queries (ds_sql_2 -> ds_sql_1 -> [ds_a, ds_b])
+        # still report accurate source provenance, captured_at timestamps, and partial coverage warnings.
+        raw_inputs = stored.get("input_dataset_ids") if isinstance(stored.get("input_dataset_ids"), list) else []
+        leaf_source_ids: list[str] = []
+        queue = list(raw_inputs)
+        visited: set[str] = set()
+        while queue and len(visited) < 32:
+            cur_id = queue.pop(0)
+            if not isinstance(cur_id, str) or cur_id in visited:
+                continue
+            visited.add(cur_id)
+            if cur_id in self.sources:
+                leaf_source_ids.append(cur_id)
+            elif cur_id in self.results:
+                parent_meta = self.results[cur_id]
+                parent_inputs = parent_meta.get("input_dataset_ids") if isinstance(parent_meta, dict) else None
+                if isinstance(parent_inputs, list):
+                    queue.extend(parent_inputs)
+        source_notes: list[dict[str, Any]] = []
+        seen_src: set[str] = set()
+        for src_id in leaf_source_ids or list(self.sources.keys()):
+            if src_id in seen_src:
+                continue
+            src_meta = self.sources.get(src_id)
+            if not isinstance(src_meta, dict):
+                continue
+            seen_src.add(src_id)
+            src_app_id = str(src_meta.get("source_app_id") or "")
+            src_app_name = (
+                str(src_meta.get("source_app_name") or "").strip()
+                or self.app_names.get(src_app_id, "")
+                or src_app_id
+                or "未知系统"
+            )[:80]
+            cov = src_meta.get("coverage") if isinstance(src_meta.get("coverage"), dict) else {}
+            cov_status = str(cov.get("status") or "unknown")
+            src_rows_count = int(src_meta.get("total_records") or 0)
+            src_pages_fetched = int(src_meta.get("pages_fetched") or 1)
+            suspected_single_page_cap = bool(
+                src_pages_fetched == 1
+                and cov_status == "unknown"
+                and src_rows_count in {10, 15, 20, 25, 30, 50, 100}
+            )
+            note: dict[str, Any] = {
+                "dataset_id": src_id,
+                "app_name": src_app_name,
+                "captured_at": str(src_meta.get("created_at") or ""),
+                "rows": src_rows_count,
+                "coverage_status": cov_status if cov_status in {"complete", "partial", "unknown"} else "unknown",
+                **({"suspected_single_page_cap": True} if suspected_single_page_cap else {}),
+            }
+            if isinstance(src_meta.get("source_menu_path"), list) and src_meta["source_menu_path"]:
+                note["menu_path"] = [str(seg)[:60] for seg in src_meta["source_menu_path"][:5] if seg]
+            source_notes.append(note)
+        return {
+            "dataset_id": dataset_id,
+            "name": str(stored.get("name") or dataset_id)[:120],
+            "total_records": int(stored.get("total_records") or len(rows)),
+            "columns": raw_cols,
+            "preview_rows": preview_rows,
+            "source_notes": source_notes,
         }

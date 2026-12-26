@@ -75,6 +75,7 @@ import { WorkbenchMentionMenu, type WorkbenchMentionItem } from './WorkbenchMent
 import { removeSlashQuery, WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
 import { CompletedSpanTimelineCard, LiveSpanTimelineCard, WorkbenchTurnStatus } from './WorkbenchSpanTimeline';
 import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
+import { WorkbenchNavChoiceCard, WorkbenchTabChoiceCard } from './WorkbenchNavChoiceCard';
 import { WorkbenchReviewNotice } from './WorkbenchReviewNotice';
 import { WorkbenchExtensionSupplementCard } from './assistants/WorkbenchExtensionSupplementCard';
 import { resolveBindingSourceLabelKey } from './assistants/assistantUxHelpers';
@@ -887,7 +888,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const attachments = useWorkbenchStore((s) => s.attachmentsByTab[tab.tabId] ?? EMPTY_ATTACHMENTS);
   const pendingAttachments = useWorkbenchStore((s) => s.pendingAttachmentsByTab[tab.tabId] ?? EMPTY_PENDING_ATTACHMENTS);
   const attachmentPreviewUrlById = useWorkbenchStore((s) => s.attachmentPreviewUrlById);
-  const undoAvailable = useWorkbenchStore((s) => Boolean(s.undoAvailableByTab[tab.tabId]));
+  const undoAvailableByTab = useWorkbenchStore((s) => s.undoAvailableByTab);
+  const undoAvailable = Boolean(undoAvailableByTab[tab.tabId]);
   const analyzing = useWorkbenchStore((s) => Boolean(s.analyzingByTab[tab.tabId]));
   const occupied = useWorkbenchStore(s => desktopOccupied(s, tab.tabId));
   const position = useWorkbenchStore(s => s.desktopQueue.indexOf(tab.tabId));
@@ -2762,15 +2764,37 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             )}
                           </span>
                           <div className="gwb-verdict__copy">
-                            <div className="gwb-verdict__title-row">
-                              <strong>{t(msg.taskPlan?.draft_id || msg.taskPlan?.intent.sources[0]?.kind === 'mcp'
-                                ? 'workbenchPlan.pending' : 'workbenchVerification.outcome.' + turnOutcome)}</strong>
-                              {turnOutcome === 'observed' && !(msg.taskPlan?.draft_id || msg.taskPlan?.intent.sources[0]?.kind === 'mcp') ? (
-                                <span className="gwb-verdict__badge gwb-verdict__badge--advisory">
-                                  {t('workbenchVerification.outcome.observedBadge')}
-                                </span>
-                              ) : null}
-                            </div>
+                            {(() => {
+                              const isPendingPlan = Boolean(
+                                msg.taskPlan?.draft_id || msg.taskPlan?.intent.sources[0]?.kind === 'mcp',
+                              );
+                              const isDataObserved =
+                                turnOutcome === 'observed' &&
+                                (
+                                  Boolean(msg.collections?.length) ||
+                                  Boolean(msg.analysisCharts?.length) ||
+                                  Boolean(msg.pageTrend) ||
+                                  Boolean(msg.verificationCandidate) ||
+                                  Boolean(msg.recipeCandidate) ||
+                                  Boolean(msg.excelArtifact) ||
+                                  Boolean(msg.artifacts?.length)
+                                );
+                              const outcomeTitleKey = isPendingPlan
+                                ? 'workbenchPlan.pending'
+                                : turnOutcome === 'observed' && !isDataObserved
+                                  ? 'workbenchVerification.outcome.actionObserved'
+                                  : 'workbenchVerification.outcome.' + turnOutcome;
+                              return (
+                                <div className="gwb-verdict__title-row">
+                                  <strong>{t(outcomeTitleKey)}</strong>
+                                  {isDataObserved && !isPendingPlan ? (
+                                    <span className="gwb-verdict__badge gwb-verdict__badge--advisory">
+                                      {t('workbenchVerification.outcome.observedBadge')}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              );
+                            })()}
                             {(msg.excelArtifact || msg.artifacts?.length) ? (
                               <div className="gwb-verdict__sub">
                                 {t(turnOutcome === 'completed' ? 'workbenchVerification.filesVerified' : 'workbenchVerification.reviewOnly')}
@@ -2794,11 +2818,79 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         className="gwb-ai-msg__markdown chat-markdown"
                         testId="workbench-ai-msg-markdown"
                       />
+                    ) : msg.role === 'assistant' && msg.content && /^(?:### |#### |- |> |\|)/m.test(msg.content) ? (
+                      <MarkdownRenderer
+                        content={msg.content}
+                        className="gwb-ai-msg__markdown chat-markdown"
+                        testId="workbench-ai-msg-markdown"
+                      />
                     ) : (
                       msg.content ? <div className="gwb-ai-msg__text">{msg.content}</div> : null
                     )}
                     {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg && msg.recovery ? (
                       <div className="gwb-recovery-actions" data-testid="workbench-recovery-actions">
+                        {msg.recovery.action === 'choose_tab' &&
+                        msg.recovery.original_prompt &&
+                        msg.recovery.tab_token &&
+                        msg.recovery.tab_options &&
+                        msg.recovery.tab_options.length > 0 ? (
+                          <WorkbenchTabChoiceCard
+                            key={msg.recovery.tab_token}
+                            recovery={msg.recovery}
+                            disabled={analyzing}
+                            t={t}
+                            onSelect={(tabChoice) => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, { tabChoice });
+                            }}
+                          />
+                        ) : null}
+                        {(msg.recovery.action === 'choose_menu' || msg.recovery.action === 'confirm_menu') &&
+                        msg.recovery.original_prompt &&
+                        msg.recovery.nav_token &&
+                        msg.recovery.options &&
+                        msg.recovery.options.length > 0 ? (
+                          <WorkbenchNavChoiceCard
+                            key={msg.recovery.nav_token}
+                            recovery={msg.recovery}
+                            targetAppLabel={
+                              msg.recovery.target_tab_id && msg.recovery.target_tab_id !== tab.tabId
+                                ? msg.recovery.target_app_name ||
+                                  openTabs.find((item) => item.tabId === msg.recovery?.target_tab_id)?.title ||
+                                  ''
+                                : undefined
+                            }
+                            disabled={analyzing}
+                            t={t}
+                            onSelect={(navChoice) => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              const mentionTabIds =
+                                rec.target_tab_id && rec.target_tab_id !== tab.tabId
+                                  ? [rec.target_tab_id]
+                                  : undefined;
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, {
+                                navChoice,
+                                ...(rec.resume_ticket_id ? { resumeTicketId: rec.resume_ticket_id } : {}),
+                                ...(mentionTabIds ? { mentionTabIds } : {}),
+                              });
+                            }}
+                            onContinueManual={() => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              const mentionTabIds =
+                                rec.target_tab_id && rec.target_tab_id !== tab.tabId
+                                  ? [rec.target_tab_id]
+                                  : undefined;
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, {
+                                resumeOnCurrentPage: true,
+                                ...(rec.resume_ticket_id ? { resumeTicketId: rec.resume_ticket_id } : {}),
+                                ...(mentionTabIds ? { mentionTabIds } : {}),
+                              });
+                            }}
+                          />
+                        ) : null}
                         {msg.recovery.action === 'continue_on_current_page' && msg.recovery.original_prompt ? (
                           <button
                             type="button"
@@ -2806,7 +2898,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             onClick={() => {
                               const rec = msg.recovery;
                               if (!rec?.original_prompt) return;
-                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, { resumeOnCurrentPage: true });
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, {
+                                resumeOnCurrentPage: true,
+                                ...(rec.resume_ticket_id ? { resumeTicketId: rec.resume_ticket_id } : {}),
+                              });
                             }}
                           >
                             {t('workbenchPlan.continueOnCurrentPage')}
@@ -3457,12 +3552,41 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           ) : null}
                         </div>
 
+                        {msg.fillPlanTargetTabId && msg.fillPlanTargetTabId !== tab.tabId ? (
+                          <div className="gwb-ai-plan-card__meta" data-testid="workbench-fill-cross-tab-meta">
+                            <span className="gwb-ai-plan-card__badge">
+                              {t('workbenchPlan.crossTabFillTarget', {
+                                app: msg.fillPlanTargetAppName || msg.fillPlanTargetTabId,
+                              })}
+                              {msg.fillPlanTargetUrlPath ? `（${msg.fillPlanTargetUrlPath}）` : ''}
+                            </span>
+                            {msg.fillPlanSourceAppName ? (
+                              <span className="gwb-ai-plan-card__source">
+                                {t('workbenchPlan.crossTabFillSource', { app: msg.fillPlanSourceAppName })}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+
                         <div className="gwb-ai-plan-list">
                           {msg.fillPlan.map((item) => (
                             <div key={item.field_id} className="gwb-ai-plan-row">
                               <div className="gwb-ai-plan-row__label">{item.label}</div>
                               <div className="gwb-ai-plan-row__val">{item.value}</div>
-                              <div className="gwb-ai-plan-row__src">来源：{item.source_reason}</div>
+                              <div className="gwb-ai-plan-row__src">
+                                来源：{item.source_reason}
+                                {item.provenance === 'ai_inferred' ? (
+                                  <span className="gwb-span-item__inline-arg" title={t('workbenchVerification.fillProvenanceAiInferred')}>
+                                    {' · '}
+                                    {t('workbenchVerification.fillProvenanceAiInferred')}
+                                  </span>
+                                ) : item.provenance === 'dataset_matched' ? (
+                                  <span className="gwb-span-item__inline-arg">
+                                    {' · '}
+                                    {t('workbenchVerification.fillProvenanceMatched')}
+                                  </span>
+                                ) : null}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -3479,30 +3603,47 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           </div>
                         ) : null}
 
-                        {!isHistoricalMsg ? (
-                          <div className="gwb-ai-plan-actions">
-                            <button
-                              type="button"
-                              className="gwb-btn-primary gwb-btn-sm"
-                              data-testid="workbench-apply-fill-plan"
-                              disabled={analyzing}
-                              onClick={() => void applyFillPlanToTab(tab.tabId, app, msg.id, msg.fillPlan || [])}
-                            >
-                              <Zap size={13} />
-                              {msg.fillAppliedCount != null ? '重新高亮填入' : '一键填入左侧表单'}
-                            </button>
-                            {undoAvailable ? (
+                        {!isHistoricalMsg ? (() => {
+                          const isCrossTabFill = Boolean(
+                            msg.fillPlanTargetTabId && msg.fillPlanTargetTabId !== tab.tabId,
+                          );
+                          const fillUndoTabId = isCrossTabFill && msg.fillPlanTargetTabId ? msg.fillPlanTargetTabId : tab.tabId;
+                          const canUndoFill = Boolean(undoAvailableByTab[fillUndoTabId]);
+                          const targetTabApp = isCrossTabFill
+                            ? [...orgApps, ...personalApps].find(
+                                (item) => item.app_id === msg.fillPlanTargetAppId,
+                              ) || null
+                            : app;
+                          const targetLabel = msg.fillPlanTargetAppName || targetTabApp?.name || '';
+                          return (
+                            <div className="gwb-ai-plan-actions">
                               <button
                                 type="button"
-                                className="gwb-btn-secondary gwb-btn-sm"
-                                onClick={() => void undoTabLastFill(tab.tabId, app)}
+                                className="gwb-btn-primary gwb-btn-sm"
+                                data-testid="workbench-apply-fill-plan"
+                                disabled={analyzing || (isCrossTabFill && msg.fillAppliedCount != null)}
+                                onClick={() => void applyFillPlanToTab(tab.tabId, app, msg.id, msg.fillPlan || [])}
                               >
-                                <RotateCcw size={12} />
-                                一键撤销
+                                <Zap size={13} />
+                                {isCrossTabFill
+                                  ? t('workbenchPlan.switchAndFillTarget', { app: targetLabel })
+                                  : msg.fillAppliedCount != null
+                                    ? '重新高亮填入'
+                                    : '一键填入左侧表单'}
                               </button>
-                            ) : null}
-                          </div>
-                        ) : null}
+                              {canUndoFill ? (
+                                <button
+                                  type="button"
+                                  className="gwb-btn-secondary gwb-btn-sm"
+                                  onClick={() => void undoTabLastFill(fillUndoTabId, targetTabApp)}
+                                >
+                                  <RotateCcw size={12} />
+                                  {t('workbenchPlan.crossTabFillUndo')}
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })() : null}
                       </div>
                     ) : null}
 

@@ -9,10 +9,12 @@ import {
   probeGenesisAuthConnectivity,
   refreshGenesisSession,
   requestGenesisSsoLaunch,
+  resetGenesisAuthConfig,
   startGenesisLogin,
   toGenesisAuthError,
   updateGenesisAuthConfig,
   type GenesisAuthConfig,
+  type GenesisAuthConfigUpdatePayload,
   type GenesisAuthErrorInfo,
   type GenesisAuthSessionStatus,
   type GenesisProbeResult,
@@ -21,6 +23,11 @@ import {
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
 import { useGenesisSkillsStore } from '../skills/useGenesisSkillsStore';
 import { useWorkbenchStore } from '../workbench/useWorkbenchStore';
+import {
+  broadcastGenesisAuthChange,
+  GENESIS_AUTH_STALE_EVENT,
+  subscribeGenesisAuthSync,
+} from './genesisAuthEvents';
 
 export type GenesisLoginPhase = 'idle' | 'starting' | 'waiting' | 'error';
 export type GenesisLoginDialogTab = 'login' | 'config';
@@ -57,7 +64,8 @@ interface GenesisAuthStoreState {
   refreshSession: (force?: boolean, silent?: boolean) => Promise<boolean>;
   logout: (unified?: boolean) => Promise<void>;
   openEcosystemApp: (targetApp: string, fallbackUrl: string) => Promise<void>;
-  saveConfig: (updates: Partial<Omit<GenesisAuthConfig, 'effective_redirect_uri'>>) => Promise<boolean>;
+  saveConfig: (updates: GenesisAuthConfigUpdatePayload) => Promise<boolean>;
+  resetConfig: () => Promise<boolean>;
   probeConnectivity: (
     overrides?: Partial<Pick<GenesisAuthConfig, 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
   ) => Promise<GenesisProbeResult | null>;
@@ -65,6 +73,7 @@ interface GenesisAuthStoreState {
 
 let pollTimer: number | null = null;
 let keepaliveTimer: number | null = null;
+let staleRefreshTimer: number | null = null;
 let messageListenerAttached = false;
 let keepaliveListenersAttached = false;
 let initPromise: Promise<void> | null = null;
@@ -161,6 +170,35 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
     if (generation === sessionGeneration) writeLastAuthIdentity(next);
   };
 
+  const clearUserSessionState = (generation: number) => {
+    useGenesisModelsStore.getState().clear();
+    useGenesisSkillsStore.getState().clear();
+    void useWorkbenchStore.getState().handleAuthChanged(false).catch(() => undefined);
+    if (generation === sessionGeneration) writeLastAuthIdentity(null);
+  };
+
+  const scheduleStaleRefresh = () => {
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+      void get().refreshStatus(true);
+      return;
+    }
+    if (staleRefreshTimer !== null) {
+      window.clearTimeout(staleRefreshTimer);
+    }
+    staleRefreshTimer = window.setTimeout(() => {
+      staleRefreshTimer = null;
+      void get().refreshStatus(true);
+    }, 300);
+  };
+
+  const notifySessionExpired = () => {
+    toast.open({
+      id: 'genesis-session-expired',
+      content: i18n.t('genesis.auth.sessionExpiredToast'),
+      variant: 'info',
+    });
+  };
+
   const handlePollTick = async () => {
     const flowId = get().activeFlowId;
     if (!flowId) {
@@ -192,6 +230,10 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           error: null,
           loginDialogOpen: false,
         });
+        broadcastGenesisAuthChange('login');
+        if (typeof window !== 'undefined' && window.jiuwenDesktop?.focusWindow) {
+          void window.jiuwenDesktop.focusWindow().catch(() => undefined);
+        }
         return;
       }
 
@@ -226,26 +268,42 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
     session: GenesisSessionSummary | null,
   ) => {
     stopKeepalive();
-    if (typeof window === 'undefined' || !authenticated || !session || !session.has_refresh_token) {
+    if (typeof window === 'undefined' || !authenticated || !session) {
       return;
     }
+    const hasRefreshToken = Boolean(session.has_refresh_token);
     let delayMs: number;
-    if (status === 'needs_refresh') {
-      delayMs = 300;
+    if (hasRefreshToken) {
+      if (status === 'needs_refresh') {
+        delayMs = 300;
+      } else if (session.expires_at > 0) {
+        const remainingSeconds = Math.max(0, session.expires_at - Date.now() / 1000);
+        const leadSeconds = Math.min(300, Math.max(30, Math.floor(remainingSeconds * 0.2)));
+        delayMs = Math.max(15_000, Math.min(45 * 60 * 1000, (remainingSeconds - leadSeconds) * 1000));
+      } else if (session.expires_in !== null && session.expires_in > 0) {
+        const leadSeconds = Math.min(300, Math.max(30, Math.floor(session.expires_in * 0.2)));
+        delayMs = Math.max(15_000, Math.min(45 * 60 * 1000, (session.expires_in - leadSeconds) * 1000));
+      } else {
+        return;
+      }
     } else if (session.expires_at > 0) {
-      const remainingSeconds = Math.max(0, session.expires_at - Date.now() / 1000);
-      const leadSeconds = Math.min(300, Math.max(30, Math.floor(remainingSeconds * 0.2)));
-      delayMs = Math.max(15_000, Math.min(45 * 60 * 1000, (remainingSeconds - leadSeconds) * 1000));
+      // Without a refresh token the access token simply expires: reconcile shortly after the deadline.
+      delayMs = Math.max(0, session.expires_at * 1000 - Date.now()) + 500;
+      delayMs = Math.min(delayMs, 45 * 60 * 1000);
     } else if (session.expires_in !== null && session.expires_in > 0) {
-      const leadSeconds = Math.min(300, Math.max(30, Math.floor(session.expires_in * 0.2)));
-      delayMs = Math.max(15_000, Math.min(45 * 60 * 1000, (session.expires_in - leadSeconds) * 1000));
+      delayMs = Math.min(session.expires_in * 1000 + 500, 45 * 60 * 1000);
     } else {
       return;
     }
     keepaliveTimer = window.setTimeout(() => {
       const state = get();
-      if (!state.authenticated || !state.session?.has_refresh_token) return;
-      void state.refreshSession(false, true);
+      if (!state.authenticated) return;
+      if (hasRefreshToken) {
+        if (!state.session?.has_refresh_token) return;
+        void state.refreshSession(false, true);
+        return;
+      }
+      void state.refreshStatus(true);
     }, delayMs);
   };
 
@@ -255,24 +313,40 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
     const maybeRenewOnResume = () => {
       if (document.visibilityState === 'hidden') return;
       const state = get();
-      if (!state.authenticated || !state.session?.has_refresh_token || state.refreshing) return;
-      const remainingSeconds =
-        state.session.expires_at > 0 ? state.session.expires_at - Date.now() / 1000 : null;
-      if (state.status === 'needs_refresh' || (remainingSeconds !== null && remainingSeconds < 600)) {
+      if (!state.authenticated || state.refreshing) return;
+      const expiresAt = state.session?.expires_at ?? 0;
+      const remainingSeconds = expiresAt > 0 ? expiresAt - Date.now() / 1000 : null;
+      const expiredLocally = remainingSeconds !== null && remainingSeconds <= 0;
+      if (!state.session?.has_refresh_token) {
+        if (expiredLocally) {
+          void state.refreshStatus(true);
+        }
+        return;
+      }
+      if (
+        state.status === 'needs_refresh' ||
+        expiredLocally ||
+        (remainingSeconds !== null && remainingSeconds < 600)
+      ) {
         void state.refreshSession(false, true);
       }
     };
-    document.addEventListener('visibilitychange', maybeRenewOnResume);
-    window.addEventListener('online', maybeRenewOnResume);
-    window.addEventListener('genesis-auth-status-stale', () => {
-      void get().refreshStatus(true);
-    });
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', maybeRenewOnResume);
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('online', maybeRenewOnResume);
+      window.addEventListener('pageshow', maybeRenewOnResume);
+      window.addEventListener(GENESIS_AUTH_STALE_EVENT, scheduleStaleRefresh);
+    }
+    subscribeGenesisAuthSync(scheduleStaleRefresh);
   };
 
   const attachMessageListener = () => {
     attachKeepaliveListeners();
     if (messageListenerAttached || typeof window === 'undefined') return;
     messageListenerAttached = true;
+    if (typeof window.addEventListener !== 'function') return;
     window.addEventListener('message', (event: MessageEvent) => {
       const data = event.data;
       if (
@@ -330,8 +404,57 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
       try {
         const res = await fetchGenesisAuthStatus();
         if (generation !== sessionGeneration) return;
-        await synchronizeWorkbenchOwner(res.authenticated ? res.session : null, generation);
+        const wasAuthenticated = get().authenticated;
+        if (!res.authenticated) {
+          const expired = res.status === 'expired' || res.last_error?.code === 'SESSION_EXPIRED';
+          const hadSession =
+            wasAuthenticated ||
+            Boolean(resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity());
+          stopKeepalive();
+          if (hadSession) {
+            clearUserSessionState(generation);
+          }
+          if (generation !== sessionGeneration) return;
+          const expiredError =
+            res.last_error ??
+            (expired
+              ? {
+                  code: 'SESSION_EXPIRED',
+                  message: i18n.t('genesis.auth.sessionExpiredToast'),
+                  hint: i18n.t('genesis.auth.sessionExpiredHint'),
+                  recoverable: true,
+                }
+              : null);
+          set({
+            authenticated: false,
+            status: expired ? 'expired' : res.status,
+            session: null,
+            config: res.config,
+            error: expired ? expiredError : res.last_error,
+            loading: false,
+            refreshing: false,
+          });
+          if (wasAuthenticated && expired) {
+            notifySessionExpired();
+            broadcastGenesisAuthChange('expired');
+          }
+          return;
+        }
+        const previousIdentity =
+          resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity();
+        const nextIdentity = resolveSessionIdentityKey(res.session);
+        const identityChanged = previousIdentity !== nextIdentity;
+        await synchronizeWorkbenchOwner(res.session, generation);
         if (generation !== sessionGeneration) return;
+        if (identityChanged) {
+          useGenesisModelsStore.getState().clear();
+          useGenesisSkillsStore.getState().clear();
+        }
+        if (get().initialized && (!wasAuthenticated || identityChanged)) {
+          void useGenesisModelsStore.getState().fetchCatalog();
+          void useGenesisSkillsStore.getState().fetchCatalog();
+          void useGenesisSkillsStore.getState().fetchInstalledStatus();
+        }
         set({
           authenticated: res.authenticated,
           status: res.status,
@@ -348,6 +471,25 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           loading: false,
           error: silent ? get().error : toGenesisAuthError(err),
         });
+        const state = get();
+        const expiresAt = state.session?.expires_at ?? 0;
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.setTimeout === 'function' &&
+          state.authenticated &&
+          state.session &&
+          !state.session.has_refresh_token &&
+          expiresAt > 0 &&
+          expiresAt - Date.now() / 1000 <= 0
+        ) {
+          stopKeepalive();
+          keepaliveTimer = window.setTimeout(() => {
+            const latest = get();
+            if (latest.authenticated && latest.session && !latest.session.has_refresh_token) {
+              void latest.refreshStatus(true);
+            }
+          }, 60_000);
+        }
       }
     },
 
@@ -414,7 +556,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         });
         pollTimer = window.setInterval(() => {
           void handlePollTick();
-        }, 1500);
+        }, 1000);
       } catch (err) {
         if (generation !== sessionGeneration) return;
         set({
@@ -480,10 +622,15 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           if (generation !== sessionGeneration) return false;
           const info = toGenesisAuthError(err);
           if (info.code === 'SESSION_EXPIRED') {
+            const wasAuthenticated = get().authenticated;
+            const hadSession =
+              wasAuthenticated ||
+              Boolean(resolveSessionIdentityKey(get().session) ?? readLastAuthIdentity());
             stopKeepalive();
-            useGenesisModelsStore.getState().clear();
-            useGenesisSkillsStore.getState().clear();
-            void useWorkbenchStore.getState().handleAuthChanged(false);
+            if (hadSession) {
+              clearUserSessionState(generation);
+            }
+            if (generation !== sessionGeneration) return false;
             set({
               authenticated: false,
               status: 'expired',
@@ -491,6 +638,10 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
               refreshing: false,
               error: info,
             });
+            if (wasAuthenticated) {
+              notifySessionExpired();
+              broadcastGenesisAuthChange('expired');
+            }
           } else {
             set({
               refreshing: false,
@@ -552,6 +703,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         if (unified && res.logout_url) {
           openExternalAuthUrl(res.logout_url);
         }
+        broadcastGenesisAuthChange('logout');
       } catch (err) {
         set({
           loggingOut: false,
@@ -642,6 +794,26 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
         set({
           config: res.config,
           configSaving: false,
+          error: null,
+        });
+        return true;
+      } catch (err) {
+        set({
+          configSaving: false,
+          error: toGenesisAuthError(err),
+        });
+        return false;
+      }
+    },
+
+    resetConfig: async () => {
+      set({ configSaving: true, error: null });
+      try {
+        const res = await resetGenesisAuthConfig();
+        set({
+          config: res.config,
+          configSaving: false,
+          probeResult: null,
           error: null,
         });
         return true;

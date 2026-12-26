@@ -146,10 +146,28 @@ python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新�
 
 为降低后续同步上游（`openJiuwen-ai/jiuwenswarm`）更新时的合并冲突，二次开发默认遵循**隔离优先、务实权衡**原则：
 
+### 启元AI 生态架构与职责边界（含启元AI Admin）
+
+`genesis WorkPal` 是启元AI 生态的桌面/个人智能工作台终端，与启元云端生态通过统一认证与能力接口协同。当前生态已包含独立的 **启元AI Admin（`genesis-admin`）**，各端职责分工如下：
+
+- **Genesis Auth（统一认证中心，`auth_issuer`）**：OIDC/SSO 身份认证、跨端 Web SSO Handoff（`/oauth2/web-sso-handoff`）与会话令牌签发/撤权。
+- **Genesis Platform（业务与能力供给层，`platform_base_url`）**：提供企业模型网关、私有 Hub / 技能分发、工作台应用目录、应用助理等后端能力接口与统一鉴权。
+- **启元AI Admin（管理治理后台，`genesis-admin` / `admin_web_url`）**：**已独立上线并接入**，承担租户管理、组织与成员角色权限、企业模型/能力授权、平台级治理与系统配置等管理员后台职责。
+- **启元AI Studio（AI 创作编排台，`genesis-studio` / `studio_web_url`）**：聚焦智能体、工作流、技能与知识库等 AI 能力的创作、编排与发布，以及个人云端模型配置；不再默认将企业级管理与权限治理职责归入 Studio。
+- **启元AI Assistant（云端助手，`genesis-assistant` / `assistant_web_url`）**：云端对话与知识协同 Web 工作台。
+- **启元AI WorkPal（本仓，客户端 `genesis-workpal-native`）**：本地智能工作台、应用中心/应用助理、个人资料库、任务空间与数字员工；消费平台授权能力并通过 SSO 无感跳转各云端生态台。
+
+WorkPal 对接启元AI Admin 的现行约定：
+
+- 端点配置位于 `jiuwenswarm/genesis_auth/config.py`（`admin_web_url`，环境变量 `GENESIS_ADMIN_WEB_URL`，本地开发默认 `http://127.0.0.1:8103/genesis-admin`）与随包模板 `jiuwenswarm/resources/genesis-env.example.json`。
+- 跨端免登使用 `target_app="genesis-admin"` 走统一 Web SSO Handoff（`jiuwenswarm/genesis_auth/oidc.py`）。
+- 账号菜单中的 Admin 入口由 `canAccessGenesisAdmin()`（`jiuwenswarm/channels/web/frontend/src/genesis/auth/genesisAuthConfigModel.ts`）按配置与管理员角色控制显隐。
+- **历史文档口径提示**：`docs/workpal/` 下部分早期设计文档（如 2026-12-05、12-07、12-12、12-24 方案）仍保留“未来拆分 `genesis-admin` / 治理界面暂由 Studio 承载”的过渡描述，仅作历史演进参考；新增设计、交互引导文案及管理入口一律以独立 **启元AI Admin** 架构为准。
+
 ### 代码隔离
 
 - **前端代码**：二次开发的新增组件、页面、状态管理、样式与工具函数，优先隔离在 `jiuwenswarm/channels/web/frontend/src/genesis/` 下（静态资源放 `jiuwenswarm/channels/web/frontend/public/genesis/`）。
-- **后端代码**：二次开发的独立业务模块优先放在 `jiuwenswarm/genesis_<module>/`（沿用现有 `genesis_auth`、`genesis_library`、`genesis_models`、`genesis_skills` 命名）。
+- **后端代码**：二次开发的独立业务模块优先放在 `jiuwenswarm/genesis_<module>/`（沿用现有 `genesis_auth`、`genesis_workbench`、`genesis_library`、`genesis_models`、`genesis_skills`、`genesis_updates`、`genesis_automation`、`genesis_channels`、`genesis_office`、`genesis_ssas`、`genesis_linux` 等命名；轻量接入模块如 `genesis_platform_hub.py` 亦以 `genesis_` 前缀隔离）。
 - **上游文件接入方式**：在上游原有文件中尽量采用轻量插槽、注册入口或钩子调用，将核心业务实现收口到 `genesis` 隔离目录中。
 - **务实例外（不强求机械隔离）**：隔离是为了降低冲突与维护成本，而非制造别扭的绕路设计。若某项改动直接修改上游原有文件在架构上更自然、更符合工程最佳实践，强行抽到 `genesis` 目录反而增加复杂度或不合理耦合时，可以直接修改上游文件；改动时保持范围聚焦、边界清晰，避免无关扩散即可。
 

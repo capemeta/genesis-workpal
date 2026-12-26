@@ -809,6 +809,25 @@
     "parseError": "The planned structure failed validation before execution. Edit the request slightly and retry.",
     "navigationRequired": "Read-only mode cannot open menus automatically. Open the target page manually or switch to Collaboration mode to continue:",
     "navigationBlocked": "Could not safely open the target menu automatically. Please open the target page manually and click Continue:",
+    "chooseMenu": "Multiple matching menus were found, or no menu matches the exact name. Choose the target menu to open:",
+    "confirmMenu": "Opened the closest matching page. Confirm if this is the target page to continue:",
+    "confirmOpenedMenu": "Yes, continue",
+    "chooseAnotherMenu": "No, pick another",
+    "filterMenuPlaceholder": "Filter menu names...",
+    "noMatchingMenuOption": "No matching menu items",
+    "ambiguousTab": "Multiple tabs are open for this application. Choose which tab to use:",
+    "chooseTabHint": "Select target tab for \"{{app}}\"",
+    "tabUnavailable": "Could not locate or open the target system tab. Please open the app first and retry:",
+    "navOnTargetApp": "Confirm menu on \"{{app}}\"",
+    "crossTabFillTarget": "Target system: {{app}}",
+    "crossTabFillSource": "Data source: {{app}}",
+    "switchAndFillTarget": "Switch to \"{{app}}\" & Highlight Fill",
+    "crossTabFillBanner": "Prefilled {{count}} fields from \"{{source}}\" (highlighted in blue; review before submitting)",
+    "crossTabFillReturn": "Return to \"{{source}}\"",
+    "crossTabFillUndo": "Undo Fill",
+    "crossTabFillReadOnly": "Target system \"{{app}}\" is in Read-Only mode. Switch it to Collaboration mode before filling.",
+    "crossTabFillTargetClosed": "Target tab \"{{app}}\" is closed. Reopen it and regenerate the prefill plan.",
+    "crossTabFillStale": "Target page \"{{app}}\" changed or navigated away. Prefill was cancelled; open the target form and retry.",
     "browserUnavailable": "Not connected to the desktop browser tab, so the menu could not be opened automatically. Confirm the page is open in the desktop app, or open the target page manually and click Continue:",
     "catalogUnavailable": "Unable to reach the platform app catalog to verify page permissions, so automatic navigation is unavailable. Check platform connectivity and retry in a new chat, or open the target page manually:",
     "bindingFailed": "Navigated to the target page, but binding the requested metrics to the page's observed API fields did not pass validation. Click Continue to retry on this page, or refine your request:",
@@ -821,6 +840,7 @@
     "continueOnCurrentPage": "Page is ready, continue",
     "openTargetPageFirst": "The page URL has not changed yet. Please open the target menu page on the left before continuing.",
     "retry": "Retry",
+    "policyBlocked": "Blocked by enterprise assistant or data egress policy:",
     "clarify": "Please clarify before execution.",
     "unsupported": "This combination is unsupported. Specify the skill, source and outputs separately. Nothing ran.",
     "source": "Check the target page, selected tabs or MCP configuration. Pagination requires collaboration mode.",
@@ -842,6 +862,7 @@
     "outcome": {
       "completed": "Completed and verified against the confirmed scope",
       "observed": "Statistics completed",
+      "actionObserved": "Page action completed",
       "observedBadge": "Live capture · Review advised",
       "blocked": "Not executed · action or confirmation needed",
       "incomplete": "Incomplete · do not use as a final conclusion",
@@ -881,6 +902,15 @@
     "visibility": "Only the current account’s query results are in scope. Organization-wide coverage is not implied.",
     "filesVerified": "Delivered files checked against the confirmed scope",
     "reviewOnly": "Computed from live page data; reply anytime to adjust dimensions or filters.",
+    "sqlSummaryTitle": "Multi-system SQL summary",
+    "sqlSummaryRows": "{{count}} rows",
+    "sqlSummarySourceLine": "Source **{{app}}** · {{count}} rows · captured {{time}}",
+    "sqlSummaryPreviewNote": "Showing first {{shown}} of {{total}} rows. Export to Excel or a report for the full result.",
+    "partialSourceWarning": "Note: {{apps}} used live or partial page capture. Verify full coverage against the source system.",
+    "singlePageCapWarning": "Pagination notice: {{apps}} captured page 1 at a standard page-size boundary without a backend total count. Verify whether additional pages exist.",
+    "zeroRowSqlWarning": "The cross-system SQL query returned 0 rows. Verify join keys (whitespace, formatting, or type mismatches) rather than assuming no discrepancies.",
+    "fillProvenanceMatched": "Verified from source dataset",
+    "fillProvenanceAiInferred": "AI-inferred · verify carefully",
     "evidence": "Source and scope digest",
     "reopen": "Return to the original tab and collect again",
     "removeAttachments": "Remove attachments to confirm the plan",
@@ -889,6 +919,10 @@
     "unmet": "Insufficient evidence. Check the sources, calculation definitions and files.",
     "reply": "Model reply only. No business verification.",
     "observed": "Summary breakdown:",
+    "periodCol": "Period",
+    "groupCol": "Group",
+    "percentCol": "Share",
+    "actionObservedDetail": "Completed the requested page action. Please review the current page state.",
     "verified": "Verified against the confirmed checklist only.",
     "rows": "{{count}} rows",
     "candidate": "Review scope",
@@ -11436,7 +11470,28 @@
         "delegateOutputTooLarge": "Delegation output exceeded the byte budget.",
         "delegateStepBudgetExceeded": "Delegation exceeded the maximum step budget.",
         "delegateTimeout": "Delegation timed out and was stopped; main report preserved.",
-        "delegateExfiltrationBlocked": "Potential data exfiltration or secret leak detected and blocked."
+        "delegateExfiltrationBlocked": "Potential data exfiltration or secret leak detected and blocked.",
+        "delegateReservedField": "Delegation output attempted to set reserved verification fields and was blocked."
+      }
+    },
+    "delegate": {
+      "defaultLabel": "Specialist Delegation",
+      "rowsCollected": "{{count}} rows",
+      "badges": {
+        "officialForced": "Official Forced",
+        "official": "Official",
+        "shared": "Shared",
+        "personal": "Personal",
+        "intranetCompliant": "Intranet Compliant",
+        "localCompliant": "Local Compliant"
+      },
+      "errors": {
+        "forcedTargetUnavailable": "The target app requires an enterprise forced specialist assistant that is currently unavailable or revoked. Please sync it in the Assistants Workbench and retry.",
+        "enterpriseResolutionExpired": "The enterprise assistant policy cache for the target app has expired. Please reconnect and refresh enterprise policies.",
+        "clientVersionTooLow": "The target app's official specialist requires a newer client version.",
+        "blockedByPolicy": "Execution was blocked by the target app's enterprise assistant policy.",
+        "invalidHints": "Delegation lookup hints are invalid or contain sensitive fields.",
+        "datasetOwnershipMismatch": "Delegation receipt referenced a dataset that does not belong to the target app or tab."
       }
     },
     "bindingSection": {
@@ -11481,5 +11536,13 @@
       "copyBtn": "Copy",
       "copiedBtn": "Copied"
     }
+  },
+  "workbenchDock": {
+    "caption": "Pinned",
+    "keepAliveSuffix": " (running)",
+    "wpsLabel": "WPS Office",
+    "wpsTooltip": "Open WPS Office",
+    "wpsNotInstalled": "WPS Office was not detected on this device",
+    "wpsOpenFailed": "Failed to launch WPS Office. Please try again."
   }
 }

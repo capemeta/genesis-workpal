@@ -64,7 +64,9 @@ generated: true
 | [jiuwenswarm/extensions_v2/webui](#module-jiuwenswarm-extensions_v2-webui) |
 | [jiuwenswarm/genesis_auth](#module-jiuwenswarm-genesis_auth) |
 | [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_models](#module-jiuwenswarm-genesis_models) |
 | [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
+| [jiuwenswarm/genesis_workbench/assistants](#module-jiuwenswarm-genesis_workbench-assistants) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/office](#module-jiuwenswarm-office) |
 | [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
@@ -343,6 +345,8 @@ generated: true
 | [F_20261220_2316_workbench-design-advice](F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0655_workbench-integrated-acceptance](F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0747_workbench-desktop-governance](F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261224_1106_workbench-menu-navigation-engine](F_20261224_1106_workbench-menu-navigation-engine.md) | F | Workbench 菜单导航引擎 M1–M4 实施记录 | caoshouling | [D-20261224-0905-workbench-menu-navigation-engine](../designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) |
+| [F_20261226_0546_workbench-crosstab-phase2](F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](../designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
 
 <a id="module-jiuwenswarm-channels-process_cli"></a>
 
@@ -425,6 +429,9 @@ generated: true
 | [F_20261220_2316_workbench-design-advice](F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0655_workbench-integrated-acceptance](F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0747_workbench-desktop-governance](F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261224_1106_workbench-menu-navigation-engine](F_20261224_1106_workbench-menu-navigation-engine.md) | F | Workbench 菜单导航引擎 M1–M4 实施记录 | caoshouling | [D-20261224-0905-workbench-menu-navigation-engine](../designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) |
+| [F_20261226_0455_workbench-multitab-phase1](F_20261226_0455_workbench-multitab-phase1.md) | F | 应用助手跨系统多标签连接池与多源 SQL 联合分析（Phase 1）实施记录 | caoshouling | [D-20261226-0340-workbench-multitab-pool-and-multisource](../designs/active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) |
+| [F_20261226_0546_workbench-crosstab-phase2](F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](../designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
@@ -477,6 +484,7 @@ generated: true
 | [F_20261217_2320_workbench-collection-evidence](F_20261217_2320_workbench-collection-evidence.md) | F | WorkPal P2 通用采集与覆盖证据 | caoshouling | 无独立 D：用户确认的独立实施计划位于 docs/workpal 应用助理专题。 |
 | [F_20261218_0728_workbench-calculation-delivery](F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
 | [F_20261218_0747_workbench-release-gates](F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
+| [F_20261226_0639_workbench-delegation-phase3](F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](../designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -649,6 +657,14 @@ generated: true
 | [F_20261220_1826_workbench-parameter-execution](F_20261220_1826_workbench-parameter-execution.md) | F | WorkPal P5.8 类型化参数、业务日与执行检查点核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0747_workbench-desktop-governance](F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 
+<a id="module-jiuwenswarm-genesis_models"></a>
+
+## jiuwenswarm/genesis_models
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261226_0639_workbench-delegation-phase3](F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](../designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
+
 <a id="module-jiuwenswarm-genesis_workbench"></a>
 
 ## jiuwenswarm/genesis_workbench
@@ -682,6 +698,18 @@ generated: true
 | [F_20261220_2316_workbench-design-advice](F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0655_workbench-integrated-acceptance](F_20261221_0655_workbench-integrated-acceptance.md) | F | WorkPal P5.11 综合验收与多标签隔离 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0747_workbench-desktop-governance](F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261224_1106_workbench-menu-navigation-engine](F_20261224_1106_workbench-menu-navigation-engine.md) | F | Workbench 菜单导航引擎 M1–M4 实施记录 | caoshouling | [D-20261224-0905-workbench-menu-navigation-engine](../designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) |
+| [F_20261226_0455_workbench-multitab-phase1](F_20261226_0455_workbench-multitab-phase1.md) | F | 应用助手跨系统多标签连接池与多源 SQL 联合分析（Phase 1）实施记录 | caoshouling | [D-20261226-0340-workbench-multitab-pool-and-multisource](../designs/active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) |
+| [F_20261226_0546_workbench-crosstab-phase2](F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](../designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
+| [F_20261226_0639_workbench-delegation-phase3](F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](../designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
+
+<a id="module-jiuwenswarm-genesis_workbench-assistants"></a>
+
+## jiuwenswarm/genesis_workbench/assistants
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261226_0639_workbench-delegation-phase3](F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](../designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
 
 <a id="module-jiuwenswarm-observability"></a>
 

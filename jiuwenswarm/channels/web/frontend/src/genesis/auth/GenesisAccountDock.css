@@ -3,51 +3,57 @@
   min-height: 44px;
   padding: 5px 2px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-secondary, #475569);
+  color: var(--color-text-tertiary);
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
 }
 
 .genesis-account-dock:hover {
-  background: rgba(37, 99, 235, 0.08);
-  color: var(--primary-color, #2563eb);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+}
+
+.genesis-account-dock:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
 }
 
 .genesis-account-dock__avatar {
   position: relative;
   width: 26px;
   height: 26px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(148, 163, 184, 0.16);
-  color: var(--text-secondary, #475569);
+  background: var(--color-surface-muted);
+  color: var(--color-text-tertiary);
   flex-shrink: 0;
 }
 
 .genesis-account-dock--signed-in .genesis-account-dock__avatar {
-  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
-  color: #ffffff;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+  background: var(--color-action-primary);
+  color: var(--color-action-primary-text);
+  box-shadow: var(--effect-button-primary-shadow);
 }
 
 .genesis-account-dock__avatar-img {
   width: 100%;
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   object-fit: cover;
 }
 
 .genesis-account-dock__initial {
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   line-height: 1;
 }
@@ -58,21 +64,21 @@
   bottom: -1px;
   width: 8px;
   height: 8px;
-  border-radius: 999px;
-  border: 1.5px solid #f4f7fc;
-  background: #94a3b8;
+  border-radius: var(--radius-full);
+  border: 1.5px solid var(--color-surface-shell);
+  background: var(--color-text-placeholder);
 }
 
 .genesis-account-dock__status-dot--online {
-  background: #16a34a;
+  background: var(--color-feedback-success);
 }
 
 .genesis-account-dock__status-dot--degraded {
-  background: #d97706;
+  background: var(--color-feedback-warning);
 }
 
 .genesis-account-dock__status-dot--error {
-  background: #dc2626;
+  background: var(--color-feedback-danger);
 }
 
 .genesis-account-dock__label {
@@ -88,30 +94,33 @@
 .genesis-account-popover {
   position: fixed;
   z-index: 1150;
-  width: 276px;
+  width: 292px;
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
   padding: 12px;
-  border-radius: 14px;
-  background: var(--bg-primary, #ffffff);
-  border: 1px solid var(--border-color, #e6ecf5);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-popover);
+  border: 1px solid var(--color-border-default);
+  box-shadow: var(--effect-shadow-xl);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  color: var(--text-primary, #0f172a);
+  color: var(--color-text-primary);
 }
 
 .genesis-account-popover__header {
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 2px 2px 0;
 }
 
 .genesis-account-popover__avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
-  color: #ffffff;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--color-action-primary);
+  color: var(--color-action-primary-text);
   font-size: 15px;
   font-weight: 600;
   display: flex;
@@ -133,16 +142,17 @@
 }
 
 .genesis-account-popover__name {
-  font-size: 14px;
+  font-size: var(--font-size-base);
   font-weight: 600;
+  color: var(--color-text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .genesis-account-popover__meta {
-  font-size: 12px;
-  color: var(--text-secondary, #64748b);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -150,12 +160,12 @@
 
 .genesis-account-popover__org {
   display: inline-block;
-  margin-top: 3px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-size: 11px;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+  font-size: var(--font-size-2xs);
   font-weight: 500;
 }
 
@@ -164,11 +174,11 @@
   align-items: center;
   gap: 7px;
   padding: 7px 10px;
-  border-radius: 9px;
-  background: var(--bg-secondary, #f8fafc);
-  border: 1px solid var(--border-color, #e6ecf5);
-  font-size: 12px;
-  color: var(--text-secondary, #475569);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border-default);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
 }
 
 .genesis-account-popover__health .genesis-account-dock__status-dot {
@@ -187,30 +197,37 @@
   width: 24px;
   height: 24px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-secondary, #64748b);
+  color: var(--color-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .genesis-account-popover__refresh:hover:not(:disabled) {
-  background: rgba(37, 99, 235, 0.1);
-  color: var(--primary-color, #2563eb);
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+}
+
+.genesis-account-popover__refresh:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
 }
 
 .genesis-account-popover__error {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: #fef2f2;
-  color: #b91c1c;
-  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-feedback-danger-subtle);
+  border: 1px solid var(--color-border-danger);
+  color: var(--color-feedback-danger);
+  font-size: var(--font-size-xs);
 }
 
 .genesis-account-popover__actions {
@@ -224,78 +241,154 @@
   height: 34px;
   padding: 0 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-primary, #0f172a);
-  font-size: 13px;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   cursor: pointer;
   text-align: left;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .genesis-account-popover__item:hover:not(:disabled) {
-  background: var(--bg-hover, #f4f7fc);
-  color: var(--primary-color, #2563eb);
+  background: var(--color-surface-hover);
+  color: var(--color-action-primary);
+}
+
+.genesis-account-popover__item:focus-visible {
+  outline: none;
+  box-shadow: var(--effect-focus-ring);
+}
+
+.genesis-account-popover__item--with-badge {
+  justify-content: space-between;
+}
+
+.genesis-account-popover__item-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.genesis-account-popover__item-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-feedback-warning-subtle);
+  color: var(--color-feedback-warning);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex-shrink: 0;
 }
 
 .genesis-account-popover__item--danger {
-  color: #dc2626;
+  color: var(--color-feedback-danger);
 }
 
 .genesis-account-popover__item--danger:hover:not(:disabled) {
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--color-feedback-danger-subtle);
+  color: var(--color-feedback-danger);
 }
 
 .genesis-account-popover__item--subtle {
-  color: var(--text-secondary, #64748b);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
   height: 30px;
 }
 
 .genesis-account-popover__divider {
   height: 1px;
   margin: 4px 2px;
-  background: var(--border-color, #e6ecf5);
+  background: var(--color-border-default);
 }
 
 .genesis-account-popover__section-label {
   padding: 2px 10px 4px;
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted, #94a3b8);
+  color: var(--color-text-meta);
 }
 
 .genesis-account-popover__item--ecosystem {
   height: auto;
-  padding: 7px 10px;
-  justify-content: space-between;
+  padding: 8px 10px;
   align-items: center;
+  gap: 10px;
+}
+
+.genesis-account-popover__eco-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.genesis-account-popover__eco-icon--assistant {
+  background: var(--color-action-primary-subtle);
+  color: var(--color-action-primary);
+}
+
+.genesis-account-popover__eco-icon--studio {
+  background: var(--color-tag-team-surface);
+  color: var(--color-tag-team-text);
+}
+
+.genesis-account-popover__eco-icon--admin {
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
 }
 
 .genesis-account-popover__item-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
+  flex: 1;
 }
 
 .genesis-account-popover__item-title {
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   line-height: 1.3;
+  color: var(--color-text-strong);
+}
+
+.genesis-account-popover__item--ecosystem:hover .genesis-account-popover__item-title {
+  color: var(--color-action-primary);
 }
 
 .genesis-account-popover__item-sub {
   font-size: 11.5px;
-  color: var(--text-secondary, #64748b);
-  line-height: 1.3;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
 }
 
 .genesis-account-popover__ext-icon {
   flex-shrink: 0;
-  color: var(--text-muted, #94a3b8);
+  color: var(--color-text-placeholder);
+  transition: transform var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+
+.genesis-account-popover__item--ecosystem:hover .genesis-account-popover__ext-icon {
+  color: var(--color-action-primary);
+  transform: translate(1px, -1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .genesis-account-dock,
+  .genesis-account-popover__refresh,
+  .genesis-account-popover__item,
+  .genesis-account-popover__ext-icon {
+    transition: none;
+  }
+
+  .genesis-account-popover__item--ecosystem:hover .genesis-account-popover__ext-icon {
+    transform: none;
+  }
 }

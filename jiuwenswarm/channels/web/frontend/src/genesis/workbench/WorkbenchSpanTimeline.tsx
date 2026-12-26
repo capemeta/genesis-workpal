@@ -63,17 +63,154 @@ function formatToolSpanHeading(span: WorkbenchExecutionSpan): { prefix: string; 
   return { prefix: '调用工具', name: label };
 }
 
+export interface GroupedTimelineEntry {
+  span: WorkbenchExecutionSpan;
+  children: WorkbenchExecutionSpan[];
+}
+
+export function groupTimelineSpans(spans: readonly WorkbenchExecutionSpan[]): GroupedTimelineEntry[] {
+  const delegateIds = new Set<string>();
+  for (const s of spans) {
+    if (s.kind === 'delegate' && s.id) delegateIds.add(s.id);
+  }
+  const childrenByParent = new Map<string, WorkbenchExecutionSpan[]>();
+  const topLevel: WorkbenchExecutionSpan[] = [];
+  for (const s of spans) {
+    if (s.parentSpanId && delegateIds.has(s.parentSpanId)) {
+      const list = childrenByParent.get(s.parentSpanId) || [];
+      list.push(s);
+      childrenByParent.set(s.parentSpanId, list);
+    } else {
+      topLevel.push(s);
+    }
+  }
+  return topLevel.map((span) => ({
+    span,
+    children: span.kind === 'delegate' ? (childrenByParent.get(span.id) || []) : [],
+  }));
+}
+
 function SpanRow({
   span,
   isLast,
   nowMs,
+  childSpans,
 }: {
   span: WorkbenchExecutionSpan;
   isLast: boolean;
   nowMs?: number;
+  childSpans?: WorkbenchExecutionSpan[];
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(span.kind === 'delegate' && span.status === 'running');
+
+  useEffect(() => {
+    if (span.kind !== 'delegate') return;
+    if (span.status === 'running') {
+      setOpen(true);
+    } else if (span.status === 'done') {
+      setOpen(false);
+    }
+  }, [span.kind, span.status]);
+
+  if (span.kind === 'delegate') {
+    const meta = span.delegateMeta;
+    const isRunning = span.status === 'running';
+    const liveDurMs = isRunning && span.startedAt && nowMs ? Math.max(0, nowMs - span.startedAt) : undefined;
+    const dur = isRunning
+      ? liveDurMs !== undefined && liveDurMs >= 500
+        ? `${(liveDurMs / 1000).toFixed(1)}s`
+        : ''
+      : formatSpanDuration(span.durationMs);
+    const children = childSpans || [];
+    const canToggle = children.length > 0 || Boolean(span.resultPreview);
+    const sourceBadge = meta?.selection === 'forced'
+      ? t('workbenchAssistants.delegate.badges.officialForced')
+      : meta?.assistantSource === 'official'
+        ? t('workbenchAssistants.delegate.badges.official')
+        : meta?.assistantSource === 'personal'
+          ? t('workbenchAssistants.delegate.badges.personal')
+          : meta?.assistantSource === 'shared'
+            ? t('workbenchAssistants.delegate.badges.shared')
+            : '';
+    const complianceBadge = meta && (meta.modelEgressZone === 'intranet' || meta.modelEgressZone === 'local')
+      ? t(
+          meta.modelEgressZone === 'local'
+            ? 'workbenchAssistants.delegate.badges.localCompliant'
+            : 'workbenchAssistants.delegate.badges.intranetCompliant',
+        )
+      : '';
+    const rowSummary = !isRunning && typeof meta?.rowCount === 'number' && meta.rowCount > 0
+      ? t('workbenchAssistants.delegate.rowsCollected', { count: meta.rowCount })
+      : '';
+
+    return (
+      <div
+        className={`gwb-span-item gwb-span-item--delegate gwb-span-item--${span.status}${isLast ? ' is-last' : ''}`}
+        data-testid="workbench-span-delegate"
+      >
+        <div className="gwb-span-item__rail" aria-hidden="true">
+          <span className={`gwb-span-item__dot gwb-span-item__dot--${span.status}`} />
+          {!isLast ? <span className="gwb-span-item__line" /> : null}
+        </div>
+        <div className="gwb-span-item__body">
+          <button
+            type="button"
+            className={`gwb-span-item__trigger${canToggle ? '' : ' is-static'}`}
+            aria-expanded={canToggle ? open : undefined}
+            disabled={!canToggle}
+            onClick={() => canToggle && setOpen((v) => !v)}
+          >
+            <span className={`gwb-span-item__icon gwb-span-item__icon--stage${isRunning ? ' is-running' : ''}`}>
+              <Compass size={12.5} />
+            </span>
+            <span className="gwb-span-item__label">
+              <span className="gwb-span-item__name">
+                {span.label || (meta ? `${meta.targetAppName} · ${meta.assistantName}` : t('workbenchAssistants.delegate.defaultLabel'))}
+              </span>
+              {sourceBadge ? <span className="gwb-span-item__inline-arg">{sourceBadge}</span> : null}
+              {complianceBadge ? <span className="gwb-span-item__inline-arg">{complianceBadge}</span> : null}
+              {rowSummary ? <span className="gwb-span-item__inline-arg">{rowSummary}</span> : null}
+            </span>
+            <span className="gwb-span-item__right">
+              {isRunning ? <Loader2 size={11.5} className="gwb-spin gwb-span-item__spinner" /> : null}
+              {span.status === 'done' ? (
+                <span className="gwb-span-item__done-check" aria-hidden="true">
+                  <Check size={11} strokeWidth={2.6} />
+                </span>
+              ) : null}
+              {span.status === 'error' ? (
+                <span className="gwb-span-item__err-icon" aria-hidden="true">
+                  <AlertTriangle size={11.5} />
+                </span>
+              ) : null}
+              {dur ? <span className={`gwb-span-item__dur${isRunning ? ' is-live' : ''}`}>{dur}</span> : null}
+              {canToggle ? (
+                <span className="gwb-span-item__chevron">
+                  {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </span>
+              ) : null}
+            </span>
+          </button>
+          {open ? (
+            <div className="gwb-span-item__detail" data-testid="workbench-span-delegate-children">
+              {span.resultPreview ? (
+                <div className="gwb-span-item__subline">{span.resultPreview}</div>
+              ) : null}
+              {children.map((child, cIdx) => (
+                <SpanRow
+                  key={child.id || `${child.kind}-${cIdx}`}
+                  span={child}
+                  isLast={cIdx === children.length - 1}
+                  nowMs={nowMs}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   if (span.kind === 'note') {
     const text = (span.content || '').trim();
@@ -329,7 +466,9 @@ export function computeTimelineTotalDurationMs(spans: readonly WorkbenchExecutio
   let idx = 0;
   // Leading tool spans before any stage span (e.g. legacy tool-only traces)
   while (idx < spans.length && spans[idx].kind !== 'stage') {
-    if (spans[idx].kind === 'tool') total += spans[idx].durationMs || 0;
+    if ((spans[idx].kind === 'tool' && !spans[idx].parentSpanId) || spans[idx].kind === 'delegate') {
+      total += spans[idx].durationMs || 0;
+    }
     idx += 1;
   }
   // Each sequential stage encloses its subsequent child tool spans until the next stage;
@@ -339,7 +478,9 @@ export function computeTimelineTotalDurationMs(spans: readonly WorkbenchExecutio
     idx += 1;
     let childToolMs = 0;
     while (idx < spans.length && spans[idx].kind !== 'stage') {
-      if (spans[idx].kind === 'tool') childToolMs += spans[idx].durationMs || 0;
+      if ((spans[idx].kind === 'tool' && !spans[idx].parentSpanId) || spans[idx].kind === 'delegate') {
+        childToolMs += spans[idx].durationMs || 0;
+      }
       idx += 1;
     }
     total += Math.max(stageMs, childToolMs);
@@ -398,11 +539,12 @@ export function CompletedSpanTimelineCard({
 
       {expanded ? (
         <div className="gwb-span-card__list" data-testid="workbench-execution-details-list">
-          {spans.map((span, idx) => (
+          {groupTimelineSpans(spans).map((entry, idx, arr) => (
             <SpanRow
-              key={span.id || `${span.kind}-${idx}`}
-              span={span}
-              isLast={idx === spans.length - 1}
+              key={entry.span.id || `${entry.span.kind}-${idx}`}
+              span={entry.span}
+              childSpans={entry.children}
+              isLast={idx === arr.length - 1}
             />
           ))}
         </div>
@@ -514,11 +656,12 @@ export function LiveSpanTimelineCard({
 
       {expanded ? (
         <div className="gwb-span-card__list" data-testid="workbench-live-automation-list">
-          {spans.map((span, idx) => (
+          {groupTimelineSpans(spans).map((entry, idx, arr) => (
             <SpanRow
-              key={span.id || `${span.kind}-${idx}`}
-              span={span}
-              isLast={!activeMicroStep && idx === spans.length - 1}
+              key={entry.span.id || `${entry.span.kind}-${idx}`}
+              span={entry.span}
+              childSpans={entry.children}
+              isLast={!activeMicroStep && idx === arr.length - 1}
               nowMs={nowMs}
             />
           ))}

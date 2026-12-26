@@ -23,6 +23,7 @@ from jiuwenswarm.genesis_workbench.datasets import (
     project_dataset_sql_schema,
     resolve_field_path,
     save_dataset,
+    sensitive_field,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
@@ -222,6 +223,161 @@ def _bound_preview_rows(rows: list[dict[str, Any]], limit: int) -> tuple[list[di
     return preview, len(rows) > len(preview)
 
 
+_PII_DIGITS_RE = re.compile(r"\d{11,}")
+_PII_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+_PII_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-+/=]{24,}$")
+_SQL_IDENT_TOKEN_RE = re.compile(r'"([^"]{1,120})"|\b([A-Za-z_][A-Za-z0-9_]{0,119})\b')
+
+
+def _is_safe_diagnostic_sample(text: str) -> bool:
+    """Reject raw values that resemble phones, ID cards, emails, or opaque tokens."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 40:
+        return False
+    if _PII_DIGITS_RE.search(stripped):
+        return False
+    if _PII_EMAIL_RE.search(stripped):
+        return False
+    if _PII_TOKEN_RE.fullmatch(stripped) and not stripped.isalpha():
+        return False
+    return True
+
+
+def _describe_value_shape(text: str) -> str:
+    """Describe a string's structural shape without exposing raw PII characters."""
+    stripped = text.strip()
+    has_pad = text != stripped
+    n = len(stripped)
+    if not stripped:
+        kind = "empty"
+    elif stripped.isdigit():
+        kind = f"digits({n})"
+    elif stripped.isascii() and stripped.isalnum():
+        kind = f"alnum({n})"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?", stripped):
+        kind = f"datetime({n})" if n > 10 else "date(10)"
+    else:
+        kind = f"text({n})"
+    return f"{kind}+space" if has_pad else kind
+
+
+def _build_empty_result_hint(
+    loaded: list[tuple[str, dict[str, Any], list[dict[str, Any]]]],
+    clean_sql: str,
+    table_col_specs: dict[str, list[tuple[str, str | None, bool]]],
+) -> dict[str, Any] | None:
+    """Produce a desensitized diagnostic hint when a multi-table SQL query returns 0 rows."""
+    if len(loaded) < 2:
+        return None
+    input_counts = {alias: len(recs) for alias, _, recs in loaded}
+    empty_tables = [alias for alias, count in input_counts.items() if count == 0]
+    if empty_tables:
+        return {
+            "reason": "empty_input_table",
+            "empty_tables": empty_tables,
+            "input_row_counts": input_counts,
+            "suggestion": (
+                "部分输入数据集为空，导致关联查询返回 0 行。"
+                "请核对上游采集条件，或改用 LEFT JOIN 保留非空主表记录。"
+            ),
+        }
+
+    sql_tokens_lower: set[str] = set()
+    for q_match, bare_match in _SQL_IDENT_TOKEN_RE.findall(clean_sql):
+        tok = (q_match or bare_match).strip().casefold()
+        if tok:
+            sql_tokens_lower.add(tok)
+
+    column_profiles: dict[str, dict[str, Any]] = {}
+    for alias, _meta, recs in loaded:
+        specs = [
+            spec for spec in table_col_specs.get(alias, ())
+            if spec[0] != "_raw_json" and not sensitive_field(spec[0])
+        ]
+        referenced = [spec for spec in specs if spec[0].casefold() in sql_tokens_lower]
+        chosen_specs = referenced[:4] if referenced else specs[:3]
+        if not chosen_specs:
+            continue
+        alias_profile: dict[str, Any] = {}
+        sample_rows = recs[:50]
+        for col_name, path, is_top in chosen_specs:
+            types_seen: set[str] = set()
+            non_null = 0
+            has_pad = False
+            safe_samples: list[Any] = []
+            seen_samples: set[str] = set()
+            shapes: list[str] = []
+            seen_shapes: set[str] = set()
+            for row in sample_rows:
+                if path is None:
+                    continue
+                if is_top:
+                    raw_val = row.get(path)
+                else:
+                    _, raw_val = resolve_field_path(row, path)
+                cell = _to_sqlite_cell(raw_val)
+                if cell is None:
+                    types_seen.add("null")
+                    continue
+                non_null += 1
+                if isinstance(cell, int):
+                    types_seen.add("int")
+                    key = f"i:{cell}"
+                    if len(safe_samples) < 3 and key not in seen_samples:
+                        if _is_safe_diagnostic_sample(str(cell)):
+                            seen_samples.add(key)
+                            safe_samples.append(cell)
+                        else:
+                            shp = _describe_value_shape(str(cell))
+                            if shp not in seen_shapes and len(shapes) < 3:
+                                seen_shapes.add(shp)
+                                shapes.append(shp)
+                elif isinstance(cell, float):
+                    types_seen.add("float")
+                    key = f"f:{cell}"
+                    if len(safe_samples) < 3 and key not in seen_samples:
+                        seen_samples.add(key)
+                        safe_samples.append(cell)
+                else:
+                    types_seen.add("str")
+                    s_val = str(cell)
+                    if s_val != s_val.strip():
+                        has_pad = True
+                    if _is_safe_diagnostic_sample(s_val):
+                        if len(safe_samples) < 3 and s_val not in seen_samples:
+                            seen_samples.add(s_val)
+                            safe_samples.append(s_val)
+                    else:
+                        shp = _describe_value_shape(s_val)
+                        if shp not in seen_shapes and len(shapes) < 3:
+                            seen_shapes.add(shp)
+                            shapes.append(shp)
+            entry: dict[str, Any] = {
+                "types": sorted(types_seen),
+                "non_null_in_sample": non_null,
+            }
+            if has_pad:
+                entry["has_whitespace_padding"] = True
+            if safe_samples:
+                entry["samples"] = safe_samples
+            if shapes:
+                entry["shapes"] = shapes
+            alias_profile[col_name] = entry
+        if alias_profile:
+            column_profiles[alias] = alias_profile
+
+    return {
+        "reason": "zero_rows_on_non_empty_inputs",
+        "input_row_counts": input_counts,
+        "column_profiles": column_profiles,
+        "suggestion": (
+            "多表查询返回 0 行，但各输入表均有数据。常见原因为关联键存在前后空格、前缀/日期格式差异、"
+            "文本与数字类型不一致或 WHERE 条件过严。请核对 column_profiles，必要时使用 TRIM()/CAST()/REPLACE()/SUBSTR() "
+            "或改用 LEFT JOIN 后重新查询。"
+        ),
+    }
+
+
 def query_datasets(
     session_dir: Path,
     datasets: dict[str, str] | list[str],
@@ -256,12 +412,14 @@ def query_datasets(
     conn = sqlite3.connect(":memory:")
     try:
         tables_info: dict[str, list[str]] = {}
+        table_col_specs: dict[str, list[tuple[str, str | None, bool]]] = {}
         allowed_tables_lower: set[str] = set()
 
         for alias, meta, recs in loaded:
             col_specs = _project_table_schema(meta, recs)
             col_names = [spec[0] for spec in col_specs]
             tables_info[alias] = col_names
+            table_col_specs[alias] = col_specs
             allowed_tables_lower.add(alias.casefold())
 
             col_defs = ", ".join(f"{_quote_ident(col)}" for col in col_names)
@@ -435,13 +593,18 @@ def query_datasets(
         )
 
     preview, truncated_preview = _bound_preview_rows(result_records, preview_limit)
+    empty_hint = (
+        _build_empty_result_hint(loaded, clean_sql, table_col_specs)
+        if not result_records
+        else None
+    )
     return {
-        **({"dataset_id": saved_meta["dataset_id"], "name": saved_meta["name"]} if saved_meta else {"name": name}),
+        **(saved_meta if saved_meta else {"name": name}),
         "source_kind": "sql_query",
         "columns": out_cols,
         "total_records": len(result_records),
         "preview_rows": preview,
         "truncated_preview": truncated_preview,
         "tables_loaded": tables_info,
-        **({"coverage": saved_meta["coverage"]} if saved_meta and saved_meta.get("coverage") else {}),
+        **({"empty_result_hint": empty_hint} if empty_hint is not None else {}),
     }

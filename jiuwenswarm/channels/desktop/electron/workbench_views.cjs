@@ -1667,6 +1667,21 @@ function createWorkbenchViews({
       throw new Error('当前工作台页面尚未激活或已休眠，请先打开对应页面');
     }
     const contents = entry.view.webContents;
+    // Newly background-opened embedded views start with 0x0 bounds before their first setViewport;
+    // grant an offscreen layout viewport while keeping them hidden so getBoundingClientRect() works.
+    if (entry.embedded && typeof entry.view.getBounds === 'function' && typeof entry.view.setBounds === 'function') {
+      try {
+        const curBounds = entry.view.getBounds();
+        if (!curBounds || curBounds.width <= 0 || curBounds.height <= 0) {
+          entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+          if (typeof entry.view.setVisible === 'function') {
+            entry.view.setVisible(false);
+          }
+        }
+      } catch {
+        // Ignore bounds adjustment failures on closing views.
+      }
+    }
     const navigationRevision = entry.fillNavigationRevision || 0;
     const inspectedUrl = contents.getURL();
     let frames = listTargetFrames(contents);
@@ -1687,6 +1702,7 @@ function createWorkbenchViews({
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       };
+      if (document.body) { void document.body.offsetHeight; }
       const cleanText = str => String(str || '').replace(/\\s+/g, ' ').trim();
       const resolveLabel = el => {
         if (el.id) {

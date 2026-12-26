@@ -95,8 +95,34 @@ test('shouldOfferUserDiagnosticCopy shows only on real failures or unexpected bl
     shouldOfferUserDiagnosticCopy({ errorDetailKey: 'workbenchPlan.clarify' }, 'blocked'),
     false,
   );
+  // A clarify turn that followed an actual tool/stage error (e.g. failed menu click) MUST offer diagnostic copy.
+  assert.equal(
+    shouldOfferUserDiagnosticCopy(
+      {
+        errorCode: 'WORKBENCH_PLAN_UNRESOLVED',
+        errorDetailKey: 'workbenchPlan.clarify',
+        timeline: [
+          { id: 's1', kind: 'tool', label: '打开菜单', status: 'error', startedAt: 1 },
+        ],
+      },
+      'blocked',
+    ),
+    true,
+  );
   assert.equal(
     shouldOfferUserDiagnosticCopy({ errorDetailKey: 'workbenchPlan.navigationRequired' }, 'blocked'),
+    false,
+  );
+  assert.equal(
+    shouldOfferUserDiagnosticCopy({ errorDetailKey: 'workbenchPlan.chooseMenu' }, 'blocked'),
+    false,
+  );
+  assert.equal(
+    shouldOfferUserDiagnosticCopy({ errorDetailKey: 'workbenchPlan.confirmMenu' }, 'blocked'),
+    false,
+  );
+  assert.equal(
+    shouldOfferUserDiagnosticCopy({ errorDetailKey: 'workbenchPlan.ambiguousTab' }, 'blocked'),
     false,
   );
   assert.equal(
@@ -123,6 +149,21 @@ test('shouldOfferUserDiagnosticCopy shows only on real failures or unexpected bl
     shouldOfferUserDiagnosticCopy(
       { historyVerification: 'unknown', historyExecution: 'disconnected' },
       'incomplete',
+    ),
+    true,
+  );
+  // Policy/egress blocks and any concrete non-generic backend fault code MUST always offer diagnostic copy.
+  assert.equal(
+    shouldOfferUserDiagnosticCopy(
+      { errorCode: 'FORCED_TARGET_UNAVAILABLE', errorDetailKey: 'workbenchPlan.policyBlocked' },
+      'blocked',
+    ),
+    true,
+  );
+  assert.equal(
+    shouldOfferUserDiagnosticCopy(
+      { errorCode: 'DELEGATE_MODEL_EGRESS_FORBIDDEN', errorDetailKey: 'workbenchPlan.clarify' },
+      'blocked',
     ),
     true,
   );

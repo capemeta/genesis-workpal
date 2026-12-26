@@ -93,8 +93,12 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         client = self._client
         if client is None:
             raise RuntimeError("SwarmSkillHub 客户端未初始化")
+        from jiuwenswarm.genesis_platform_hub import hub_client_headers
+
         try:
-            response = await client.get(f"{self._base_url}{path}", params=params)
+            response = await client.get(
+                f"{self._base_url}{path}", params=params, headers=hub_client_headers(),
+            )
         except Exception as exc:
             raise RuntimeError(f"无法连接 SwarmSkillHub: {exc}") from exc
         if not response.is_success:

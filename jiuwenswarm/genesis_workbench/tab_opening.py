@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 import ipaddress
 import re
+import secrets
+import time
+from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
@@ -14,6 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 
 TAB_ID_PATTERN = r"^tab_[a-f0-9]{32}$"
+TAB_TOKEN_PATTERN = r"^wbtab_[a-f0-9]{24}$"
+_TAB_ID_RE = re.compile(TAB_ID_PATTERN)
+_TAB_TOKEN_TTL_S = 30 * 60.0
+_MAX_TAB_TOKENS = 16
+_MAX_TAB_OPTIONS = 12
 _URL_RE = re.compile(r"https?://[^\s<>\x22\x27`，。；！？、“”‘’（）【】]+", re.IGNORECASE)
 _NUMERIC_HOST_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$", re.IGNORECASE)
 
@@ -138,3 +147,226 @@ class PendingTabOpen:
             raise WorkbenchError(400, "INVALID_TAB_RECEIPT", "工作台打开回执必须包含标签或错误。")
         self.future.set_result(receipt)
         return True
+
+
+def safe_tab_url_path(raw_url: str | None) -> str:
+    """Extract a sanitized URL path (no query string, fragment, or credentials)."""
+    text = str(raw_url or "").strip()
+    if not text:
+        return "/"
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return "/"
+    path = (parts.path or "/").strip()
+    if not path.startswith("/"):
+        path = f"/{path}"
+    path = re.sub(r"[\x00-\x1f\s]+", "", path)
+    return path[:120] or "/"
+
+
+def sanitize_open_tabs(raw_open_tabs: Any, *, limit: int = 16) -> list[dict[str, str]]:
+    """Normalize client-reported open workbench tab metadata (untrusted catalog input)."""
+    if not isinstance(raw_open_tabs, list):
+        return []
+    out: list[dict[str, str]] = []
+    seen_tab_ids: set[str] = set()
+    for item in raw_open_tabs:
+        if len(out) >= limit:
+            break
+        if not isinstance(item, dict):
+            continue
+        tab_id = str(item.get("tab_id") or "").strip()
+        app_id = str(item.get("app_id") or "").strip()
+        if not _TAB_ID_RE.fullmatch(tab_id) or not (0 < len(app_id) <= 80):
+            continue
+        if tab_id in seen_tab_ids:
+            continue
+        seen_tab_ids.add(tab_id)
+        title = str(item.get("title") or app_id).strip()[:120]
+        url = str(item.get("url") or "").strip()[:2048]
+        entry: dict[str, str] = {"tab_id": tab_id, "app_id": app_id, "title": title}
+        if url:
+            entry["url"] = url
+        out.append(entry)
+    return out
+
+
+@dataclass(frozen=True)
+class TabChoiceOption:
+    """One server-authoritative tab candidate for AMBIGUOUS_TAB disambiguation."""
+
+    id: str
+    tab_id: str
+    app_id: str
+    app_name: str
+    title: str
+    url_path: str
+
+    def to_wire_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "app_id": self.app_id,
+            "app_name": self.app_name,
+            "title": self.title,
+            "url_path": self.url_path,
+        }
+
+
+@dataclass(frozen=True)
+class ResolvedTabChoice:
+    """Validated result of consuming a one-time ``tab_choice`` token."""
+
+    app_id: str
+    tab_id: str
+    app_name: str
+    title: str
+    original_prompt: str
+
+
+@dataclass
+class _IssuedTabToken:
+    token: str
+    session_id: str
+    turn_id: str
+    app_id: str
+    app_name: str
+    original_prompt: str
+    options: dict[str, TabChoiceOption]
+    created_at: float = field(default_factory=time.monotonic)
+    consumed: bool = False
+
+
+class TabChoiceTokenStore:
+    """Session-scoped one-time token store for ``choose_tab`` disambiguation.
+
+    Mirrors ``NavTokenStore`` security properties:
+    - Tokens are one-time, session-bound, TTL-bounded, and server-authoritative
+      (``option_id -> tab_id`` never trusts client-forged ``tab_id``).
+    - ``_session_pins`` remembers the user's chosen ``tab_id`` per ``app_id`` within the
+      session and automatically invalidates if that tab closes, preventing infinite loops
+      when a single turn needs to disambiguate 2+ multi-tab apps sequentially.
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_s: float = _TAB_TOKEN_TTL_S,
+        max_tokens: int = _MAX_TAB_TOKENS,
+        clock: Any = None,
+    ) -> None:
+        self._ttl_s = float(ttl_s)
+        self._max_tokens = int(max_tokens)
+        self._clock = clock or time.monotonic
+        self._tokens: OrderedDict[str, _IssuedTabToken] = OrderedDict()
+        self._session_pins: dict[str, str] = {}
+
+    def _prune(self) -> None:
+        now = self._clock()
+        expired = [tok for tok, rec in self._tokens.items() if (now - rec.created_at) > self._ttl_s]
+        for tok in expired:
+            self._tokens.pop(tok, None)
+        while len(self._tokens) > self._max_tokens:
+            self._tokens.popitem(last=False)
+
+    def lookup_pinned_tab(self, app_id: str, live_open_tab_ids: set[str]) -> str | None:
+        """Return a session-pinned ``tab_id`` for ``app_id`` if it is still open."""
+        pinned = self._session_pins.get(app_id)
+        if not pinned:
+            return None
+        if pinned in live_open_tab_ids:
+            return pinned
+        self._session_pins.pop(app_id, None)
+        return None
+
+    def pin_tab(self, app_id: str, tab_id: str) -> None:
+        if app_id and _TAB_ID_RE.fullmatch(tab_id):
+            self._session_pins[app_id] = tab_id
+
+    def unpin_tab(self, app_id: str, tab_id: str | None = None) -> None:
+        """Clear a session pin for ``app_id`` (optionally only when matching ``tab_id``)."""
+        if not app_id:
+            return
+        if tab_id is None or self._session_pins.get(app_id) == tab_id:
+            self._session_pins.pop(app_id, None)
+
+    def issue(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        app_id: str,
+        app_name: str,
+        original_prompt: str,
+        candidates: list[TabChoiceOption],
+    ) -> dict[str, Any] | None:
+        """Mint a one-time ``tab_token`` when an app has >= 2 open authorized tabs."""
+        self._prune()
+        option_map: dict[str, TabChoiceOption] = {}
+        wire_options: list[dict[str, Any]] = []
+        seen_tab_ids: set[str] = set()
+        idx = 0
+        for cand in candidates[:_MAX_TAB_OPTIONS]:
+            if not _TAB_ID_RE.fullmatch(cand.tab_id) or cand.tab_id in seen_tab_ids:
+                continue
+            seen_tab_ids.add(cand.tab_id)
+            idx += 1
+            opt_id = f"topt_{idx}"
+            bound = TabChoiceOption(
+                id=opt_id,
+                tab_id=cand.tab_id,
+                app_id=cand.app_id[:80],
+                app_name=cand.app_name[:80],
+                title=cand.title[:120],
+                url_path=safe_tab_url_path(cand.url_path),
+            )
+            option_map[opt_id] = bound
+            wire_options.append(bound.to_wire_dict())
+        if len(wire_options) < 2:
+            return None
+        token = f"wbtab_{secrets.token_hex(12)}"
+        self._tokens[token] = _IssuedTabToken(
+            token=token,
+            session_id=session_id,
+            turn_id=turn_id,
+            app_id=app_id[:80],
+            app_name=app_name[:80],
+            original_prompt=str(original_prompt or ""),
+            options=option_map,
+            created_at=self._clock(),
+        )
+        self._prune()
+        return {
+            "action": "choose_tab",
+            "question_key": "workbenchPlan.ambiguousTab",
+            "tab_token": token,
+            "target_app_id": app_id[:80],
+            "target_app_name": app_name[:80],
+            "tab_options": wire_options,
+            "original_prompt": str(original_prompt or ""),
+        }
+
+    def consume(
+        self,
+        *,
+        token: str,
+        option_id: str,
+        session_id: str,
+    ) -> ResolvedTabChoice | None:
+        """Atomically consume a one-time ``tab_token`` and pin the chosen tab in session."""
+        self._prune()
+        record = self._tokens.get(token)
+        if record is None or record.consumed or record.session_id != session_id:
+            return None
+        selected = record.options.get(option_id)
+        if selected is None:
+            return None
+        record.consumed = True
+        self._session_pins[selected.app_id] = selected.tab_id
+        return ResolvedTabChoice(
+            app_id=selected.app_id,
+            tab_id=selected.tab_id,
+            app_name=selected.app_name,
+            title=selected.title,
+            original_prompt=record.original_prompt,
+        )

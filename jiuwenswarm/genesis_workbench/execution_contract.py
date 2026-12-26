@@ -97,6 +97,7 @@ _NAVIGATE = {
 _ACTION = {
     "browser_click": "click", "browser_type": "fill", "browser_select_option": "fill",
     "workbench_frame_click": "click", "workbench_propose_fill_plan": "fill",
+    "workbench_inspect_target_form": "fill",
 }
 
 
@@ -113,14 +114,64 @@ _COMPUTE_AND_DELIVER = {
 }
 
 
+_TAB_DELEGATE_READ = {
+    "browser_snapshot": "inspect_page",
+    "workbench_inspect_page": "inspect_page",
+    "workbench_list_page_links": "inspect_page",
+    "workbench_list_apis": "inspect_page",
+    "workbench_read_visible_table": "inspect_page",
+    "workbench_capture_api_dataset": "read_api_data",
+    "workbench_inspect_dataset": "inspect_page",
+    "workbench_inspect_target_form": "fill",
+}
+_TAB_DELEGATE_NAV = {
+    "workbench_navigate_menu": "navigate",
+    "browser_click": "click",
+    "browser_wait_for": "wait",
+    "workbench_frame_click": "click",
+}
+# Explicitly forbidden on route="tab_delegate" (physical max_depth == 1 & Q-02 no silent writes):
+# workbench_delegate_tab_task, workbench_open_tab, workbench_switch_target,
+# workbench_propose_fill_plan, browser_type, browser_fill_form, browser_select_option,
+# workbench_deliver_file, workbench_export_excel.
+
+
 def permitted_tools(
     permissions: frozenset[str], *, guided: bool, knowledge: bool, route: str | None = None,
-    callable_flows: bool = False,
+    callable_flows: bool = False, has_fill_target: bool = False,
+    allow_tab_delegation: bool = False, ceiling: int | None = None,
 ) -> set[str]:
     """Intersect declared local permissions with a route, never with untrusted tool descriptions."""
+    if route == "tab_delegate":
+        allowed = {name for name, permission in _TAB_DELEGATE_READ.items() if permission in permissions}
+        if knowledge:
+            allowed.add("search_workbench_knowledge")
+        if guided and (ceiling is None or ceiling > 0):
+            allowed.update(name for name, permission in _TAB_DELEGATE_NAV.items() if permission in permissions)
+        # Never expose form inspection if ceiling == 0 (pure read-only ceiling)
+        if ceiling == 0:
+            allowed.discard("workbench_inspect_target_form")
+        return allowed
+    if route == "multi_source":
+        allowed = {name for name, permission in _COMPUTE_AND_DELIVER.items() if permission in permissions}
+        if "export_excel" in permissions:
+            allowed.add("workbench_export_excel")
+        if knowledge:
+            allowed.add("search_workbench_knowledge")
+        if has_fill_target and guided and "fill" in permissions:
+            allowed.add("workbench_propose_fill_plan")
+        if allow_tab_delegation and "inspect_page" in permissions:
+            allowed.add("workbench_delegate_tab_task")
+        return allowed
     if route not in {None, "general", "action", "navigation", "skill"}:
         return set()
     allowed = {name for name, permission in _READ.items() if permission in permissions}
+    if route == "action" and "inspect_page" in permissions:
+        allowed.update({"workbench_inspect_dataset", "workbench_list_datasets"})
+        if allow_tab_delegation:
+            allowed.add("workbench_delegate_tab_task")
+    if route == "general" and allow_tab_delegation and "inspect_page" in permissions:
+        allowed.add("workbench_delegate_tab_task")
     if knowledge:
         allowed.add("search_workbench_knowledge")
     if route in {None, "skill", "action", "general"} and permissions:

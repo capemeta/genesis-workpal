@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { notifyGenesisAuthStale } from '../auth/genesisAuthEvents';
 import {
   fetchGenesisInstalledSkillsStatus,
   fetchGenesisSkillsCatalog,
@@ -68,6 +69,9 @@ export const useGenesisSkillsStore = create<GenesisSkillsStoreState>((set, get) 
       syncedAt: res.synced_at,
       error: res.error,
     });
+    if (res.error?.code === 'SESSION_EXPIRED') {
+      notifyGenesisAuthStale();
+    }
   },
 
   fetchInstalledStatus: async () => {

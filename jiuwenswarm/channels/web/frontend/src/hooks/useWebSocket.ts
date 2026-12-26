@@ -104,6 +104,7 @@ import {
 import { FEATURE_UPSTREAM_FREE_MODELS } from '../featureFlags';
 import { requestLogin } from '../stores/authStore';
 import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
+import { notifyGenesisAuthStale } from '../genesis/auth/genesisAuthEvents';
 import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
@@ -6061,6 +6062,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const rawErrorMsg =
           typeof payload.error === 'string' ? payload.error : t('network.unknownError');
         const errorMsg = describeChatError(payload, rawErrorMsg, t);
+        if (
+          payload.code === 'SESSION_EXPIRED' ||
+          rawErrorMsg.includes('SESSION_EXPIRED')
+        ) {
+          notifyGenesisAuthStale();
+        }
         if (terminalForwardError) {
           // A failed forwarding stream may never deliver processing=false.
           flushPendingStreamDelta(sessionId);

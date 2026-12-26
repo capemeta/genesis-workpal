@@ -195,10 +195,15 @@ test('filterServerMessage hides write tools in read_only and eval tools in guide
     'workbench_capture_api',
     'workbench_capture_screenshot_data',
     'workbench_list_visible_links',
+    'workbench_nav_scan',
+    'workbench_nav_verify',
+    'workbench_nav_shot',
     'workbench_read_visible_table',
     'workbench_list_apis',
     'workbench_inspect_api_schema',
   ]);
+  // The menu-navigation step tool mutates the page, so it is never offered read-only.
+  assert.ok(!workbenchReadOnlyNames.includes('workbench_nav_act'));
   assert.ok(!workbenchReadOnlyNames.includes('workbench_frame_click'));
   assert.ok(!workbenchReadOnlyNames.includes('workbench_collect_paginated_table'));
 
@@ -747,82 +752,6 @@ test('a changed login invalidates the whole browser lease without disclosing cre
   assert.equal(await createIdentityGuard([{ ...page, context: () => { throw Error(); } }])(), false);
 });
 
-test('navigateMenu enforces user menu allowlist, unsafe keyword block, and post-click write method audit', async () => {
-  const { navigateMenu, createNetworkRingCollector } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
-  const origin = 'https://cert.example.test';
-  const allowedOrigins = new Set([origin]);
-  const hooks = {};
-  const main = {};
-  let currentUrl = origin + '/index';
-  const ring = createNetworkRingCollector(allowedOrigins);
-  const basePage = {
-    mainFrame: () => main,
-    url: () => currentUrl,
-    on: (evt, fn) => { hooks[evt] = fn; },
-    mouse: { click: async () => {} },
-    evaluate: async () => ({ ok: true, chosen: { cx: 40, cy: 120, text: '证明申请' }, beforeHeading: '首页' }),
-  };
-  ring.attachPage(basePage, 't1');
-
-  // 1. Reject labels not in user-requested allowed_labels.
-  const unrequested = await navigateMenu(basePage, ring, 't1', allowedOrigins, {
-    label: '系统设置',
-    allowed_labels: ['云证明工作台', '证明申请'],
-  });
-  assert.equal(unrequested.ok, false);
-  assert.equal(unrequested.error, 'UNREQUESTED_MENU_TARGET');
-
-  // 2. Reject high-risk action keywords even if passed in allowed_labels.
-  const unsafeLabel = await navigateMenu(basePage, ring, 't1', allowedOrigins, {
-    label: '删除全部',
-    allowed_labels: ['删除全部'],
-  });
-  assert.equal(unsafeLabel.ok, false);
-  assert.equal(unsafeLabel.error, 'UNSAFE_ACTION_TARGET');
-
-  // 3. Detect DELETE write request triggered by click and mark unsafe_effect: true.
-  const writePage = {
-    ...basePage,
-    mouse: {
-      click: async () => {
-        hooks.request({ method: () => 'DELETE', url: () => origin + '/api/cert/1', frame: () => main });
-      },
-    },
-  };
-  const writeDetected = await navigateMenu(writePage, ring, 't1', allowedOrigins, {
-    label: '证明申请',
-    allowed_labels: ['证明申请'],
-  });
-  assert.equal(writeDetected.ok, false);
-  assert.equal(writeDetected.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
-  assert.equal(writeDetected.unsafe_effect, true);
-  assert.deepEqual(writeDetected.methods, ['DELETE']);
-
-  // 4. Incremental sinceSeq filtering on listApis isolates newly triggered endpoints.
-  const req1 = { method: () => 'GET', url: () => origin + '/api/home/stats', frame: () => main };
-  hooks.request(req1);
-  await hooks.response({
-    request: () => req1,
-    url: req1.url,
-    status: () => 200,
-    headers: () => ({ 'content-type': 'application/json' }),
-    text: async () => JSON.stringify({ rows: [{ id: 1 }] }),
-  });
-  const afterHomeSeq = ring.getSeq();
-  const req2 = { method: () => 'GET', url: () => origin + '/api/cert/apply/list', frame: () => main };
-  hooks.request(req2);
-  await hooks.response({
-    request: () => req2,
-    url: req2.url,
-    status: () => 200,
-    headers: () => ({ 'content-type': 'application/json' }),
-    text: async () => JSON.stringify({ rows: [{ id: 2, dept: '市场服务审批股' }] }),
-  });
-  const freshApis = ring.listApis('t1', '', afterHomeSeq);
-  assert.equal(freshApis.length, 1);
-  assert.equal(freshApis[0].urlPath, '/api/cert/apply/list');
-});
-
 test('createIdentityGuard ignores SPA UI/navigation storage drift while catching real auth/identity changes and transient CDP retries', async () => {
   const { createIdentityGuard } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
   let cookies = [
@@ -1359,82 +1288,6 @@ test('reloadCurrentPage waits for live list API, blocks out-of-scope URLs, and a
   assert.equal(writeRes.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
 });
 
-test('navigateMenu with expect_list_api waits for paginated list API after URL change', async () => {
-  const {
-    createNetworkRingCollector,
-    navigateMenu,
-  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
-
-  const allowed = new Set(['https://cloudcertify.remoteinquest.com:8443']);
-  const ring = createNetworkRingCollector();
-  let currentUrl = 'https://cloudcertify.remoteinquest.com:8443/index';
-  const timers = [];
-
-  const page = {
-    url: () => currentUrl,
-    evaluate: async (fn, arg) => {
-      if (arg && arg.unsafeSource) {
-        return { chosen: { cx: 80, cy: 160, text: '证明申请' }, beforeHeading: '首页' };
-      }
-      return { heading: '证明申请', expanded: false };
-    },
-    mouse: {
-      click: async () => {
-        // SPA switches route immediately and fires a fast dict API first; real paginated list API settles 750ms later.
-        currentUrl = 'https://cloudcertify.remoteinquest.com:8443/staging/proofApply';
-        ring.pushEntry('tab-nav', {
-          seq: 2,
-          reqId: 'cdp-dict-fast',
-          method: 'GET',
-          url: 'https://cloudcertify.remoteinquest.com:8443/system/dict/status',
-          urlPath: '/system/dict/status',
-          status: 200,
-          itemsPath: 'data',
-          itemCount: 5,
-          totalCount: null,
-          sampleKeys: ['dictValue', 'dictLabel'],
-          data: { data: [{ dictValue: '2', dictLabel: '已回执' }] },
-          sizeBytes: 64,
-          capturedAt: Date.now(),
-        });
-        timers.push(setTimeout(() => {
-          ring.pushEntry('tab-nav', {
-            seq: 3,
-            reqId: 'cdp-main-list-slow',
-            method: 'GET',
-            url: 'https://cloudcertify.remoteinquest.com:8443/cloudcertify/cert/application/list?pageNum=1&pageSize=10',
-            urlPath: '/cloudcertify/cert/application/list?pageNum=1&pageSize=10',
-            status: 200,
-            itemsPath: 'rows',
-            itemCount: 10,
-            totalCount: 399,
-            detectedPageParam: 'pageNum',
-            sampleKeys: ['id', 'status'],
-            data: { rows: [{ id: 1, status: 2 }], total: 399 },
-            sizeBytes: 128,
-            capturedAt: Date.now(),
-          });
-        }, 750));
-      },
-    },
-  };
-
-  try {
-    const res = await navigateMenu(page, ring, 'tab-nav', allowed, {
-      label: '证明申请',
-      allowed_labels: ['云证明工作台', '证明申请'],
-      expect_list_api: true,
-    });
-    assert.equal(res.ok, true);
-    assert.ok(
-      res.new_apis.some(a => a.reqId === 'cdp-main-list-slow'),
-      `expected slow paginated list API to be captured before returning, got ${JSON.stringify(res.new_apis)}`,
-    );
-  } finally {
-    for (const timer of timers) clearTimeout(timer);
-  }
-});
-
 test('P0-A scanOrdinary retries transient TimeoutError and HTTP 502/503/504, never retries 401/500, and aborts on page change', async () => {
   const { scanOrdinary } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
   const makeJsonResponse = (status, payload) => ({
@@ -1559,72 +1412,34 @@ test('P0-A scanOrdinary retries transient TimeoutError and HTTP 502/503/504, nev
   assert.equal(navCalls, 1);
 });
 
-test('P1 navigateMenu returns sanitized visible safe available_menus on NOT_A_NAVIGATION_MENU', async () => {
-  const { navigateMenu } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
-  const fakeNodes = [
-    { text: '首页', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' },
-    { text: '云证明工作台', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'div' },
-    { text: '证明申请', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' },
-    { text: '证明申请', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // duplicate
-    { text: '删除记录', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // unsafe
-    { text: '退出登录', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'a' }, // unsafe
-    { text: '修改密码', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'a' }, // secret
-    { text: '13800138000', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // PII phone
-    { text: 'admin@gov.cn', inForbidden: false, visible: true, hasChildCandidate: false, tag: 'li' }, // PII email
-    { text: '弹窗按钮', inForbidden: true, visible: true, hasChildCandidate: false, tag: 'button' }, // dialog
-    { text: '隐藏菜单', inForbidden: false, visible: false, hasChildCandidate: false, tag: 'li' }, // hidden
-    { text: '父级容器\n子项', inForbidden: false, visible: true, hasChildCandidate: true, tag: 'li' }, // wrapper
-  ];
-  const mockPage = {
-    url: () => 'https://app.example.test/index',
-    mouse: { async click() { throw new Error('must not click when not found'); } },
-    async evaluate(fn, arg) {
-      const elements = fakeNodes.map(n => ({
-        tagName: n.tag.toUpperCase(),
-        innerText: n.text,
-        textContent: n.text,
-        getAttribute: () => null,
-        closest: (sel) => (sel.includes('dialog') && n.inForbidden ? {} : null),
-        getBoundingClientRect: () => (n.visible ? { left: 10, top: 10, width: 120, height: 32 } : { left: 0, top: 0, width: 0, height: 0 }),
-        querySelector: () => (n.hasChildCandidate ? {} : null),
-        querySelectorAll: () => [],
-        contains: () => true,
-      }));
-      const container = {
-        tagName: 'ASIDE',
-        innerText: '',
-        textContent: '',
-        getAttribute: () => null,
-        closest: () => null,
-        getBoundingClientRect: () => ({ left: 0, top: 0, width: 240, height: 800 }),
-        querySelector: () => elements[0],
-        querySelectorAll: () => elements,
-        contains: () => true,
-      };
-      const prevDoc = global.document;
-      const prevWin = global.window;
-      const prevStyle = global.getComputedStyle;
-      global.document = {
-        querySelectorAll: () => [container],
-        querySelector: () => null,
-        elementFromPoint: () => null,
-      };
-      global.window = { innerWidth: 1280, innerHeight: 800 };
-      global.getComputedStyle = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
-      try {
-        return fn(arg);
-      } finally {
-        global.document = prevDoc;
-        global.window = prevWin;
-        global.getComputedStyle = prevStyle;
-      }
-    },
+test('listMergedApis strictly honors sinceSeq > 0 without leaking stale pre-navigation page_tap APIs', async () => {
+  const { listMergedApis } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const origin = 'https://cloudcertify.example.test';
+  const staleHomeApi = {
+    reqId: 'tap_home_1',
+    method: 'GET',
+    url: `${origin}/cloudcertify/home/pendingTasks`,
+    urlPath: '/cloudcertify/home/pendingTasks',
+    status: 200,
+    itemsPath: 'rows',
+    itemCount: 5,
+    totalCount: 5,
+    sampleKeys: ['taskId', 'taskName', 'startDeptName'],
   };
-  const res = await navigateMenu(mockPage, null, 'tab-1', new Set(['https://app.example.test']), {
-    label: '证明申请统计',
-    allowed_labels: ['证明申请统计'],
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.error, 'NOT_A_NAVIGATION_MENU');
-  assert.deepEqual(res.available_menus, ['首页', '云证明工作台', '证明申请']);
+  const fakePage = {
+    evaluate: async () => [staleHomeApi],
+  };
+  const emptyPostNavRing = {
+    listApis: (_targetKey, _kw, minSeq) => (minSeq > 0 ? [] : [{ reqId: 'cdp_home_1', method: 'GET', urlPath: '/cloudcertify/home/stats' }]),
+  };
+
+  // Post-navigation (sinceSeq > 0) when target API has not landed yet: MUST return [] (never stale home page_tap!).
+  const postNavEmpty = await listMergedApis(fakePage, emptyPostNavRing, 'tab1', '', new Set([origin]), 10);
+  assert.deepEqual(postNavEmpty, []);
+
+  // Baseline / non-post-nav (sinceSeq === 0): still merges pre-captured page_tap APIs normally.
+  const baselineApis = await listMergedApis(fakePage, emptyPostNavRing, 'tab1', '', new Set([origin]), 0);
+  assert.equal(baselineApis.length, 2);
+  assert.ok(baselineApis.some(a => a.urlPath === '/cloudcertify/home/pendingTasks'));
 });
+

@@ -1,15 +1,21 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   AlertTriangle,
+  Blocks,
   ExternalLink,
   LogOut,
   RefreshCw,
   ServerCog,
+  Shield,
+  Sparkles,
   UserRound,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useDeveloperModeEnabled } from '../developerMode';
 import { GenesisDockHoverCard, useGenesisDockHoverCard } from '../GenesisDockHoverCard';
+import { canAccessGenesisAdmin } from './genesisAuthConfigModel';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisAccountDock.css';
 
@@ -26,6 +32,7 @@ function getUserInitial(name: string): string {
 
 export function GenesisAccountDock() {
   const { t } = useTranslation();
+  const developerModeEnabled = useDeveloperModeEnabled();
   const initialized = useGenesisAuthStore((s) => s.initialized);
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const status = useGenesisAuthStore((s) => s.status);
@@ -101,17 +108,25 @@ export function GenesisAccountDock() {
 
   const assistantUrl = config?.assistant_web_url?.trim() || '';
   const studioUrl = config?.studio_web_url?.trim() || '';
+  const adminUrl = config?.admin_web_url?.trim() || '';
+  const showAdminEntry = canAccessGenesisAdmin(session?.user, adminUrl, developerModeEnabled);
+  const hasEcosystemEntries = Boolean(assistantUrl || studioUrl || showAdminEntry);
+  const showOverrideTag = developerModeEnabled && Boolean(config?.has_local_overrides) && !config?.config_locked;
+
   const displayName = session?.user.display_name || t('genesis.auth.defaultUser');
   const subtitle = session?.user.email || session?.user.username || session?.user.tenant_name || '';
 
   const authDegraded = Boolean(session?.platform_auth_degraded);
-  const statusTone = !authenticated
-    ? 'signed-out'
-    : status === 'expired'
-      ? 'error'
-      : session?.platform_connected && !authDegraded
-        ? 'online'
-        : 'degraded';
+  const sessionExpired = !authenticated && status === 'expired';
+  const statusTone = sessionExpired
+    ? 'error'
+    : !authenticated
+      ? 'signed-out'
+      : status === 'expired'
+        ? 'error'
+        : session?.platform_connected && !authDegraded
+          ? 'online'
+          : 'degraded';
 
   const healthMessage = authDegraded
     ? session?.platform_auth_message || session?.platform_status_message || t('genesis.auth.platformDegraded')
@@ -120,10 +135,16 @@ export function GenesisAccountDock() {
         ? t('genesis.auth.platformOnline')
         : t('genesis.auth.platformDegraded'));
 
-  const buttonLabel = authenticated ? displayName : t('genesis.auth.signInShort');
+  const buttonLabel = authenticated
+    ? displayName
+    : sessionExpired
+      ? t('genesis.auth.reSignIn')
+      : t('genesis.auth.signInShort');
   const buttonTitle = authenticated
     ? `${displayName}${healthMessage ? ` · ${healthMessage}` : ''}`
-    : t('genesis.auth.signInTooltip');
+    : sessionExpired
+      ? t('genesis.auth.sessionExpiredHint')
+      : t('genesis.auth.signInTooltip');
   const statusBadgeLabel =
     statusTone === 'error'
       ? t('genesis.auth.statusExpired')
@@ -164,7 +185,7 @@ export function GenesisAccountDock() {
           ) : (
             <UserRound size={16} strokeWidth={1.85} aria-hidden />
           )}
-          {authenticated ? (
+          {authenticated || sessionExpired ? (
             <span className={`genesis-account-dock__status-dot genesis-account-dock__status-dot--${statusTone}`} />
           ) : null}
         </span>
@@ -177,7 +198,18 @@ export function GenesisAccountDock() {
         id={hoverCardId}
         testId="genesis-account-hover-card"
       >
-        {authenticated && session ? (
+        {sessionExpired ? (
+          <>
+            <div className="genesis-dock-hover-card__head">
+              <span className="genesis-dock-hover-card__title">{t('genesis.auth.statusExpired')}</span>
+              <span className="genesis-dock-hover-card__tag">
+                <span className="genesis-dock-hover-card__dot genesis-dock-hover-card__dot--error" aria-hidden />
+                <span>{t('genesis.auth.reSignIn')}</span>
+              </span>
+            </div>
+            <div className="genesis-dock-hover-card__desc">{t('genesis.auth.sessionExpiredHint')}</div>
+          </>
+        ) : authenticated && session ? (
           <>
             <div className="genesis-dock-hover-card__head">
               <span className="genesis-dock-hover-card__title">{displayName}</span>
@@ -237,6 +269,7 @@ export function GenesisAccountDock() {
                   onClick={() => void refreshSession(true)}
                   disabled={refreshing}
                   title={t('genesis.auth.refreshSession')}
+                  aria-label={t('genesis.auth.refreshSession')}
                 >
                   <RefreshCw size={13} className={refreshing ? 'genesis-auth-spin' : ''} aria-hidden />
                 </button>
@@ -267,7 +300,7 @@ export function GenesisAccountDock() {
                   </>
                 ) : null}
 
-                {assistantUrl || studioUrl ? (
+                {hasEcosystemEntries ? (
                   <div className="genesis-account-popover__section-label">
                     {t('genesis.auth.ecosystemSection')}
                   </div>
@@ -277,16 +310,20 @@ export function GenesisAccountDock() {
                   <button
                     type="button"
                     className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
+                    data-testid="genesis-ecosystem-assistant"
                     onClick={() => {
                       setMenuOpen(false);
                       void openEcosystemApp('genesis-assistant', assistantUrl);
                     }}
                   >
+                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--assistant" aria-hidden>
+                      <Sparkles size={14} strokeWidth={1.9} />
+                    </span>
                     <div className="genesis-account-popover__item-copy">
                       <span className="genesis-account-popover__item-title">{t('genesis.auth.openAssistant')}</span>
                       <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAssistantDesc')}</span>
                     </div>
-                    <ExternalLink size={14} className="genesis-account-popover__ext-icon" aria-hidden />
+                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
                   </button>
                 ) : null}
 
@@ -294,31 +331,68 @@ export function GenesisAccountDock() {
                   <button
                     type="button"
                     className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
+                    data-testid="genesis-ecosystem-studio"
                     onClick={() => {
                       setMenuOpen(false);
                       void openEcosystemApp('genesis-studio', studioUrl);
                     }}
                   >
+                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--studio" aria-hidden>
+                      <Blocks size={14} strokeWidth={1.9} />
+                    </span>
                     <div className="genesis-account-popover__item-copy">
                       <span className="genesis-account-popover__item-title">{t('genesis.auth.openStudio')}</span>
                       <span className="genesis-account-popover__item-sub">{t('genesis.auth.openStudioDesc')}</span>
                     </div>
-                    <ExternalLink size={14} className="genesis-account-popover__ext-icon" aria-hidden />
+                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
                   </button>
                 ) : null}
 
-                {assistantUrl || studioUrl ? <div className="genesis-account-popover__divider" /> : null}
+                {showAdminEntry ? (
+                  <button
+                    type="button"
+                    className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
+                    data-testid="genesis-ecosystem-admin"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void openEcosystemApp('genesis-admin', adminUrl);
+                    }}
+                  >
+                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--admin" aria-hidden>
+                      <Shield size={14} strokeWidth={1.9} />
+                    </span>
+                    <div className="genesis-account-popover__item-copy">
+                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openAdmin')}</span>
+                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAdminDesc')}</span>
+                    </div>
+                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
+                  </button>
+                ) : null}
+
+                {hasEcosystemEntries ? <div className="genesis-account-popover__divider" /> : null}
 
                 <button
                   type="button"
-                  className="genesis-account-popover__item"
+                  className="genesis-account-popover__item genesis-account-popover__item--with-badge"
+                  data-testid="genesis-account-config-entry"
                   onClick={() => {
                     setMenuOpen(false);
                     openLoginDialog('config');
                   }}
                 >
-                  <ServerCog size={15} aria-hidden />
-                  <span>{t('genesis.auth.serverConfigEntry')}</span>
+                  <span className="genesis-account-popover__item-leading">
+                    {developerModeEnabled ? <ServerCog size={15} aria-hidden /> : <Activity size={15} aria-hidden />}
+                    <span>
+                      {developerModeEnabled
+                        ? t('genesis.auth.serverConfigEntry')
+                        : t('genesis.auth.diagnosticsEntry')}
+                    </span>
+                  </span>
+                  {showOverrideTag ? (
+                    <span className="genesis-account-popover__item-badge">
+                      {t('genesis.auth.sourceOverrideShort')}
+                    </span>
+                  ) : null}
                 </button>
 
                 <div className="genesis-account-popover__divider" />

@@ -12,6 +12,8 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { createRequire } = require('node:module');
+// Menu-navigation browser primitives live in their own module (design D-20261224-0905).
+const workbenchNav = require('./workbench_nav/index.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 
 const BLOCKED_TOOLS = new Set([
@@ -26,6 +28,9 @@ const BLOCKED_TOOLS = new Set([
 // - guided_auto: blocks arbitrary JS evaluation and intercepts high-risk submit/pay/delete clicks
 const WORKBENCH_READ_ONLY_TOOLS = new Set([
   'browser_snapshot',
+  'workbench_nav_scan',
+  'workbench_nav_verify',
+  'workbench_nav_shot',
   'workbench_list_visible_links',
   'workbench_read_visible_table',
   'workbench_page_profile',
@@ -37,10 +42,13 @@ const WORKBENCH_READ_ONLY_TOOLS = new Set([
 ]);
 
 const WORKBENCH_SCOPED_ONLY_TOOLS = new Set([
+  'workbench_nav_scan',
+  'workbench_nav_act',
+  'workbench_nav_verify',
+  'workbench_nav_shot',
   'workbench_read_visible_table',
   'workbench_follow_visible_link',
   'workbench_list_visible_links',
-  'workbench_navigate_menu',
   'workbench_reload_current_page',
   'workbench_page_profile',
   'workbench_frame_snapshot',
@@ -65,7 +73,6 @@ const WORKBENCH_GUIDED_BLOCKED_TOOLS = new Set([
 ]);
 
 const HIGH_RISK_ACTION_RE = /(提交|审批通过|批准|确认支付|立即支付|确认付款|付款|打款|转账|删除|彻底删除|驳回|作废|注销|归档并关闭|确认报送|submit|approve|pay\s*now|checkout|delete|remove\s*permanently|confirm\s*payment|reject)/i;
-const MENU_UNSAFE_ACTION_RE = /(提交|审批|通过|拒绝|驳回|删除|作废|撤销|付款|支付|打款|转账|确认|保存|发布|导出全部|退出|注销|submit|approve|reject|delete|remove|cancel|pay|transfer|confirm|save|publish|logout|sign\s*out)/i;
 const NAV_WRITE_HTTP_METHODS = new Set(['DELETE', 'PUT', 'PATCH']);
 const SECRET_FIELD_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
 const SECRET_JSON_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|passcode|credentials?|access[_-]?key|口令|密码)/i;
@@ -639,6 +646,7 @@ function createNetworkRingCollector(allowedOrigins = null) {
   const writeRequestsByTarget = new Map();
   const requestKey = url => createHash('sha256').update(url).digest('hex');
   let seq = 1;
+  let writeSeq = 1;
 
   const pushEntry = (targetKey, record) => {
     if (!ringsByTarget.has(targetKey)) ringsByTarget.set(targetKey, []);
@@ -672,10 +680,11 @@ function createNetworkRingCollector(allowedOrigins = null) {
       let root = false;
       try {
         const method = String(request.method?.() || 'GET').toUpperCase();
-        if (NAV_WRITE_HTTP_METHODS.has(method)) {
+        const reqUrl = String(request.url?.() || '');
+        if (workbenchNav.safety.isWriteRequest(method, reqUrl)) {
           if (!writeRequestsByTarget.has(targetKey)) writeRequestsByTarget.set(targetKey, []);
           const list = writeRequestsByTarget.get(targetKey);
-          list.push({ seq, method, url: String(request.url?.() || '').slice(0, 240) });
+          list.push({ seq: writeSeq++, method, url: reqUrl.slice(0, 240) });
           if (list.length > 64) list.shift();
         }
         root = !!page.mainFrame?.() && request.frame?.() === page.mainFrame();
@@ -818,6 +827,8 @@ function createNetworkRingCollector(allowedOrigins = null) {
 
   const getSeq = () => seq;
 
+  const getWriteSeq = () => writeSeq;
+
   const listWriteRequestsSince = (targetKey, sinceSeq) => {
     const list = writeRequestsByTarget.get(targetKey) || [];
     const minSeq = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Number(sinceSeq)) : 0;
@@ -841,7 +852,7 @@ function createNetworkRingCollector(allowedOrigins = null) {
   };
 
   return {
-    attachPage, exactResponses, listApis, getApiRecord, getAllRecords, pushEntry, getSeq,
+    attachPage, exactResponses, listApis, getApiRecord, getAllRecords, pushEntry, getSeq, getWriteSeq,
     listNewListApisSince, listWriteRequestsSince,
   };
 }
@@ -850,7 +861,13 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
   {
     name: 'workbench_page_profile',
     description: 'Inspect page structure: same-origin frames, visible tables, pagination kind, and captured list APIs.',
-    inputSchema: { type: 'object', properties: { keyword: { type: 'string' } } },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string' },
+        since_seq: { type: 'integer', minimum: 0 },
+      },
+    },
   },
   {
     name: 'workbench_frame_snapshot',
@@ -945,17 +962,69 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     },
   },
   {
-    name: 'workbench_navigate_menu',
-    description: 'Safely activate a visible SPA navigation menu item matching the user-requested menu path.',
+    name: 'workbench_nav_scan',
+    description: 'Read-only perception of the page navigation (including collapsed items and same-origin frames). Returns a candidate tree for the menu-navigation engine.',
     inputSchema: {
       type: 'object',
       properties: {
-        label: { type: 'string' },
-        expected_parent: { type: 'string' },
-        allowed_labels: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+        query: { type: 'string' },
+        include_collapsed: { type: 'boolean' },
+        point: {
+          type: 'object',
+          properties: { x: { type: 'number' }, y: { type: 'number' } },
+          required: ['x', 'y'],
+        },
+      },
+    },
+  },
+  {
+    name: 'workbench_nav_act',
+    description: 'Execute ONE safe navigation step (click, hover or same-origin goto) on a candidate from the latest workbench_nav_scan.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        generation: { type: 'integer' },
+        candidate_id: { type: 'string' },
+        via: { type: 'string', enum: ['click', 'hover', 'goto'] },
+        kind_hint: { type: 'string' },
         expect_list_api: { type: 'boolean' },
       },
-      required: ['label'],
+      required: ['generation', 'candidate_id'],
+    },
+  },
+  {
+    name: 'workbench_nav_verify',
+    description: 'Read-only landing evidence (URL, active menu, heading) after a navigation step.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        expected: {
+          type: 'object',
+          properties: {
+            href_path: { type: 'string' },
+            labels: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+            known_href_paths: { type: 'array', items: { type: 'string' }, maxItems: 200 },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'workbench_nav_shot',
+    description: 'Viewport-only JPEG screenshot for the navigation visual fallback. Password-like inputs are masked; full-page capture is not supported.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clip: {
+          type: 'object',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+          },
+        },
+      },
     },
   },
   {
@@ -1710,7 +1779,9 @@ async function readPreCapturedPageApis(page, allowedOrigins, keyword = '') {
 async function listMergedApis(page, networkRing, targetKey, keyword, allowedOrigins, sinceSeq = 0) {
   const minSeq = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Number(sinceSeq)) : 0;
   const cdpApis = networkRing ? networkRing.listApis(targetKey, keyword, minSeq) : [];
-  if (minSeq > 0 && cdpApis.length > 0) {
+  if (minSeq > 0) {
+    // Strictly honor post-navigation since_seq: never fall back to unfiltered page_tap
+    // (window.__genesisApiRing retains pre-navigation home-page APIs across SPA routes).
     return cdpApis.slice(0, 20);
   }
   const pageApis = await readPreCapturedPageApis(page, allowedOrigins, keyword);
@@ -1726,7 +1797,7 @@ async function listMergedApis(page, networkRing, targetKey, keyword, allowedOrig
   return merged.slice(0, 20);
 }
 
-async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, keyword = '') {
+async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, keyword = '', sinceSeq = 0) {
   const mainUrl = String(page.url?.() || '');
   if (!isWorkbenchUrlAllowed(mainUrl, allowedOrigins)) {
     return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
@@ -1906,7 +1977,7 @@ async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, 
     }
   }
 
-  const rawApis = await listMergedApis(page, networkRing, targetKey, keyword, allowedOrigins);
+  const rawApis = await listMergedApis(page, networkRing, targetKey, keyword, allowedOrigins, sinceSeq);
   const ringRecords = [];
   const apis = rawApis.map(api => {
     const rec = networkRing ? networkRing.getApiRecord(targetKey, api.reqId) : null;
@@ -3338,248 +3409,6 @@ async function captureScopedScreenshotData(page, args, allowedOrigins) {
   }
 }
 
-async function navigateMenu(page, networkRing, targetKey, allowedOrigins, options = {}) {
-  const rawLabel = String(options?.label || '').trim();
-  if (!rawLabel || rawLabel.length > 120) {
-    return { ok: false, error: 'INVALID_MENU_LABEL' };
-  }
-  const normalize = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const targetNorm = normalize(rawLabel);
-  if (Array.isArray(options?.allowed_labels) && options.allowed_labels.length > 0) {
-    const allowedSet = new Set(options.allowed_labels.map(normalize).filter(Boolean));
-    if (!allowedSet.has(targetNorm)) {
-      return { ok: false, error: 'UNREQUESTED_MENU_TARGET' };
-    }
-  }
-  if (HIGH_RISK_ACTION_RE.test(rawLabel) || MENU_UNSAFE_ACTION_RE.test(rawLabel)) {
-    return { ok: false, error: 'UNSAFE_ACTION_TARGET' };
-  }
-  const beforeUrl = String(page.url?.() || '');
-  if (!isWorkbenchUrlAllowed(beforeUrl, allowedOrigins)) {
-    return { ok: false, error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
-  }
-  const expectedParent = normalize(options?.expected_parent || '');
-  const navStartSeq = networkRing ? networkRing.getSeq() : 0;
-
-  const probe = await page.evaluate(({ labelNorm, parentNorm, unsafeSource, highRiskSource, secretSource }) => {
-    const unsafeRe = new RegExp(unsafeSource, 'i');
-    const highRiskRe = new RegExp(highRiskSource, 'i');
-    const secretRe = new RegExp(secretSource, 'i');
-    const piiLabelRe = /(?:\d{6,}|@|https?:\/\/)/i;
-    const norm = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const menuContainerSelector = [
-      'nav', 'aside', '[role="navigation"]', '[role="menu"]', '[role="menubar"]', '[role="tree"]', '[role="tablist"]',
-      '.el-menu', '.ant-menu', '.v-navigation-drawer', '.sidebar', '.side-menu', '.layout-sider', '.menu-wrapper',
-    ].join(',');
-    const forbiddenContainerSelector = 'form, [role="dialog"], [role="alertdialog"], .el-dialog, .ant-modal';
-    const candidateSelector = [
-      'a', 'button', '[role="menuitem"]', '[role="treeitem"]', '[role="tab"]',
-      'li', '.el-menu-item', '.el-submenu__title', '.el-sub-menu__title',
-      '.ant-menu-item', '.ant-menu-submenu-title',
-    ].join(',');
-    const containers = [...document.querySelectorAll(menuContainerSelector)];
-    const seen = new Set();
-    const matches = [];
-    const availableSet = new Set();
-    const availableMenus = [];
-    for (const container of containers) {
-      const nodes = [container, ...container.querySelectorAll(candidateSelector)];
-      for (const el of nodes) {
-        if (seen.has(el)) continue;
-        seen.add(el);
-        if (el.closest(forbiddenContainerSelector)) continue;
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'input' || (tag === 'button' && String(el.getAttribute('type') || '').toLowerCase() === 'submit')) {
-          continue;
-        }
-        const rect = el.getBoundingClientRect();
-        if (!rect || rect.width < 8 || rect.height < 8) continue;
-        const style = getComputedStyle(el);
-        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) continue;
-        const directText = (el.getAttribute('aria-label') || el.innerText || el.textContent || '').trim();
-        const firstLine = directText.split('\n').map(s => s.trim()).filter(Boolean)[0] || '';
-        // Collect sanitized visible leaf menu labels as read-only fallback hints for bounded navigation repair.
-        if (
-          el !== container
-          && availableMenus.length < 30
-          && !el.disabled
-          && el.getAttribute('aria-disabled') !== 'true'
-          && firstLine
-          && firstLine.length <= 40
-          && !unsafeRe.test(firstLine)
-          && !highRiskRe.test(firstLine)
-          && !secretRe.test(firstLine)
-          && !piiLabelRe.test(firstLine)
-          && !el.querySelector(candidateSelector)
-        ) {
-          const availNorm = norm(firstLine);
-          if (availNorm && !availableSet.has(availNorm)) {
-            availableSet.add(availNorm);
-            availableMenus.push(firstLine);
-          }
-        }
-        const textNorm = norm(directText);
-        const lineNorm = norm(firstLine);
-        if (textNorm !== labelNorm && lineNorm !== labelNorm) continue;
-        // Prefer the innermost clickable leaf when a parent <li> wraps a title element with identical text.
-        const hasMatchingDescendant = [...el.querySelectorAll(candidateSelector)].some(child => {
-          if (child === el) return false;
-          const childText = norm(child.getAttribute('aria-label') || child.innerText || child.textContent || '');
-          return childText === labelNorm;
-        });
-        if (hasMatchingDescendant) continue;
-        if (unsafeRe.test(directText)) {
-          return { error: 'UNSAFE_ACTION_TARGET' };
-        }
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        if (cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight) {
-          const hit = document.elementFromPoint(cx, cy);
-          if (hit && !el.contains(hit) && !hit.contains(el)) {
-            continue;
-          }
-        }
-        const parentText = norm(el.closest('li, .el-submenu, .el-sub-menu, .ant-menu-submenu, [role="menu"]')?.innerText || '');
-        matches.push({
-          el,
-          cx,
-          cy,
-          text: firstLine || directText.slice(0, 80),
-          expanded: el.getAttribute('aria-expanded') || '',
-          parentMatches: Boolean(parentNorm && parentText.includes(parentNorm)),
-          tag,
-        });
-      }
-    }
-    if (!matches.length) {
-      return { error: 'NOT_A_NAVIGATION_MENU', availableMenus };
-    }
-    let filtered = matches;
-    if (filtered.length > 1 && parentNorm) {
-      const byParent = filtered.filter(item => item.parentMatches);
-      if (byParent.length) filtered = byParent;
-    }
-    if (filtered.length > 1) {
-      return { error: 'AMBIGUOUS_MENU_TARGET', candidates: filtered.slice(0, 6).map(m => m.text) };
-    }
-    const chosen = filtered[0];
-    if (typeof chosen.el.scrollIntoView === 'function') {
-      chosen.el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }
-    const finalRect = chosen.el.getBoundingClientRect();
-    const cx = finalRect.left + finalRect.width / 2;
-    const cy = finalRect.top + finalRect.height / 2;
-    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) {
-      return { error: 'NOT_A_NAVIGATION_MENU', availableMenus };
-    }
-    const finalHit = document.elementFromPoint(cx, cy);
-    if (finalHit && !chosen.el.contains(finalHit) && !finalHit.contains(chosen.el)) {
-      return { error: 'NOT_A_NAVIGATION_MENU', availableMenus };
-    }
-    const beforeHeading = (document.querySelector('h1, h2, .el-breadcrumb, .ant-breadcrumb')?.innerText || '').slice(0, 200);
-    return { ok: true, chosen: { cx, cy, text: chosen.text, expanded: chosen.expanded, tag: chosen.tag }, beforeHeading };
-  }, {
-    labelNorm: targetNorm,
-    parentNorm: expectedParent,
-    unsafeSource: MENU_UNSAFE_ACTION_RE.source,
-    highRiskSource: HIGH_RISK_ACTION_RE.source,
-    secretSource: SECRET_FIELD_RE.source,
-  });
-
-  if (!probe || probe.error) {
-    return {
-      ok: false,
-      error: probe?.error || 'NOT_A_NAVIGATION_MENU',
-      ...(probe?.candidates ? { candidates: probe.candidates } : {}),
-      ...(Array.isArray(probe?.availableMenus) && probe.availableMenus.length
-        ? { available_menus: probe.availableMenus }
-        : {}),
-    };
-  }
-
-  await page.mouse.click(probe.chosen.cx, probe.chosen.cy);
-
-  const expectListApi = options?.expect_list_api === true;
-  const hasPaginatedListApi = (apis) => apis.some(
-    a => String(a?.method || 'GET').toUpperCase() === 'GET'
-      && Boolean(a?.itemsPath)
-      && (Boolean(a?.detectedPageParam) || Number(a?.totalCount || 0) > 0),
-  );
-  const deadline = Date.now() + 4500;
-  let effect = null;
-  let listApiWaitDeadline = 0;
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const currentUrl = String(page.url?.() || '');
-    if (!isWorkbenchUrlAllowed(currentUrl, allowedOrigins)) {
-      return { ok: false, error: 'OUT_OF_SCOPE_NAVIGATION', unsafe_effect: true, url: currentUrl };
-    }
-    const writeReqs = networkRing ? networkRing.listWriteRequestsSince(targetKey, navStartSeq) : [];
-    if (writeReqs.length > 0) {
-      return {
-        ok: false,
-        error: 'UNSAFE_WRITE_REQUEST_DETECTED',
-        unsafe_effect: true,
-        methods: [...new Set(writeReqs.map(item => item.method))],
-      };
-    }
-    const newListApis = networkRing ? networkRing.listNewListApisSince(targetKey, navStartSeq) : [];
-    const postState = await page.evaluate(({ labelNorm }) => {
-      const norm = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      const heading = (document.querySelector('h1, h2, .el-breadcrumb, .ant-breadcrumb')?.innerText || '').slice(0, 200);
-      const expanded = [...document.querySelectorAll('[aria-expanded="true"]')].some(el =>
-        norm(el.innerText || el.textContent || '').includes(labelNorm),
-      );
-      return { heading, expanded };
-    }, { labelNorm: targetNorm });
-    if (currentUrl !== beforeUrl || newListApis.length > 0 || postState.expanded || postState.heading !== probe.beforeHeading) {
-      effect = {
-        urlChanged: currentUrl !== beforeUrl,
-        newListApiCount: newListApis.length,
-        expanded: postState.expanded,
-        headingChanged: postState.heading !== probe.beforeHeading,
-      };
-      if (expectListApi && !hasPaginatedListApi(newListApis)) {
-        if (!listApiWaitDeadline) {
-          listApiWaitDeadline = Math.min(deadline, Date.now() + 2200);
-        }
-        if (Date.now() < listApiWaitDeadline) {
-          continue;
-        }
-        break;
-      }
-      // Wait briefly for SPA list API responses to settle after route/menu activation.
-      await new Promise(resolve => setTimeout(resolve, expectListApi ? 400 : 600));
-      break;
-    }
-  }
-
-  const finalUrl = String(page.url?.() || '');
-  if (!isWorkbenchUrlAllowed(finalUrl, allowedOrigins)) {
-    return { ok: false, error: 'OUT_OF_SCOPE_NAVIGATION', unsafe_effect: true, url: finalUrl };
-  }
-  const finalWrites = networkRing ? networkRing.listWriteRequestsSince(targetKey, navStartSeq) : [];
-  if (finalWrites.length > 0) {
-    return {
-      ok: false,
-      error: 'UNSAFE_WRITE_REQUEST_DETECTED',
-      unsafe_effect: true,
-      methods: [...new Set(finalWrites.map(item => item.method))],
-    };
-  }
-  if (!effect) {
-    return { ok: false, error: 'NAVIGATION_NO_EFFECT', url: finalUrl, nav_start_seq: navStartSeq };
-  }
-  return {
-    ok: true,
-    navigated: true,
-    url: finalUrl,
-    nav_start_seq: navStartSeq,
-    effect,
-    new_apis: networkRing ? networkRing.listNewListApisSince(targetKey, navStartSeq) : [],
-  };
-}
-
 async function reloadCurrentPage(page, networkRing, targetKey, allowedOrigins, args = {}) {
   const beforeUrl = String(page.url?.() || '');
   if (!isWorkbenchUrlAllowed(beforeUrl, allowedOrigins)) {
@@ -4387,14 +4216,25 @@ class JsonLineStdioTransport {
     this._navigationTargets = new Map();
     this._actionBeforeState = new Map();
     this._paginationCalls = new Map();
+    this._navActCalls = new Map();
   }
 
   async _handleMessage(message) {
     if (message.method === 'notifications/cancelled') {
-      const controller = this._paginationCalls.get(message.params?.requestId);
+      const reqId = message.params?.requestId;
+      const controller = this._paginationCalls.get(reqId) || this._navActCalls.get(reqId);
       if (controller) {
         controller.abort();
         return;
+      }
+    }
+    if (message.method === 'tools/call' && message.params?.name === 'workbench_nav_act') {
+      const controller = new AbortController();
+      this._navActCalls.set(message.id, controller);
+      try {
+        return await this._dispatch(message, controller.signal);
+      } finally {
+        this._navActCalls.delete(message.id);
       }
     }
     if (message.method !== 'tools/call' || message.params?.name !== 'workbench_collect_paginated_table') {
@@ -4431,9 +4271,11 @@ class JsonLineStdioTransport {
       }
       const toolName = message.params?.name;
       const args = message.params?.arguments || {};
-      const canUsePage = toolName === 'browser_navigate' && this._hooks.canNavigateTo
-        ? this._hooks.canNavigateTo(args.url)
-        : !this._hooks.canReadPage || this._hooks.canReadPage();
+      const canUsePage = toolName === 'workbench_switch_target'
+        ? true
+        : toolName === 'browser_navigate' && this._hooks.canNavigateTo
+          ? this._hooks.canNavigateTo(args.url)
+          : !this._hooks.canReadPage || this._hooks.canReadPage();
       if (!canUsePage) {
         await this.send(this._outsideScope(message.id));
         return;
@@ -4577,6 +4419,7 @@ class JsonLineStdioTransport {
 
   _stopPagination() {
     for (const controller of this._paginationCalls.values()) controller.abort();
+    for (const controller of this._navActCalls.values()) controller.abort();
   }
 
   async close() {
@@ -4726,7 +4569,8 @@ async function main() {
             if (scopedWorkbench && toolName === 'workbench_page_profile') {
               let data;
               try {
-                data = await inspectPageProfile(selectedPage, networkRing, activeTargetId, allowedOrigins, args.keyword || '');
+                const profileSinceSeq = Number.isInteger(args.since_seq) && args.since_seq > 0 ? args.since_seq : 0;
+                data = await inspectPageProfile(selectedPage, networkRing, activeTargetId, allowedOrigins, args.keyword || '', profileSinceSeq);
               } catch {
                 data = { error: 'PAGE_PROFILE_FAILED' };
               }
@@ -4802,16 +4646,36 @@ async function main() {
                 result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: Boolean(data.error) },
               };
             }
-            if (scopedWorkbench && toolName === 'workbench_navigate_menu') {
+            if (scopedWorkbench && ['workbench_nav_scan', 'workbench_nav_act', 'workbench_nav_verify', 'workbench_nav_shot'].includes(toolName)) {
               let data;
               try {
-                data = await navigateMenu(selectedPage, networkRing, activeTargetId, allowedOrigins, args);
-              } catch {
-                data = { ok: false, error: 'MENU_NAVIGATION_FAILED' };
+                const navCtx = { allowedOrigins, networkRing, targetKey: activeTargetId, signal };
+                data = toolName === 'workbench_nav_scan'
+                  ? await workbenchNav.scan(selectedPage, args, navCtx)
+                  : toolName === 'workbench_nav_act'
+                    ? await workbenchNav.act(selectedPage, args, navCtx)
+                    : toolName === 'workbench_nav_shot'
+                      ? await workbenchNav.shot(selectedPage, args, navCtx)
+                      : await workbenchNav.verify(selectedPage, args, navCtx);
+              } catch (err) {
+                writeDiagnostic('workbench_nav_error', {
+                  toolName,
+                  error: String(err?.message || err || 'unknown').slice(0, 240),
+                });
+                data = toolName === 'workbench_nav_act'
+                  ? { ok: false, error: 'NAV_ACT_FAILED' }
+                  : toolName === 'workbench_nav_shot'
+                    ? { ok: false, error: 'NAV_SHOT_FAILED' }
+                    : { error: 'NAV_FAILED' };
               }
               return {
                 jsonrpc: '2.0', id: message.id,
-                result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: data.ok !== true },
+                result: {
+                  content: [{ type: 'text', text: JSON.stringify(data) }],
+                  isError: ['workbench_nav_act', 'workbench_nav_shot'].includes(toolName)
+                    ? data.ok !== true
+                    : Boolean(data.error),
+                },
               };
             }
             if (scopedWorkbench && (toolName === 'workbench_follow_visible_link' || toolName === 'workbench_list_visible_links')) {
@@ -5018,7 +4882,8 @@ module.exports = {
   isHighRiskElementMetadata,
   isSecretFieldActionArgs,
   verifyLiveDomHighRisk,
-  navigateMenu,
+  listSameOriginFrames,
+  listMergedApis,
   reloadCurrentPage,
   createNetworkRingCollector,
   extractSampleKeys,

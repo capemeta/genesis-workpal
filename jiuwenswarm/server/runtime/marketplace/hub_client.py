@@ -89,7 +89,13 @@ class HttpHubTransport:
         configured = (
             base_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or DEFAULT_HUB_BASE_URL
         )
-        self.base_url = configured.strip().rstrip("/")
+        from jiuwenswarm.genesis_platform_hub import PrivateHubPolicyError, resolve_base_url
+
+        try:
+            configured = resolve_base_url(base_url, default=DEFAULT_HUB_BASE_URL)
+        except PrivateHubPolicyError as exc:
+            raise ValueError(str(exc)) from exc
+        self.base_url = configured
         parsed = urlparse(self.base_url)
         host = (parsed.hostname or "").lower()
         if not host or parsed.scheme not in {"http", "https"}:
@@ -110,11 +116,20 @@ class HttpHubTransport:
         self.verify = bool(verify)
 
     def _headers(self) -> dict[str, str] | None:
+        from jiuwenswarm.genesis_platform_hub import genesis_access_token, hub_client_headers, is_private_hub_configured
+
+        headers: dict[str, str] = {}
         if self.system_token:
-            return {"X-System-Token": self.system_token}
-        if self.token:
-            return {"Authorization": f"Bearer {self.token}"}
-        return None
+            headers["X-System-Token"] = self.system_token
+        elif self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        elif is_private_hub_configured():
+            # 私有 Hub：未显式配置 Hub Token 时复用启元登录会话令牌（无需 Hub 浏览器 OAuth）
+            token = genesis_access_token()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+        headers.update(hub_client_headers())
+        return headers or None
 
     def _client_key(
         self, loop: asyncio.AbstractEventLoop

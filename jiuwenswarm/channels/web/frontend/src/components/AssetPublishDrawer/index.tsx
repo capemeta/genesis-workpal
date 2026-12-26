@@ -584,8 +584,15 @@ function AssetPublishDrawer({
   const zh = i18n.language.startsWith('zh');
   const provider = getStoredOAuthProvider();
   const oauthUser = getStoredOAuthUser();
-  const providerName = provider === 'github' ? 'GitHub' : 'GitCode';
-  const accountName = oauthUser?.name || oauthUser?.login || `${providerName} ${text('signedIn')}`;
+  const hubUrl = state.description?.hub_url || '';
+  const isPrivateHub =
+    !!hubUrl && !hubUrl.includes('swarmskills.openjiuwen.com') && !hubUrl.includes('agentichub.openjiuwen.com');
+  const providerName = isPrivateHub
+    ? (zh ? '启元企业账号' : 'Genesis')
+    : provider === 'github' ? 'GitHub' : 'GitCode';
+  const accountName = isPrivateHub
+    ? (zh ? '已通过启元账号登录，提交至企业能力市场审核' : 'Signed in with Genesis · submit to enterprise market review')
+    : oauthUser?.name || oauthUser?.login || `${providerName} ${text('signedIn')}`;
   const assetType = {
     skill: 'Skill',
     skillpack: 'SkillPack',
@@ -815,13 +822,15 @@ function AssetPublishDrawer({
         <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
           <div className="asset-publish-account-copy">
             <strong className="asset-publish-provider-identity">
-              <img
-                src={providerIcon(provider)}
-                alt=""
-                aria-hidden="true"
-                data-testid="asset-publish-provider-icon"
-                data-variant={provider}
-              />
+              {isPrivateHub ? null : (
+                <img
+                  src={providerIcon(provider)}
+                  alt=""
+                  aria-hidden="true"
+                  data-testid="asset-publish-provider-icon"
+                  data-variant={provider}
+                />
+              )}
               {providerName}
             </strong>
             <span>{accountName}</span>
@@ -829,6 +838,7 @@ function AssetPublishDrawer({
               <span data-testid="asset-publish-destination">{hubHost(state.description.hub_url)}</span>
             )}
           </div>
+          {!isPrivateHub && (
           <div className="asset-publish-account-actions">
             <button
               type="button"
@@ -849,7 +859,8 @@ function AssetPublishDrawer({
               {text('signOut')}
             </button>
           </div>
-          {switchingAccount && (
+          )}
+          {!isPrivateHub && switchingAccount && (
             <div className="asset-publish-provider-options">
               {(['gitcode', 'github'] as const).map((nextProvider) => (
                 <button

@@ -14,6 +14,7 @@ import {
   PanelRightOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -121,6 +122,9 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   const attachRecentDownloadToAi = useWorkbenchStore((s) => s.attachRecentDownloadToAi);
   const automationRunByTab = useWorkbenchStore((s) => s.automationRunByTab);
   const skillRunBannerByTab = useWorkbenchStore((s) => s.skillRunBannerByTab);
+  const crossTabFillBannerByTab = useWorkbenchStore((s) => s.crossTabFillBannerByTab);
+  const dismissCrossTabFillBanner = useWorkbenchStore((s) => s.dismissCrossTabFillBanner);
+  const undoTabLastFill = useWorkbenchStore((s) => s.undoTabLastFill);
   const recordingByTab = useWorkbenchStore((s) => s.recordingByTab);
   const abortTabAutomation = useWorkbenchStore((s) => s.abortTabAutomation);
   const abortTabSkillRun = useWorkbenchStore((s) => s.abortTabSkillRun);
@@ -155,6 +159,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
     return null;
   }, [activeTab, automationRunByTab]);
   const activeSkillBanner = activeTab ? skillRunBannerByTab[activeTab.tabId] ?? null : null;
+  const activeCrossTabFillBanner = activeTab ? crossTabFillBannerByTab[activeTab.tabId] ?? null : null;
   const recording = activeTab ? recordingByTab[activeTab.tabId]?.live : undefined;
   const activeIsRecording = Boolean(recording);
   const drawerVisible = aiDrawerOpen && !aiDrawerPeek && !aiDrawerYieldedForRun;
@@ -696,6 +701,56 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                   className="gwb-icon-btn"
                   aria-label="关闭下载提示"
                   onClick={dismissRecentDownload}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {activeCrossTabFillBanner ? (
+            <div
+              className="gwb-crosstab-fill-bar"
+              role="status"
+              data-testid="workbench-crosstab-fill-banner"
+            >
+              <div className="gwb-crosstab-fill-bar__info">
+                <ShieldCheck size={14} className="gwb-crosstab-fill-bar__icon" />
+                <span className="gwb-crosstab-fill-bar__text">
+                  {t('workbenchPlan.crossTabFillBanner', {
+                    source: activeCrossTabFillBanner.sourceAppName,
+                    count: activeCrossTabFillBanner.appliedCount,
+                  })}
+                </span>
+              </div>
+              <div className="gwb-crosstab-fill-bar__actions">
+                <button
+                  type="button"
+                  className="gwb-btn-secondary gwb-btn-sm"
+                  data-testid="workbench-crosstab-fill-undo"
+                  onClick={() => void undoTabLastFill(activeTab.tabId, activeApp)}
+                >
+                  <RotateCcw size={12} />
+                  {t('workbenchPlan.crossTabFillUndo')}
+                </button>
+                {openTabs.some((item) => item.tabId === activeCrossTabFillBanner.sourceTabId) ? (
+                  <button
+                    type="button"
+                    className="gwb-btn-primary gwb-btn-sm"
+                    data-testid="workbench-crosstab-fill-return"
+                    onClick={() => setActiveTabId(activeCrossTabFillBanner.sourceTabId)}
+                  >
+                    <ArrowLeft size={12} />
+                    {t('workbenchPlan.crossTabFillReturn', {
+                      source: activeCrossTabFillBanner.sourceAppName,
+                    })}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="gwb-icon-btn"
+                  aria-label="Close"
+                  onClick={() => dismissCrossTabFillBanner(activeTab.tabId)}
                 >
                   <X size={13} />
                 </button>

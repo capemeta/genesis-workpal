@@ -9272,8 +9272,12 @@ class SkillManager:
 
     @staticmethod
     def _get_team_skills_hub_base_url(override_url: str | None = None) -> str:
-        raw = (override_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or _TEAM_SKILLS_HUB_BASE_URL_DEFAULT).strip()
-        return raw.rstrip("/")
+        from jiuwenswarm.genesis_platform_hub import PrivateHubPolicyError, resolve_base_url
+
+        try:
+            return resolve_base_url(override_url, default=_TEAM_SKILLS_HUB_BASE_URL_DEFAULT)
+        except PrivateHubPolicyError as exc:
+            raise ValueError(str(exc)) from exc
 
     @staticmethod
     def _resolve_teamskills_hub_auth(params: dict[str, Any]) -> dict[str, str]:
@@ -9332,6 +9336,9 @@ class SkillManager:
             headers["X-System-Token"] = system
         elif user:
             headers["Authorization"] = f"Bearer {user}"
+        from jiuwenswarm.genesis_platform_hub import hub_client_headers
+
+        headers.update(hub_client_headers())
         return headers
 
     @staticmethod

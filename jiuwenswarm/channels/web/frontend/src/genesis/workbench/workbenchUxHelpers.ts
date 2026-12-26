@@ -6,9 +6,12 @@
 import type {
   WorkbenchAssistantMessage,
   WorkbenchAutomationRunState,
+  WorkbenchNavMenuOption,
   WorkbenchParsedAttachment,
   WorkbenchPendingAttachment,
+  WorkbenchTabChoiceOption,
   WorkbenchTurnOutcome,
+  WorkbenchTurnRecovery,
 } from './types';
 
 export function resolveWorkbenchTurnOutcome(
@@ -387,4 +390,125 @@ export function resolveWorkbenchReviewNotice(
   }
 
   return null;
+}
+
+const VALID_RECOVERY_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
+  'continue_on_current_page',
+  'switch_guided_mode',
+  'edit_prompt',
+  'retry',
+  'choose_menu',
+  'confirm_menu',
+  'choose_tab',
+]);
+
+const EXTRA_HINT_DETAIL_KEYS = new Set([
+  'workbenchPlan.clarify',
+  'workbenchPlan.policyBlocked',
+  'workbenchPlan.navigationRequired',
+  'workbenchPlan.navigationBlocked',
+  'workbenchPlan.chooseMenu',
+  'workbenchPlan.confirmMenu',
+  'workbenchPlan.ambiguousTab',
+  'workbenchPlan.tabUnavailable',
+  'workbenchPlan.sourceNotFound',
+  'workbenchPlan.sourceMultiple',
+  'workbenchPlan.sourceFieldUnresolved',
+  'workbenchPlan.sourceMissing',
+]);
+
+const RESUME_TICKET_ID_RE = /^ctrt_[a-f0-9]{24}$/;
+const RESUME_TICKET_ALLOWED_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
+  'choose_menu',
+  'confirm_menu',
+  'continue_on_current_page',
+]);
+
+/**
+ * Parse a ``turn.incomplete`` SSE ``recovery`` object into a validated ``WorkbenchTurnRecovery``.
+ * Pure helper shared by the runtime store and unit tests so new recovery actions cannot silently drop.
+ */
+export function parseWorkbenchTurnRecovery(rawRec: unknown): WorkbenchTurnRecovery | undefined {
+  if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) return undefined;
+  const rec = rawRec as Record<string, unknown>;
+  const action = String(rec.action || '') as WorkbenchTurnRecovery['action'];
+  if (!VALID_RECOVERY_ACTIONS.has(action)) return undefined;
+
+  const parseMenuOptions = (rawList: unknown): WorkbenchNavMenuOption[] =>
+    Array.isArray(rawList)
+      ? rawList
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(
+                item &&
+                  typeof item === 'object' &&
+                  typeof (item as Record<string, unknown>).id === 'string' &&
+                  typeof (item as Record<string, unknown>).label === 'string',
+              ),
+          )
+          .slice(0, 12)
+          .map((item) => ({
+            id: String(item.id),
+            label: String(item.label),
+            ...(Array.isArray(item.path)
+              ? { path: item.path.filter((p): p is string => typeof p === 'string').slice(0, 4) }
+              : {}),
+          }))
+      : [];
+
+  const parseTabOptions = (rawList: unknown): WorkbenchTabChoiceOption[] =>
+    Array.isArray(rawList)
+      ? rawList
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(
+                item &&
+                  typeof item === 'object' &&
+                  typeof (item as Record<string, unknown>).id === 'string' &&
+                  typeof (item as Record<string, unknown>).app_id === 'string' &&
+                  typeof (item as Record<string, unknown>).title === 'string',
+              ),
+          )
+          .slice(0, 12)
+          .map((item) => ({
+            id: String(item.id),
+            app_id: String(item.app_id),
+            app_name: typeof item.app_name === 'string' ? item.app_name : String(item.app_id),
+            title: String(item.title),
+            url_path: typeof item.url_path === 'string' ? item.url_path : '',
+          }))
+      : [];
+
+  const parsedOptions = parseMenuOptions(rec.options);
+  const parsedAlternatives = parseMenuOptions(rec.alternatives);
+  const parsedTabOptions = parseTabOptions(rec.tab_options);
+  const rawResumeTicket =
+    typeof rec.resume_ticket_id === 'string' &&
+    RESUME_TICKET_ALLOWED_ACTIONS.has(action) &&
+    RESUME_TICKET_ID_RE.test(rec.resume_ticket_id)
+      ? rec.resume_ticket_id
+      : undefined;
+
+  return {
+    action,
+    ...(typeof rec.question_key === 'string' && rec.question_key ? { question_key: rec.question_key } : {}),
+    ...(typeof rec.nav_token === 'string' && rec.nav_token ? { nav_token: rec.nav_token } : {}),
+    ...(parsedOptions.length > 0 ? { options: parsedOptions } : {}),
+    ...(parsedAlternatives.length > 0 ? { alternatives: parsedAlternatives } : {}),
+    ...(Array.isArray(rec.target_menu)
+      ? { target_menu: rec.target_menu.filter((v): v is string => typeof v === 'string').slice(0, 5) }
+      : {}),
+    ...(typeof rec.original_prompt === 'string' ? { original_prompt: rec.original_prompt } : {}),
+    ...(typeof rec.blocked_url === 'string' ? { blocked_url: rec.blocked_url } : {}),
+    ...(typeof rec.target_tab_id === 'string' && rec.target_tab_id ? { target_tab_id: rec.target_tab_id } : {}),
+    ...(typeof rec.target_app_id === 'string' && rec.target_app_id ? { target_app_id: rec.target_app_id } : {}),
+    ...(typeof rec.target_app_name === 'string' && rec.target_app_name ? { target_app_name: rec.target_app_name } : {}),
+    ...(typeof rec.tab_token === 'string' && rec.tab_token ? { tab_token: rec.tab_token } : {}),
+    ...(parsedTabOptions.length > 0 ? { tab_options: parsedTabOptions } : {}),
+    ...(rawResumeTicket ? { resume_ticket_id: rawResumeTicket } : {}),
+  };
+}
+
+export function shouldAppendRecoveryExtraHint(detailKey: unknown): boolean {
+  return typeof detailKey === 'string' && EXTRA_HINT_DETAIL_KEYS.has(detailKey);
 }

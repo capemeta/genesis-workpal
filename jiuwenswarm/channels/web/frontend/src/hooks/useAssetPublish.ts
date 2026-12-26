@@ -305,6 +305,10 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
       }
     }
   };
+  const hubUrl = description?.hub_url || '';
+  // 私有 Hub（企业自建网关）不要求 GitCode 登录，提交身份由启元账号令牌承载
+  const isPrivateHub =
+    !!hubUrl && !hubUrl.includes('swarmskills.openjiuwen.com') && !hubUrl.includes('agentichub.openjiuwen.com');
   return {
     metadata,
     edit,
@@ -333,6 +337,6 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     retrySkillPack,
     refresh,
     attempted,
-    loggedIn: !!getStoredOAuthToken(),
+    loggedIn: !!getStoredOAuthToken() || isPrivateHub,
   };
 }

@@ -75,6 +75,15 @@ def _sanitize_field_labels(raw: dict[str, str] | None) -> dict[str, str]:
     return clean
 
 
+def _sanitize_nav_fingerprint(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    from .navigation.memory import NavFingerprint
+
+    fp = NavFingerprint.from_dict(raw)
+    return fp.to_dict() if fp is not None else None
+
+
 def _required_columns_for_metrics(metrics: list[Metric]) -> list[str]:
     cols: list[str] = []
     seen: set[str] = set()
@@ -95,6 +104,7 @@ class SaveObservedRecipeRequest(_RecipeModel):
     app_name: str = Field(default="", max_length=80)
     original_prompt: str = Field(min_length=1, max_length=2000)
     menu_path: list[str] = Field(default_factory=list, max_length=6)
+    nav_fingerprint: dict[str, Any] | None = Field(default=None)
     target_url_path: str = Field(default="", max_length=240)
     api_url_path: str = Field(min_length=1, max_length=240)
     items_path: str = Field(default="", max_length=120)
@@ -124,6 +134,8 @@ class SaveObservedRecipeRequest(_RecipeModel):
             data["menu_path"] = [
                 seg.strip()[:60] for seg in data["menu_path"] if isinstance(seg, str) and seg.strip()
             ][:6]
+        if "nav_fingerprint" in data:
+            data["nav_fingerprint"] = _sanitize_nav_fingerprint(data.get("nav_fingerprint"))
         if isinstance(data.get("target_url_path"), str):
             data["target_url_path"] = (
                 _normalize_url_pathname(data["target_url_path"]) if data["target_url_path"].strip() else ""
@@ -170,6 +182,7 @@ class ObservedRecipe(_RecipeModel):
     app_name: str = Field(default="", max_length=80)
     original_prompt: str = Field(min_length=1, max_length=2000)
     menu_path: list[str] = Field(default_factory=list, max_length=6)
+    nav_fingerprint: dict[str, Any] | None = Field(default=None)
     target_url_path: str = Field(default="", max_length=240)
     api_url_path: str = Field(min_length=1, max_length=240)
     items_path: str = Field(default="", max_length=120)
@@ -205,7 +218,9 @@ class ObservedRecipe(_RecipeModel):
             "field_labels": dict(self.field_labels),
             "exclusions": list(self.exclusions),
         }
-        # Only include non-default AI-callable fields so pre-existing signed recipes stay 100% valid.
+        # Only include non-default optional fields so pre-existing signed recipes stay 100% valid.
+        if self.nav_fingerprint:
+            payload["nav_fingerprint"] = dict(self.nav_fingerprint)
         if not self.ai_callable:
             payload["ai_callable"] = False
         if self.ai_description:
@@ -328,6 +343,7 @@ class ObservedRecipeStore:
                 app_name=req.app_name,
                 original_prompt=req.original_prompt,
                 menu_path=list(req.menu_path),
+                nav_fingerprint=dict(req.nav_fingerprint) if req.nav_fingerprint else None,
                 target_url_path=req.target_url_path,
                 api_url_path=req.api_url_path,
                 items_path=req.items_path,
@@ -425,6 +441,7 @@ def build_observed_recipe_candidate(
     source_meta: dict[str, Any],
     page_url: str,
     menu_path: list[str] | None = None,
+    nav_fingerprint: dict[str, Any] | None = None,
     field_labels: dict[str, str] | None = None,
     replaces_recipe_id: str | None = None,
     replaces_recipe_name: str | None = None,
@@ -442,6 +459,7 @@ def build_observed_recipe_candidate(
     if any(sensitive_field(c) for c in clean_cols):
         return None
     clean_menu = [seg.strip()[:60] for seg in (menu_path or []) if isinstance(seg, str) and seg.strip()][:6]
+    clean_fp = _sanitize_nav_fingerprint(nav_fingerprint)
     clean_labels = _sanitize_field_labels(field_labels)
     deliverables = sorted(k for k in intent.kinds if k in _ALLOWED_DELIVERABLES)
     if replaces_recipe_name:
@@ -467,6 +485,7 @@ def build_observed_recipe_candidate(
         "app_name": (app_name or "").strip()[:80],
         "original_prompt": original_prompt.strip()[:2000],
         "menu_path": clean_menu,
+        **({"nav_fingerprint": clean_fp} if clean_fp else {}),
         "target_url_path": _normalize_url_pathname(page_url),
         "api_url_path": api_url_path,
         "items_path": (src.items_path or "").strip()[:120],

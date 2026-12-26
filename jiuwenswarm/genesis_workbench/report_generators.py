@@ -518,6 +518,94 @@ def generate_ppt_report(
     }
 
 
+def _add_native_excel_chart(
+    ws: Any,
+    *,
+    sec: dict[str, Any],
+    headers: list[str],
+    table_rows: list[list[Any]],
+    right_cols: set[int],
+    has_total: bool,
+    hdr_row: int,
+) -> bool:
+    """Attach a native editable openpyxl chart to a grouped/time-series dimension sheet."""
+    from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.utils import get_column_letter
+
+    data_row_count = len(table_rows) - (1 if has_total else 0)
+    if data_row_count < 1 or len(headers) < 2 or not right_cols:
+        return False
+
+    # Pick first non-numeric label column as category and first numeric column as primary metric.
+    cat_cols = [idx for idx in range(len(headers)) if idx not in right_cols]
+    if not cat_cols:
+        return False
+    cat_col_1 = cat_cols[0] + 1
+    val_col_1 = min(right_cols) + 1
+    if cat_col_1 == val_col_1:
+        return False
+
+    plot_rows = min(data_row_count, 20)
+    first_data_row = hdr_row + 1
+    last_data_row = hdr_row + plot_rows
+
+    # Verify the target column actually holds numeric cell values (excluding bools).
+    numeric_vals: list[float] = []
+    for r_idx in range(first_data_row, last_data_row + 1):
+        val = ws.cell(row=r_idx, column=val_col_1).value
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            numeric_vals.append(float(val))
+    if not numeric_vals:
+        return False
+
+    agg = (sec.get("metadata") or {}).get("aggregation") or {}
+    is_pure_time = bool(agg.get("unit")) and not bool(agg.get("group_column"))
+    metric_kind = str(agg.get("metric") or "count")
+    all_non_negative = all(v >= 0 for v in numeric_vals)
+    has_positive = any(v > 0 for v in numeric_vals)
+    y_title = _sanitize_xml_text(headers[val_col_1 - 1])[:60]
+    x_title = _sanitize_xml_text(headers[cat_col_1 - 1])[:60]
+
+    if is_pure_time and plot_rows >= 2:
+        chart: Any = LineChart()
+        chart.style = 10
+        chart.y_axis.title = y_title
+        chart.x_axis.title = x_title
+        chart.legend = None
+    elif (
+        2 <= plot_rows <= 6
+        and all_non_negative
+        and has_positive
+        and metric_kind not in {"avg", "min", "max", "ratio"}
+    ):
+        chart = PieChart()
+        chart.style = 10
+        chart.dataLabels = DataLabelList()
+        chart.dataLabels.showVal = True
+        chart.dataLabels.showPercent = True
+    else:
+        chart = BarChart()
+        chart.type = "bar" if plot_rows > 8 else "col"
+        chart.style = 10
+        chart.y_axis.title = y_title
+        chart.x_axis.title = x_title
+        chart.legend = None
+
+    chart.title = _sanitize_xml_text(sec.get("heading") or "统计图表")[:80]
+    chart.width = 16
+    chart.height = 10
+
+    data_ref = Reference(ws, min_col=val_col_1, min_row=hdr_row, max_row=last_data_row)
+    cats_ref = Reference(ws, min_col=cat_col_1, min_row=first_data_row, max_row=last_data_row)
+    chart.add_data(data_ref, titles_from_data=True)
+    chart.set_categories(cats_ref)
+
+    anchor_col = get_column_letter(len(headers) + 2)
+    ws.add_chart(chart, f"{anchor_col}{hdr_row}")
+    return True
+
+
 @desktop_job
 def generate_multi_sheet_excel_report(
     session_dir: Path,
@@ -527,6 +615,7 @@ def generate_multi_sheet_excel_report(
     filename: str | None = None,
     overview_dataset_id: str | None = None,
     field_labels: dict[str, str] | None = None,
+    embed_charts: bool = False,
 ) -> dict[str, Any]:
     """Generate a single clean multi-sheet Excel (.xlsx) workbook combining overview + all metric sheets."""
     from openpyxl import Workbook
@@ -644,6 +733,7 @@ def generate_multi_sheet_excel_report(
         ws_overview.column_dimensions[get_column_letter(col_idx)].width = width
 
     # ── Dimension Sheets ──────────────────────────────────────────────────
+    embedded_dataset_ids: list[str] = []
     for sec, sheet_name in sheet_entries:
         ws = wb.create_sheet(title=sheet_name)
         ws["A1"] = _safe_excel_cell(sec["heading"])
@@ -695,6 +785,17 @@ def generate_multi_sheet_excel_report(
         for col_idx, w in enumerate(col_widths, 1):
             ws.column_dimensions[get_column_letter(col_idx)].width = w
 
+        if embed_charts and _add_native_excel_chart(
+            ws,
+            sec=sec,
+            headers=headers,
+            table_rows=table_rows,
+            right_cols=right_cols,
+            has_total=has_total,
+            hdr_row=hdr_row,
+        ):
+            embedded_dataset_ids.append(sec["dataset_id"])
+
     report_id = f"xls_{uuid4().hex[:10]}"
     folder = session_dir.resolve() / "outputs" / "reports" / report_id
     if folder.resolve() != folder:
@@ -722,5 +823,7 @@ def generate_multi_sheet_excel_report(
         "sheet_names": list(wb.sheetnames),
         "total_records": int((overview_meta or {}).get("total_records") or total_rows_written),
         "dataset_ids": clean_ids,
+        "charts_embedded": len(embedded_dataset_ids),
+        "embedded_dataset_ids": embedded_dataset_ids,
         "verification": "verified" if verified else "unverified",
     }

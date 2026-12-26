@@ -3,6 +3,7 @@
 from jiuwenswarm.genesis_auth.config import (
     GenesisAuthConfig,
     load_genesis_auth_config,
+    reset_genesis_auth_config,
     save_genesis_auth_config,
 )
 from jiuwenswarm.genesis_auth.errors import GenesisAuthError
@@ -18,5 +19,6 @@ __all__ = [
     "GenesisUserProfile",
     "get_genesis_auth_service",
     "load_genesis_auth_config",
+    "reset_genesis_auth_config",
     "save_genesis_auth_config",
 ]

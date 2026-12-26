@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { useGenesisAuthStore } from '../node_modules/.cache/genesis-auth/auth/useGenesisAuthStore.mjs';
+import {
+  broadcastGenesisAuthChange,
+  GENESIS_AUTH_SYNC_STORAGE_KEY,
+  subscribeGenesisAuthSync,
+} from '../node_modules/.cache/genesis-auth/auth/genesisAuthEvents.mjs';
+import {
+  buildDiagnosticSnapshotText,
+  canAccessGenesisAdmin,
+  computeDirtyConfigUpdates,
+  extractEndpointDisplay,
+} from '../node_modules/.cache/genesis-auth/auth/genesisAuthConfigModel.mjs';
 import { useGenesisModelsStore } from '../node_modules/.cache/genesis-auth/models/useGenesisModelsStore.mjs';
+import { useGenesisSkillsStore } from '../node_modules/.cache/genesis-auth/skills/useGenesisSkillsStore.mjs';
 
 function deferred() {
   let resolve;
@@ -216,4 +228,311 @@ test('refresh switches browser ownership on issuer, tenant or subject changes on
   await refresh();
   await refresh();
   assert.equal(resets, 3);
+});
+
+test('session without refresh token schedules expiry reconciliation and clears catalogs', async (t) => {
+  const timers = [];
+  const storage = new Map();
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:19199' },
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    clearTimeout() {},
+    localStorage: {
+      getItem(key) {
+        return storage.has(key) ? storage.get(key) : null;
+      },
+      setItem(key, value) {
+        storage.set(key, String(value));
+      },
+      removeItem(key) {
+        storage.delete(key);
+      },
+    },
+  };
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+
+  const session = {
+    issuer: 'http://127.0.0.1:9100/genesis-auth',
+    has_refresh_token: false,
+    expires_at: Date.now() / 1000 + 30,
+    expires_in: 30,
+    user: { sub: 'user-expiry', tenant_id: 'tenant-1' },
+  };
+  let statusCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).endsWith('/api/genesis/auth/status')) {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return Response.json({ authenticated: true, status: 'authenticated', session, config: null, last_error: null });
+      }
+      return Response.json({ authenticated: false, status: 'expired', session: null, config: null, last_error: null });
+    }
+    return Response.json({});
+  });
+
+  useGenesisAuthStore.setState({ authenticated: true, status: 'authenticated', session, error: null, loggingOut: false });
+  useGenesisModelsStore.setState({ initialized: true, models: [{ id: 'stale-model' }] });
+  useGenesisSkillsStore.setState({ initialized: true, items: [{ resource_id: 'stale-skill' }] });
+
+  await useGenesisAuthStore.getState().refreshStatus(true);
+  const expiryTimer = timers.find((timer) => timer.delay > 20_000 && timer.delay <= 31_000);
+  assert.ok(expiryTimer, 'expected an expiry watcher timer for tokens without refresh_token');
+
+  expiryTimer.fn();
+  for (let i = 0; i < 40 && useGenesisAuthStore.getState().status !== 'expired'; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  const state = useGenesisAuthStore.getState();
+  assert.equal(state.authenticated, false);
+  assert.equal(state.status, 'expired');
+  assert.equal(state.session, null);
+  assert.equal(state.error?.code, 'SESSION_EXPIRED');
+  assert.deepEqual(useGenesisModelsStore.getState().models, []);
+  assert.deepEqual(useGenesisSkillsStore.getState().items, []);
+});
+
+test('enterprise model catalog SESSION_EXPIRED marks auth status stale', async (t) => {
+  const events = [];
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:19199' },
+    dispatchEvent(event) {
+      events.push(event?.type);
+    },
+    addEventListener() {},
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  t.mock.method(globalThis, 'fetch', () =>
+    Promise.resolve(
+      Response.json({
+        authenticated: false,
+        gateway_ready: false,
+        tenant_name: '',
+        models: [],
+        quota: null,
+        synced_at: null,
+        error: { code: 'SESSION_EXPIRED', message: 'expired' },
+      }),
+    ),
+  );
+
+  await useGenesisModelsStore.getState().fetchCatalog();
+  assert.ok(events.includes('genesis-auth-status-stale'));
+});
+
+test('transient refresh failure keeps the signed-in state and retries later', async (t) => {
+  const timers = [];
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:19199' },
+    dispatchEvent() {},
+    addEventListener() {},
+    setTimeout(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    clearTimeout() {},
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  t.mock.method(globalThis, 'fetch', () =>
+    Promise.resolve(
+      Response.json(
+        { error: { code: 'AUTH_SERVER_ERROR', message: 'idp down', recoverable: true } },
+        { status: 502 },
+      ),
+    ),
+  );
+
+  const session = {
+    issuer: 'http://127.0.0.1:9100/genesis-auth',
+    has_refresh_token: true,
+    expires_at: Date.now() / 1000 + 600,
+    user: { sub: 'user-transient', tenant_id: 'tenant-1' },
+  };
+  useGenesisAuthStore.setState({ authenticated: true, status: 'authenticated', session, error: null, loggingOut: false });
+
+  const ok = await useGenesisAuthStore.getState().refreshSession(false, true);
+  assert.equal(ok, false);
+  const state = useGenesisAuthStore.getState();
+  assert.equal(state.authenticated, true);
+  assert.equal(state.status, 'authenticated');
+  assert.equal(state.session, session);
+  assert.ok(timers.some((timer) => timer.delay === 60_000));
+});
+
+test('auth sync broadcasts to sibling windows and reacts to storage events', (t) => {
+  const storage = new Map();
+  const listeners = new Map();
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:19199' },
+    localStorage: {
+      getItem(key) {
+        return storage.has(key) ? storage.get(key) : null;
+      },
+      setItem(key, value) {
+        storage.set(key, String(value));
+      },
+      removeItem(key) {
+        storage.delete(key);
+      },
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+
+  let changes = 0;
+  const unsubscribe = subscribeGenesisAuthSync(() => {
+    changes += 1;
+  });
+  broadcastGenesisAuthChange('logout');
+  assert.ok(storage.get(GENESIS_AUTH_SYNC_STORAGE_KEY)?.includes('logout'));
+  listeners.get('storage')?.({ key: GENESIS_AUTH_SYNC_STORAGE_KEY });
+  assert.equal(changes, 1);
+  unsubscribe();
+  assert.equal(listeners.has('storage'), false);
+});
+
+test('canAccessGenesisAdmin respects url presence, roles, and developer mode', () => {
+  const adminUrl = 'http://127.0.0.1:8103/genesis-admin';
+  assert.equal(canAccessGenesisAdmin({ roles: ['super_admin'] }, '', false), false);
+  assert.equal(canAccessGenesisAdmin({ roles: ['super_admin'] }, adminUrl, false), true);
+  assert.equal(canAccessGenesisAdmin({ roles: ['tenant_admin'] }, adminUrl, false), true);
+  assert.equal(canAccessGenesisAdmin({ roles: ['platform-admin'] }, adminUrl, false), true);
+  assert.equal(canAccessGenesisAdmin({ roles: ['member'] }, adminUrl, false), false);
+  assert.equal(canAccessGenesisAdmin({ roles: ['member'] }, adminUrl, true), true);
+  assert.equal(canAccessGenesisAdmin({ roles: [] }, adminUrl, false), true);
+});
+
+test('computeDirtyConfigUpdates emits only modified fields and normalizes trailing slashes', () => {
+  const current = {
+    auth_issuer: 'http://127.0.0.1:9100/genesis-auth',
+    platform_base_url: 'http://127.0.0.1:8200',
+    assistant_web_url: 'http://127.0.0.1:8101/genesis-assistant',
+    studio_web_url: 'http://127.0.0.1:8100/genesis-studio',
+    admin_web_url: 'http://127.0.0.1:8103/genesis-admin',
+    client_id: 'genesis-workpal-native',
+    scopes: 'openid profile offline_access',
+    redirect_uri: '',
+    effective_redirect_uri: 'http://127.0.0.1:5173/api/genesis/auth/callback',
+  };
+
+  assert.deepEqual(
+    computeDirtyConfigUpdates(
+      {
+        ...current,
+        auth_issuer: 'http://127.0.0.1:9100/genesis-auth/',
+        scopes: 'openid   profile  offline_access',
+      },
+      current,
+    ),
+    {},
+  );
+
+  assert.deepEqual(
+    computeDirtyConfigUpdates(
+      {
+        ...current,
+        admin_web_url: 'https://admin.example.com/genesis-admin/',
+      },
+      current,
+    ),
+    { admin_web_url: 'https://admin.example.com/genesis-admin/' },
+  );
+
+  assert.deepEqual(
+    computeDirtyConfigUpdates(
+      {
+        ...current,
+        auth_issuer: 'https://auth.example.com/genesis-auth',
+        admin_web_url: 'https://admin.example.com/genesis-admin',
+      },
+      current,
+      ['auth_issuer', 'platform_base_url'],
+    ),
+    { auth_issuer: 'https://auth.example.com/genesis-auth' },
+  );
+});
+
+test('diagnostic snapshot formats sanitized summary and resetConfig calls DELETE /config', async (t) => {
+  setupWindow(t);
+  const snapshot = buildDiagnosticSnapshotText({
+    environmentLabel: 'Genesis Enterprise',
+    authenticated: true,
+    config: {
+      auth_issuer: 'https://auth.example.com/genesis-auth/',
+      platform_base_url: 'https://platform.example.com/',
+      assistant_web_url: 'https://assistant.example.com',
+      studio_web_url: 'https://studio.example.com',
+      admin_web_url: 'https://admin.example.com/genesis-admin',
+      client_id: 'genesis-workpal-native',
+      scopes: 'openid profile',
+      redirect_uri: '',
+      effective_redirect_uri: 'http://127.0.0.1:19199/api/genesis/auth/callback',
+      has_packaged_env: true,
+    },
+    effectiveRedirectUri: 'http://127.0.0.1:19199/api/genesis/auth/callback',
+    probeResult: {
+      auth: { ok: true, latency_ms: 15 },
+      platform: { ok: true, latency_ms: 22 },
+    },
+    error: null,
+  });
+  assert.match(snapshot, /Environment: Genesis Enterprise/);
+  assert.match(snapshot, /Auth Issuer: auth\.example\.com\/genesis-auth/);
+  assert.match(snapshot, /Ecosystem Shortcuts: Assistant, Studio, Admin/);
+  assert.equal(extractEndpointDisplay('https://admin.example.com/genesis-admin/'), 'admin.example.com/genesis-admin');
+
+  let calledMethod = '';
+  let calledUrl = '';
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    calledUrl = String(url);
+    calledMethod = String(init?.method || '');
+    return Promise.resolve(
+      Response.json({
+        ok: true,
+        config: {
+          auth_issuer: 'http://127.0.0.1:9100/genesis-auth',
+          platform_base_url: 'http://127.0.0.1:8200',
+          assistant_web_url: 'http://127.0.0.1:8101/genesis-assistant',
+          studio_web_url: 'http://127.0.0.1:8100/genesis-studio',
+          admin_web_url: 'http://127.0.0.1:8103/genesis-admin',
+          client_id: 'genesis-workpal-native',
+          scopes: 'openid profile offline_access',
+          redirect_uri: '',
+          effective_redirect_uri: 'http://127.0.0.1:19199/api/genesis/auth/callback',
+          has_local_overrides: false,
+        },
+      }),
+    );
+  });
+
+  const ok = await useGenesisAuthStore.getState().resetConfig();
+  assert.equal(ok, true);
+  assert.equal(calledUrl, '/api/genesis/auth/config');
+  assert.equal(calledMethod, 'DELETE');
+  assert.equal(useGenesisAuthStore.getState().config?.has_local_overrides, false);
 });

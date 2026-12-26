@@ -6,6 +6,7 @@ import {
   formatAttachmentSize,
   isImageFilename,
   isPdfFilename,
+  parseWorkbenchTurnRecovery,
   resolveActiveMicroStep,
   resolveLiveStageRail,
   resolvePendingAttachmentStatusText,
@@ -13,6 +14,7 @@ import {
   resolveThinkingStatusLabel,
   resolveWorkbenchReviewNotice,
   resolveWorkbenchTurnOutcome,
+  shouldAppendRecoveryExtraHint,
   shouldShowAutomationTimeline,
   shouldShowEmbeddedLiveBar,
 } from '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs';
@@ -459,4 +461,85 @@ test('blocked preflight outcomes suppress redundant review notice and stage span
     }),
     true,
   );
+});
+
+test('parseWorkbenchTurnRecovery preserves choose_tab options, target_app_name, and rejects unknown actions', () => {
+  const tabRec = parseWorkbenchTurnRecovery({
+    action: 'choose_tab',
+    question_key: 'workbenchPlan.ambiguousTab',
+    tab_token: 'wbtab_0123456789abcdef01234567',
+    target_app_id: 'app_b',
+    target_app_name: '发货系统',
+    tab_options: [
+      { id: 'topt_1', app_id: 'app_b', app_name: '发货系统', title: '发货华东', url_path: '/shipping/east' },
+      { id: 'topt_2', app_id: 'app_b', app_name: '发货系统', title: '发货华南', url_path: '/shipping/south' },
+    ],
+    original_prompt: '汇总三系统数据',
+  });
+  assert.equal(tabRec?.action, 'choose_tab');
+  assert.equal(tabRec?.tab_token, 'wbtab_0123456789abcdef01234567');
+  assert.equal(tabRec?.target_app_id, 'app_b');
+  assert.equal(tabRec?.target_app_name, '发货系统');
+  assert.equal(tabRec?.tab_options?.length, 2);
+  assert.equal(tabRec?.tab_options?.[0].url_path, '/shipping/east');
+
+  const navRec = parseWorkbenchTurnRecovery({
+    action: 'confirm_menu',
+    nav_token: 'navt_0123456789abcdef01234567',
+    target_tab_id: 'tab_' + 'b'.repeat(32),
+    target_app_name: '发货系统',
+    options: [{ id: 'opt_1', label: '发货明细', path: ['物流管理'] }],
+    original_prompt: '汇总三系统数据',
+  });
+  assert.equal(navRec?.action, 'confirm_menu');
+  assert.equal(navRec?.target_app_name, '发货系统');
+  assert.equal(navRec?.target_tab_id, 'tab_' + 'b'.repeat(32));
+
+  assert.equal(parseWorkbenchTurnRecovery({ action: 'evil_action' }), undefined);
+  assert.equal(parseWorkbenchTurnRecovery(null), undefined);
+
+  assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.ambiguousTab'), true);
+  assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.tabUnavailable'), true);
+  assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.sourceMissing'), true);
+  assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.invalid'), false);
+});
+
+test('parseWorkbenchTurnRecovery allows valid resume_ticket_id only on nav/manual resume actions', () => {
+  const validTicket = 'ctrt_' + 'a1b2c3d4e5f6'.repeat(2);
+  const confirmRec = parseWorkbenchTurnRecovery({
+    action: 'confirm_menu',
+    nav_token: 'navt_0123456789abcdef01234567',
+    resume_ticket_id: validTicket,
+    options: [{ id: 'opt_1', label: '发货列表' }],
+  });
+  assert.equal(confirmRec?.resume_ticket_id, validTicket);
+
+  const manualRec = parseWorkbenchTurnRecovery({
+    action: 'continue_on_current_page',
+    resume_ticket_id: validTicket,
+  });
+  assert.equal(manualRec?.resume_ticket_id, validTicket);
+
+  // Disallowed on retry / edit_prompt / choose_tab
+  for (const blockedAction of ['retry', 'edit_prompt', 'choose_tab']) {
+    const rec = parseWorkbenchTurnRecovery({
+      action: blockedAction,
+      resume_ticket_id: validTicket,
+    });
+    assert.equal(rec?.resume_ticket_id, undefined);
+  }
+
+  // Malformed ticket rejected
+  const badRec = parseWorkbenchTurnRecovery({
+    action: 'choose_menu',
+    resume_ticket_id: 'forged_ticket',
+  });
+  assert.equal(badRec?.resume_ticket_id, undefined);
+});
+
+test('shouldAppendRecoveryExtraHint includes workbenchPlan.policyBlocked', async () => {
+  const { shouldAppendRecoveryExtraHint } = await import(
+    '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs'
+  );
+  assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.policyBlocked'), true);
 });

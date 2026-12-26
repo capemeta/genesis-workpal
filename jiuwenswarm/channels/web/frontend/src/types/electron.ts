@@ -549,6 +549,7 @@ export interface JiuwenElectronDesktopApi {
   readonly apiBase?: string;
   readonly wsBase?: string;
   minimizeWindow: () => Promise<boolean>;
+  focusWindow?: () => Promise<boolean>;
   toggleFullscreenWindow: () => Promise<boolean>;
   closeWindow: () => Promise<boolean>;
   getCloseAction: () => Promise<'ask' | 'hide' | 'quit' | null>;
@@ -587,6 +588,8 @@ export interface JiuwenElectronDesktopApi {
   describeLocalFiles: (
     paths: string[],
   ) => Promise<Array<Record<string, unknown>>>;
+  detectLocalApp?: (appId: string) => Promise<{ app_id: string; installed: boolean; name: string }>;
+  openLocalApp?: (appId: string) => Promise<{ ok: boolean; error?: string }>;
   openLocalFile?: (filePath: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
   showItemInFolder?: (filePath: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
   /** Optional for compatibility with older Electron shells; accepts native dropped Files. */

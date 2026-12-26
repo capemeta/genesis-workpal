@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -10,7 +11,10 @@ import {
   ExternalLink,
   Info,
   Loader2,
+  Lock,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   ServerCog,
   ShieldCheck,
   WifiOff,
@@ -18,9 +22,26 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GENESIS_LOGO_URL } from '../brandConfig';
-import type { GenesisAuthErrorInfo } from './genesisAuthApi';
+import { useDeveloperModeEnabled } from '../developerMode';
+import type {
+  GenesisAuthConfigEditableKey,
+  GenesisAuthConfigFieldSource,
+  GenesisAuthErrorInfo,
+} from './genesisAuthApi';
+import {
+  buildDiagnosticSnapshotText,
+  computeDirtyConfigUpdates,
+  extractEndpointDisplay,
+  isLoopbackEndpoint,
+  type GenesisAuthConfigDraft,
+} from './genesisAuthConfigModel';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisLoginDialog.css';
+
+const CORE_ENDPOINT_KEYS: readonly GenesisAuthConfigEditableKey[] = [
+  'auth_issuer',
+  'platform_base_url',
+];
 
 function getErrorTone(code: string): 'info' | 'warning' | 'danger' {
   if (code === 'USER_CANCELLED') return 'info';
@@ -55,6 +76,7 @@ function renderErrorIcon(code: string) {
 
 export function GenesisLoginDialog() {
   const { t } = useTranslation();
+  const developerModeEnabled = useDeveloperModeEnabled();
   const open = useGenesisAuthStore((s) => s.loginDialogOpen);
   const tab = useGenesisAuthStore((s) => s.loginDialogTab);
   const setTab = useGenesisAuthStore((s) => s.setLoginDialogTab);
@@ -73,18 +95,28 @@ export function GenesisLoginDialog() {
   const reopenAuthorizeUrl = useGenesisAuthStore((s) => s.reopenAuthorizeUrl);
   const cancelLogin = useGenesisAuthStore((s) => s.cancelLogin);
   const saveConfig = useGenesisAuthStore((s) => s.saveConfig);
+  const resetConfig = useGenesisAuthStore((s) => s.resetConfig);
   const probeConnectivity = useGenesisAuthStore((s) => s.probeConnectivity);
 
   const [authIssuer, setAuthIssuer] = useState('');
   const [platformBaseUrl, setPlatformBaseUrl] = useState('');
   const [assistantWebUrl, setAssistantWebUrl] = useState('');
   const [studioWebUrl, setStudioWebUrl] = useState('');
+  const [adminWebUrl, setAdminWebUrl] = useState('');
   const [clientId, setClientId] = useState('');
   const [scopes, setScopes] = useState('');
   const [redirectUri, setRedirectUri] = useState('');
   const [copiedRedirect, setCopiedRedirect] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<'saved' | 'reset' | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(false);
+  const [advancedOidcOpen, setAdvancedOidcOpen] = useState(false);
+  const [protocolFieldsUnlocked, setProtocolFieldsUnlocked] = useState(false);
+  const [standardEndpointOpen, setStandardEndpointOpen] = useState(false);
+
+  const configLocked = Boolean(config?.config_locked);
+  const hasLocalOverrides = Boolean(config?.has_local_overrides);
+  const hasPackagedEnv = Boolean(config?.has_packaged_env);
 
   useEffect(() => {
     if (!config) return;
@@ -92,10 +124,37 @@ export function GenesisLoginDialog() {
     setPlatformBaseUrl(config.platform_base_url);
     setAssistantWebUrl(config.assistant_web_url);
     setStudioWebUrl(config.studio_web_url);
+    setAdminWebUrl(config.admin_web_url ?? '');
     setClientId(config.client_id);
     setScopes(config.scopes);
     setRedirectUri(config.redirect_uri);
   }, [config, open]);
+
+  useEffect(() => {
+    if (!open) {
+      setSavedNotice(null);
+      setCopiedDiagnostics(false);
+      setCopiedRedirect(false);
+      setProtocolFieldsUnlocked(false);
+      setStandardEndpointOpen(false);
+      setAdvancedOidcOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const isConnErr =
+      error?.code === 'AUTH_UNREACHABLE' ||
+      error?.code === 'AUTH_TIMEOUT' ||
+      error?.code === 'DISCOVERY_FAILED';
+    const isOidcErr = error?.code === 'INVALID_CLIENT_OR_REDIRECT';
+    if (isConnErr) {
+      setStandardEndpointOpen(true);
+    }
+    if (isOidcErr) {
+      setAdvancedOidcOpen(true);
+    }
+  }, [open, error?.code]);
 
   useEffect(() => {
     setDetailExpanded(false);
@@ -110,10 +169,76 @@ export function GenesisLoginDialog() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, close]);
 
+  const draft: GenesisAuthConfigDraft = useMemo(
+    () => ({
+      auth_issuer: authIssuer,
+      platform_base_url: platformBaseUrl,
+      assistant_web_url: assistantWebUrl,
+      studio_web_url: studioWebUrl,
+      admin_web_url: adminWebUrl,
+      client_id: clientId,
+      scopes,
+      redirect_uri: redirectUri,
+    }),
+    [
+      authIssuer,
+      platformBaseUrl,
+      assistantWebUrl,
+      studioWebUrl,
+      adminWebUrl,
+      clientId,
+      scopes,
+      redirectUri,
+    ],
+  );
+
+  const dirtyUpdates = useMemo(
+    () =>
+      computeDirtyConfigUpdates(
+        draft,
+        config,
+        developerModeEnabled ? undefined : CORE_ENDPOINT_KEYS,
+      ),
+    [draft, config, developerModeEnabled],
+  );
+  const hasDirtyChanges = Object.keys(dirtyUpdates).length > 0;
+
   if (!open || typeof document === 'undefined') return null;
 
   const effectiveRedirect =
     redirectUri.trim() || config?.effective_redirect_uri || `${window.location.origin}/api/genesis/auth/callback`;
+
+  const environmentLabel =
+    config?.environment_name?.trim() ||
+    (isLoopbackEndpoint(config?.auth_issuer)
+      ? t('genesis.auth.envLocalDev')
+      : hasPackagedEnv
+        ? t('genesis.auth.envEnterprise')
+        : t('genesis.auth.envCustom'));
+
+  const fieldSourceLabel = (key: GenesisAuthConfigEditableKey): string | null => {
+    const src: GenesisAuthConfigFieldSource | undefined = config?.field_sources?.[key];
+    if (!src) return null;
+    if (src === 'override') return t('genesis.auth.sourceOverride');
+    if (src === 'env') return t('genesis.auth.sourceEnv');
+    if (src === 'packaged') return t('genesis.auth.sourcePackaged');
+    return t('genesis.auth.sourceDefault');
+  };
+
+  const renderFieldHeader = (label: string, key: GenesisAuthConfigEditableKey) => {
+    const src = config?.field_sources?.[key];
+    const badge = fieldSourceLabel(key);
+    return (
+      <span className="genesis-auth-field__head">
+        <span>{label}</span>
+        {badge ? (
+          <span className={`genesis-auth-source-pill genesis-auth-source-pill--${src ?? 'default'}`}>
+            {badge}
+          </span>
+        ) : null}
+      </span>
+    );
+  };
 
   const handleCopyRedirect = async () => {
     try {
@@ -125,21 +250,44 @@ export function GenesisLoginDialog() {
     }
   };
 
+  const handleCopyDiagnostics = async () => {
+    try {
+      const snapshot = buildDiagnosticSnapshotText({
+        environmentLabel,
+        authenticated,
+        config,
+        effectiveRedirectUri: effectiveRedirect,
+        probeResult,
+        error,
+      });
+      await navigator.clipboard.writeText(snapshot);
+      setCopiedDiagnostics(true);
+      window.setTimeout(() => setCopiedDiagnostics(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
+
   const handleSaveConfig = async (event: React.FormEvent) => {
     event.preventDefault();
-    setSavedNotice(false);
-    const ok = await saveConfig({
-      auth_issuer: authIssuer,
-      platform_base_url: platformBaseUrl,
-      assistant_web_url: assistantWebUrl,
-      studio_web_url: studioWebUrl,
-      client_id: clientId,
-      scopes,
-      redirect_uri: redirectUri,
-    });
+    if (configLocked || !hasDirtyChanges) return;
+    setSavedNotice(null);
+    const ok = await saveConfig(dirtyUpdates);
     if (ok) {
-      setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 2200);
+      setSavedNotice('saved');
+      setProtocolFieldsUnlocked(false);
+      window.setTimeout(() => setSavedNotice(null), 2200);
+    }
+  };
+
+  const handleResetConfig = async () => {
+    if (configLocked || configSaving) return;
+    setSavedNotice(null);
+    const ok = await resetConfig();
+    if (ok) {
+      setSavedNotice('reset');
+      setProtocolFieldsUnlocked(false);
+      window.setTimeout(() => setSavedNotice(null), 2200);
     }
   };
 
@@ -150,6 +298,60 @@ export function GenesisLoginDialog() {
       client_id: clientId || config?.client_id,
     });
   };
+
+  const authStatusDot = probeResult
+    ? probeResult.auth.ok
+      ? 'ok'
+      : 'err'
+    : authenticated
+      ? 'ok'
+      : 'muted';
+  const authStatusText = probeResult
+    ? probeResult.auth.ok
+      ? `${t('genesis.auth.probeOk')} · ${probeResult.auth.latency_ms ?? 0}ms`
+      : t('genesis.auth.probeFailed')
+    : authenticated
+      ? t('genesis.auth.statusConnected')
+      : t('genesis.auth.probePending');
+  const authProbeNote =
+    probeResult && !probeResult.auth.ok ? probeResult.auth.error?.message || '' : '';
+
+  const platformStatusDot = probeResult
+    ? probeResult.platform.ok
+      ? 'ok'
+      : probeResult.platform.skipped
+        ? 'muted'
+        : 'warn'
+    : !config?.platform_base_url
+      ? 'muted'
+      : session?.platform_connected && !session?.platform_auth_degraded
+        ? 'ok'
+        : authenticated
+          ? 'warn'
+          : 'muted';
+  const platformStatusText = probeResult
+    ? probeResult.platform.ok
+      ? `${t('genesis.auth.probeOk')} · ${probeResult.platform.latency_ms ?? 0}ms`
+      : probeResult.platform.skipped
+        ? t('genesis.auth.notConfigured')
+        : t('genesis.auth.probeFailed')
+    : !config?.platform_base_url
+      ? t('genesis.auth.notConfigured')
+      : session?.platform_connected && !session?.platform_auth_degraded
+        ? t('genesis.auth.statusConnected')
+        : authenticated
+          ? t('genesis.auth.statusPlatformPending')
+          : t('genesis.auth.probePending');
+  const platformProbeNote =
+    probeResult && !probeResult.platform.ok && !probeResult.platform.skipped
+      ? probeResult.platform.message || ''
+      : '';
+
+  const ecosystemBadges = [
+    { key: 'assistant', label: t('genesis.auth.openAssistantShort'), ready: Boolean(config?.assistant_web_url?.trim()) },
+    { key: 'studio', label: t('genesis.auth.openStudioShort'), ready: Boolean(config?.studio_web_url?.trim()) },
+    { key: 'admin', label: t('genesis.auth.openAdminShort'), ready: Boolean(config?.admin_web_url?.trim()) },
+  ];
 
   const renderErrorCard = (err: GenesisAuthErrorInfo) => {
     const tone = getErrorTone(err.code);
@@ -194,8 +396,8 @@ export function GenesisLoginDialog() {
           ) : null}
           {(isUnreachable || isRedirectIssue) && tab === 'login' ? (
             <button type="button" className="genesis-auth-chip-btn" onClick={() => setTab('config')}>
-              <ServerCog size={13} aria-hidden />
-              <span>{t('genesis.auth.checkConfig')}</span>
+              <Activity size={13} aria-hidden />
+              <span>{developerModeEnabled ? t('genesis.auth.checkConfig') : t('genesis.auth.openDiagnostics')}</span>
             </button>
           ) : null}
           {isUnreachable ? (
@@ -285,53 +487,49 @@ export function GenesisLoginDialog() {
             className={`genesis-auth-tab${tab === 'config' ? ' genesis-auth-tab--active' : ''}`}
             onClick={() => setTab('config')}
           >
-            <ServerCog size={15} aria-hidden />
-            <span>{t('genesis.auth.tabServerConfig')}</span>
+            {developerModeEnabled ? <ServerCog size={15} aria-hidden /> : <Activity size={15} aria-hidden />}
+            <span>
+              {developerModeEnabled
+                ? t('genesis.auth.tabServerConfig')
+                : t('genesis.auth.tabDiagnostics')}
+            </span>
           </button>
         </div>
 
         <div className="genesis-auth-dialog__body">
           {error ? renderErrorCard(error) : null}
 
-          {probeResult ? (
-            <div className="genesis-auth-probe-box" data-testid="genesis-auth-probe-result">
-              <div className="genesis-auth-probe-row">
-                <span className={`genesis-auth-dot ${probeResult.auth.ok ? 'genesis-auth-dot--ok' : 'genesis-auth-dot--err'}`} />
-                <span className="genesis-auth-probe-label">{t('genesis.auth.probeAuthLabel')}</span>
-                <span className="genesis-auth-probe-msg">
-                  {probeResult.auth.ok
-                    ? `${probeResult.auth.message ?? t('genesis.auth.probeOk')} (${probeResult.auth.latency_ms ?? 0}ms)`
-                    : (probeResult.auth.error?.message ?? t('genesis.auth.probeFailed'))}
-                </span>
-              </div>
-              <div className="genesis-auth-probe-row">
-                <span
-                  className={`genesis-auth-dot ${
-                    probeResult.platform.ok
-                      ? 'genesis-auth-dot--ok'
-                      : probeResult.platform.skipped
-                        ? 'genesis-auth-dot--muted'
-                        : 'genesis-auth-dot--warn'
-                  }`}
-                />
-                <span className="genesis-auth-probe-label">{t('genesis.auth.probePlatformLabel')}</span>
-                <span className="genesis-auth-probe-msg">
-                  {probeResult.platform.message}
-                  {probeResult.platform.latency_ms !== undefined ? ` (${probeResult.platform.latency_ms}ms)` : ''}
-                </span>
-              </div>
-            </div>
-          ) : null}
-
           {tab === 'login' ? (
             <div className="genesis-auth-login-pane">
+              {probeResult ? (
+                <div className="genesis-auth-probe-box" data-testid="genesis-auth-login-probe-result">
+                  <div className="genesis-auth-probe-row">
+                    <span className={`genesis-auth-dot genesis-auth-dot--${authStatusDot}`} aria-hidden />
+                    <span className="genesis-auth-probe-label">{t('genesis.auth.probeAuthLabel')}</span>
+                    <span className="genesis-auth-probe-msg">
+                      {probeResult.auth.ok
+                        ? `${probeResult.auth.message ?? t('genesis.auth.probeOk')} (${probeResult.auth.latency_ms ?? 0}ms)`
+                        : probeResult.auth.error?.message ?? t('genesis.auth.probeFailed')}
+                    </span>
+                  </div>
+                  <div className="genesis-auth-probe-row">
+                    <span className={`genesis-auth-dot genesis-auth-dot--${platformStatusDot}`} aria-hidden />
+                    <span className="genesis-auth-probe-label">{t('genesis.auth.probePlatformLabel')}</span>
+                    <span className="genesis-auth-probe-msg">
+                      {probeResult.platform.message}
+                      {probeResult.platform.latency_ms !== undefined ? ` (${probeResult.platform.latency_ms}ms)` : ''}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
               {authenticated && session ? (
                 <div className="genesis-auth-signed-in-box">
                   <CheckCircle2 size={20} className="genesis-auth-signed-in-icon" aria-hidden />
                   <div>
                     <div className="genesis-auth-signed-in-name">{session.user.display_name}</div>
                     <div className="genesis-auth-signed-in-meta">
-                      {session.user.email || session.user.username || session.issuer}
+                      {session.user.email || session.user.username || extractEndpointDisplay(session.issuer)}
                     </div>
                   </div>
                 </div>
@@ -404,114 +602,386 @@ export function GenesisLoginDialog() {
               <div className="genesis-auth-footer-note">
                 <span>{t('genesis.auth.offlineSafeNote')}</span>
                 <button type="button" className="genesis-auth-link-btn" onClick={() => setTab('config')}>
-                  {t('genesis.auth.configureEndpoint')}
+                  {developerModeEnabled && !configLocked
+                    ? t('genesis.auth.configureEndpoint')
+                    : t('genesis.auth.openDiagnostics')}
                 </button>
               </div>
             </div>
           ) : (
-            <form className="genesis-auth-config-form" onSubmit={handleSaveConfig}>
-              <label className="genesis-auth-field">
-                <span>{t('genesis.auth.fieldAuthIssuer')}</span>
-                <input
-                  type="url"
-                  value={authIssuer}
-                  onChange={(e) => setAuthIssuer(e.target.value)}
-                  placeholder="http://127.0.0.1:9100/genesis-auth"
-                  required
-                />
-              </label>
-              <label className="genesis-auth-field">
-                <span>{t('genesis.auth.fieldPlatformUrl')}</span>
-                <input
-                  type="url"
-                  value={platformBaseUrl}
-                  onChange={(e) => setPlatformBaseUrl(e.target.value)}
-                  placeholder="http://127.0.0.1:8200"
-                />
-              </label>
-              <div className="genesis-auth-field-grid">
-                <label className="genesis-auth-field">
-                  <span>{t('genesis.auth.fieldAssistantUrl')}</span>
-                  <input
-                    type="url"
-                    value={assistantWebUrl}
-                    onChange={(e) => setAssistantWebUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8101/genesis-assistant"
-                  />
-                </label>
-                <label className="genesis-auth-field">
-                  <span>{t('genesis.auth.fieldStudioUrl')}</span>
-                  <input
-                    type="url"
-                    value={studioWebUrl}
-                    onChange={(e) => setStudioWebUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8100/genesis-studio"
-                  />
-                </label>
-              </div>
-              <div className="genesis-auth-field-grid">
-                <label className="genesis-auth-field">
-                  <span>{t('genesis.auth.fieldClientId')}</span>
-                  <input
-                    type="text"
-                    value={clientId}
-                    onChange={(e) => setClientId(e.target.value)}
-                    placeholder="genesis-workpal-native"
-                    required
-                  />
-                </label>
-                <label className="genesis-auth-field">
-                  <span>{t('genesis.auth.fieldScopes')}</span>
-                  <input
-                    type="text"
-                    value={scopes}
-                    onChange={(e) => setScopes(e.target.value)}
-                    placeholder="openid profile offline_access"
-                    required
-                  />
-                </label>
-              </div>
-              <label className="genesis-auth-field">
-                <span>{t('genesis.auth.fieldCustomRedirect')}</span>
-                <input
-                  type="url"
-                  value={redirectUri}
-                  onChange={(e) => setRedirectUri(e.target.value)}
-                  placeholder={t('genesis.auth.fieldCustomRedirectPlaceholder')}
-                />
-              </label>
+            <div className="genesis-auth-config-pane">
+              <div className="genesis-auth-env-card" data-testid="genesis-auth-env-summary">
+                <div className="genesis-auth-env-card__head">
+                  <div className="genesis-auth-env-card__title-group">
+                    <span className="genesis-auth-env-card__name">{environmentLabel}</span>
+                    <div className="genesis-auth-env-card__pills">
+                      {configLocked ? (
+                        <span className="genesis-auth-env-pill genesis-auth-env-pill--locked">
+                          <Lock size={11} aria-hidden />
+                          <span>{t('genesis.auth.policyLockedBadge')}</span>
+                        </span>
+                      ) : hasLocalOverrides ? (
+                        <span className="genesis-auth-env-pill genesis-auth-env-pill--override">
+                          {t('genesis.auth.localOverrideBadge')}
+                        </span>
+                      ) : hasPackagedEnv ? (
+                        <span className="genesis-auth-env-pill genesis-auth-env-pill--packaged">
+                          {t('genesis.auth.packagedEnvBadge')}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="genesis-auth-chip-btn"
+                    onClick={handleProbe}
+                    disabled={probeLoading}
+                    data-testid="genesis-auth-probe-btn"
+                  >
+                    {probeLoading ? (
+                      <Loader2 size={13} className="genesis-auth-spin" aria-hidden />
+                    ) : (
+                      <Activity size={13} aria-hidden />
+                    )}
+                    <span>{t('genesis.auth.probeNow')}</span>
+                  </button>
+                </div>
 
-              <div className="genesis-auth-callback-box">
-                <div className="genesis-auth-callback-box__label">{t('genesis.auth.effectiveCallbackLabel')}</div>
-                <div className="genesis-auth-callback-box__row">
-                  <code>{effectiveRedirect}</code>
-                  <button type="button" className="genesis-auth-chip-btn" onClick={() => void handleCopyRedirect()}>
-                    {copiedRedirect ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
-                    <span>{copiedRedirect ? t('genesis.auth.copied') : t('genesis.auth.copy')}</span>
+                <div className="genesis-auth-env-card__rows" data-testid="genesis-auth-probe-result">
+                  <div className="genesis-auth-env-row-group">
+                    <div className="genesis-auth-env-row">
+                      <span className={`genesis-auth-dot genesis-auth-dot--${authStatusDot}`} aria-hidden />
+                      <span className="genesis-auth-env-row__label">{t('genesis.auth.probeAuthLabel')}</span>
+                      <span className="genesis-auth-env-row__host" title={config?.auth_issuer || ''}>
+                        {extractEndpointDisplay(config?.auth_issuer) || t('genesis.auth.notConfigured')}
+                      </span>
+                      <span className={`genesis-auth-env-row__status genesis-auth-env-row__status--${authStatusDot}`}>
+                        {authStatusText}
+                      </span>
+                    </div>
+                    {authProbeNote ? <div className="genesis-auth-env-row__note">{authProbeNote}</div> : null}
+                  </div>
+                  <div className="genesis-auth-env-row-group">
+                    <div className="genesis-auth-env-row">
+                      <span className={`genesis-auth-dot genesis-auth-dot--${platformStatusDot}`} aria-hidden />
+                      <span className="genesis-auth-env-row__label">{t('genesis.auth.probePlatformLabel')}</span>
+                      <span className="genesis-auth-env-row__host" title={config?.platform_base_url || ''}>
+                        {extractEndpointDisplay(config?.platform_base_url) || t('genesis.auth.notConfigured')}
+                      </span>
+                      <span className={`genesis-auth-env-row__status genesis-auth-env-row__status--${platformStatusDot}`}>
+                        {platformStatusText}
+                      </span>
+                    </div>
+                    {platformProbeNote ? <div className="genesis-auth-env-row__note">{platformProbeNote}</div> : null}
+                  </div>
+                </div>
+
+                <div className="genesis-auth-env-card__foot">
+                  <div className="genesis-auth-eco-pills" aria-label={t('genesis.auth.ecosystemSection')}>
+                    {ecosystemBadges.map((item) => (
+                      <span
+                        key={item.key}
+                        className={`genesis-auth-eco-pill${item.ready ? ' genesis-auth-eco-pill--ready' : ''}`}
+                      >
+                        <span className="genesis-auth-eco-pill__dot" aria-hidden />
+                        <span>{item.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="genesis-auth-inline-copy"
+                    onClick={() => void handleCopyDiagnostics()}
+                    data-testid="genesis-auth-copy-diagnostics"
+                  >
+                    {copiedDiagnostics ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                    <span>
+                      {copiedDiagnostics
+                        ? t('genesis.auth.diagnosticsCopied')
+                        : t('genesis.auth.copyDiagnostics')}
+                    </span>
                   </button>
                 </div>
               </div>
 
-              <div className="genesis-auth-config-actions">
-                <button
-                  type="button"
-                  className="genesis-auth-btn genesis-auth-btn--ghost"
-                  onClick={handleProbe}
-                  disabled={probeLoading}
-                >
-                  {probeLoading ? <Loader2 size={14} className="genesis-auth-spin" aria-hidden /> : <Activity size={14} aria-hidden />}
-                  <span>{t('genesis.auth.probeNow')}</span>
-                </button>
-                <button
-                  type="submit"
-                  className="genesis-auth-btn genesis-auth-btn--primary"
-                  disabled={configSaving}
-                >
-                  {configSaving ? <Loader2 size={14} className="genesis-auth-spin" aria-hidden /> : null}
-                  <span>{savedNotice ? t('genesis.auth.configSaved') : t('genesis.auth.saveConfig')}</span>
-                </button>
-              </div>
-            </form>
+              {configLocked ? (
+                <div className="genesis-auth-policy-banner" data-testid="genesis-auth-locked-banner">
+                  <Lock size={15} className="genesis-auth-policy-banner__icon" aria-hidden />
+                  <span>{t('genesis.auth.policyLockedNotice')}</span>
+                </div>
+              ) : null}
+
+              {!developerModeEnabled ? (
+                <>
+                  {!configLocked ? (
+                    <div className="genesis-auth-disclosure">
+                      <button
+                        type="button"
+                        className="genesis-auth-disclosure__trigger"
+                        aria-expanded={standardEndpointOpen}
+                        onClick={() => setStandardEndpointOpen((prev) => !prev)}
+                        data-testid="genesis-auth-standard-endpoint-toggle"
+                      >
+                        <span>{t('genesis.auth.switchEnterpriseServer')}</span>
+                        <ChevronDown
+                          size={15}
+                          className={standardEndpointOpen ? 'genesis-auth-chevron--open' : ''}
+                          aria-hidden
+                        />
+                      </button>
+
+                      {standardEndpointOpen ? (
+                        <form className="genesis-auth-disclosure__body" onSubmit={handleSaveConfig}>
+                          <label className="genesis-auth-field">
+                            {renderFieldHeader(t('genesis.auth.fieldAuthIssuer'), 'auth_issuer')}
+                            <input
+                              type="url"
+                              value={authIssuer}
+                              onChange={(e) => setAuthIssuer(e.target.value)}
+                              placeholder="https://auth.example.com/genesis-auth"
+                              required
+                            />
+                          </label>
+                          <label className="genesis-auth-field">
+                            {renderFieldHeader(t('genesis.auth.fieldPlatformUrl'), 'platform_base_url')}
+                            <input
+                              type="url"
+                              value={platformBaseUrl}
+                              onChange={(e) => setPlatformBaseUrl(e.target.value)}
+                              placeholder="https://platform.example.com"
+                            />
+                          </label>
+                          <div className="genesis-auth-config-actions">
+                            {hasLocalOverrides ? (
+                              <button
+                                type="button"
+                                className="genesis-auth-btn genesis-auth-btn--subtle"
+                                onClick={() => void handleResetConfig()}
+                                disabled={configSaving}
+                              >
+                                <RotateCcw size={13} aria-hidden />
+                                <span>
+                                  {savedNotice === 'reset'
+                                    ? t('genesis.auth.configResetDone')
+                                    : t('genesis.auth.resetToDefaults')}
+                                </span>
+                              </button>
+                            ) : (
+                              <span />
+                            )}
+                            <button
+                              type="submit"
+                              className="genesis-auth-btn genesis-auth-btn--primary"
+                              disabled={configSaving || !hasDirtyChanges}
+                            >
+                              {configSaving ? <Loader2 size={14} className="genesis-auth-spin" aria-hidden /> : null}
+                              <span>
+                                {savedNotice === 'saved'
+                                  ? t('genesis.auth.configSaved')
+                                  : t('genesis.auth.saveConfig')}
+                              </span>
+                            </button>
+                          </div>
+                        </form>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <p className="genesis-auth-dev-hint">{t('genesis.auth.developerModeConfigHint')}</p>
+                </>
+              ) : (
+                <form className="genesis-auth-config-form" onSubmit={handleSaveConfig} data-testid="genesis-auth-dev-form">
+                  <div className="genesis-auth-form-section">
+                    <div className="genesis-auth-form-section__title">{t('genesis.auth.sectionCoreEndpoints')}</div>
+                    <label className="genesis-auth-field">
+                      {renderFieldHeader(t('genesis.auth.fieldAuthIssuer'), 'auth_issuer')}
+                      <input
+                        type="url"
+                        value={authIssuer}
+                        onChange={(e) => setAuthIssuer(e.target.value)}
+                        placeholder="http://127.0.0.1:9100/genesis-auth"
+                        disabled={configLocked}
+                        required
+                      />
+                    </label>
+                    <label className="genesis-auth-field">
+                      {renderFieldHeader(t('genesis.auth.fieldPlatformUrl'), 'platform_base_url')}
+                      <input
+                        type="url"
+                        value={platformBaseUrl}
+                        onChange={(e) => setPlatformBaseUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:8200"
+                        disabled={configLocked}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="genesis-auth-form-section">
+                    <div className="genesis-auth-form-section__title">{t('genesis.auth.sectionEcosystemUrls')}</div>
+                    <div className="genesis-auth-field-grid">
+                      <label className="genesis-auth-field">
+                        {renderFieldHeader(t('genesis.auth.fieldAssistantUrl'), 'assistant_web_url')}
+                        <input
+                          type="url"
+                          value={assistantWebUrl}
+                          onChange={(e) => setAssistantWebUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:8101/genesis-assistant"
+                          disabled={configLocked}
+                        />
+                      </label>
+                      <label className="genesis-auth-field">
+                        {renderFieldHeader(t('genesis.auth.fieldStudioUrl'), 'studio_web_url')}
+                        <input
+                          type="url"
+                          value={studioWebUrl}
+                          onChange={(e) => setStudioWebUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:8100/genesis-studio"
+                          disabled={configLocked}
+                        />
+                      </label>
+                    </div>
+                    <label className="genesis-auth-field">
+                      {renderFieldHeader(t('genesis.auth.fieldAdminUrl'), 'admin_web_url')}
+                      <input
+                        type="url"
+                        value={adminWebUrl}
+                        onChange={(e) => setAdminWebUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:8103/genesis-admin"
+                        disabled={configLocked}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="genesis-auth-disclosure">
+                    <button
+                      type="button"
+                      className="genesis-auth-disclosure__trigger"
+                      aria-expanded={advancedOidcOpen}
+                      onClick={() => setAdvancedOidcOpen((prev) => !prev)}
+                      data-testid="genesis-auth-advanced-oidc-toggle"
+                    >
+                      <span>{t('genesis.auth.sectionAdvancedOidc')}</span>
+                      <ChevronDown
+                        size={15}
+                        className={advancedOidcOpen ? 'genesis-auth-chevron--open' : ''}
+                        aria-hidden
+                      />
+                    </button>
+
+                    {advancedOidcOpen ? (
+                      <div className="genesis-auth-disclosure__body">
+                        <div className="genesis-auth-caution-bar">
+                          <AlertTriangle size={14} className="genesis-auth-caution-bar__icon" aria-hidden />
+                          <span>{t('genesis.auth.advancedOidcCaution')}</span>
+                          {!configLocked && !protocolFieldsUnlocked ? (
+                            <button
+                              type="button"
+                              className="genesis-auth-unlock-btn"
+                              onClick={() => setProtocolFieldsUnlocked(true)}
+                            >
+                              <Pencil size={12} aria-hidden />
+                              <span>{t('genesis.auth.unlockProtocolFields')}</span>
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <div className="genesis-auth-field-grid">
+                          <label className="genesis-auth-field">
+                            {renderFieldHeader(t('genesis.auth.fieldClientId'), 'client_id')}
+                            <input
+                              type="text"
+                              value={clientId}
+                              onChange={(e) => setClientId(e.target.value)}
+                              placeholder="genesis-workpal-native"
+                              disabled={configLocked || !protocolFieldsUnlocked}
+                              required
+                            />
+                          </label>
+                          <label className="genesis-auth-field">
+                            {renderFieldHeader(t('genesis.auth.fieldScopes'), 'scopes')}
+                            <input
+                              type="text"
+                              value={scopes}
+                              onChange={(e) => setScopes(e.target.value)}
+                              placeholder="openid profile offline_access"
+                              disabled={configLocked || !protocolFieldsUnlocked}
+                              required
+                            />
+                          </label>
+                        </div>
+
+                        <label className="genesis-auth-field">
+                          {renderFieldHeader(t('genesis.auth.fieldCustomRedirect'), 'redirect_uri')}
+                          <input
+                            type="url"
+                            value={redirectUri}
+                            onChange={(e) => setRedirectUri(e.target.value)}
+                            placeholder={t('genesis.auth.fieldCustomRedirectPlaceholder')}
+                            disabled={configLocked}
+                          />
+                        </label>
+
+                        <div className="genesis-auth-callback-box">
+                          <div className="genesis-auth-callback-box__label">
+                            {t('genesis.auth.effectiveCallbackLabel')}
+                          </div>
+                          <div className="genesis-auth-callback-box__row">
+                            <code>{effectiveRedirect}</code>
+                            <button
+                              type="button"
+                              className="genesis-auth-chip-btn"
+                              onClick={() => void handleCopyRedirect()}
+                            >
+                              {copiedRedirect ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+                              <span>{copiedRedirect ? t('genesis.auth.copied') : t('genesis.auth.copy')}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {!configLocked ? (
+                    <div className="genesis-auth-config-actions">
+                      {hasLocalOverrides ? (
+                        <button
+                          type="button"
+                          className="genesis-auth-btn genesis-auth-btn--subtle"
+                          onClick={() => void handleResetConfig()}
+                          disabled={configSaving}
+                          data-testid="genesis-auth-reset-btn"
+                        >
+                          <RotateCcw size={13} aria-hidden />
+                          <span>
+                            {savedNotice === 'reset'
+                              ? t('genesis.auth.configResetDone')
+                              : t('genesis.auth.resetToDefaults')}
+                          </span>
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
+                      <div className="genesis-auth-config-actions__right">
+                        <button
+                          type="submit"
+                          className="genesis-auth-btn genesis-auth-btn--primary"
+                          disabled={configSaving || !hasDirtyChanges}
+                          data-testid="genesis-auth-save-btn"
+                        >
+                          {configSaving ? <Loader2 size={14} className="genesis-auth-spin" aria-hidden /> : null}
+                          <span>
+                            {savedNotice === 'saved'
+                              ? t('genesis.auth.configSaved')
+                              : t('genesis.auth.saveConfig')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </form>
+              )}
+            </div>
           )}
         </div>
       </section>

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { GenesisAuthErrorInfo } from '../auth/genesisAuthApi';
+import { notifyGenesisAuthStale } from '../auth/genesisAuthEvents';
 import {
   fetchGenesisModelCatalog,
   syncGenesisModelCatalog,
@@ -61,6 +62,9 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
       syncedAt: res.synced_at,
       error: res.error,
     });
+    if (res.error?.code === 'SESSION_EXPIRED') {
+      notifyGenesisAuthStale();
+    }
     if (prevIds !== nextIds) {
       emitModelsSynced();
     }
@@ -81,6 +85,9 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
       syncedAt: res.synced_at,
       error: res.error,
     });
+    if (res.error?.code === 'SESSION_EXPIRED') {
+      notifyGenesisAuthStale();
+    }
     emitModelsSynced();
   },
 

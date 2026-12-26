@@ -171,9 +171,24 @@ async def test_observed_recipe_save_zero_llm_fast_replay_and_drift_self_heal(
     async def fake_read(tool_name: str, args: dict):
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
+        if tool_name == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": "/staging/proofApply", "frame": "main", "region": "sidebar",
+                    "unsafe": False,
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
             state["on_target"] = True
-            return True, json.dumps({"ok": True, "url": ORIGIN + "/staging/proofApply", "new_apis": 1})
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             if not state["on_target"]:
                 return True, json.dumps({
@@ -561,7 +576,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
        API matching the recipe path. Recipe MUST reject page_tap/wrong-page, navigate via menu_path,
        capture live CDP GET API, and complete with 0 LLM calls.
     2. S3: User starts ALREADY on /staging/proofApply after cold MCP restart where only page_tap exists.
-       Recipe MUST invoke workbench_reload_current_page (NOT workbench_navigate_menu), capture live CDP
+       Recipe MUST invoke workbench_reload_current_page (NOT workbench_nav_act), capture live CDP
        GET API, and complete with 0 LLM calls.
     3. S4: User starts on /index for a recipe whose menu_path is empty and no matching visible link exists.
        Recipe MUST stop gracefully with workbenchPlan.navigationRequired + continue_on_current_page recovery
@@ -617,6 +632,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
         "cdp_captured": False,
         "seq": 1,
         "nav_calls": 0,
+        "menu_expanded": False,
         "reload_calls": 0,
         "capture_calls": 0,
         "llm_calls": 0,
@@ -631,12 +647,43 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
     async def fake_read(tool_name: str, args: dict):
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
+        if tool_name == "workbench_nav_scan":
+            expanded = bool(state["menu_expanded"])
+            return True, json.dumps({
+                "generation": state["nav_calls"] + 1,
+                "candidates": [
+                    {
+                        "id": "main:1", "label": "云证明工作台", "kind": "toggle", "visible": True,
+                        "path": [], "frame": "main", "region": "sidebar", "unsafe": False,
+                    },
+                    {
+                        "id": "main:2", "label": "证明申请", "kind": "link", "visible": expanded,
+                        "parent_id": "main:1", "path": ["云证明工作台"], "href_path": "/staging/proofApply",
+                        "frame": "main", "region": "sidebar", "unsafe": False,
+                    },
+                ],
+                "stats": {
+                    "candidates": 2, "visible": 1 + int(expanded), "collapsed": 1 - int(expanded),
+                    "clusters": 1, "frames": 1,
+                },
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
             state["nav_calls"] += 1
+            if args.get("candidate_id") == "main:1":
+                state["menu_expanded"] = True
+                return True, json.dumps({
+                    "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": state["seq"],
+                    "effect": {"children_visible": True},
+                })
             state["url_path"] = "/staging/proofApply"
             state["cdp_captured"] = True
             state["seq"] += 1
-            return True, json.dumps({"ok": True, "url": ORIGIN + "/staging/proofApply", "new_apis": 1})
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": state["seq"] - 1,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_reload_current_page":
             state["reload_calls"] += 1
             nav_start = state["seq"]
@@ -844,6 +891,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
             "url_path": "/staging/proofApply",
             "cdp_captured": False,
             "nav_calls": 0,
+            "menu_expanded": False,
             "reload_calls": 0,
             "llm_calls": 0,
         })
@@ -873,6 +921,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
             "url_path": "/index",
             "cdp_captured": False,
             "nav_calls": 0,
+            "menu_expanded": False,
             "reload_calls": 0,
             "llm_calls": 0,
         })
@@ -994,6 +1043,7 @@ async def test_recipe_waits_for_slow_main_list_api_after_spa_navigation_without_
 
     state = {
         "nav_args": [],
+        "menu_expanded": False,
         "on_target": False,
         "post_nav_polls": 0,
         "llm_calls": 0,
@@ -1002,11 +1052,41 @@ async def test_recipe_waits_for_slow_main_list_api_after_spa_navigation_without_
     async def fake_read(tool_name: str, args: dict):
         if tool_name == "workbench_list_visible_links":
             return True, json.dumps({"links": []})
-        if tool_name == "workbench_navigate_menu":
+        if tool_name == "workbench_nav_scan":
+            expanded = bool(state["menu_expanded"])
+            return True, json.dumps({
+                "generation": len(state["nav_args"]) + 1,
+                "candidates": [
+                    {
+                        "id": "main:1", "label": "云证明工作台", "kind": "toggle", "visible": True,
+                        "path": [], "frame": "main", "region": "sidebar", "unsafe": False,
+                    },
+                    {
+                        "id": "main:2", "label": "证明申请", "kind": "link", "visible": expanded,
+                        "parent_id": "main:1", "path": ["云证明工作台"], "href_path": "/staging/proofApply",
+                        "frame": "main", "region": "sidebar", "unsafe": False,
+                    },
+                ],
+                "stats": {
+                    "candidates": 2, "visible": 1 + int(expanded), "collapsed": 1 - int(expanded),
+                    "clusters": 1, "frames": 1,
+                },
+            }, ensure_ascii=False)
+        if tool_name == "workbench_nav_act":
             state["nav_args"].append(dict(args))
-            if args.get("label") == "证明申请":
-                state["on_target"] = True
-            return True, json.dumps({"ok": True, "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1})
+            if args.get("candidate_id") == "main:1":
+                state["menu_expanded"] = True
+                return True, json.dumps({
+                    "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": 1,
+                    "effect": {"children_visible": True},
+                })
+            state["on_target"] = True
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
+                "effect": {"url_changed": True},
+            })
+        if tool_name == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             if not state["on_target"]:
                 return True, json.dumps({"url": ORIGIN + "/index", "title": "首页", "tables": [], "apis": []})
@@ -1153,3 +1233,151 @@ async def test_task_drafts_get_uses_cached_catalog_by_default_and_single_force_r
         # Creating a session still strictly validates against live origins_for
         await _bind(client, "wb_live_origin_strict")
         assert calls["live"] == 2
+
+
+async def test_observed_recipe_nav_fingerprint_save_replay_drift_and_legacy_compat(
+    tmp_path: Path, monkeypatch,
+):
+    """M3 (I-07 / NAV-V-14):
+    - Pre-existing legacy recipes without `nav_fingerprint` remain 100% digest-valid and replay cleanly.
+    - New recipes with `nav_fingerprint` verify intact fingerprint at 0 LLM / 0 confirmation.
+    - When live menu href drifts, unattended replay fails explicitly without clicking or prompting.
+    """
+    owner_box = {"owner": "operator-nav-fp"}
+    bridge, app = _setup_runtime(tmp_path, monkeypatch, owner_box=owner_box)
+    store = ObservedRecipeStore(tmp_path, owner_key=owner_box["owner"], app_id=APP)
+
+    # 1. Legacy recipe without nav_fingerprint saves & verifies intact digest.
+    legacy = store.save(SaveObservedRecipeRequest.model_validate({
+        "name": "旧版证明申请统计",
+        "app_id": APP,
+        "original_prompt": "统计证明申请记录数",
+        "menu_path": ["云证明工作台", "证明申请"],
+        "target_url_path": "/staging/proofApply",
+        "api_url_path": "/api/cert/apply/list",
+        "items_path": "rows",
+        "full_scope": True,
+        "metrics": [{"metric": "count"}],
+    }))
+    assert legacy.nav_fingerprint is None
+    assert store.get(legacy.recipe_id).recipe_id == legacy.recipe_id
+
+    # 2. New recipe with nav_fingerprint persists fingerprint under tamper-evident digest.
+    pinned = store.save(SaveObservedRecipeRequest.model_validate({
+        "name": "指纹版证明申请统计",
+        "app_id": APP,
+        "original_prompt": "统计证明申请记录数",
+        "menu_path": ["云证明工作台", "证明申请"],
+        "nav_fingerprint": {
+            "label": "证明申请",
+            "path": ["云证明工作台"],
+            "href_path": "/staging/proofApply",
+            "kind": "link",
+            "frame": "main",
+        },
+        "target_url_path": "/staging/proofApply",
+        "api_url_path": "/api/cert/apply/list",
+        "items_path": "rows",
+        "full_scope": True,
+        "metrics": [{"metric": "count"}],
+    }))
+    loaded_pinned = store.get(pinned.recipe_id)
+    assert loaded_pinned.nav_fingerprint == {
+        "label": "证明申请",
+        "path": ["云证明工作台"],
+        "href_path": "/staging/proofApply",
+        "kind": "link",
+        "frame": "main",
+    }
+
+    state = {"href": "/staging/proofApply", "on_target": False, "acts": 0, "llm_calls": 0}
+
+    async def fail_llm(*args, **kwargs):
+        state["llm_calls"] += 1
+        raise AssertionError("unattended recipe replay must never invoke LLM")
+
+    async def fake_read(tool: str, args: dict):
+        if tool == "workbench_nav_scan":
+            return True, json.dumps({
+                "generation": 1,
+                "candidates": [{
+                    "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
+                    "path": ["云证明工作台"], "href_path": state["href"], "frame": "main", "region": "sidebar",
+                }],
+                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+            }, ensure_ascii=False)
+        if tool == "workbench_nav_act":
+            state["acts"] += 1
+            state["on_target"] = True
+            return True, json.dumps({
+                "ok": True, "via": "click", "url": ORIGIN + state["href"], "nav_start_seq": 2,
+                "effect": {"url_changed": True},
+            })
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+        if tool == "workbench_page_profile":
+            if not state["on_target"]:
+                return True, json.dumps({"url": ORIGIN + "/index", "title": "首页", "tables": [], "apis": []})
+            return True, json.dumps({
+                "url": ORIGIN + "/staging/proofApply", "title": "证明申请",
+                "tables": [{"headers": ["状态"], "row_count": 2}],
+                "apis": [{
+                    "reqId": "req_fp_1", "method": "GET", "urlPath": "/api/cert/apply/list?pageNum=1",
+                    "itemsPath": "rows", "itemCount": 2, "totalCount": 2, "sampleKeys": ["id", "status"],
+                }],
+            })
+        if tool == "workbench_list_apis":
+            if not state["on_target"]:
+                return True, json.dumps({"seq": 1, "apis": []})
+            return True, json.dumps({
+                "seq": 3,
+                "apis": [{
+                    "reqId": "req_fp_1", "method": "GET", "urlPath": "/api/cert/apply/list?pageNum=1",
+                    "itemsPath": "rows", "itemCount": 2, "totalCount": 2, "sampleKeys": ["id", "status"],
+                }],
+            })
+        if tool == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True, "source_url": ORIGIN + "/api/cert/apply/list?pageNum=1",
+                "pages_fetched": 1, "total_count": 2, "records": [{"id": 1, "status": 1}, {"id": 2, "status": 2}],
+                "coverage": {
+                    "channel": "api_capture", "status": "unknown", "traversal": "exhausted",
+                    "captured_pages": 1, "captured_rows": 2, "expected_rows": 2,
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=fail_llm)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = fake_read
+        return SimpleNamespace()
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        # Intact fingerprint -> 0 LLM, 0 confirmation, succeeds cleanly.
+        ctx1 = await _bind(client, "wb_fp_intact")
+        r1 = await client.post(API + "/turn", json={
+            **ctx1, "turn_request_id": "req_fp_intact", "user_prompt": pinned.original_prompt,
+            "observed_recipe_id": pinned.recipe_id, "page_snapshot": {"url": ORIGIN + "/index"},
+        })
+        assert r1.status_code == 200
+        assert any(ev == "turn.done" for ev, _ in _parse_sse_frames(r1.text))
+        assert state["acts"] == 1 and state["llm_calls"] == 0
+
+        # Drifted href -> unattended replay refuses to click and stops with navigationBlocked (0 LLM, no confirm_menu).
+        state["href"] = "/staging/proofApplyV2"
+        state["on_target"] = False
+        state["acts"] = 0
+        ctx2 = await _bind(client, "wb_fp_drifted")
+        r2 = await client.post(API + "/turn", json={
+            **ctx2, "turn_request_id": "req_fp_drifted", "user_prompt": pinned.original_prompt,
+            "observed_recipe_id": pinned.recipe_id, "page_snapshot": {"url": ORIGIN + "/index"},
+        })
+        assert r2.status_code == 200
+        inc2 = [d for ev, d in _parse_sse_frames(r2.text) if ev == "turn.incomplete"]
+        assert len(inc2) == 1
+        assert inc2[0]["detail_key"] == "workbenchPlan.navigationBlocked"
+        assert inc2[0]["recovery"]["action"] == "continue_on_current_page"
+        assert state["acts"] == 0 and state["llm_calls"] == 0

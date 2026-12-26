@@ -527,3 +527,207 @@ async def test_retired_tools_removed_and_inspect_page_supports_include_snapshot(
     assert "button '查询'" in inspected["snapshot"]
 
 
+def test_multi_sheet_excel_embeds_native_charts_and_excludes_total_row(tmp_path: Path) -> None:
+    from zipfile import ZipFile
+    from openpyxl import load_workbook
+    from openpyxl.chart import BarChart, LineChart, PieChart
+    from jiuwenswarm.genesis_workbench.report_generators import generate_multi_sheet_excel_report
+
+    rows = []
+    depts = [f"部门{i:02d}" for i in range(1, 11)]
+    statuses = ["已超时", "已办结", "待审核"]
+    months = ["2026-01-10", "2026-02-12", "2026-03-15"]
+    for idx in range(30):
+        rows.append({
+            "id": idx + 1,
+            "deptName": depts[idx % len(depts)],
+            "status": statuses[idx % len(statuses)],
+            "createdAt": months[idx % len(months)],
+        })
+    raw_meta, _, _ = datasets.save_dataset(
+        tmp_path,
+        json.dumps(rows, ensure_ascii=False),
+        name="证明申请明细",
+        source_app_id="cloudcertify",
+        source_url="https://cloudcertify.example.test/api/list",
+        pages_fetched=3,
+        coverage={"status": "complete", "channel": "api_capture", "captured_pages": 3, "captured_rows": 30, "expected_rows": 30, "traversal": "exhausted"},
+    )
+    raw_id = raw_meta["dataset_id"]
+
+    total_res = analysis.analyze_dataset(tmp_path, raw_id, "总记录数", metric="count")
+    dept_res = analysis.analyze_dataset(tmp_path, raw_id, "按颁证部门分组统计", metric="count", group_column="deptName")
+    status_res = analysis.analyze_dataset(tmp_path, raw_id, "按状态分组统计", metric="count", group_column="status")
+    month_res = analysis.analyze_dataset(tmp_path, raw_id, "按月趋势统计", metric="count", date_column="createdAt", time_bucket="month")
+
+    ds_ids = [total_res["dataset_id"], dept_res["dataset_id"], status_res["dataset_id"], month_res["dataset_id"]]
+
+    # 1. With embed_charts=True: native BarChart (10 depts) + PieChart (3 statuses) + LineChart (3 months)
+    info = generate_multi_sheet_excel_report(
+        tmp_path,
+        title="政务数据协同平台数据统计分析报表",
+        dataset_ids=ds_ids,
+        overview_dataset_id=raw_id,
+        field_labels={"deptName": "颁证部门", "status": "状态"},
+        embed_charts=True,
+    )
+    assert info["charts_embedded"] == 3
+    assert info["embedded_dataset_ids"] == [dept_res["dataset_id"], status_res["dataset_id"], month_res["dataset_id"]]
+    assert total_res["dataset_id"] not in info["embedded_dataset_ids"]
+
+    xlsx_path = Path(info["file_path"])
+    with ZipFile(xlsx_path) as zf:
+        chart_xmls = [n for n in zf.namelist() if n.startswith("xl/charts/chart") and n.endswith(".xml")]
+        assert len(chart_xmls) == 3
+
+    wb = load_workbook(xlsx_path)
+    assert len(wb.sheetnames) == 4  # 统计总览 + 3 grouped/time sheets
+    dept_ws = wb[wb.sheetnames[1]]
+    status_ws = wb[wb.sheetnames[2]]
+    month_ws = wb[wb.sheetnames[3]]
+
+    assert len(dept_ws._charts) == 1 and isinstance(dept_ws._charts[0], BarChart)
+    assert dept_ws._charts[0].type == "bar"  # >8 categories -> horizontal bar for readability
+    # 10 departments occupy rows 5..14; row 15 is "合计" and MUST NOT be included in chart range!
+    assert dept_ws.cell(row=15, column=1).value == "合计"
+    assert "$B$5:$B$14" in str(dept_ws._charts[0].series[0].val.numRef.f)
+    assert "$B$15" not in str(dept_ws._charts[0].series[0].val.numRef.f)
+
+    assert len(status_ws._charts) == 1 and isinstance(status_ws._charts[0], PieChart)
+    assert status_ws.cell(row=8, column=1).value == "合计"
+    assert "$B$5:$B$7" in str(status_ws._charts[0].series[0].val.numRef.f)
+    assert "$B$8" not in str(status_ws._charts[0].series[0].val.numRef.f)
+
+    assert len(month_ws._charts) == 1 and isinstance(month_ws._charts[0], LineChart)
+
+    # 2. With embed_charts=False: zero embedded charts in workbook
+    info_no_chart = generate_multi_sheet_excel_report(
+        tmp_path,
+        title="无图表报表",
+        dataset_ids=ds_ids,
+        overview_dataset_id=raw_id,
+        embed_charts=False,
+    )
+    assert info_no_chart["charts_embedded"] == 0
+    assert info_no_chart["embedded_dataset_ids"] == []
+    with ZipFile(Path(info_no_chart["file_path"])) as zf:
+        assert not [n for n in zf.namelist() if n.startswith("xl/charts/")]
+
+
+@pytest.mark.asyncio
+async def test_execute_data_excel_with_charts_skips_scalar_total_and_delivers_native_chart_xlsx(
+    tmp_path: Path,
+) -> None:
+    """Exact end-to-end regression for wb_ee7808ed: scalar total + 2 grouped dims + chart + xlsx."""
+    import asyncio
+    from zipfile import ZipFile
+    from jiuwenswarm.genesis_workbench.task_execution import execute_data
+    from jiuwenswarm.genesis_workbench.task_planning import BrowserRead, Goal, TaskIntent
+    from jiuwenswarm.genesis_workbench.verification import Metric
+
+    tab_id = "tab_17235a79a77b4bc57615e3c5149c7639"
+    origin = "https://cloudcertify.example.test"
+    api_records = [
+        {"id": 1, "certification": {"dept": {"deptName": "上犹县"}}, "status": "已超时"},
+        {"id": 2, "certification": {"dept": {"deptName": "自然资源局"}}, "status": "已办结"},
+        {"id": 3, "certification": {"dept": {"deptName": "上犹县"}}, "status": "已超时"},
+    ]
+
+    async def fake_browser(tool_name: str, args: dict) -> tuple[bool, str]:
+        if tool_name == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True,
+                "records": api_records,
+                "pages_fetched": 1,
+                "source_url": f"{origin}/cloudcertify/cert/application/list",
+                "coverage": {
+                    "status": "complete",
+                    "channel": "api_capture",
+                    "captured_pages": 1,
+                    "captured_rows": 3,
+                    "expected_rows": 3,
+                    "traversal": "exhausted",
+                },
+            }, ensure_ascii=False)
+        return True, json.dumps({"ok": True})
+
+    prompt = "打开云证明工作台下的证明申请菜单，统计下证明申请的所有记录数，并且颁证部门统计、状态这两个维度统计，生成一份excel 并且利用数据生成excel图表"
+    intent = TaskIntent(
+        route="data",
+        full_scope=True,
+        sources=[BrowserRead(kind="api", tab_id=tab_id, req_id="req_list_1", all_pages=True)],
+        goals=[
+            Goal(quote="统计下证明申请的所有记录数", kind="metric", metric=Metric(metric="count")),
+            Goal(quote="颁证部门统计", kind="metric", metric=Metric(metric="count", group_column="certification.dept.deptName")),
+            Goal(quote="状态这两个维度统计", kind="metric", metric=Metric(metric="count", group_column="status")),
+            Goal(quote="生成一份excel", kind="xlsx"),
+            Goal(quote="生成excel图表", kind="chart"),
+        ],
+    )
+    from jiuwenswarm.genesis_workbench.history_store import snapshot_artifact_evidence
+
+    events: list[tuple[str, dict]] = []
+    collector_box: list[WorkbenchTurnEventCollector] = []
+
+    def _emit_with_receipt(kind: str, payload: dict) -> None:
+        if kind == "ui.artifact" and payload.get("checked_output") and collector_box:
+            ds_ids = payload.pop("source_dataset_ids", None) or []
+            ev = snapshot_artifact_evidence(tmp_path, [payload])
+            assert len(ev) == 1
+            ref, digest = next(iter(ev.items()))
+            payload["delivery_sha256"] = digest
+            payload["checked_artifact_ref"] = ref
+            collector_box[0].evidence.record_output(payload, ds_ids)
+        events.append((kind, payload))
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path,
+        app_id="cloudcertify",
+        app_name="政务数据协同平台",
+        exec_mode="guided_auto",
+        allowed_origins=[origin],
+        context_tab_id=tab_id,
+        browser_snapshot_available=True,
+        read_registered_browser=fake_browser,
+        read_targets={"cloudcertify": [origin]},
+        read_target_tabs={tab_id: "cloudcertify"},
+        runtime_permissions=frozenset({"inspect_page", "read_api_data", "fetch_paginated", "export_excel"}),
+        check_runtime_access=lambda: asyncio.sleep(0),
+        emit=_emit_with_receipt,
+    )
+    collector_box.append(collector)
+    collector.evidence.intent = intent
+    catalog = [{
+        "tab_id": tab_id,
+        "reqId": "req_list_1",
+        "method": "GET",
+        "urlPath": "/cloudcertify/cert/application/list",
+        "itemsPath": "rows",
+        "totalCount": 3,
+        "itemCount": 3,
+        "sampleKeys": ["id", "certification.dept.deptName", "status"],
+    }]
+
+    await execute_data(intent, collector, catalog, prompt=prompt)
+
+    # 1. Side-drawer charts rendered ONLY for the 2 grouped dimensions (skipped scalar total, zero CHART_DIMENSION_REQUIRED!)
+    chart_events = [p for k, p in events if k == "ui.chart"]
+    assert len(chart_events) == 2
+
+    # 2. Delivered Excel contains native openpyxl charts!
+    xlsx_artifacts = [
+        a for a in collector.delivered_artifacts
+        if a.get("kind") == "excel" and str(a.get("filename") or "").endswith(".xlsx")
+    ]
+    assert len(xlsx_artifacts) == 1
+    with ZipFile(Path(xlsx_artifacts[0]["file_path"])) as zf:
+        chart_xmls = [n for n in zf.namelist() if n.startswith("xl/charts/chart") and n.endswith(".xml")]
+        assert len(chart_xmls) == 2
+
+    # 3. Verification passes cleanly with ZERO missing goals!
+    verdict = collector.evidence.evaluate(tmp_path, prompt, has_answer=True)
+    assert verdict["missing"] == [], verdict
+    assert verdict["status"] in {"observed", "verified"}
+
+
+

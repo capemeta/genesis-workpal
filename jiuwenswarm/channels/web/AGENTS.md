@@ -162,3 +162,5 @@
 
 | `features/groupChat` | `group-chat` | 群聊创建、成员、公开消息、任务卡片与产物 |
 | `features/webui/presentation` | `webui-presentation` | 应用形态宿主; 悬浮启动器与关闭; 悬浮/桌面容器控制 |
+| `genesis/auth` | `genesis-auth` / `genesis-account` / `genesis-ecosystem` / `genesis-model` | 启元账号登录弹窗、服务配置与诊断、账号悬浮卡与生态入口（Assistant / Studio / Admin）、企业模型账号卡片 |
+| `genesis`（通用外壳组件） | `genesis` | 启元能力中心顶栏、更多菜单等通用二次开发外壳组件 |

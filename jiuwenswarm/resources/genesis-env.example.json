@@ -1,0 +1,10 @@
+{
+  "environment_name": "启元AI 生产环境",
+  "auth_issuer": "https://auth.genesis.example.com/genesis-auth",
+  "platform_base_url": "https://platform.genesis.example.com",
+  "assistant_web_url": "https://assistant.genesis.example.com/genesis-assistant",
+  "studio_web_url": "https://studio.genesis.example.com/genesis-studio",
+  "admin_web_url": "https://admin.genesis.example.com/genesis-admin",
+  "client_id": "genesis-workpal-native",
+  "config_locked": false
+}

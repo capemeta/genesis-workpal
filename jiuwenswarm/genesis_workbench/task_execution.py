@@ -405,6 +405,144 @@ def _build_collection_provenance(
     }
 
 
+async def collect_browser_source(
+    source: BrowserRead,
+    collector: WorkbenchTurnEventCollector,
+    api_choices: list[dict],
+    *,
+    dataset_name: str = "",
+    source_app_name: str = "",
+    source_menu_path: list[str] | None = None,
+    count_only: bool = False,
+    timeout: float | None = None,
+    run_tool: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Pure single-tab browser collection primitive shared by ``execute_data`` and ``multi_source``.
+
+    Captures an API or DOM table into an immutable ``ds_*`` dataset without running
+    single-table metrics, charts, or document delivery.
+    """
+    if run_tool is None:
+        tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
+
+        async def _default_run(name: str, **kwargs: Any) -> dict[str, Any]:
+            args = {k: v for k, v in kwargs.items() if v is not None}
+            span_id = f"plan_{uuid4().hex[:8]}"
+            label = _DATA_TOOL_LABELS.get(name, name)
+            started = time.monotonic()
+            collector.emit_event(
+                "tool.start",
+                {
+                    "span_id": span_id,
+                    "tool_name": name,
+                    "kind": "browser",
+                    "label": label,
+                    "page_activity": True,
+                    **({"tab_id": source.tab_id} if source.tab_id else {}),
+                },
+            )
+            succeeded = False
+            result_preview = ""
+            try:
+                async with read_budget(timeout):
+                    raw = await tools[name].invoke(args)
+                result = json.loads(raw)
+                if not isinstance(result, dict) or not result.get("ok"):
+                    err_code = str(result.get("code") or result.get("error") or "UNKNOWN") if isinstance(result, dict) else "UNKNOWN"
+                    result_preview = err_code[:80]
+                    if isinstance(result, dict) and result.get("code") == "WORKBENCH_IDENTITY_CHANGED":
+                        raise WorkbenchError(409, "PLAN_IDENTITY_CHANGED", "Browser context changed")
+                    if isinstance(result, dict) and result.get("code") == "COLLECTION_SCOPE_MISMATCH":
+                        raise WorkbenchError(409, "PLAN_SCOPE_CONFLICT", "Query scope conflict")
+                    raise WorkbenchError(409, "PLAN_STEP_FAILED", f"无法完成任务步骤 ({name}: {err_code})")
+                succeeded = True
+                if isinstance(result.get("total_records"), int):
+                    result_preview = f"已采集 {result['total_records']} 条记录"
+                else:
+                    result_preview = "已完成"
+                return result
+            finally:
+                collector.emit_event(
+                    "tool.end",
+                    {
+                        "span_id": span_id,
+                        "tool_name": name,
+                        "kind": "browser",
+                        "label": label,
+                        "status": "done" if succeeded else "error",
+                        "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                        "result_preview": result_preview or ("已完成" if succeeded else "步骤未完成"),
+                        **({"tab_id": source.tab_id} if source.tab_id else {}),
+                    },
+                )
+
+        run_tool = _default_run
+
+    eff_app_name = source_app_name or collector.evidence.app_names.get(
+        collector.read_target_tabs.get(source.tab_id, ""), ""
+    ) or collector.app_name
+    if source.kind == "api":
+        matches = [item for item in api_choices if item.get("tab_id") == source.tab_id and item.get("reqId") == source.req_id]
+        if len(matches) != 1:
+            raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "Selected API source not found in observed catalog")
+        entry = matches[0]
+        total = entry.get("totalCount")
+        size = entry.get("itemCount")
+        large = (
+            source.all_pages
+            and source.scope_filters is not None
+            and not source.retry_dataset_id
+            and (total is None or total > 10000 or (size and total > 50 * size))
+        )
+        source_label = dataset_name or (f"{eff_app_name}（列表数据）" if eff_app_name else "业务列表数据")
+        result = await run_tool(
+            "workbench_capture_api_dataset",
+            dataset_name=source_label,
+            req_id=source.req_id,
+            tab_id=source.tab_id,
+            items_path=source.items_path,
+            fetch_all_pages=source.all_pages,
+            page_param=source.page_param,
+            record_key=source.record_key,
+            scope_filters=source.scope_filters,
+            max_records=budget().rows if large else None,
+            max_pages=2000 if large else None,
+            retry_dataset_id=source.retry_dataset_id,
+            observed_page_ids=source.observed_page_ids or None,
+            source_app_name=eff_app_name or None,
+            source_menu_path=source_menu_path or None,
+        )
+    else:
+        dom_label = dataset_name or (f"{eff_app_name}（页面表格）" if eff_app_name else "DOM")
+        result = await run_tool(
+            "workbench_capture_visible_table",
+            dataset_name=dom_label,
+            tab_id=source.tab_id,
+            mode="count" if count_only else "detail",
+            source_app_name=eff_app_name or None,
+            source_menu_path=source_menu_path or None,
+            **source.dom_plan().model_dump(exclude_none=True),
+        )
+        if count_only:
+            return result
+
+    key = result["dataset_id"]
+    metadata = collector.evidence.sources[key]
+    proof = metadata.get("collection")
+    if proof and (
+        source.scope_filters is not None and proof.get("scope_values") != source.scope_filters
+        or source.items_path and proof.get("items_path") != source.items_path
+        or source.record_key and proof.get("key_path") != source.record_key
+    ):
+        raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
+    if (
+        metadata.get("source_tab_id") != source.tab_id
+        or metadata.get("source_app_id") != collector.read_target_tabs.get(source.tab_id)
+    ):
+        raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
+    return result
+
+
 async def execute_data(
     intent: TaskIntent,
     collector: WorkbenchTurnEventCollector,
@@ -547,44 +685,26 @@ async def execute_data(
                 raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "Missing authorized snapshot")
             ids.append(meta["dataset_id"])
             continue
-        if source.kind == "api":
-            entry, = [item for item in catalog if item["tab_id"] == source.tab_id and item["reqId"] == source.req_id]
-            total = entry["totalCount"]
-            size = entry["itemCount"]
-            large = (source.all_pages and source.scope_filters is not None and not source.retry_dataset_id
-                     and (total is None or total > 10000 or size and total > 50 * size))
-            source_label = f"{collector.app_name}（列表数据）" if collector.app_name else "业务列表数据"
-            result = await run(
-                "workbench_capture_api_dataset", dataset_name=source_label, req_id=source.req_id, tab_id=source.tab_id,
-                items_path=source.items_path, fetch_all_pages=source.all_pages, page_param=source.page_param,
-                record_key=source.record_key, scope_filters=source.scope_filters,
-                max_records=budget().rows if large else None, max_pages=2000 if large else None,
-                retry_dataset_id=source.retry_dataset_id, observed_page_ids=source.observed_page_ids or None,
-            )
-            if isinstance(result.get("total_records"), int):
-                collected_total += result["total_records"]
-        else:
-            count_only = (source.all_pages and intent.kinds == {"metric"} and len(intent.metrics) == 1
-                          and intent.metrics[0].model_dump(exclude_none=True) == {"metric": "count"})
-            result = await run(
-                "workbench_capture_visible_table", dataset_name="DOM", tab_id=source.tab_id,
-                mode="count" if count_only else "detail", **source.dom_plan().model_dump(exclude_none=True),
-            )
-            if isinstance(result.get("total_records"), int):
-                collected_total += result["total_records"]
-            if count_only:
-                return
-        key = result["dataset_id"]
-        metadata = collector.evidence.sources[key]
-        proof = metadata.get("collection")
-        if proof and (source.scope_filters is not None and proof.get("scope_values") != source.scope_filters
-                      or source.items_path and proof.get("items_path") != source.items_path
-                      or source.record_key and proof.get("key_path") != source.record_key):
-            raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
-        if (metadata.get("source_tab_id") != source.tab_id
-                or metadata.get("source_app_id") != collector.read_target_tabs[source.tab_id]):
-            raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
-        ids.append(key)
+        count_only = (
+            source.kind == "dom"
+            and source.all_pages
+            and intent.kinds == {"metric"}
+            and len(intent.metrics) == 1
+            and intent.metrics[0].model_dump(exclude_none=True) == {"metric": "count"}
+        )
+        result = await collect_browser_source(
+            source,
+            collector,
+            catalog,
+            dataset_name="DOM" if source.kind == "dom" else "",
+            count_only=count_only,
+            run_tool=run,
+        )
+        if isinstance(result.get("total_records"), int):
+            collected_total += result["total_records"]
+        if count_only:
+            return
+        ids.append(result["dataset_id"])
 
     plan = collector.evidence.contract
     if plan and [collector.evidence._binding(collector.evidence.sources[key]) for key in ids] != [
@@ -878,8 +998,22 @@ async def execute_data(
         if formats:
             await run("workbench_generate_reconciliation_reports", dataset_id=targets[0], formats=formats)
         return
+    def _is_chartable_target(ds_id: str) -> bool:
+        meta = collector.evidence.results.get(ds_id) or {}
+        if meta.get("source_kind") == "aggregation":
+            agg = meta.get("aggregation") or {}
+            defn = (meta.get("derivation") or {}).get("definition") or {}
+            return bool(
+                agg.get("group_column")
+                or agg.get("unit")
+                or defn.get("group_column")
+                or defn.get("time_bucket")
+            )
+        return True
+
+    chart_targets = [key for key in targets if _is_chartable_target(key)]
     if charts and not ({"docx", "pptx"} & set(formats)):
-        for key in targets:
+        for key in chart_targets:
             await run("workbench_render_chart", dataset_id=key)
     report_title = f"{collector.app_name}数据统计分析报告" if collector.app_name else "数据统计分析报告"
     if "docx" in formats:
@@ -902,6 +1036,8 @@ async def execute_data(
                 title=report_title.replace("报告", "报表"),
                 dataset_ids=targets,
                 overview_dataset_id=ids[0] if ids else None,
+                embed_charts=bool(charts),
+                record_embedded=bool(charts),
             )
         else:
             for key in ids:

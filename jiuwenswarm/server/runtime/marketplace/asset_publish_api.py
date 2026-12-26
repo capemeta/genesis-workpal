@@ -350,6 +350,16 @@ class AssetPublishAPI:
 
     @staticmethod
     def _auth(value: object, *, auth_mode: str = "gitcode") -> PublishAuth:
+        # 私有 Hub 模式复用启元登录会话令牌，提交不再依赖 Hub 浏览器 OAuth
+        from jiuwenswarm.genesis_platform_hub import genesis_access_token, is_private_hub_configured
+
+        if is_private_hub_configured():
+            token = genesis_access_token()
+            if token:
+                try:
+                    return PublishAuth(token, "keycloak")
+                except ValueError:
+                    pass
         error_code = "PUBLISH_CREDENTIAL_REQUIRED" if auth_mode == "keycloak" else "AUTH_REQUIRED"
         if not isinstance(value, dict):
             raise PublishAPIError(error_code)

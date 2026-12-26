@@ -24,6 +24,7 @@ from .datasets import build_field_catalog, load_dataset, sensitive_field
 from .errors import WorkbenchError
 from .models import utc_now_iso
 from .observed_recipes import ObservedRecipe, ObservedRecipeStore
+from .resume_ticket import check_cross_app_write_boundary
 from .task_drafts import DraftStore
 from .task_planning import digest
 
@@ -303,6 +304,10 @@ def build_proposal_from_dataset(
             )
         mode = "batch_from_dataset"
         meta, records = load_dataset(session_dir, source_dataset_id)
+        check_cross_app_write_boundary(
+            source_app_ids=[str(meta.get("source_app_id") or "")],
+            target_app_id=entry.app_id,
+        )
         if not records:
             raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集为空，无法发起批量录入")
         source_row_count = len(records)
