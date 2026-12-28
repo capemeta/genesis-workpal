@@ -67,6 +67,8 @@ class CallableFlowEntry:
     risk_tier: str = "readonly"
     inputs: tuple[CallableFlowInput, ...] = ()
     has_batch_loop: bool = False
+    definition_digest: str = ""
+    revision: int | None = None
     menu_path: tuple[str, ...] = ()
     metric_labels: tuple[str, ...] = ()
     deliverables: tuple[str, ...] = ()
@@ -106,59 +108,20 @@ class CallableFlowEntry:
 
 
 def _extract_automation_inputs_and_loop(view: dict[str, Any]) -> tuple[list[CallableFlowInput], bool]:
-    """Read declared inputs and loop usage from a `describe_automation_draft` directory view."""
-    body = view.get("definition") if isinstance(view.get("definition"), dict) else {}
-    catalog = view.get("catalog") if isinstance(view.get("catalog"), dict) else {}
-    raw_steps = body.get("steps") if isinstance(body.get("steps"), list) else []
-    input_meta = catalog.get("input_meta") if isinstance(catalog.get("input_meta"), dict) else {}
-    targets = catalog.get("targets") if isinstance(catalog.get("targets"), dict) else {}
-    seen: set[str] = set()
-    fields: list[CallableFlowInput] = []
-    has_batch_loop = False
+    """Read authoritative effective inputs and loop usage via `analyze_automation_dependencies` (G5-02/G5-04)."""
+    from jiuwenswarm.genesis_workbench.automation_dependencies import analyze_automation_dependencies
 
-    def visit(nodes: list[Any]) -> None:
-        nonlocal has_batch_loop
-        for raw in nodes:
-            if not isinstance(raw, dict):
-                continue
-            op = str(raw.get("op") or "")
-            if op in {"dataset.for_each", "table.for_each_row"}:
-                has_batch_loop = True
-            binding = raw.get("value_binding") if op == "browser.fill" else (
-                raw.get("option_binding") if op == "browser.select" else None
-            )
-            if (
-                isinstance(binding, dict)
-                and binding.get("source") == "input"
-                and isinstance(binding.get("ref"), str)
-                and binding["ref"].strip()
-                and binding["ref"] not in seen
-            ):
-                ref = binding["ref"].strip()
-                seen.add(ref)
-                t_ref = str(raw.get("target_ref") or "")
-                t_label = str((targets.get(t_ref) or {}).get("label") or "") if isinstance(targets.get(t_ref), dict) else ""
-                meta_entry = input_meta.get(ref) if isinstance(input_meta.get(ref), dict) else {}
-                label = str(meta_entry.get("label") or t_label or ref).strip()[:60]
-                required = meta_entry.get("required") is not False
-                fields.append(CallableFlowInput(ref=ref, label=label, required=required))
-            for branch in ("body", "then", "else"):
-                sub = raw.get(branch)
-                if isinstance(sub, list):
-                    visit(sub)
-
-    visit(raw_steps)
-    for ref, meta_entry in input_meta.items():
-        if isinstance(ref, str) and ref.strip() and ref not in seen and isinstance(meta_entry, dict):
-            seen.add(ref)
-            fields.append(
-                CallableFlowInput(
-                    ref=ref.strip(),
-                    label=str(meta_entry.get("label") or ref).strip()[:60],
-                    required=meta_entry.get("required") is not False,
-                ),
-            )
-    return fields, has_batch_loop
+    analysis = analyze_automation_dependencies(view)
+    fields = [
+        CallableFlowInput(
+            ref=str(item["ref"]),
+            label=str(item["label"]),
+            required=bool(item["required"]),
+        )
+        for item in analysis.effective_inputs
+        if item.get("referenced") or item.get("status") == "unused_preserved"
+    ]
+    return fields, analysis.has_batch_loop
 
 
 def discover_callable_flows(
@@ -250,6 +213,8 @@ def discover_callable_flows(
                             risk_tier=str(summary.get("risk_tier") or "prefill"),
                             inputs=tuple(inputs),
                             has_batch_loop=has_batch_loop,
+                            definition_digest=str(flow_ref.get("definition_digest") or ""),
+                            revision=(int(flow_ref["revision"]) if flow_ref.get("revision") is not None else None),
                         ),
                     )
             except WorkbenchError:
@@ -375,6 +340,8 @@ def build_proposal_from_dataset(
         "flow_id": entry.flow_id,
         "draft_id": entry.ref_id,
         "task_id": entry.task_id,
+        "flow_definition_digest": entry.definition_digest,
+        "flow_revision": entry.revision,
         "flow_name": entry.name,
         "app_id": entry.app_id,
         "app_name": entry.app_name,
@@ -497,3 +464,262 @@ class CallableFlowProposalStore:
             "sample_preview": proposal.get("sample_preview") or [],
             "created_at": proposal.get("created_at") or "",
         }
+
+
+def _required_input_refs_from_doc(doc: dict[str, Any]) -> list[str]:
+    from jiuwenswarm.genesis_workbench.automation_dependencies import analyze_automation_dependencies
+
+    analysis = analyze_automation_dependencies(doc)
+    return [
+        str(item["ref"])
+        for item in analysis.effective_inputs
+        if item.get("required") and (item.get("referenced") or item.get("status") == "unused_preserved")
+    ]
+
+
+def evaluate_proposal_preview(
+    *,
+    session_dir: Path,
+    proposal: dict[str, Any],
+    doc: dict[str, Any],
+    execution_mode: str,
+    sample_limit: int,
+) -> dict[str, Any]:
+    """Validate proposal version binding & mappings/inputs and produce an honest preview summary."""
+    flow_ref = (doc.get("revision") or {}).get("flow_ref") if isinstance(doc.get("revision"), dict) else {}
+    prop_digest = str(proposal.get("flow_definition_digest") or "").strip()
+    doc_digest = str((flow_ref or {}).get("definition_digest") or "").strip()
+    if prop_digest and doc_digest and prop_digest != doc_digest:
+        raise WorkbenchError(
+            409,
+            "WORKBENCH_PROPOSAL_STALE",
+            "目标流程定义已修订，当前执行提案已失效，请重新生成并确认提案",
+        )
+    prop_rev = proposal.get("flow_revision")
+    doc_rev = (flow_ref or {}).get("revision")
+    if prop_rev is not None and doc_rev is not None and int(prop_rev) != int(doc_rev):
+        raise WorkbenchError(
+            409,
+            "WORKBENCH_PROPOSAL_STALE",
+            "目标流程版本已变更，当前执行提案已失效，请重新生成并确认提案",
+        )
+    required_refs = _required_input_refs_from_doc(doc)
+    mode = str(proposal.get("mode") or "single")
+    mapping_failed_indices: list[int] = []
+    if mode == "single":
+        total = 1
+        scope_rows = 1
+        inputs = proposal.get("inputs") if isinstance(proposal.get("inputs"), dict) else {}
+        if any(not str(inputs.get(ref) or "").strip() for ref in required_refs):
+            mapping_failed_indices.append(1)
+    else:
+        src_ds_id = str(proposal.get("source_dataset_id") or "")
+        field_mapping = proposal.get("field_mapping") if isinstance(proposal.get("field_mapping"), dict) else {}
+        if not src_ds_id:
+            raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集缺失")
+        _, records = load_dataset(session_dir, src_ds_id)
+        total = len(records)
+        if total < 1:
+            raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集中没有可执行的记录")
+        scope_rows = min(total, sample_limit) if execution_mode == "sample_trial" else total
+        mapped_rows = extract_mapped_rows_from_dataset(session_dir, src_ds_id, field_mapping, limit=total)
+        for idx, mapped in enumerate(mapped_rows, 1):
+            if any(ref not in field_mapping or not str(mapped.get(ref) or "").strip() for ref in required_refs):
+                mapping_failed_indices.append(idx)
+
+    failed_count = len(mapping_failed_indices)
+    not_started = max(0, total - failed_count)
+    summary = {
+        "prior_confirmed": 0,
+        "succeeded": 0,
+        "skipped_condition": 0,
+        "failed": failed_count,
+        "uncertain": 0,
+        "unknown_outcome": 0,
+        "not_started": not_started,
+    }
+    return {
+        "ok": False,
+        "proposal_id": proposal["proposal_id"],
+        "mode": mode,
+        "execution_mode": "dry_run",
+        "status": "failed" if failed_count == total else "paused",
+        "stop_reason": (
+            "WORKBENCH_MISSING_REQUIRED_MAPPING" if failed_count > 0 else "WORKBENCH_WRITE_CONFIRMATION_REQUIRED"
+        ),
+        "total_rows": total,
+        "scope_rows": scope_rows,
+        "processed_rows": 0,
+        "succeeded_rows": 0,
+        "failed_rows": failed_count,
+        "mapping_failed_rows": failed_count,
+        "mapping_failed_indices": mapping_failed_indices[:20],
+        "not_started": not_started,
+        "outcome_summary": summary,
+        "waiting_human": False,
+        "human_instruction": None,
+    }
+
+
+class CallableProposalBatchRunner:
+    """Durable parent-level coordinator for protected callable-flow proposal execution (A34).
+
+    Validates all row mappings before starting any child, persists parent admission keyed by
+    `request_id` for idempotent refresh/replay, stops immediately on wait/fail/cancel/unknown,
+    and maintains mutually exclusive section 3.2 outcome counts.
+    """
+
+    def __init__(self, state_dir: Path) -> None:
+        self.root = state_dir.resolve() / "proposal_runs"
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, request_id: str) -> Path:
+        if not isinstance(request_id, str) or not re.fullmatch(r"^[A-Za-z0-9_-]{8,80}$", request_id):
+            raise WorkbenchError(400, "INVALID_REQUEST_ID", "提案请求标识无效")
+        return self.root / f"{request_id}.json"
+
+    def get_snapshot(self, request_id: str) -> dict[str, Any] | None:
+        path = self._path(request_id)
+        if not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def execute(
+        self,
+        *,
+        request_id: str,
+        session_dir: Path,
+        proposal: dict[str, Any],
+        doc: dict[str, Any],
+        execution_mode: Literal["sample_trial", "execute"],
+        sample_limit: int,
+        run_child: Any,
+        prior_confirmed: int = 0,
+    ) -> dict[str, Any]:
+        existing = self.get_snapshot(request_id)
+        if existing is not None:
+            if existing.get("proposal_id") != proposal["proposal_id"] or existing.get("execution_mode") != execution_mode:
+                raise WorkbenchError(409, "WORKBENCH_REQUEST_CONFLICT", "相同请求标识绑定了不同的提案参数")
+            return {**existing, "replayed": True}
+
+        preview = evaluate_proposal_preview(
+            session_dir=session_dir,
+            proposal=proposal,
+            doc=doc,
+            execution_mode=execution_mode,
+            sample_limit=sample_limit,
+        )
+        scope_rows = preview["scope_rows"]
+        total_rows = preview["total_rows"]
+        if preview["mapping_failed_rows"] > 0:
+            record = {
+                **preview,
+                "request_id": request_id,
+                "execution_mode": execution_mode,
+                "child_runs": [],
+            }
+            atomic(self._path(request_id), json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+            return record
+
+        if proposal["mode"] == "single":
+            rows_inputs = [dict(proposal.get("inputs") or {})]
+        else:
+            rows_inputs = extract_mapped_rows_from_dataset(
+                session_dir,
+                str(proposal["source_dataset_id"]),
+                dict(proposal.get("field_mapping") or {}),
+                limit=scope_rows,
+            )
+
+        summary = {
+            "prior_confirmed": max(0, int(prior_confirmed)),
+            "succeeded": 0,
+            "skipped_condition": 0,
+            "failed": 0,
+            "uncertain": 0,
+            "unknown_outcome": 0,
+            "not_started": scope_rows,
+        }
+        child_runs: list[dict[str, Any]] = []
+        status = "completed"
+        stop_reason: str | None = None
+        waiting_human = False
+        human_instruction: str | None = None
+
+        for idx, row_inputs in enumerate(rows_inputs):
+            child_req_id = f"{request_id[:60]}_r{idx + 1}"
+            try:
+                res = run_child(index=idx, inputs=row_inputs, request_id=child_req_id)
+            except Exception:
+                summary["not_started"] -= 1
+                summary["unknown_outcome"] += 1
+                status = "paused"
+                stop_reason = "DISPATCH_EXCEPTION"
+                child_runs.append({"index": idx, "request_id": child_req_id, "status": "paused", "stop_reason": stop_reason})
+                break
+
+            c_status = str(res.get("status") or "failed")
+            c_reason = res.get("stop_reason")
+            child_runs.append({
+                "index": idx,
+                "request_id": child_req_id,
+                "run_id": res.get("run_id"),
+                "status": c_status,
+                "stop_reason": c_reason,
+            })
+            summary["not_started"] -= 1
+            if c_status == "completed":
+                summary["succeeded"] += 1
+                continue
+            if c_status == "waiting_human":
+                summary["uncertain"] += 1
+                status = "waiting_human"
+                stop_reason = c_reason or "WAITING_HUMAN"
+                waiting_human = True
+                human_instruction = res.get("human_instruction")
+                break
+            if c_status == "aborted":
+                summary["uncertain"] += 1
+                status = "aborted"
+                stop_reason = c_reason or "MASK_ABORTED"
+                break
+            if c_status == "paused" or (res.get("counters") or {}).get("unknown_outcome"):
+                summary["unknown_outcome"] += 1
+                status = "paused"
+                stop_reason = c_reason or "ROW_VERIFICATION_UNAVAILABLE"
+                break
+            summary["failed"] += 1
+            status = "failed"
+            stop_reason = c_reason or "CHILD_RUN_FAILED"
+            break
+
+        processed = scope_rows - summary["not_started"]
+        ok_all = (
+            status == "completed"
+            and summary["succeeded"] == scope_rows
+            and summary["not_started"] == 0
+            and summary["failed"] == 0
+            and summary["uncertain"] == 0
+            and summary["unknown_outcome"] == 0
+        )
+        record = {
+            "ok": ok_all,
+            "request_id": request_id,
+            "proposal_id": proposal["proposal_id"],
+            "mode": proposal["mode"],
+            "execution_mode": execution_mode,
+            "status": status,
+            "stop_reason": stop_reason,
+            "total_rows": total_rows,
+            "scope_rows": scope_rows,
+            "processed_rows": processed,
+            "succeeded_rows": summary["succeeded"],
+            "failed_rows": summary["failed"],
+            "not_started": summary["not_started"],
+            "outcome_summary": summary,
+            "waiting_human": waiting_human,
+            "human_instruction": human_instruction,
+            "child_runs": child_runs,
+        }
+        atomic(self._path(request_id), json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+        return record

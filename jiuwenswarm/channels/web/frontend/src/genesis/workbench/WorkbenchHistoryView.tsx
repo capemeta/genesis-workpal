@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  FileText,
+  ExternalLink,
+  Eye,
   Loader2,
   Paperclip,
   Pencil,
@@ -10,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { FileIcon, resolveFileIconType } from '../../components/FileIcon';
 import type {
   WorkbenchBindingSource,
   WorkbenchSessionDeliverableItem,
@@ -41,7 +43,8 @@ interface WorkbenchHistoryViewProps {
     hasFiles?: boolean;
     append?: boolean;
   }) => void;
-  onOpenDeliverableUrl?: (downloadUrl: string, filename: string) => void;
+  onPreviewDeliverable?: (item: WorkbenchSessionDeliverableItem) => void;
+  onOpenDeliverableLocal?: (item: WorkbenchSessionDeliverableItem) => void;
   formatTime: (timestampMs: number) => string;
   compact?: boolean;
 }
@@ -76,7 +79,8 @@ export function WorkbenchHistoryView({
   onDeleteSession,
   onPatchSession,
   onReload,
-  onOpenDeliverableUrl,
+  onPreviewDeliverable,
+  onOpenDeliverableLocal,
   formatTime,
   compact = false,
 }: WorkbenchHistoryViewProps) {
@@ -273,46 +277,102 @@ export function WorkbenchHistoryView({
             <div className="gwb-hist-empty">{t('workbenchHistory.emptyDeliverables')}</div>
           ) : (
             <div className="gwb-hist-deliv-list">
-              {deliverables.map((item, idx) => (
-                <div key={`${item.wb_session_id}-${item.filename}-${idx}`} className="gwb-hist-deliv-card">
-                  <div className="gwb-hist-deliv-card__top">
-                    <FileText size={14} className="gwb-hist-deliv-card__icon" aria-hidden="true" />
-                    <div className="gwb-hist-deliv-card__info">
-                      <span className="gwb-hist-deliv-card__name" title={item.filename}>
-                        {item.filename}
-                      </span>
-                      <span className="gwb-hist-deliv-card__sub">
-                        {item.size_bytes ? `${formatStorageSize(item.size_bytes)} · ` : ''}
-                        {formatTime(item.updated_at)}
-                        {item.agent_name ? ` · ${item.agent_name}` : ''}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="gwb-hist-deliv-card__foot">
-                    <span className={`gwb-role-badge gwb-role-badge--${item.binding_source}`}>
-                      {t(resolveBindingSourceLabelKey(item.binding_source))}
-                    </span>
-                    <div className="gwb-hist-deliv-card__actions">
+              {deliverables.map((item, idx) => {
+                const missing = item.file_exists === false;
+                const canPreview = !missing && Boolean(onPreviewDeliverable && item.download_url);
+                const canOpenLocal = !missing && Boolean(onOpenDeliverableLocal && (item.file_path || item.download_url));
+                const iconType = resolveFileIconType(item.filename || item.file_path || '');
+
+                return (
+                  <div
+                    key={`${item.wb_session_id}-${item.filename}-${idx}`}
+                    className={`gwb-hist-deliv-card${missing ? ' gwb-hist-deliv-card--missing' : ''}`}
+                    data-testid="workbench-deliverable-card"
+                  >
+                    <div className="gwb-hist-deliv-card__top">
                       <button
                         type="button"
-                        className="gwb-hist-mini-btn"
-                        onClick={() => onSelectSession(item.wb_session_id)}
+                        className="gwb-hist-deliv-card__identity"
+                        disabled={!canPreview}
+                        title={
+                          missing
+                            ? t('workbenchLightbox.fileMissing')
+                            : canPreview
+                              ? t('workbenchLightbox.clickToPreview', { filename: item.filename })
+                              : item.filename
+                        }
+                        onClick={() => {
+                          if (canPreview && onPreviewDeliverable) {
+                            onPreviewDeliverable(item);
+                          }
+                        }}
                       >
-                        {t('workbenchHistory.openSourceSession')}
+                        <span className="gwb-hist-deliv-card__icon" aria-hidden="true">
+                          <FileIcon iconType={iconType} size={22} />
+                        </span>
+                        <span className="gwb-hist-deliv-card__info">
+                          <span className="gwb-hist-deliv-card__name" title={item.filename}>
+                            {item.filename}
+                          </span>
+                          <span className="gwb-hist-deliv-card__sub">
+                            {item.size_bytes ? `${formatStorageSize(item.size_bytes)} · ` : ''}
+                            {formatTime(item.updated_at)}
+                            {item.agent_name ? ` · ${item.agent_name}` : ''}
+                            {missing ? (
+                              <span className="gwb-hist-deliv-card__missing-tag">
+                                {t('workbenchFileCard.missingTag')}
+                              </span>
+                            ) : null}
+                          </span>
+                        </span>
                       </button>
-                      {item.download_url && onOpenDeliverableUrl ? (
-                        <button
-                          type="button"
-                          className="gwb-hist-mini-btn gwb-hist-mini-btn--primary"
-                          onClick={() => onOpenDeliverableUrl(item.download_url!, item.filename)}
-                        >
-                          {t('workbenchHistory.openFile')}
-                        </button>
+
+                      {canPreview || canOpenLocal ? (
+                        <div className="gwb-hist-deliv-card__top-actions">
+                          {canPreview ? (
+                            <button
+                              type="button"
+                              className="gwb-file-card__icon-btn gwb-file-card__icon-btn--primary"
+                              title={t('workbenchLightbox.previewFile')}
+                              aria-label={t('workbenchLightbox.previewFileAria', { filename: item.filename })}
+                              data-testid="workbench-deliverable-preview"
+                              onClick={() => onPreviewDeliverable?.(item)}
+                            >
+                              <Eye size={15} />
+                            </button>
+                          ) : null}
+                          {canOpenLocal ? (
+                            <button
+                              type="button"
+                              className="gwb-file-card__icon-btn"
+                              title={t('workbenchHistory.openLocally')}
+                              aria-label={t('workbenchFileCard.openLocallyAria', { filename: item.filename })}
+                              data-testid="workbench-deliverable-open"
+                              onClick={() => onOpenDeliverableLocal?.(item)}
+                            >
+                              <ExternalLink size={15} />
+                            </button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
+                    <div className="gwb-hist-deliv-card__foot">
+                      <span className={`gwb-role-badge gwb-role-badge--${item.binding_source}`}>
+                        {t(resolveBindingSourceLabelKey(item.binding_source))}
+                      </span>
+                      <div className="gwb-hist-deliv-card__actions">
+                        <button
+                          type="button"
+                          className="gwb-hist-mini-btn"
+                          onClick={() => onSelectSession(item.wb_session_id)}
+                        >
+                          {t('workbenchHistory.openSourceSession')}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )
         ) : loading && sessions.length === 0 ? (

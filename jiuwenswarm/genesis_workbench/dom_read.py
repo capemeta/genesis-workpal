@@ -1,5 +1,6 @@
 """Finite, turn-local DOM reads. These plans cannot issue snapshot receipts."""
 
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
@@ -178,3 +179,33 @@ class DomReadPlan(StrictModel):
                    for k in key) or key in seen:
                 raise ValueError("Invalid record key")
             seen.add(key)
+
+
+_NEGATE_DIALOG_DISMISS_RE = re.compile(
+    r"(?:"
+    r"(?:不要|别|勿|切勿|严禁|禁止|不能|不可).{0,8}(?:自动|直接)?(?:点|点击|按|关闭|关掉|点掉|确认|确定|忽略|跳过).{0,12}(?:弹窗|弹框|提示框|公告|提醒)"
+    r"|(?:遇到|碰到|出现|如有|若有).{0,6}(?:弹窗|弹框|提示框|公告|提醒).{0,10}(?:停下|暂停|停止|别点|不要点|不要关|问我|让我|人工处理|等我)"
+    r"|(?:do\s+not|don't|never)\s+(?:auto[- ]?)?(?:dismiss|close|accept|confirm|click)\s+(?:any\s+)?(?:popup|pop-up|dialog|modal|alert|notice)"
+    r")",
+    re.IGNORECASE,
+)
+
+_AUTHORIZE_DIALOG_DISMISS_RE = re.compile(
+    r"(?:"
+    r"(?:遇到|碰到|出现|如有|若有|有).{0,6}(?:弹窗|弹框|提示框|公告|提醒).{0,14}(?:直接|自动)?(?:点|点击|按|选择)?(?:确定|确认|好的|知道了|我知道了|关闭|关掉|点掉|跳过|忽略)"
+    r"|(?:弹窗|弹框|提示框|公告|提醒).{0,8}(?:直接|自动)(?:点|点击|按)?(?:确定|确认|关闭|关掉|点掉|跳过|忽略|我知道了)"
+    r"|(?:自动|直接)(?:点|点击|按)?(?:确定|确认|关闭|关掉|点掉|忽略|跳过).{0,8}(?:弹窗|弹框|提示框|公告|提醒)"
+    r"|(?:auto[- ]?)?(?:dismiss|close|accept|confirm|click\s+ok\s+on)\s+(?:any\s+)?(?:popup|pop-up|dialog|modal|alert|notice)s?"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def prompt_authorizes_notice_dialog_dismiss(prompt: str | None) -> bool:
+    """Return True only when the user prompt explicitly authorizes dismissing notice dialogs."""
+    text = str(prompt or "").strip()
+    if not text:
+        return False
+    if _NEGATE_DIALOG_DISMISS_RE.search(text):
+        return False
+    return bool(_AUTHORIZE_DIALOG_DISMISS_RE.search(text))

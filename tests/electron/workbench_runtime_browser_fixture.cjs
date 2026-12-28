@@ -15,7 +15,7 @@ async function main() {
   await once(portProbe, 'listening');
   const debugPort = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
-  const profile = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'workpal-e2e-'));
+  const profile = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'workpal-e2e-'));
   let context;
   try {
     context = await chromium.launchPersistentContext(profile, {
@@ -23,7 +23,7 @@ async function main() {
     args: [`--remote-debugging-port=${debugPort}`],
     });
   } catch (error) {
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
     throw error;
   }
   const targets = new Map();
@@ -217,7 +217,7 @@ async function main() {
     ledgerHost.close();
     warehouseHost.close();
     await context.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 

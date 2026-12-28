@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from openjiuwen.core.foundation.llm import AssistantMessage, UserMessage
-from openjiuwen.core.foundation.tool import MCPTool, McpServerConfig, McpToolResult
+from openjiuwen.core.foundation.tool import MCPTool, McpServerConfig, McpToolCard, McpToolResult
 from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT
 from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
@@ -83,7 +83,7 @@ from jiuwenswarm.genesis_workbench.platform_client import get_workbench_platform
 from jiuwenswarm.genesis_workbench.reconciliation import REPORT_MIME_TYPES, find_report
 from jiuwenswarm.genesis_workbench.runtime_execution import ExecutionSession, WorkbenchExecution, await_claimed_work
 from jiuwenswarm.genesis_workbench.store import get_workbench_store
-from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+from jiuwenswarm.genesis_workbench.browser_pool import LazyPrimaryBrowserClient, WorkbenchBrowserPool
 from jiuwenswarm.genesis_workbench.multi_source import (
     MultiSourceContext,
     authorize_open_tabs as _ms_authorize_open_tabs,
@@ -106,7 +106,10 @@ from jiuwenswarm.genesis_workbench.tab_opening import (
     TabChoiceTokenStore,
     TabOpenReceipt,
     compatible_temporary_origins,
+    detect_external_web_fast_route,
+    evaluate_external_open_guard,
     safe_tab_url_path,
+    sanitize_open_sandbox_tabs,
     sanitize_open_tabs,
     validate_open_url,
 )
@@ -126,7 +129,7 @@ from jiuwenswarm.genesis_workbench.callable_flows import (
     CallableFlowProposalStore,
     build_proposal_from_dataset,
     discover_callable_flows,
-    extract_mapped_rows_from_dataset,
+    evaluate_proposal_preview,
     format_callable_flows_section,
 )
 from jiuwenswarm.genesis_workbench.read_sources import SnapshotAdapter
@@ -146,6 +149,9 @@ from jiuwenswarm.genesis_workbench.automation_runner import (
     RowLedger,
     UnifiedAutomationRunner,
     UploadDatasetRequest,
+    automation_admission,
+    build_run_receipt,
+    is_strictly_readonly_flow,
 )
 from jiuwenswarm.genesis_workbench.automation_safety import (
     ConfirmationTokenStore,
@@ -166,6 +172,7 @@ from jiuwenswarm.genesis_workbench.task_execution import (
     validate_sources,
 )
 from jiuwenswarm.genesis_workbench.task_planning import (
+    Goal,
     McpRead,
     NavigationTarget,
     PlanningFailure,
@@ -340,6 +347,7 @@ WORKBENCH_CHANNEL_ID = "workbench"
 WORKBENCH_API_PREFIX = "/api/v1/genesis/workbench"
 _RUNTIME_DETAIL_KEYS = {
     "WORKBENCH_DESKTOP_BUSY": "workbenchStorage.busy",
+    "WORKBENCH_RUN_BUSY": "workbenchStorage.busy",
     "WORKBENCH_CATALOG_UNAVAILABLE": "workbenchRuntime.catalogUnavailable",
     "WORKBENCH_REPAIR_UNAVAILABLE": "workbenchProbe.unavailable",
     "WORKBENCH_ACTIVATION_CHANGED": "workbenchSkills.changed",
@@ -353,6 +361,14 @@ _RUNTIME_DETAIL_KEYS = {
     "WORKBENCH_REQUIREMENTS_UNMET": "workbenchVerification.unmet",
     "SKILL_VERSION_CHANGED": "workbenchPlan.expired",
     "INVALID_WORKBENCH_REQUEST": "workbenchPlan.requestConflict",
+    "WORKBENCH_COMPILE_NAME_CONFLICT": "workbenchTeaching.compileNameConflict",
+    "WORKBENCH_CLARIFICATION_EXPIRED": "workbenchPlan.clarifyInvalidated",
+    "WORKBENCH_CLARIFICATION_STALE": "workbenchPlan.clarifyInvalidated",
+    "WORKBENCH_CLARIFICATION_CONFLICT": "workbenchPlan.clarifyConsumed",
+    "WORKBENCH_CLARIFICATION_CONSUMED": "workbenchPlan.clarifyConsumed",
+    "WORKBENCH_CLARIFICATION_SOURCE_CHANGED": "workbenchPlan.clarifySourceChanged",
+    "WORKBENCH_CLARIFICATION_BUSY": "workbenchStorage.busy",
+    "WORKBENCH_CLARIFICATION_INVALID": "workbenchPlan.clarifyInvalidated",
 }
 _MAX_SESSIONS = 16
 _SESSION_IDLE_TTL_S = 30 * 60
@@ -420,6 +436,7 @@ _TOOL_FRIENDLY_LABELS: dict[str, str] = {
     "workbench_generate_reconciliation_reports": "生成核对报告",
     "workbench_deliver_file": "交付生成文件",
     "workbench_open_tab": "打开联动标签页",
+    "workbench_request_human_handoff": "等待人工协助",
     "workbench_list_page_links": "提取页面链接",
     "workbench_follow_link": "进入页面链接",
     "workbench_nav_scan": "识别页面菜单",
@@ -439,6 +456,7 @@ _PAGE_ACTIVITY_TOOLS = frozenset({
     "workbench_capture_api_dataset",
     "workbench_capture_visible_table",
     "workbench_open_tab",
+    "workbench_request_human_handoff",
     "workbench_list_page_links",
     "workbench_follow_link",
     "workbench_frame_click",
@@ -536,27 +554,41 @@ def _merge_profile_api_alignments(
     apis_raw: list[Any],
     profile_apis: list[Any],
 ) -> list[dict[str, Any]]:
-    """Enrich list_apis entries with host-computed local tableAlignment metadata from page_profile."""
+    """Enrich list_apis entries with host-computed metadata strictly by exact reqId & generation (G4-04).
+
+    Never falls back to (method, urlPath) for execution-critical fields (tableAlignment,
+    schemaTruncated, nonScalarKeys, populatedKeyCount, observedKeyCount) so a stale query from
+    another org/department/filter cannot contaminate the current request.
+    """
     by_req_id: dict[str, dict[str, Any]] = {}
-    by_method_path: dict[tuple[str, str], dict[str, Any]] = {}
     for prof in profile_apis:
         if not isinstance(prof, dict):
             continue
-        rid = str(prof.get("reqId") or "")
+        rid = str(prof.get("reqId") or "").strip()
         if rid:
             by_req_id[rid] = prof
-        key = (str(prof.get("method") or "").upper(), str(prof.get("urlPath") or ""))
-        if key[1] and key not in by_method_path:
-            by_method_path[key] = prof
 
     merged: list[dict[str, Any]] = []
     for item in apis_raw:
         if not isinstance(item, dict):
             continue
-        rid = str(item.get("reqId") or "")
-        key = (str(item.get("method") or "").upper(), str(item.get("urlPath") or ""))
-        prof = by_req_id.get(rid) or by_method_path.get(key)
+        rid = str(item.get("reqId") or "").strip()
+        prof = by_req_id.get(rid) if rid else None
         if not prof:
+            merged.append(item)
+            continue
+        if (
+            item.get("documentGeneration") is not None
+            and prof.get("documentGeneration") is not None
+            and item["documentGeneration"] != prof["documentGeneration"]
+        ):
+            merged.append(item)
+            continue
+        if (
+            item.get("queryGeneration") is not None
+            and prof.get("queryGeneration") is not None
+            and item["queryGeneration"] != prof["queryGeneration"]
+        ):
             merged.append(item)
             continue
         enriched = dict(item)
@@ -597,8 +629,55 @@ _SURFACED_COLLECTION_REASON_KEYS = frozenset({
     "DATASET_BUDGET_EXCEEDED",
     "DATASET_DISK_LOW",
     "DATASET_SESSION_LIMIT",
+    "COLLECTION_SCOPE_MISMATCH",
     "FULL_SCOPE_UNVERIFIED",
 })
+
+_RESUMABLE_COLLECTION_REASONS = frozenset({
+    "WORKBENCH_TARGET_UNVERIFIED",
+    "REQUIRES_HUMAN_CONFIRMATION",
+    "COLLECTION_TIMEOUT",
+    "COLLECTION_INTERRUPTED",
+    "NO_PAGE_PROGRESS",
+    "NEXT_CLICK_FAILED",
+    "COLLECTION_AUTH_EXPIRED",
+})
+
+
+def _build_collection_resume_recovery(
+    collector: Any,
+    *,
+    reason: str,
+    original_prompt: str,
+    context_tab_id: str | None,
+) -> dict[str, Any] | None:
+    if reason not in _RESUMABLE_COLLECTION_REASONS or not original_prompt.strip():
+        return None
+    emitted_ids = list((getattr(collector, "_emitted_collections", None) or {}).keys())
+    sources = getattr(getattr(collector, "evidence", None), "sources", None) or {}
+    for ds_id in reversed(emitted_ids):
+        meta = sources.get(ds_id)
+        if not isinstance(meta, dict) or meta.get("source_kind") != "visible_table":
+            continue
+        cov = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
+        captured_pages = cov.get("captured_pages") or meta.get("pages_fetched") or 0
+        captured_rows = cov.get("captured_rows") or meta.get("total_records") or 0
+        if cov.get("status") == "partial" and isinstance(captured_pages, int) and captured_pages >= 1 and isinstance(captured_rows, int) and captured_rows >= 1:
+            expected_rows = cov.get("expected_rows")
+            return {
+                "action": "resume_collection",
+                "original_prompt": original_prompt,
+                "resume_dataset_id": ds_id,
+                "captured_pages": captured_pages,
+                "captured_rows": captured_rows,
+                **({"expected_rows": expected_rows} if isinstance(expected_rows, int) and expected_rows >= captured_rows else {}),
+                **({"target_tab_id": context_tab_id} if context_tab_id else {}),
+            }
+    return {
+        "action": "continue_on_current_page",
+        "original_prompt": original_prompt,
+        **({"target_tab_id": context_tab_id} if context_tab_id else {}),
+    }
 
 
 def _open_nav_memory(owner_key: str, app_id: str) -> Any:
@@ -736,10 +815,29 @@ def _summarize_tool_result(raw_result: Any) -> tuple[bool, str, str]:
             payload = json.loads(text)
         except ValueError:
             payload = None
-        if isinstance(payload, dict) and (
-            payload.get("isError") is True or payload.get("ok") is False or payload.get("success") is False or payload.get("error")
-        ):
-            succeeded = False
+        if isinstance(payload, dict):
+            if (
+                payload.get("isError") is True
+                or payload.get("ok") is False
+                or payload.get("success") is False
+                or payload.get("error")
+            ):
+                succeeded = False
+            structured_keys = {
+                "coverage", "records", "items", "details",
+                "next_cursor", "continuation", "cursor", "page_token",
+                "failed_count", "pending_count", "token", "cookie",
+                "authorization", "session_token", "access_token",
+            }
+            if len(text) > 900 or any(k.lower() in structured_keys for k in payload.keys()):
+                from jiuwenswarm.genesis_workbench.recovery_policy import summarize_tool_payload_safely
+
+                safe_summary = summarize_tool_payload_safely(payload, max_preview_chars=700)
+                for keep_key in ("ok", "message", "summary_text", "error"):
+                    if keep_key in payload and keep_key not in safe_summary:
+                        val = payload[keep_key]
+                        safe_summary[keep_key] = str(val)[:200] if isinstance(val, str) else val
+                text = json.dumps(safe_summary, ensure_ascii=False)
     cleaned = re.sub(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+", "<image>", text).strip()
     compact = re.sub(r"\s+", " ", cleaned)
     preview = (compact[:139] + "…") if len(compact) > 140 else compact
@@ -755,7 +853,7 @@ def _format_prior_history_turn(turn: dict[str, Any]) -> str:
         parts.append(f"[历史参考] {content}" if turn.get("continued") else content)
     steps = str(turn.get("steps") or "").strip()[:320]
     if steps:
-        parts.append(f"[执行步骤: {steps}]")
+        parts.append(f"[关键事实摘要: {steps}]")
     raw_files = turn.get("files")
     if isinstance(raw_files, list):
         files = [str(f).strip() for f in raw_files[:6] if str(f).strip()]
@@ -1057,10 +1155,13 @@ def _authorize_dataset_sources(
     dataset_ids: list[str],
     *,
     known_app_origins: list[str] | None = None,
+    known_targets: dict[str, list[str]] | None = None,
 ) -> dict[str, list[str]]:
     sources = dataset_browser_sources(session_dir, dataset_ids)
     refs = [{"app_id": target} for target in sorted(sources) if target != app_id]
-    if not refs and known_app_origins is not None:
+    if isinstance(known_targets, dict) and all(target in known_targets for target in sources):
+        current = {target: list(known_targets[target]) for target in sources}
+    elif not refs and known_app_origins is not None:
         current = {app_id: list(known_app_origins)}
     else:
         current = _resolve_read_targets(app_id, refs, agent, True)
@@ -1076,6 +1177,7 @@ _TRANSIENT_CATALOG_ERROR_CODES = frozenset({
     "PLATFORM_INVALID_RESPONSE",
     "TOKEN_UNAVAILABLE",
 })
+_TRANSIENT_FRESH_CACHE_GRACE_SECONDS = 180.0
 
 
 def _is_transient_catalog_error(error: Any) -> bool:
@@ -1085,8 +1187,38 @@ def _is_transient_catalog_error(error: Any) -> bool:
     return code in _TRANSIENT_CATALOG_ERROR_CODES or code.startswith("PLATFORM_HTTP_5")
 
 
+def _can_use_fresh_platform_cache_on_transient_error(catalog: dict[str, Any]) -> tuple[bool, float | None]:
+    """Allow bounded fallback ONLY to a fresh, platform-issued HTTP 200 cache on transient timeout/5xx.
+
+    Never relaxes auth/revocation checks: 401/403/SESSION_EXPIRED, authoritative HTTP 200 app
+    removals, non-platform caches, unverified stale mocks, or caches older than the grace TTL
+    still fail closed with 503 WORKBENCH_CATALOG_UNAVAILABLE.
+    """
+    if catalog.get("authenticated") is not True:
+        return False, None
+    if catalog.get("sync_source") != "stale_cache":
+        return False, None
+    if catalog.get("cached_sync_source") != "platform":
+        return False, None
+    apps = catalog.get("apps")
+    if not isinstance(apps, list) or not apps:
+        return False, None
+    raw_age = catalog.get("cache_age_s")
+    if not isinstance(raw_age, (int, float)) or isinstance(raw_age, bool):
+        return False, None
+    age_s = float(raw_age)
+    if age_s < 0.0 or age_s > _TRANSIENT_FRESH_CACHE_GRACE_SECONDS:
+        return False, None
+    return True, age_s
+
+
 def _resolve_read_targets(
-    app_id: str, referenced_tabs: list[Any], agent: WorkbenchAgentOption, require_current_catalog: bool = False,
+    app_id: str,
+    referenced_tabs: list[Any],
+    agent: WorkbenchAgentOption,
+    require_current_catalog: bool = False,
+    *,
+    allow_fresh_cache_on_transient_error: bool = True,
 ) -> dict[str, list[str]]:
     """Resolve explicitly selected application IDs and use catalog origins only."""
     selected = {app_id}
@@ -1106,13 +1238,31 @@ def _resolve_read_targets(
         except Exception as exc:
             logger.debug("[workbench] Organization catalog unavailable (%s)", type(exc).__name__)
         if isinstance(catalog, dict) and catalog.get("authenticated"):
+            use_fresh_cache = False
             if require_current_catalog and _is_transient_catalog_error(catalog.get("error")):
-                raise WorkbenchError(
-                    503,
-                    "WORKBENCH_CATALOG_UNAVAILABLE",
-                    "暂时无法连接启元平台应用目录以核验应用权限，请稍后重试",
-                )
-            if not require_current_catalog or (catalog.get("sync_source") == "platform" and not catalog.get("error")):
+                if allow_fresh_cache_on_transient_error:
+                    can_fallback, age_s = _can_use_fresh_platform_cache_on_transient_error(catalog)
+                    if can_fallback:
+                        use_fresh_cache = True
+                        err_code = str((catalog.get("error") or {}).get("code") or "TRANSIENT")
+                        logger.warning(
+                            "[workbench.diag] stage=catalog_resilience reason=fresh_cache_fallback "
+                            "app_id=%s age_s=%.1f err=%s",
+                            app_id,
+                            age_s if age_s is not None else -1.0,
+                            err_code,
+                        )
+                if not use_fresh_cache:
+                    raise WorkbenchError(
+                        503,
+                        "WORKBENCH_CATALOG_UNAVAILABLE",
+                        "暂时无法连接启元平台应用目录以核验应用权限，请稍后重试",
+                    )
+            if (
+                not require_current_catalog
+                or use_fresh_cache
+                or (catalog.get("sync_source") == "platform" and not catalog.get("error"))
+            ):
                 for item in catalog.get("apps") or []:
                     if isinstance(item, dict) and item.get("app_id") in selected:
                         urls.setdefault(item["app_id"], item.get("url", ""))
@@ -1223,6 +1373,7 @@ def _authorize_open_tabs(
     *,
     context_tab_id: str | None = None,
     require_current_catalog: bool = True,
+    known_app_origins: dict[str, list[str]] | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, list[str]]]:
     """Zero-trust server-side authorization of client-reported open tabs."""
     return _ms_authorize_open_tabs(
@@ -1233,6 +1384,7 @@ def _authorize_open_tabs(
         web_origin=_web_origin,
         context_tab_id=context_tab_id,
         require_current_catalog=require_current_catalog,
+        known_app_origins=known_app_origins,
     )
 
 
@@ -1280,6 +1432,7 @@ class _WorkbenchSessionEntry:
     resume_tickets: CrossTabResumeStore | None = field(default=None)
     cached_model_entry: dict[str, Any] | None = None
     cached_model_zone: str = "unknown"
+    session_temporary_tabs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
 
     def get_nav_tokens(self) -> Any:
         if self.nav_tokens is None:
@@ -1310,11 +1463,21 @@ class WorkbenchRuntimeBridge:
         self._retiring_sessions: set[str] = set()
         self._approvals: dict[str, _PendingApproval] = {}
         self._skills_epoch: int = 1
+        self._cached_browser_cards: dict[str, McpToolCard] = {}
+        def _strict_origins_for(app_id: str, agent: WorkbenchAgentOption) -> list[str]:
+            try:
+                return _resolve_read_targets(
+                    app_id, [], agent, True, allow_fresh_cache_on_transient_error=False,
+                ).get(app_id, [])
+            except TypeError:
+                return _resolve_read_targets(app_id, [], agent, True).get(app_id, [])
+
         self.execution = WorkbenchExecution(
             lambda: _active_owner_key(), lambda agent_id: resolve_workbench_agent(agent_id),
             lambda app_id, agent: _resolve_read_targets(app_id, [], agent, True).get(app_id, []),
             self._skills_dir,
             cached_origins_for=lambda app_id, agent: _resolve_read_targets(app_id, [], agent, False).get(app_id, []),
+            strict_origins_for=_strict_origins_for,
             authorize_sources=_authorize_dataset_sources,
         )
         self.execution.read_adapters = read_adapters
@@ -1380,6 +1543,7 @@ class WorkbenchRuntimeBridge:
                 _authorize_dataset_sources(
                     directory, bound_session.binding["app_id"],
                     resolve_workbench_agent(bound_session.binding["agent_id"]), [dataset_id],
+                    known_app_origins=list(bound_session.origins) if bound_session.origins else None,
                 )
             report = find_report(directory, dataset_id, file_format)
             try:
@@ -1561,6 +1725,182 @@ class WorkbenchRuntimeBridge:
         model, _, _ = self._build_model_with_entry()
         return model
 
+    @staticmethod
+    def _build_canonical_browser_cards(server_id: str) -> dict[str, McpToolCard]:
+        """Return canonical Playwright/Workbench browser MCP tool cards for lazy primary attach."""
+        specs: dict[str, tuple[str, dict[str, Any]]] = {
+            "browser_snapshot": (
+                "Capture accessibility snapshot of the current page for element references.",
+                {"type": "object", "properties": {}, "additionalProperties": False},
+            ),
+            "browser_click": (
+                "Click a visible element on the page using its accessibility ref.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "element": {"type": "string"},
+                        "ref": {"type": "string"},
+                    },
+                    "required": ["ref"],
+                    "additionalProperties": True,
+                },
+            ),
+            "browser_type": (
+                "Type text into an editable input element on the page.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "element": {"type": "string"},
+                        "ref": {"type": "string"},
+                        "text": {"type": "string"},
+                        "submit": {"type": "boolean"},
+                    },
+                    "required": ["ref", "text"],
+                    "additionalProperties": True,
+                },
+            ),
+            "browser_press_key": (
+                "Press a keyboard key (e.g. Enter, Escape, ArrowDown) on the page.",
+                {
+                    "type": "object",
+                    "properties": {"key": {"type": "string"}},
+                    "required": ["key"],
+                    "additionalProperties": True,
+                },
+            ),
+            "browser_select_option": (
+                "Select option(s) in a dropdown element on the page.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "element": {"type": "string"},
+                        "ref": {"type": "string"},
+                        "values": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["ref", "values"],
+                    "additionalProperties": True,
+                },
+            ),
+            "browser_navigate": (
+                "Navigate the authorized tab to a same-origin URL.",
+                {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                    "required": ["url"],
+                    "additionalProperties": False,
+                },
+            ),
+            "browser_navigate_back": (
+                "Go back to the previous page in tab history.",
+                {"type": "object", "properties": {}, "additionalProperties": False},
+            ),
+            "browser_wait_for": (
+                "Wait for text to appear/disappear or a short time interval.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "time": {"type": "number"},
+                        "text": {"type": "string"},
+                        "textGone": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+            ),
+            "browser_scroll": (
+                "Scroll the current page viewport.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "direction": {"type": "string"},
+                        "amount": {"type": "number"},
+                    },
+                    "additionalProperties": True,
+                },
+            ),
+            "workbench_page_profile": (
+                "Inspect page profile metadata.",
+                {"type": "object", "properties": {"keyword": {"type": "string"}}, "additionalProperties": True},
+            ),
+            "workbench_list_apis": (
+                "List captured same-origin API requests.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_read_visible_table": (
+                "Read visible HTML table records.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_list_visible_links": (
+                "List visible same-origin HTML links.",
+                {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": True},
+            ),
+            "workbench_follow_visible_link": (
+                "Follow a visible same-origin HTML link.",
+                {"type": "object", "properties": {"url": {"type": "string"}}, "additionalProperties": True},
+            ),
+            "workbench_frame_snapshot": (
+                "Inspect a same-origin frame.",
+                {"type": "object", "properties": {"frame_id": {"type": "string"}}, "additionalProperties": True},
+            ),
+            "workbench_frame_click": (
+                "Click a link inside a same-origin frame.",
+                {
+                    "type": "object",
+                    "properties": {"frame_id": {"type": "string"}, "selector": {"type": "string"}},
+                    "additionalProperties": True,
+                },
+            ),
+            "workbench_collect_paginated_table": (
+                "Collect paginated visible table.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_capture_api": (
+                "Capture same-origin JSON API dataset.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_nav_scan": (
+                "Scan visible navigation menus on the current page.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_nav_act": (
+                "Activate a navigation menu item on the current page.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_nav_verify": (
+                "Verify navigation landing state on the current page.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_nav_shot": (
+                "Capture navigation area snapshot.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_reload_current_page": (
+                "Reload the current authorized page.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_inspect_api_schema": (
+                "Inspect observed JSON API schema details.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_export_api_data": (
+                "Export observed JSON API data.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+            "workbench_capture_screenshot_data": (
+                "Capture screenshot data for visual inspection.",
+                {"type": "object", "properties": {}, "additionalProperties": True},
+            ),
+        }
+        return {
+            name: McpToolCard(
+                id=f"{server_id}.{name}",
+                name=name,
+                server_name="workbench_browser",
+                description=desc,
+                input_params=schema,
+            )
+            for name, (desc, schema) in specs.items()
+        }
+
     async def _build_deep_agent(
         self,
         *,
@@ -1568,6 +1908,7 @@ class WorkbenchRuntimeBridge:
         agent: WorkbenchAgentOption,
         allowed_origins: list[str],
         collector: WorkbenchTurnEventCollector,
+        lazy_primary: bool = False,
     ) -> Any:
         from jiuwenswarm.genesis_models.catalog import classify_model_egress_zone
         from jiuwenswarm.genesis_workbench.egress_policy import resolve_active_model_entry
@@ -1601,27 +1942,73 @@ class WorkbenchRuntimeBridge:
         on_progress = getattr(collector, "on_build_progress", None)
         if entry.exec_mode != "read_only":
             browser_mcp = entry.browser_mcp
-            if browser_mcp is not None:
+            secondary_only_browser = (
+                browser_mcp is None
+                and not entry.verification_only
+                and entry.exec_mode == "guided_auto"
+                and not allowed_origins
+                and bool(agent.tool_allowlist)
+                and resolve_workbench_browser_launch(
+                    app_id="",
+                    tab_id=entry.context_tab_id,
+                    exec_mode="guided_auto",
+                    auto_open=False,
+                    allowed_origins=["https://example.com"],
+                    require_discovery_opt_in=False,
+                ) is not None
+            )
+            if browser_mcp is not None or secondary_only_browser:
                 from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
 
-                # Keep ownership local to Workbench. The SDK transport owns its
-                # stdio task across calls, so it can be closed from a different task.
-                if callable(on_progress):
-                    on_progress("正在连接当前应用页签")
-                client = BrowserMoveStdioClient(browser_mcp.model_copy(update={
-                    "params": {**browser_mcp.params, "cwd": str(entry.session_dir)},
-                }))
-                entry.browser_client = client
-                if not await client.connect(timeout=_BROWSER_CONNECT_TIMEOUT_S):
-                    raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器连接未能就绪。请确认目标页仍打开后重试。")
-                if callable(on_progress):
-                    on_progress("正在加载页面交互与采集工具")
-                cards = {
-                    card.name: card.model_copy(update={"id": f"{browser_mcp.server_id}.{card.name}"})
-                    for card in await client.list_tools(timeout=_BROWSER_LIST_TOOLS_TIMEOUT_S)
-                }
-                if not {"browser_snapshot", "browser_click"}.issubset(cards):
-                    raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器缺少页面读取或操作工具。请重新打开工作台页签后重试。")
+                server_id = browser_mcp.server_id if browser_mcp is not None else "workbench_browser"
+                client: Any = None
+                if browser_mcp is not None:
+                    primary_config = browser_mcp.model_copy(update={
+                        "params": {**browser_mcp.params, "cwd": str(entry.session_dir)},
+                    })
+                    if lazy_primary:
+                        client = LazyPrimaryBrowserClient(
+                            primary_config,
+                            client_factory=BrowserMoveStdioClient,
+                            connect_timeout_s=_BROWSER_CONNECT_TIMEOUT_S,
+                            on_connect_progress=on_progress if callable(on_progress) else None,
+                        )
+                        entry.browser_client = client
+                        cards = (
+                            {
+                                name: card.model_copy(update={"id": f"{server_id}.{card.name}"})
+                                for name, card in self._cached_browser_cards.items()
+                            }
+                            if self._cached_browser_cards
+                            else self._build_canonical_browser_cards(server_id)
+                        )
+                    else:
+                        # Keep ownership local to Workbench. The SDK transport owns its
+                        # stdio task across calls, so it can be closed from a different task.
+                        if callable(on_progress):
+                            on_progress("正在连接当前应用页签")
+                        client = BrowserMoveStdioClient(primary_config)
+                        entry.browser_client = client
+                        if not await client.connect(timeout=_BROWSER_CONNECT_TIMEOUT_S):
+                            raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器连接未能就绪。请确认目标页仍打开后重试。")
+                        if callable(on_progress):
+                            on_progress("正在加载页面交互与采集工具")
+                        cards = {
+                            card.name: card.model_copy(update={"id": f"{server_id}.{card.name}"})
+                            for card in await client.list_tools(timeout=_BROWSER_LIST_TOOLS_TIMEOUT_S)
+                        }
+                        if not {"browser_snapshot", "browser_click"}.issubset(cards):
+                            raise WorkbenchError(503, "WORKBENCH_BROWSER_START_FAILED", "工作台浏览器缺少页面读取或操作工具。请重新打开工作台页签后重试。")
+                        self._cached_browser_cards = dict(cards)
+                else:
+                    cards = (
+                        {
+                            name: card.model_copy(update={"id": f"{server_id}.{card.name}"})
+                            for name, card in self._cached_browser_cards.items()
+                        }
+                        if self._cached_browser_cards
+                        else self._build_canonical_browser_cards(server_id)
+                    )
                 collector.browser_snapshot_available = "workbench_read_visible_table" in cards
 
                 def build_tab_config(tab_id: str, app_id: str, origins: list[str]) -> McpServerConfig | None:
@@ -1633,15 +2020,35 @@ class WorkbenchRuntimeBridge:
                         return None
                     return config.model_copy(update={"params": {**config.params, "cwd": str(entry.session_dir)}})
 
+                primary_cards_hydrated = not lazy_primary
+
                 async def read_browser(
-                    browser_client: BrowserMoveStdioClient, tool_name: str, args: dict[str, Any],
+                    browser_client: Any, tool_name: str, args: dict[str, Any],
                 ) -> tuple[bool, str]:
+                    nonlocal primary_cards_hydrated
+                    active_client = browser_client
+                    if isinstance(browser_client, LazyPrimaryBrowserClient):
+                        active_client = await browser_client.ensure_connected()
+                        if not primary_cards_hydrated:
+                            primary_cards_hydrated = True
+                            list_tools_fn = getattr(active_client, "list_tools", None)
+                            if callable(list_tools_fn):
+                                try:
+                                    discovered = await list_tools_fn(timeout=_BROWSER_LIST_TOOLS_TIMEOUT_S)
+                                    if isinstance(discovered, list) and discovered:
+                                        for disc_card in discovered:
+                                            cards[disc_card.name] = disc_card.model_copy(
+                                                update={"id": f"{server_id}.{disc_card.name}"},
+                                            )
+                                        self._cached_browser_cards = dict(cards)
+                                except Exception:
+                                    logger.debug("[workbench_runtime] Lazy primary list_tools refresh skipped", exc_info=True)
                     card = cards.get(tool_name)
                     if card is None:
                         return False, ""
-                    tool = MCPTool(mcp_client=browser_client, tool_info=card)
+                    tool = MCPTool(mcp_client=active_client, tool_info=card)
                     if tool_name == "workbench_collect_paginated_table":
-                        result = await _invoke_pagination(browser_client, tool, args)
+                        result = await _invoke_pagination(active_client, tool, args)
                     else:
                         result = await tool.invoke(args)
                     return bool(getattr(result, "success", True)), tool.render_for_llm(result)
@@ -1678,15 +2085,16 @@ class WorkbenchRuntimeBridge:
                         tool_info=card.model_copy(update={"input_params": {**schema, "properties": properties}}),
                     ))
 
-                async def read_primary(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
-                    return await read_browser(client, tool_name, args)
+                if client is not None:
+                    async def read_primary(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+                        return await read_browser(client, tool_name, args)
 
-                async def release_browser() -> None:
-                    await client.disconnect(timeout=5)
+                    async def release_browser() -> None:
+                        await client.disconnect(timeout=5)
 
-                collector.read_registered_browser = read_primary
+                    collector.read_registered_browser = read_primary
+                    collector.release_registered_browser = release_browser
                 collector.read_secondary_browser = router.read_tab_unlocked
-                collector.release_registered_browser = release_browser
             if not entry.verification_only and not entry.bound:
                 if callable(on_progress):
                     on_progress("正在加载扩展服务与技能")
@@ -1809,6 +2217,8 @@ class WorkbenchRuntimeBridge:
         emit: Any,
         timeout_s: float = _APPROVAL_TIMEOUT_S,
         turn_id: str = "",
+        tab_id: str | None = None,
+        page_url: str | None = None,
     ) -> str:
         """Suspend waiting for human approval via SSE and always clean up on exit/timeout."""
         approval_id = f"wba_{uuid.uuid4().hex[:12]}"
@@ -1828,7 +2238,9 @@ class WorkbenchRuntimeBridge:
                 "action_type": action_type,
                 "label": label,
                 "reason": reason,
-                "risk_level": "high",
+                "risk_level": "medium" if action_type == "human_handoff" else "high",
+                **({"tab_id": tab_id} if tab_id else {}),
+                **({"page_url": page_url} if page_url else {}),
             },
         )
         try:
@@ -1940,6 +2352,11 @@ class WorkbenchRuntimeBridge:
                         if not isinstance(raw_rt, str) or not re.fullmatch(RESUME_TICKET_PATTERN, raw_rt):
                             raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "断点续跑票据标识无效")
                         payload_fields += ("resume_ticket_id",)
+                    if "resume_dataset_id" in payload:
+                        raw_rd = payload["resume_dataset_id"]
+                        if not isinstance(raw_rd, str) or not re.fullmatch(r"ds_[a-f0-9]{32}", raw_rd):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "断点续采数据集标识无效")
+                        payload_fields += ("resume_dataset_id",)
                     if "nav_choice" in payload:
                         raw_nc = payload["nav_choice"]
                         if (
@@ -1968,6 +2385,10 @@ class WorkbenchRuntimeBridge:
                         if not isinstance(payload["open_tabs"], list):
                             raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "打开标签参数无效")
                         payload_fields += ("open_tabs",)
+                    if "open_sandbox_tabs" in payload:
+                        if not isinstance(payload["open_sandbox_tabs"], list):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "临时标签参数无效")
+                        payload_fields += ("open_sandbox_tabs",)
                     if "observed_recipe_id" in payload:
                         if not isinstance(payload["observed_recipe_id"], str) or not re.fullmatch(
                             r"wbr_[0-9a-f]{16}", payload["observed_recipe_id"],
@@ -1980,9 +2401,21 @@ class WorkbenchRuntimeBridge:
                             raise WorkbenchError(400, "INVALID_SESSION_ID", "工作台续聊源会话标识无效")
                         validate_session_id(raw_cont)
                         payload_fields += ("continue_from_session_id",)
+                    clean_clar_reply: dict[str, Any] | None = None
+                    if "clarification_reply" in payload:
+                        from jiuwenswarm.genesis_workbench.field_clarification import (
+                            validate_clarification_reply_payload,
+                        )
+
+                        clean_clar_reply = validate_clarification_reply_payload(
+                            payload["clarification_reply"],
+                            full_payload=payload,
+                        )
+                        payload_fields += ("clarification_reply",)
                     supported = {
                         "wb_session_id", "session_instance_id", "request_id", "turn_request_id", "app_id", "agent_id", "mode",
-                        "context_tab_id", "channel_id", "_require_runtime_instance", "open_tabs", "task_contract",
+                        "context_tab_id", "channel_id", "_require_runtime_instance", "open_tabs", "open_sandbox_tabs",
+                        "task_contract",
                         *payload_fields,
                     }
                     if payload.keys() - supported or payload.get("request_id", wb_session_id) != wb_session_id:
@@ -2027,11 +2460,123 @@ class WorkbenchRuntimeBridge:
                     ))
                     await await_claimed_work(upkeep)
                     session = await asyncio.to_thread(self._reverify_context_cached, payload)
+                    clar_consumed_payload: dict[str, Any] = {}
+                    clar_store_for_mark = None
+                    if clean_clar_reply is not None:
+                        from jiuwenswarm.genesis_workbench.field_clarification import (
+                            PendingClarificationStore,
+                        )
+
+                        clar_store = PendingClarificationStore(session.directory)
+                        stored_rec = clar_store.load()
+                        live_schema_digest: str | None = None
+                        live_qgen: int | None = None
+                        live_qscope: str | None = None
+                        live_url = str((payload.get("page_snapshot") or {}).get("url") or "")
+                        raw_cap_apis = payload.get("captured_apis")
+                        if isinstance(stored_rec, dict) and isinstance(raw_cap_apis, list):
+                            src_meta = stored_rec.get("source_meta") if isinstance(stored_rec.get("source_meta"), dict) else {}
+                            req_target = src_meta.get("req_id")
+                            matched_cap = next(
+                                (a for a in raw_cap_apis if isinstance(a, dict) and req_target and a.get("reqId") == req_target),
+                                None,
+                            )
+                            if isinstance(matched_cap, dict):
+                                skeys = sorted(str(k) for k in (matched_cap.get("sampleKeys") or []) if isinstance(k, str))
+                                if skeys:
+                                    live_schema_digest = digest(skeys)
+                                if matched_cap.get("source") != "page_tap":
+                                    if type(matched_cap.get("queryGeneration")) is int:
+                                        live_qgen = int(matched_cap["queryGeneration"])
+                                    if isinstance(matched_cap.get("queryScopeDigest"), str) and matched_cap["queryScopeDigest"]:
+                                        live_qscope = matched_cap["queryScopeDigest"]
+                        raw_mode_admit = str(payload.get("mode") or "read_only").strip().lower()
+                        norm_mode_admit = "guided_auto" if raw_mode_admit == "guided_auto" else "read_only"
+                        clar_res = clar_store.begin_consume(
+                            question_id=clean_clar_reply["question_id"],
+                            option_id=clean_clar_reply.get("option_id"),
+                            user_prompt=str(payload.get("user_prompt") or ""),
+                            turn_request_id=request_id,
+                            fingerprint=fingerprint,
+                            tabs_fingerprint=tabs_fingerprint,
+                            allocated_turn_id=turn_id,
+                            wb_session_id=wb_session_id,
+                            owner_key=session.binding["owner"],
+                            app_id=session.binding["app_id"],
+                            agent_id=str(session.binding.get("agent_id") or payload.get("agent_id") or "default-general"),
+                            mode=norm_mode_admit,
+                            live_source_schema_digest=live_schema_digest,
+                            live_query_generation=live_qgen,
+                            live_query_scope_digest=live_qscope,
+                            live_page_url=live_url or None,
+                        )
+                        clar_outcome = clar_res["outcome"]
+                        if clar_outcome == "already_accepted":
+                            yield _sse_frame("turn.incomplete", {
+                                "code": "WORKBENCH_REQUEST_ALREADY_ACCEPTED",
+                                "discard_summary": True,
+                                "detail_key": "workbenchRuntime.alreadyAccepted",
+                                "turn_id": clar_res["turn_id"],
+                                "wb_session_id": wb_session_id,
+                                **({"turn_request_id": safe_req_id} if safe_req_id else {}),
+                            })
+                            return
+                        if clar_outcome == "cancelled":
+                            yield _sse_frame("turn.incomplete", {
+                                "code": "WORKBENCH_PLAN_UNRESOLVED",
+                                "discard_summary": True,
+                                "recoverable": True,
+                                "phase": "preflight",
+                                "reason_code": "clarifyCancelled",
+                                "detail_key": "workbenchPlan.clarifyCancelled",
+                                "wb_session_id": wb_session_id,
+                                "turn_id": turn_id,
+                                **({"turn_request_id": safe_req_id} if safe_req_id else {}),
+                            })
+                            return
+                        if clar_outcome == "keep_pending":
+                            yield _sse_frame("turn.incomplete", {
+                                "code": "WORKBENCH_PLAN_UNRESOLVED",
+                                "discard_summary": True,
+                                "recoverable": True,
+                                "phase": "preflight",
+                                "reason_code": "clarify",
+                                "detail_key": "workbenchPlan.clarify",
+                                "question": "未能唯一识别你选择的列，请直接点击下方选项按钮，或回复对应序号/完整列名。",
+                                **({"clarification": clar_res["card"]} if clar_res.get("card") else {}),
+                                "wb_session_id": wb_session_id,
+                                "turn_id": turn_id,
+                                **({"turn_request_id": safe_req_id} if safe_req_id else {}),
+                            })
+                            return
+                        if clar_outcome == "consume_ready":
+                            turn_id = clar_res["turn_id"]
+                            admitted_turn_id = turn_id
+                            clar_store_for_mark = clar_store
+                            clar_consumed_payload = {
+                                "_clarified_intent_dump": clar_res["intent_dump"],
+                                "_clarified_original_prompt": clar_res["original_prompt"],
+                                "_clarified_source_meta": clar_res.get("source_meta") or {},
+                                "_clarified_column": str((clar_res.get("chosen_option") or {}).get("column") or ""),
+                                "_clarified_question_id": clean_clar_reply["question_id"],
+                            }
                     atomic_write(request_path, json.dumps({
                         "fingerprint": fingerprint, "tabs_fingerprint": tabs_fingerprint, "turn_id": turn_id,
                     }).encode())
+                    if clar_store_for_mark is not None and clean_clar_reply is not None:
+                        clar_store_for_mark.mark_answered(
+                            question_id=clean_clar_reply["question_id"],
+                            turn_request_id=request_id,
+                        )
+                    elif clean_clar_reply is None:
+                        from jiuwenswarm.genesis_workbench.field_clarification import (
+                            PendingClarificationStore,
+                        )
+
+                        PendingClarificationStore(session.directory).invalidate(reason="superseded_by_new_turn")
                     payload = {
                         **payload,
+                        **clar_consumed_payload,
                         "_admitted_turn_id": turn_id,
                         "_admitted_session": session,
                         "_request_path": request_path,
@@ -2135,6 +2680,7 @@ class WorkbenchRuntimeBridge:
         captured_apis = payload.get("captured_apis") if isinstance(payload.get("captured_apis"), list) else []
         raw_referenced_tabs = payload.get("referenced_tabs") if isinstance(payload.get("referenced_tabs"), list) else []
         open_tabs = sanitize_open_tabs(payload.get("open_tabs"))
+        open_sandbox_tabs = sanitize_open_sandbox_tabs(payload.get("open_sandbox_tabs"))
         referenced_tabs, mentioned_tabs = resolve_mentioned_open_tabs(
             user_prompt,
             open_tabs,
@@ -2194,6 +2740,11 @@ class WorkbenchRuntimeBridge:
             agent,
             context_tab_id=context_tab_id,
             require_current_catalog=True,
+            known_app_origins=(
+                {app_id: list(runtime_session.origins)}
+                if runtime_session is not None and runtime_session.origins
+                else None
+            ),
         )
         if runtime_session is not None and runtime_session.origins:
             authorized_open_origins[app_id] = list(runtime_session.origins)
@@ -2395,7 +2946,21 @@ class WorkbenchRuntimeBridge:
                     stage_tracker_box[0].finish(final_stage_status)
                 if event_type == "ui.artifact" and data.get("checked_output") and runtime_session is not None:
                     dataset_ids = data.pop("source_dataset_ids", None) or ([data["dataset_id"]] if data.get("dataset_id") else [])
-                    sources = _authorize_dataset_sources(entry.session_dir, app_id, agent, dataset_ids) if dataset_ids else {}
+                    known_emit_targets = dict(collector.read_targets) if isinstance(collector.read_targets, dict) else {}
+                    if runtime_session.origins:
+                        known_emit_targets[app_id] = list(runtime_session.origins)
+                    sources = (
+                        _authorize_dataset_sources(
+                            entry.session_dir,
+                            app_id,
+                            agent,
+                            dataset_ids,
+                            known_app_origins=list(runtime_session.origins) if runtime_session.origins else None,
+                            known_targets=known_emit_targets or None,
+                        )
+                        if dataset_ids
+                        else {}
+                    )
                     evidence = snapshot_artifact_evidence(entry.session_dir, [data])
                     if len(evidence) != 1:
                         raise WorkbenchError(409, "WORKBENCH_ARTIFACT_CHANGED", "交付文件无法核验，请从原数据集重新生成")
@@ -2412,7 +2977,14 @@ class WorkbenchRuntimeBridge:
                         journal.write(json.dumps(stamp, ensure_ascii=False) + "\n")
                 event_queue.put_nowait((event_type, data))
 
-            async def _request_approval_async(action_type: str, label: str, reason: str) -> str:
+            async def _request_approval_async(
+                action_type: str,
+                label: str,
+                reason: str,
+                *,
+                tab_id: str | None = None,
+                page_url: str | None = None,
+            ) -> str:
                 return await self.wait_for_approval(
                     wb_session_id=wb_session_id,
                     action_type=action_type,
@@ -2420,6 +2992,19 @@ class WorkbenchRuntimeBridge:
                     reason=reason,
                     emit=_emit,
                     turn_id=turn_id,
+                    tab_id=tab_id,
+                    page_url=page_url,
+                )
+
+            async def _request_human_handoff_async(target_tid: str, title: str, reason: str) -> str:
+                return await self.wait_for_approval(
+                    wb_session_id=wb_session_id,
+                    action_type="human_handoff",
+                    label=title,
+                    reason=reason,
+                    emit=_emit,
+                    turn_id=turn_id,
+                    tab_id=target_tid or context_tab_id,
                 )
 
             if entry.collector is None:
@@ -2506,6 +3091,20 @@ class WorkbenchRuntimeBridge:
                 collector.execute_runtime_skill = execute_runtime_skill
             collector.app_name = app_name
             collector.field_labels = {}
+            from jiuwenswarm.genesis_workbench.dom_read import prompt_authorizes_notice_dialog_dismiss
+            collector.allow_notice_dialog_dismiss = bool(
+                exec_mode == "guided_auto" and prompt_authorizes_notice_dialog_dismiss(user_prompt)
+            )
+            raw_resume_ds = payload.get("resume_dataset_id")
+            collector.resume_dom_dataset_id = (
+                raw_resume_ds.strip()
+                if (
+                    payload.get("resume_on_current_page") is True
+                    and isinstance(raw_resume_ds, str)
+                    and re.fullmatch(r"ds_[a-f0-9]{32}", raw_resume_ds.strip())
+                )
+                else None
+            )
             collector.enum_dictionaries = []
             collector.context_tab_id = context_tab_id
             collector.read_targets = read_targets
@@ -2516,6 +3115,66 @@ class WorkbenchRuntimeBridge:
                 collector.read_target_tabs[context_tab_id] = app_id
             collector.temporary_tab_origins.clear()
             collector.captured_pages.clear()
+            collector.user_turn_prompt = user_prompt
+            collector.untrusted_content_read = bool(attachments)
+            approved_external_urls: set[str] = set()
+            approved_external_origins: set[str] = set()
+
+            # Reconcile session-persisted temporary sandbox tabs with live client-reported sandbox tabs.
+            # Security invariant: only restore tabs the client explicitly confirms are still open;
+            # closed or absent tabs are pruned immediately.
+            live_sandbox_by_id = {item["tab_id"]: item for item in open_sandbox_tabs}
+            active_session_temp_tabs: list[dict[str, str]] = []
+            for stale_tid in [tid for tid in entry.session_temporary_tabs if tid not in live_sandbox_by_id]:
+                entry.session_temporary_tabs.pop(stale_tid, None)
+            if exec_mode == "guided_auto":
+                for temp_tid, meta in list(entry.session_temporary_tabs.items()):
+                    live_meta = live_sandbox_by_id.get(temp_tid)
+                    saved_origins = list(meta.get("origins") or [])
+                    if not live_meta or not saved_origins:
+                        entry.session_temporary_tabs.pop(temp_tid, None)
+                        continue
+                    live_origin = str(live_meta.get("origin") or "").strip().lower()
+                    if live_origin and live_origin not in {o.lower() for o in saved_origins}:
+                        entry.session_temporary_tabs.pop(temp_tid, None)
+                        continue
+                    if expert_origins and not any(o in expert_origins for o in saved_origins):
+                        entry.session_temporary_tabs.pop(temp_tid, None)
+                        continue
+                    collector.read_target_tabs[temp_tid] = ""
+                    collector.temporary_tab_origins[temp_tid] = saved_origins
+                    active_session_temp_tabs.append({
+                        "tab_id": temp_tid,
+                        "title": str(live_meta.get("title") or meta.get("title") or saved_origins[0])[:120],
+                        "url": str(live_meta.get("url") or meta.get("url") or saved_origins[0])[:300],
+                    })
+
+            fast_external_web = (
+                detect_external_web_fast_route(
+                    user_prompt,
+                    allowed_origins=allowed_origins,
+                    mentioned_apps=selected_apps,
+                    referenced_tabs=referenced_tabs,
+                    has_attachments=bool(attachments),
+                    has_session_temp_tabs=bool(active_session_temp_tabs),
+                )
+                if (
+                    not fixed
+                    and not contract
+                    and exec_mode == "guided_auto"
+                    and not expert_origins
+                    and not explicit_skill_slug
+                    and not str(payload.get("observed_recipe_id") or "").strip()
+                    and not payload.get("resume_on_current_page")
+                    and not isinstance(payload.get("nav_choice"), dict)
+                    and not isinstance(payload.get("tab_choice"), dict)
+                    and not isinstance(payload.get("_clarified_intent_dump"), dict)
+                    and not payload.get("resume_ticket_id")
+                    and agent.tool_allowlist
+                )
+                else None
+            )
+
             collector.image_attachments = {
                 att["attachment_id"]: att["filename"]
                 for att in attachments[:5]
@@ -2526,8 +3185,10 @@ class WorkbenchRuntimeBridge:
             }
             collector.emit = _emit
             collector.request_approval = _request_approval_async
+            collector.request_human_handoff = _request_human_handoff_async
 
             async def _open_tab(target: dict[str, str], new_tab: bool, activate: bool = False) -> dict[str, Any]:
+                nonlocal new_tab_open_attempts, used_temp_sandbox_tab_in_turn, opened_app_tab_in_turn
                 if collector.check_runtime_access is not None:
                     await collector.check_runtime_access()
                 if exec_mode != "guided_auto":
@@ -2563,6 +3224,39 @@ class WorkbenchRuntimeBridge:
                         for candidate in compatible_temporary_origins(origin)
                         if not expert_origins or candidate in expert_origins
                     ] or [origin]
+                    # Deterministic anti-injection and egress-exfiltration guard.
+                    session_known_origins = [
+                        cand
+                        for meta in entry.session_temporary_tabs.values()
+                        for cand in (meta.get("origins") or [])
+                    ]
+                    restrict_external_egress = bool(
+                        collector.active_egress_envelope is not None
+                        and not getattr(collector.active_egress_envelope, "effective_allow_external", True)
+                    )
+                    guard = evaluate_external_open_guard(
+                        url=url_target,
+                        origin=origin,
+                        user_prompt=collector.user_turn_prompt or user_prompt,
+                        untrusted_content_read=collector.untrusted_content_read,
+                        restrict_external_egress=restrict_external_egress,
+                        session_known_origins=session_known_origins,
+                        approved_urls=approved_external_urls,
+                        approved_origins=approved_external_origins,
+                    )
+                    if guard.decision == "confirm":
+                        if collector.request_approval is None:
+                            raise WorkbenchError(403, "TARGET_NOT_AUTHORIZED", guard.reason_message)
+                        decision = await collector.request_approval(
+                            "open_external_tab",
+                            url_target,
+                            guard.reason_message,
+                            page_url=url_target,
+                        )
+                        if decision not in {"approve_once", "manual_done"}:
+                            raise WorkbenchError(403, "TARGET_NOT_AUTHORIZED", "用户未批准打开该外部网址。")
+                        approved_external_urls.add(url_target)
+                        approved_external_origins.add(origin)
                 else:
                     raise WorkbenchError(400, "INVALID_TAB_TARGET", "无效的标签打开目标。")
                 if entry.pending_tab_open is not None:
@@ -2573,9 +3267,26 @@ class WorkbenchRuntimeBridge:
                     return previous
                 if target_key in opened_targets:
                     raise WorkbenchError(409, "TAB_OPEN_ALREADY_ATTEMPTED", "该目标已尝试打开。请检查标签状态后再开启下一轮。")
-                if len(opened_targets) >= 4:
+                reuse_tab_id: str | None = None
+                if kind == "url" and not new_tab:
+                    origins_lower = {o.lower() for o in origins}
+                    for cand_tid in reversed(list(entry.session_temporary_tabs.keys())):
+                        cand_origins = collector.temporary_tab_origins.get(cand_tid)
+                        if cand_origins and ({o.lower() for o in cand_origins} & origins_lower):
+                            reuse_tab_id = cand_tid
+                            break
+                    if reuse_tab_id is None:
+                        for cand_tid, cand_origins in reversed(list(collector.temporary_tab_origins.items())):
+                            if cand_origins and ({o.lower() for o in cand_origins} & origins_lower):
+                                reuse_tab_id = cand_tid
+                                break
+                if reuse_tab_id is None and new_tab_open_attempts >= 4:
                     raise WorkbenchError(409, "TAB_OPEN_LIMIT", "本轮已达到新目标数量上限。")
+                if len(opened_targets) >= 12:
+                    raise WorkbenchError(409, "TAB_OPEN_LIMIT", "本轮打开/跳转目标次数已达上限。")
                 opened_targets[target_key] = None
+                if reuse_tab_id is None:
+                    new_tab_open_attempts += 1
                 pending = PendingTabOpen.create(turn_id)
                 entry.pending_tab_open = pending
                 _emit("browser.open.requested", {
@@ -2585,6 +3296,7 @@ class WorkbenchRuntimeBridge:
                     },
                     "new_tab": new_tab,
                     "activate": bool(activate),
+                    **({"reuse_tab_id": reuse_tab_id} if reuse_tab_id else {}),
                     "timeout_ms": int(_TAB_OPEN_TIMEOUT_S * 1000),
                 })
                 try:
@@ -2596,15 +3308,35 @@ class WorkbenchRuntimeBridge:
                 if receipt.tab_id is None:
                     raise WorkbenchError(409, receipt.error or "TAB_OPEN_FAILED", "无法打开目标，请检查工作台和已打开的标签。")
                 existing_app = collector.read_target_tabs.get(receipt.tab_id)
-                if existing_app is not None and (existing_app != (app_target or "") or (
-                    app_target is None and collector.temporary_tab_origins.get(receipt.tab_id) != origins
-                )):
-                    raise WorkbenchError(409, "TAB_IDENTITY_MISMATCH", "目标标签的身份与打开请求不一致。")
+                if existing_app is not None:
+                    if existing_app != (app_target or ""):
+                        raise WorkbenchError(409, "TAB_IDENTITY_MISMATCH", "目标标签的身份与打开请求不一致。")
+                    if app_target is None:
+                        existing_temp_origins = collector.temporary_tab_origins.get(receipt.tab_id) or []
+                        existing_temp_set = {o.lower() for o in existing_temp_origins}
+                        requested_temp_set = {o.lower() for o in origins}
+                        if not existing_temp_set or not (existing_temp_set & requested_temp_set):
+                            raise WorkbenchError(409, "TAB_IDENTITY_MISMATCH", "目标标签的身份与打开请求不一致。")
                 collector.read_target_tabs[receipt.tab_id] = app_target or ""
                 if app_target is not None:
+                    opened_app_tab_in_turn = True
                     collector.read_targets[app_target] = origins
                 else:
-                    collector.temporary_tab_origins[receipt.tab_id] = origins
+                    used_temp_sandbox_tab_in_turn = True
+                    existing_temp_origins = list(collector.temporary_tab_origins.get(receipt.tab_id) or [])
+                    merged_origins = list(existing_temp_origins)
+                    for cand in origins:
+                        if cand.lower() not in {o.lower() for o in merged_origins}:
+                            merged_origins.append(cand)
+                    collector.temporary_tab_origins[receipt.tab_id] = merged_origins or list(origins)
+                    entry.session_temporary_tabs[receipt.tab_id] = {
+                        "origins": list(collector.temporary_tab_origins[receipt.tab_id]),
+                        "url": url_target or origins[0],
+                        "title": (urlsplit(url_target or origins[0]).hostname or origins[0])[:120],
+                    }
+                    entry.session_temporary_tabs.move_to_end(receipt.tab_id)
+                    while len(entry.session_temporary_tabs) > 8:
+                        entry.session_temporary_tabs.popitem(last=False)
                 result = {"ok": True, "tab_id": receipt.tab_id, "app_id": app_target}
                 opened_targets[target_key] = result
                 return result
@@ -2662,6 +3394,11 @@ class WorkbenchRuntimeBridge:
                 return inspected
 
             opened_targets: dict[tuple[str | None, str | None, bool], dict[str, Any] | None] = {}
+            new_tab_open_attempts = 0
+            used_temp_sandbox_tab_in_turn = False
+            has_temp_tab_read_in_turn = False
+            touched_enterprise_tab_in_turn = False
+            opened_app_tab_in_turn = False
             collector.open_tab = _open_tab if exec_mode == "guided_auto" else None
             collector.inspect_target_form = _inspect_target_form
             collector.inspected_target_forms.clear()
@@ -2699,11 +3436,13 @@ class WorkbenchRuntimeBridge:
             collector.unverified_page_reads.clear()
             collector.pending_effects.clear()
             collector.fill_plan.clear()
+            collector.oa_draft_review = None
             collector.risk_findings.clear()
             collector.requires_human_submit = False
             replayable_steps = 0
             replay_incomplete = False
             unverified_tools: set[tuple[str, str]] = set()
+            unverified_temp_tools: dict[str, set[tuple[str, str]]] = {}
             reasoning_span_seq = 0
             active_reasoning_span_id: str | None = None
             tool_span_seq = 0
@@ -2759,6 +3498,8 @@ class WorkbenchRuntimeBridge:
 
             def observe_tool(call: Any) -> None:
                 nonlocal replayable_steps, replay_incomplete
+                nonlocal used_temp_sandbox_tab_in_turn, has_temp_tab_read_in_turn
+                nonlocal touched_enterprise_tab_in_turn, opened_app_tab_in_turn
                 raw_name = getattr(call, "tool_name", "")
                 kind, name, label = _classify_tool_span(raw_name)
                 span_id, duration_ms = _pop_tool_span(call)
@@ -2766,20 +3507,61 @@ class WorkbenchRuntimeBridge:
                 result_ok, result_preview, result_detail = _summarize_tool_result(result)
                 succeeded = result_ok and result is not None
                 tool_args = _parse_tool_args_obj(getattr(call, "tool_args", None))
-                if runtime_session is not None and name in _UNCHECKED_BROWSER_EFFECTS:
-                    # A read, even on the same tab, cannot prove an unrelated effect.
-                    args = tool_args if isinstance(tool_args, dict) else {}
+                args_dict = tool_args if isinstance(tool_args, dict) else {}
+                target_tid = args_dict.get("tab_id") or context_tab_id
+                is_temp_sandbox_tab = bool(
+                    target_tid
+                    and target_tid != context_tab_id
+                    and target_tid in collector.temporary_tab_origins
+                    and collector.read_target_tabs.get(target_tid, "") == ""
+                )
+                if name == "workbench_open_tab":
+                    target_arg = args_dict.get("target") if isinstance(args_dict.get("target"), dict) else {}
+                    if target_arg.get("kind") == "url":
+                        if succeeded:
+                            used_temp_sandbox_tab_in_turn = True
+                    else:
+                        opened_app_tab_in_turn = True
+                elif name.startswith("browser_") or name in _PAGE_ACTIVITY_TOOLS:
+                    if is_temp_sandbox_tab:
+                        used_temp_sandbox_tab_in_turn = True
+                        if succeeded and name in {
+                            "browser_snapshot",
+                            "workbench_inspect_page",
+                            "workbench_list_page_links",
+                        }:
+                            has_temp_tab_read_in_turn = True
+                    else:
+                        touched_enterprise_tab_in_turn = True
+                if runtime_session is not None and name in _UNCHECKED_BROWSER_EFFECTS and not is_temp_sandbox_tab:
+                    # A read, even on the same tab, cannot prove an unrelated effect on an app tab.
                     collector.evidence.pending_operations[span_id or uuid.uuid4().hex] = (
-                        name, args.get("tab_id") or context_tab_id,
+                        name, target_tid,
                     )
-                if not succeeded and (collector.evidence.intent or name.startswith("workbench_")):
+                if (
+                    not succeeded
+                    and not (is_temp_sandbox_tab and name.startswith("browser_"))
+                    and (collector.evidence.intent or name.startswith("workbench_"))
+                ):
                     collector.evidence.failed_tools.add(name)
                 if name.startswith("browser_") or name in _PAGE_ACTIVITY_TOOLS:
-                    key = (name, repr(_parse_tool_args_obj(getattr(call, "tool_args", None))))
-                    if succeeded:
-                        unverified_tools.discard(key)
+                    key = (name, repr(tool_args))
+                    if is_temp_sandbox_tab:
+                        if succeeded:
+                            bucket = unverified_temp_tools.get(target_tid)
+                            if bucket is not None:
+                                bucket.discard(key)
+                                if name in {"browser_snapshot", "workbench_inspect_page"}:
+                                    bucket.clear()
+                                if not bucket:
+                                    unverified_temp_tools.pop(target_tid, None)
+                        else:
+                            unverified_temp_tools.setdefault(target_tid, set()).add(key)
                     else:
-                        unverified_tools.add(key)
+                        if succeeded:
+                            unverified_tools.discard(key)
+                        else:
+                            unverified_tools.add(key)
                 if span_id:
                     _emit(
                         "tool.end",
@@ -2822,10 +3604,26 @@ class WorkbenchRuntimeBridge:
             def observe_tool_error(call: Any) -> None:
                 raw_name = getattr(call, "tool_name", "")
                 kind, name, label = _classify_tool_span(raw_name)
-                if collector.evidence.intent or name.startswith("workbench_"):
+                tool_args = _parse_tool_args_obj(getattr(call, "tool_args", None))
+                args_dict = tool_args if isinstance(tool_args, dict) else {}
+                target_tid = args_dict.get("tab_id") or context_tab_id
+                is_temp_sandbox_tab = bool(
+                    target_tid
+                    and target_tid != context_tab_id
+                    and target_tid in collector.temporary_tab_origins
+                    and collector.read_target_tabs.get(target_tid, "") == ""
+                )
+                if (
+                    not (is_temp_sandbox_tab and name.startswith("browser_"))
+                    and (collector.evidence.intent or name.startswith("workbench_"))
+                ):
                     collector.evidence.failed_tools.add(name)
                 if name.startswith("browser_") or name in _PAGE_ACTIVITY_TOOLS:
-                    unverified_tools.add((name, repr(_parse_tool_args_obj(getattr(call, "tool_args", None)))))
+                    key = (name, repr(tool_args))
+                    if is_temp_sandbox_tab:
+                        unverified_temp_tools.setdefault(target_tid, set()).add(key)
+                    else:
+                        unverified_tools.add(key)
                 span_id, duration_ms = _pop_tool_span(call)
                 if span_id:
                     _emit(
@@ -2902,7 +3700,13 @@ class WorkbenchRuntimeBridge:
             trial_requested = "draft_trial" in payload or bool(
                 prior_plan and prior_plan.draft_id and payload.get("plan_token")
             )
-            api_choices = api_catalog(context_tab_id, captured_apis, referenced_tabs, trial=trial_requested)
+            from .live_source_hydration import (
+                filter_captured_apis_for_live_route,
+                hydrate_page_tap_api_sources,
+                recover_current_page_cdp_apis,
+            )
+            scoped_captured_apis = filter_captured_apis_for_live_route(captured_apis, page_snapshot.get("url"))
+            api_choices = api_catalog(context_tab_id, scoped_captured_apis, referenced_tabs, trial=trial_requested)
             stage_tracker = _TurnStageTracker(_emit)
             stage_tracker_box.append(stage_tracker)
 
@@ -2927,9 +3731,11 @@ class WorkbenchRuntimeBridge:
                 duration_ms: int | None = None,
                 phase: str = "preflight",
                 recovery: dict[str, Any] | None = None,
+                clarification: dict[str, Any] | None = None,
             ) -> None:
                 interactive_guidance_reasons = {
-                    "clarify", "review", "reviewSnapshot", "reviewDraft",
+                    "clarify", "clarifyCancelled", "clarifyInvalidated", "clarifySourceChanged",
+                    "review", "reviewSnapshot", "reviewDraft",
                     "navigationRequired", "chooseMenu", "confirmMenu", "ambiguousTab",
                 }
                 is_policy_or_fault = (
@@ -2968,6 +3774,7 @@ class WorkbenchRuntimeBridge:
                     **({"phase": "preflight"} if is_preflight_block else {}),
                     **({"reason_code": reason} if reason else {}),
                     **({"question": question} if question else {}),
+                    **({"clarification": clarification} if clarification else {}),
                     **({"recovery": recovery} if recovery else {}),
                 })
 
@@ -2978,7 +3785,9 @@ class WorkbenchRuntimeBridge:
             async def planned_stream(inputs: dict):
                 nonlocal requirements, data_run
                 intent = collector.evidence.intent
-                if intent and intent.route == "answer":
+                if collector.oa_draft_review is not None:
+                    yield {"type": "answer", "payload": {"content": "已核对差额，OA 预填建议待复核，尚未提交。"}}
+                elif intent and intent.route == "answer":
                     yield {"type": "answer", "payload": {"content": intent.answer}}
                 elif completed_direct_nav_reply is not None:
                     yield {"type": "answer", "payload": {"content": completed_direct_nav_reply}}
@@ -3053,7 +3862,7 @@ class WorkbenchRuntimeBridge:
             async def _run_agent() -> None:
                 nonlocal reasoning_span_seq, active_reasoning_span_id, next_plan, data_run, requirements, read_timeout
                 nonlocal used_recipe_fast_path, completed_direct_nav_reply
-                nonlocal api_choices, binding, page_snapshot
+                nonlocal api_choices, binding, page_snapshot, user_prompt, effective_query
                 nonlocal app_catalog, available_flows, callable_flows, callable_flows_by_id, explicit_body, hints
                 try:
                     # Fail-fast primary-app enterprise forced-blocker & egress gate BEFORE
@@ -3089,15 +3898,21 @@ class WorkbenchRuntimeBridge:
                     # Build/reuse DeepAgent inside the streaming task so turn.started and live
                     # preparation progress reach the UI immediately instead of blocking for 20-30s.
                     if needs_build:
-                        stage_tracker.start("preparing", "连接当前页面与运行环境", "正在初始化浏览器连接与工具能力")
+                        stage_tracker.start("preparing", "准备运行环境", "正在初始化助手运行环境与工具能力")
                         setattr(collector, "on_build_progress", lambda msg: stage_tracker.update(msg))
                         try:
-                            entry.deep_agent = await self._build_deep_agent(
-                                entry=entry,
-                                agent=agent,
-                                allowed_origins=allowed_origins,
-                                collector=collector,
-                            )
+                            build_kwargs: dict[str, Any] = {
+                                "entry": entry,
+                                "agent": agent,
+                                "allowed_origins": allowed_origins,
+                                "collector": collector,
+                            }
+                            if (
+                                fast_external_web is not None
+                                and "lazy_primary" in inspect.signature(self._build_deep_agent).parameters
+                            ):
+                                build_kwargs["lazy_primary"] = True
+                            entry.deep_agent = await self._build_deep_agent(**build_kwargs)
                         except (Exception, asyncio.CancelledError) as build_exc:
                             stage_tracker.finish("error")
                             with CancelScope(shield=True):
@@ -3148,7 +3963,12 @@ class WorkbenchRuntimeBridge:
                             entry.fallback_prior_history = [] if seeded else loaded_history
                         else:
                             entry.fallback_prior_history = []
-                        if exec_mode == "guided_auto" and entry.browser_mcp is None and collector.read_registered_browser is None:
+                        if (
+                            exec_mode == "guided_auto"
+                            and entry.browser_mcp is None
+                            and collector.read_registered_browser is None
+                            and collector.read_secondary_browser is None
+                        ):
                             prep_detail = (
                                 "未能从应用目录核验当前页面权限，暂不支持自动操作"
                                 if not allowed_origins
@@ -3301,6 +4121,26 @@ class WorkbenchRuntimeBridge:
                                     get_workspace_root_dir(), owner_key=owner_key, app_id=flow_entry.app_id,
                                 )
                                 recipe = await asyncio.to_thread(r_store.get, flow_entry.ref_id)
+                                from jiuwenswarm.genesis_workbench.observed_recipes import (
+                                    check_recipe_execution_permissions,
+                                    select_fresh_recipe_api_after_navigation,
+                                )
+                                perm_ok, perm_code = check_recipe_execution_permissions(
+                                    recipe,
+                                    exec_mode=exec_mode,
+                                    runtime_permissions=collector.runtime_permissions,
+                                    require_ai_callable=True,
+                                )
+                                if not perm_ok:
+                                    if perm_code == "WORKBENCH_REPLAY_NOT_ALLOWED":
+                                        raise WorkbenchError(403, "WORKBENCH_REPLAY_NOT_ALLOWED", "该常用任务已关闭 AI 调用授权")
+                                    return {
+                                        "ok": False,
+                                        "code": perm_code or "FULL_SCOPE_PERMISSION_REQUIRED",
+                                        "flow_id": flow_id,
+                                        "flow_name": recipe.name,
+                                        "error": f"「{recipe.name}」要求全量分页读取，当前模式或权限不足，无法降级为当前页执行。",
+                                    }
 
                                 async def _call_tab_tool(tool_name: str, tool_args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
                                     if flow_entry.tab_id == context_tab_id and flow_entry.app_id == app_id and collector.read_registered_browser is not None:
@@ -3320,15 +4160,26 @@ class WorkbenchRuntimeBridge:
                                             return res_t[0], _parse_browser_json_payload(res_t[1])
                                     return False, {"error": "BROWSER_UNAVAILABLE"}
 
+                                from jiuwenswarm.genesis_workbench.recipe_freshness import select_live_api_for_recipe
+
                                 ok_prof, prof_obj = await _call_tab_tool("workbench_page_profile", {})
                                 cur_url = str(prof_obj.get("url") or "") if ok_prof else ""
                                 ok_apis, apis_obj = await _call_tab_tool("workbench_list_apis", {})
                                 live_apis = apis_obj.get("apis") if (ok_apis and isinstance(apis_obj.get("apis"), list)) else []
-                                matched_api, _ = match_live_api_for_recipe(
-                                    recipe, live_apis, flow_entry.tab_id, current_page_url=cur_url,
+                                sel = select_live_api_for_recipe(
+                                    recipe,
+                                    live_apis,
+                                    flow_entry.tab_id,
+                                    current_page_url=cur_url,
+                                    exec_mode=exec_mode,
+                                    runtime_permissions=collector.runtime_permissions,
+                                    require_ai_callable=True,
+                                    catalog_truncated=len(live_apis) >= 20,
                                 )
+                                matched_api = sel.matched_api if sel.ok else None
                                 if (
-                                    matched_api is None
+                                    not sel.ok
+                                    and sel.status not in {"verified_empty", "permission_denied"}
                                     and recipe.menu_path
                                     and exec_mode == "guided_auto"
                                 ):
@@ -3357,18 +4208,38 @@ class WorkbenchRuntimeBridge:
                                         )
                                         live_apis2 = apis_obj2.get("apis") if (ok_apis2 and isinstance(apis_obj2.get("apis"), list)) else []
                                         cur_url2 = str(nav_meta_c.get("url") or cur_url)
-                                        matched_api, _ = match_live_api_for_recipe(
-                                            recipe, live_apis2 or live_apis, flow_entry.tab_id, current_page_url=cur_url2,
+                                        sel = select_live_api_for_recipe(
+                                            recipe,
+                                            live_apis2,
+                                            flow_entry.tab_id,
+                                            current_page_url=cur_url2,
+                                            exec_mode=exec_mode,
+                                            runtime_permissions=collector.runtime_permissions,
+                                            require_ai_callable=True,
+                                            catalog_truncated=len(live_apis2) >= 20,
                                         )
+                                        matched_api = sel.matched_api if sel.ok else None
+                                if sel.status == "verified_empty":
+                                    return {
+                                        "ok": True,
+                                        "code": "VERIFIED_EMPTY",
+                                        "flow_id": flow_id,
+                                        "flow_name": recipe.name,
+                                        "item_count": 0,
+                                        "total_count": 0,
+                                        "deliverables_pending": bool(recipe.deliverables),
+                                        "message": f"当前筛选条件下「{recipe.name}」确认无记录（0 条），未回读旧数据。",
+                                    }
                                 if matched_api is None:
                                     return {
                                         "ok": False,
                                         "code": "RECIPE_API_NOT_READY",
+                                        "reason": sel.reason or sel.status,
                                         "flow_id": flow_id,
                                         "flow_name": recipe.name,
                                         "error": f"请先在「{flow_entry.app_name}」标签页打开「{' → '.join(recipe.menu_path) or recipe.name}」对应页面，再重试调用。",
                                     }
-                                fetch_all = bool(recipe.full_scope and exec_mode == "guided_auto" and "fetch_paginated" in collector.runtime_permissions)
+                                fetch_all = bool(recipe.full_scope)
                                 cap_args: dict[str, Any] = {
                                     "req_id": str(matched_api.get("reqId") or ""),
                                     "fetch_all_pages": fetch_all,
@@ -3376,6 +4247,9 @@ class WorkbenchRuntimeBridge:
                                     "max_records": 10000,
                                     **({"items_path": recipe.items_path} if recipe.items_path else {}),
                                     **({"page_param": recipe.page_param} if recipe.page_param else {}),
+                                    **({"expected_document_generation": sel.document_generation} if sel.document_generation is not None else {}),
+                                    **({"expected_query_generation": sel.query_generation} if sel.query_generation is not None else {}),
+                                    **({"expected_query_scope_digest": sel.query_scope_digest} if sel.query_scope_digest else {}),
                                 }
                                 ok_cap, cap_obj = await _call_tab_tool("workbench_capture_api", cap_args)
                                 if not ok_cap or cap_obj.get("ok") is not True or not isinstance(cap_obj.get("records"), list):
@@ -3425,8 +4299,6 @@ class WorkbenchRuntimeBridge:
                                 }
 
                             # kind == "automation_flow"
-                            if exec_mode != "guided_auto":
-                                raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "当前为仅查看模式，执行页面操作流程需切换至协同模式")
                             src_ds_id = call_args.get("source_dataset_id")
                             field_map = call_args.get("field_mapping")
                             raw_in = call_args.get("inputs")
@@ -3441,25 +4313,48 @@ class WorkbenchRuntimeBridge:
                                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无法核验目标流程权限")
                                 d_store = DraftStore(get_workspace_root_dir(), flow_binding)
                                 doc, _, _ = await asyncio.to_thread(d_store.load_automation_document, flow_entry.ref_id)
-                                runner = UnifiedAutomationRunner()
-                                res = await asyncio.to_thread(
-                                    runner.execute,
-                                    document=doc,
-                                    namespace=d_store.namespace,
-                                    tab_id=flow_entry.tab_id,
-                                    execution_mode="execute",
-                                    inputs={},
-                                    expected_origin=target_origins[0] if target_origins else None,
-                                )
-                                return {
-                                    "ok": res.get("status") == "completed",
-                                    "kind": "automation_flow",
-                                    "flow_id": flow_id,
-                                    "flow_name": flow_entry.name,
-                                    "app_id": flow_entry.app_id,
-                                    "status": res.get("status"),
-                                    "counters": res.get("counters") or {},
-                                }
+                                if is_strictly_readonly_flow(doc["revision"]["definition"]["steps"]):
+                                    runner = UnifiedAutomationRunner()
+                                    runner.parent_budget = collector.recovery_budget
+                                    runner.application_binding = flow_binding
+                                    runner.cancel_event = entry.active_cancel_event
+                                    res = await asyncio.to_thread(
+                                        runner.execute,
+                                        document=doc,
+                                        namespace=d_store.namespace,
+                                        tab_id=flow_entry.tab_id,
+                                        execution_mode="execute",
+                                        inputs={},
+                                        expected_origin=target_origins[0] if target_origins else None,
+                                    )
+                                    summary = res.get("outcome_summary")
+                                    trav = res.get("traversal")
+                                    strictly_ok = (
+                                        res.get("status") == "completed"
+                                        and (
+                                            not isinstance(summary, dict)
+                                            or sum(int(summary.get(k) or 0) for k in ("failed", "uncertain", "unknown_outcome", "not_started")) == 0
+                                        )
+                                        and (
+                                            not isinstance(trav, dict)
+                                            or not any(isinstance(v, dict) and v.get("state") in {"blocked", "limited"} for v in trav.values())
+                                        )
+                                    )
+                                    return {
+                                        "ok": strictly_ok,
+                                        "kind": "automation_flow",
+                                        "flow_id": flow_id,
+                                        "flow_name": flow_entry.name,
+                                        "app_id": flow_entry.app_id,
+                                        "run_id": res.get("run_id"),
+                                        "status": res.get("status"),
+                                        "stop_reason": res.get("stop_reason"),
+                                        "traversal": trav,
+                                        "outcome_summary": summary,
+                                        "counters": res.get("counters") or {},
+                                    }
+                            if exec_mode != "guided_auto":
+                                raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "当前为仅查看模式，执行页面操作流程需切换至协同模式")
                             src_app_name = ""
                             if isinstance(src_ds_id, str) and src_ds_id.strip():
                                 src_ds_id = src_ds_id.strip()
@@ -3514,6 +4409,7 @@ class WorkbenchRuntimeBridge:
                                 for target in selected_apps if target in open_app_targets
                             ],
                             catalog_apps=catalog_entries,
+                            session_temp_tabs=active_session_temp_tabs,
                             attachments=attachments,
                             image_attachments=collector.image_attachments,
                             prior_history=entry.fallback_prior_history,
@@ -3644,6 +4540,7 @@ class WorkbenchRuntimeBridge:
                             async def _refresh_recipe_live_state(since_seq: int = 0) -> tuple[str, bool]:
                                 nonlocal api_choices, page_snapshot, binding, recipe_tables, recipe_pagination
                                 live_url = str(page_snapshot.get("url") or "").strip()
+                                api_choices = []
                                 if collector.read_registered_browser is None or not allowed_origins:
                                     return live_url, True
                                 try:
@@ -3678,11 +4575,11 @@ class WorkbenchRuntimeBridge:
                                         )
                                         prof_apis = r_prof.get("apis") if isinstance(r_prof.get("apis"), list) else []
                                         raw_list = _parse_browser_json_payload(a_txt).get("apis") if ok_a else None
-                                        if since_seq > 0 and ok_a and isinstance(raw_list, list):
+                                        if since_seq > 0:
                                             # Strictly honor since_seq post-navigation/reload; never fall back to stale profile APIs.
-                                            live_source = raw_list
+                                            live_source = raw_list if (ok_a and isinstance(raw_list, list)) else []
                                         else:
-                                            live_source = raw_list if isinstance(raw_list, list) and raw_list else prof_apis
+                                            live_source = raw_list if isinstance(raw_list, list) else []
                                         merged_live = _merge_profile_api_alignments(live_source, prof_apis)
                                         api_choices = api_catalog(context_tab_id, merged_live, referenced_tabs, trial=False)
                                         if live_url:
@@ -3737,10 +4634,19 @@ class WorkbenchRuntimeBridge:
                                 active_recipe, api_choices, context_tab_id, current_page_url=cur_recipe_url,
                             )
                             navigated_for_recipe = False
+                            from jiuwenswarm.genesis_workbench.recipe_freshness import (
+                                page_route_matches_recipe,
+                            )
+
+                            route_matched, _, _ = page_route_matches_recipe(
+                                recipe_route_template=active_recipe.target_route_template,
+                                recipe_target_url_path=active_recipe.target_url_path,
+                                current_page_url=cur_recipe_url,
+                            )
                             on_target_path = bool(
-                                active_recipe.target_url_path
+                                (active_recipe.target_route_template or active_recipe.target_url_path)
                                 and cur_recipe_url
-                                and _normalize_url_pathname(cur_recipe_url) == _normalize_url_pathname(active_recipe.target_url_path)
+                                and route_matched
                             )
                             # Case S3: Already sitting on target page (or menu-less recipe with unknown target_url_path),
                             # but CDP networkRing has no paginatable capture (e.g., cold MCP attach or stale page_tap).
@@ -3939,8 +4845,8 @@ class WorkbenchRuntimeBridge:
                                             if not origin_ok:
                                                 stop_plan("navigationBlocked", stage="discovering")
                                                 return
-                            if matched_api is None and drift_reason == "page_path_mismatch":
-                                target_label = " → ".join(active_recipe.menu_path) if active_recipe.menu_path else active_recipe.target_url_path
+                            if matched_api is None and drift_reason in {"page_path_mismatch", "unknown_hash_route", "hash_route_rebind_required"}:
+                                target_label = " → ".join(active_recipe.menu_path) if active_recipe.menu_path else (active_recipe.target_route_template or active_recipe.target_url_path)
                                 stop_plan(
                                     "navigationRequired",
                                     target_label or None,
@@ -3950,6 +4856,41 @@ class WorkbenchRuntimeBridge:
                                         "target_menu": list(active_recipe.menu_path),
                                         "original_prompt": active_recipe.original_prompt,
                                         "blocked_url": cur_recipe_url,
+                                    },
+                                )
+                                return
+                            if matched_api is None and drift_reason == "verified_empty_scope" and not contract:
+                                await collector.check_runtime_access()
+                                empty_receipt = {
+                                    "version": 2, "turn_id": turn_id, "request_id": payload.get("turn_request_id"),
+                                    "status": "observed", "facts": [], "sources": [], "missing": [],
+                                    "verified_empty": True, "item_count": 0, "total_count": 0,
+                                    "deliverables_pending": bool(active_recipe.deliverables),
+                                }
+                                _emit("turn.done", {
+                                    "turn_id": turn_id, "wb_session_id": wb_session_id, "mode": exec_mode,
+                                    "artifact_count": 0, "can_compile_skill": False, "verification": empty_receipt,
+                                    "receipt_digest": digest(empty_receipt),
+                                })
+                                return
+                            # G4-02 / G4-05 / G4-10 / G4-12: Scope/freshness/empty failures MUST branch BEFORE LLM rebind!
+                            if matched_api is None and drift_reason in {
+                                "verified_empty_scope",
+                                "query_result_unverified",
+                                "stale_query_generation",
+                                "initiation_unverified",
+                                "catalog_truncated_unverified",
+                                "schema_sample_truncated",
+                            }:
+                                stop_plan(
+                                    "sourceMissing",
+                                    stage="binding",
+                                    recovery={
+                                        "action": "continue_on_current_page",
+                                        "reason": drift_reason,
+                                        "verified_empty": drift_reason == "verified_empty_scope",
+                                        "target_menu": list(active_recipe.menu_path),
+                                        "original_prompt": active_recipe.original_prompt,
                                     },
                                 )
                                 return
@@ -4108,8 +5049,36 @@ class WorkbenchRuntimeBridge:
                                         },
                                     )
                                     return
+                        elif fast_external_web is not None:
+                            intent = TaskIntent(
+                                route="action",
+                                goals=[Goal(kind="action", quote=user_prompt[:400])],
+                            )
+                            _log_workbench_diag(
+                                level=logging.INFO,
+                                session_id=wb_session_id,
+                                turn_id=turn_id,
+                                req_id=safe_req_id,
+                                stage="planning",
+                                reason=f"fast_route=external_web site={fast_external_web.site_label} followup={int(fast_external_web.followup_temp_tab)}",
+                                duration_ms=int((time.monotonic() - turn_t0) * 1000),
+                            )
+                            if fast_external_web.followup_temp_tab:
+                                query += (
+                                    "\n[快速通道：用户正在针对本会话已打开的临时网页标签继续操作。"
+                                    "请直接复用上下文中列出的临时标签 tab_id 执行后续浏览器操作；"
+                                    "若需打开第三方外链，可调用 workbench_open_tab(target={\"kind\":\"url\",\"url\":...}, activate=true)。]"
+                                )
+                            else:
+                                query += (
+                                    f"\n[快速通道：用户明确要求打开外部网页「{fast_external_web.site_label}」"
+                                    f"（{fast_external_web.url_hint}）。请直接调用 workbench_open_tab("
+                                    f"target={{\"kind\":\"url\",\"url\":{json.dumps(fast_external_web.url_hint, ensure_ascii=False)}}}, activate=true) "
+                                    "在隔离的临时会话标签页打开目标网站并完成后续搜索、提取或汇总。"
+                                    "如遇验证码或登录拦截，调用 workbench_request_human_handoff 等待用户完成后继续。]"
+                                )
                         else:
-                            stage_tracker.start("planning", "解析任务目标与当前页面", "正在理解任务意图、目标页面与执行方式")
+                            stage_tracker.start("planning", "理解任务目标", "正在理解需求与执行方式")
                             history, _ = await asyncio.to_thread(_resolve_prior_history, 6)
                             prior_user_requests = [item.get("content", "")[:1200] for item in history if item.get("role") == "user"]
                             prior_clarify = ""
@@ -4381,6 +5350,8 @@ class WorkbenchRuntimeBridge:
                                                  "text": str((item.get("snapshot") or {}).get("textExcerpt") or "")[:800]}
                                                 for item in referenced_tabs],
                                 "mode": exec_mode, "selected_skill": explicit_skill_slug,
+                                **({"can_open_external_web": True} if exec_mode == "guided_auto" and collector.open_tab is not None and not expert_origins else {}),
+                                **({"session_temp_tabs": active_session_temp_tabs} if active_session_temp_tabs else {}),
                                 "role": agent.name, "role_description": agent.description[:500],
                                 "knowledge_available": bool(agent.knowledge_bases),
                                 "snapshot_readers": [
@@ -4430,7 +5401,144 @@ class WorkbenchRuntimeBridge:
                             schema_expanded_once = False
                             expanded_req_ids: set[str] = set()
                             resumed_intent_ok = False
-                            if resumed_ticket is not None:
+
+                            def _issue_and_stop_clarify(
+                                clarify_intent: TaskIntent,
+                                *,
+                                stage_name: str,
+                                fallback_reason: str,
+                                fallback_recovery: dict[str, Any],
+                            ) -> None:
+                                raw_clar = getattr(clarify_intent, "clarification", None)
+                                if isinstance(raw_clar, dict) and raw_clar.get("options"):
+                                    from jiuwenswarm.genesis_workbench.field_clarification import (
+                                        PendingClarificationStore,
+                                    )
+
+                                    clar_store = PendingClarificationStore(entry.session_dir)
+                                    record = clar_store.issue(
+                                        wb_session_id=wb_session_id,
+                                        turn_id=turn_id,
+                                        owner_key=owner_key,
+                                        app_id=app_id,
+                                        agent_id=agent_id,
+                                        mode=exec_mode,
+                                        tab_id=context_tab_id or "",
+                                        original_prompt=user_prompt,
+                                        conflict=raw_clar,
+                                    )
+                                    public_card = clar_store.project_public_card(
+                                        record,
+                                        is_original_session=True,
+                                        owner_key=owner_key,
+                                        app_id=app_id,
+                                    )
+                                    stop_plan(
+                                        "clarify",
+                                        clarify_intent.question,
+                                        stage=stage_name,
+                                        clarification=public_card,
+                                        recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                    )
+                                    return
+                                quick_opts = list(getattr(clarify_intent, "quick_options", None) or [])[:4]
+                                merged_recovery = dict(fallback_recovery)
+                                if quick_opts:
+                                    merged_recovery["quick_options"] = quick_opts
+                                stop_plan(
+                                    fallback_reason,
+                                    clarify_intent.question,
+                                    stage=stage_name,
+                                    recovery=merged_recovery,
+                                )
+
+                            if isinstance(payload.get("_clarified_intent_dump"), dict):
+                                from jiuwenswarm.genesis_workbench.recipe_freshness import normalize_page_route
+
+                                src_meta = payload.get("_clarified_source_meta")
+                                src_meta = src_meta if isinstance(src_meta, dict) else {}
+                                clarified_col = str(payload.get("_clarified_column") or "").strip()
+                                live_url_now = str(page_snapshot.get("url") or "")
+                                live_route_now = normalize_page_route(live_url_now).route_key
+                                live_mismatch_reason = ""
+                                if src_meta.get("page_route") and live_route_now != src_meta["page_route"]:
+                                    live_mismatch_reason = "当前页面路由已变化，原字段选择已失效，请重新发起查询。"
+                                elif src_meta.get("kind") == "api" and src_meta.get("req_id"):
+                                    # Ignore a renderer's cached catalog when resuming a field choice.
+                                    api_choices = []
+                                    if collector.read_registered_browser is not None:
+                                        try:
+                                            async with collector.browser_read_lock:
+                                                ok, data = await asyncio.wait_for(
+                                                    collector.read_registered_browser("workbench_list_apis", {}),
+                                                    timeout=12.0,
+                                                )
+                                            apis = _parse_browser_json_payload(data).get("apis") if ok else None
+                                            if isinstance(apis, list):
+                                                api_choices = api_catalog(context_tab_id, apis, [], trial=False)
+                                        except (TimeoutError, ValueError, WorkbenchError):
+                                            api_choices = []
+                                    matched_live_api = next(
+                                        (
+                                            a for a in (api_choices or [])
+                                            if isinstance(a, dict) and a.get("reqId") == src_meta["req_id"]
+                                        ),
+                                        None,
+                                    )
+                                    if matched_live_api is None or matched_live_api.get("source") == "page_tap":
+                                        live_mismatch_reason = "原数据接口已不可用，字段选择已失效，请重新发起查询。"
+                                    elif isinstance(matched_live_api, dict):
+                                        live_keys = {
+                                            str(k) for k in (matched_live_api.get("sampleKeys") or [])
+                                            if isinstance(k, str)
+                                        }
+                                        if src_meta.get("document_generation") is not None and (
+                                            matched_live_api.get("documentGeneration") != src_meta["document_generation"]
+                                            or matched_live_api.get("initiationVerified") is not True
+                                        ):
+                                            live_mismatch_reason = "页面已变化，请重新发起查询。"
+                                        elif clarified_col and clarified_col not in live_keys:
+                                            live_mismatch_reason = "所选字段已不在当前数据源列中，请重新发起查询。"
+                                        elif (
+                                            src_meta.get("query_generation") is not None
+                                            and matched_live_api.get("queryGeneration") != src_meta["query_generation"]
+                                        ):
+                                            live_mismatch_reason = "页面筛选条件已变化，原字段选择已失效，请重新发起查询。"
+                                        elif (
+                                            src_meta.get("query_scope_digest")
+                                            and matched_live_api.get("queryScopeDigest") != src_meta["query_scope_digest"]
+                                        ):
+                                            live_mismatch_reason = "页面查询口径已变化，原字段选择已失效，请重新发起查询。"
+                                if live_mismatch_reason:
+                                    stop_plan(
+                                        "clarifySourceChanged",
+                                        live_mismatch_reason,
+                                        stage="planning",
+                                        recovery={
+                                            "action": "edit_prompt",
+                                            "original_prompt": str(payload.get("_clarified_original_prompt") or user_prompt),
+                                        },
+                                    )
+                                    return
+                                try:
+                                    intent = TaskIntent.model_validate(payload["_clarified_intent_dump"])
+                                    resumed_intent_ok = True
+                                    clarified_orig = str(payload.get("_clarified_original_prompt") or "").strip()
+                                    if clarified_orig:
+                                        user_prompt = clarified_orig
+                                        effective_query = clarified_orig
+                                except Exception:
+                                    stop_plan(
+                                        "clarifyInvalidated",
+                                        "原字段澄清计划已失效，请重新发起查询。",
+                                        stage="planning",
+                                        recovery={
+                                            "action": "edit_prompt",
+                                            "original_prompt": str(payload.get("_clarified_original_prompt") or user_prompt),
+                                        },
+                                    )
+                                    return
+                            if not resumed_intent_ok and resumed_ticket is not None:
                                 try:
                                     intent = TaskIntent.model_validate(resumed_ticket.intent_dump)
                                     resumed_intent_ok = True
@@ -4531,10 +5639,11 @@ class WorkbenchRuntimeBridge:
                                 duration_ms=int((time.monotonic() - plan_t0) * 1000),
                             )
                             if intent.route == "clarify":
-                                stop_plan(
-                                    "clarify",
-                                    intent.question,
-                                    recovery={"action": "edit_prompt", "original_prompt": user_prompt},
+                                _issue_and_stop_clarify(
+                                    intent,
+                                    stage_name="planning",
+                                    fallback_reason="clarify",
+                                    fallback_recovery={"action": "edit_prompt", "original_prompt": user_prompt},
                                 )
                                 return
                             if (explicit_skill_slug and intent.route != "skill"
@@ -4776,8 +5885,13 @@ class WorkbenchRuntimeBridge:
                                     }
                                     if on_pause_recovery is not None:
                                         on_pause_recovery(manual_rec)
+                                    stop_reason_nav = (
+                                        "identityChanged"
+                                        if nav_err == "WORKBENCH_IDENTITY_CHANGED"
+                                        else (nav_reason or "navigationBlocked")
+                                    )
                                     stop_plan(
-                                        nav_reason or "navigationBlocked",
+                                        stop_reason_nav,
                                         menu_desc or None,
                                         stage="navigating",
                                         exc=ValueError(f"nav_failed={nav_diag_detail}") if nav_diag_detail else None,
@@ -4903,7 +6017,9 @@ class WorkbenchRuntimeBridge:
                                 if not ms_ok:
                                     return
                                 datasets_mapping = {item["alias"]: item["dataset_id"] for item in collected_catalog}
-                                if intent.fill_target is not None:
+                                if collector.oa_draft_review is not None:
+                                    query = ""
+                                elif intent.fill_target is not None:
                                     stage_tracker.start("analyzing", "整理数据并生成跨标签表单预填建议", f"已就绪 {len(collected_catalog)} 份数据集与目标表单")
                                     inspected_forms_payload = [
                                         form_obj.to_llm_payload()
@@ -4935,7 +6051,22 @@ class WorkbenchRuntimeBridge:
                                 used_staged_binding = True
                                 stage_tracker.finish("done", summarize_intent_for_progress(intent))
                                 staged_intent = intent
-                                nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(staged_intent.navigation)
+                                if (
+                                    resume_on_current_page
+                                    and collector.resume_dom_dataset_id
+                                    and resume_tables
+                                ):
+                                    # L3 resume: user already resolved blocker on the target page (possibly on page k or k+1);
+                                    # do NOT re-click the sidebar menu, which would reset pagination back to page 1.
+                                    nav_ok = True
+                                    nav_meta = {
+                                        "url": str(page_snapshot.get("url") or ""),
+                                        "already_on_target": True,
+                                        "nav_start_seq": 0,
+                                    }
+                                    menu_desc = " → ".join(active_menu_path) if active_menu_path else ""
+                                else:
+                                    nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(staged_intent.navigation)
                                 if not nav_ok:
                                     return
                                 stage_tracker.start("discovering", "读取目标页面结构与接口")
@@ -5005,6 +6136,73 @@ class WorkbenchRuntimeBridge:
                                         )
                                         if has_business_api or (not is_spa_post_nav and tables_summary):
                                             break
+                                need_existing_page_cdp_recover = (
+                                    not has_business_api
+                                    and collector.read_registered_browser is not None
+                                    and (
+                                        nav_meta.get("already_on_target") is True
+                                        or (not bool(nav_meta.get("doc_replaced")) and bool(tables_summary))
+                                    )
+                                )
+                                if need_existing_page_cdp_recover:
+                                    # When the user was already on the target page (clicking an active SPA menu
+                                    # did not trigger a new XHR after nav_start_seq) or CDP attached cold, reuse
+                                    # a warm current-route CDP capture or perform a single bounded safe reload.
+                                    allow_target_reload = bool(
+                                        exec_mode == "guided_auto"
+                                        and "navigate" in collector.runtime_permissions
+                                    )
+                                    rec_prof, rec_apis_raw, rec_tbls, rec_choices, rec_reloaded, rec_unsafe = (
+                                        await recover_current_page_cdp_apis(
+                                            collector,
+                                            context_tab_id=context_tab_id,
+                                            referenced_tabs=referenced_tabs,
+                                            allowed_origins=allowed_origins,
+                                            live_url=str(nav_meta.get("url") or fresh_profile.get("url") or page_snapshot.get("url") or ""),
+                                            trial_requested=trial_requested,
+                                            allow_reload=allow_target_reload,
+                                            merge_alignments=_merge_profile_api_alignments,
+                                            settle_max_retries=_DISCOVER_SETTLE_MAX_RETRIES,
+                                            settle_interval_s=_DISCOVER_SETTLE_INTERVAL_S,
+                                            on_status=stage_tracker.update,
+                                        )
+                                    )
+                                    if rec_unsafe:
+                                        stage_tracker.finish("error")
+                                        _emit("turn.incomplete", {
+                                            "code": "WORKBENCH_PAGE_READ_UNVERIFIED",
+                                            "pending_operations": [{
+                                                "operation_id": f"reload_{uuid.uuid4().hex[:6]}",
+                                                "tool": "workbench_reload_current_page",
+                                                "tab_id": collector.context_tab_id or "",
+                                            }],
+                                            "discard_summary": True,
+                                            "detail_key": "workbenchRuntime.outcomeUnverified",
+                                            "recoverable": True,
+                                        })
+                                        return
+                                    if any(
+                                        not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
+                                        for a in rec_choices
+                                    ):
+                                        fresh_profile = rec_prof or fresh_profile
+                                        fresh_apis_raw = rec_apis_raw
+                                        if rec_tbls:
+                                            tables_summary = rec_tbls
+                                        api_choices = rec_choices
+                                        has_business_api = True
+                                        _log_workbench_diag(
+                                            level=logging.INFO,
+                                            session_id=wb_session_id,
+                                            turn_id=turn_id,
+                                            req_id=safe_req_id,
+                                            stage="discovering_cdp_recover",
+                                            reason=(
+                                                f"reloaded={int(rec_reloaded)} apis={len(api_choices)} "
+                                                f"already_on_target={int(bool(nav_meta.get('already_on_target')))}"
+                                            ),
+                                            duration_ms=int((time.monotonic() - turn_t0) * 1000),
+                                        )
                                 fresh_url = str(nav_meta.get("url") or fresh_profile.get("url") or page_snapshot.get("url") or "")
                                 if isinstance(fresh_profile.get("enum_dictionaries"), list):
                                     collector.enum_dictionaries = [
@@ -5216,11 +6414,11 @@ class WorkbenchRuntimeBridge:
                                 if isinstance(fresh_context.get("apis"), list):
                                     api_choices = fresh_context["apis"]
                                 if intent.route == "clarify":
-                                    stop_plan(
-                                        "sourceFieldUnresolved",
-                                        intent.question,
-                                        stage="binding",
-                                        recovery={
+                                    _issue_and_stop_clarify(
+                                        intent,
+                                        stage_name="binding",
+                                        fallback_reason="sourceFieldUnresolved",
+                                        fallback_recovery={
                                             "action": "continue_on_current_page",
                                             "original_prompt": user_prompt,
                                             "blocked_url": fresh_url,
@@ -5436,6 +6634,40 @@ class WorkbenchRuntimeBridge:
                                             resolved_labels.setdefault(bm.value_column, dg.value_hint.strip())
                             collector.field_labels = resolved_labels
                             collector.evidence.field_labels = dict(resolved_labels)
+                            if not trial and collector.read_registered_browser is not None:
+                                intent, api_choices, hydrate_unsafe = await hydrate_page_tap_api_sources(
+                                    intent,
+                                    api_choices,
+                                    collector,
+                                    context_tab_id=context_tab_id,
+                                    referenced_tabs=referenced_tabs,
+                                    allowed_origins=allowed_origins,
+                                    live_url=str(page_snapshot.get("url") or ""),
+                                    trial_requested=trial_requested,
+                                    allow_reload=bool(
+                                        exec_mode == "guided_auto"
+                                        and "navigate" in collector.runtime_permissions
+                                    ),
+                                    settle_max_retries=_DISCOVER_SETTLE_MAX_RETRIES,
+                                    settle_interval_s=_DISCOVER_SETTLE_INTERVAL_S,
+                                    on_status=stage_tracker.update,
+                                    diag_context=diag_ctx,
+                                )
+                                if hydrate_unsafe:
+                                    stage_tracker.finish("error")
+                                    _emit("turn.incomplete", {
+                                        "code": "WORKBENCH_PAGE_READ_UNVERIFIED",
+                                        "pending_operations": [{
+                                            "operation_id": f"reload_{uuid.uuid4().hex[:6]}",
+                                            "tool": "workbench_reload_current_page",
+                                            "tab_id": collector.context_tab_id or "",
+                                        }],
+                                        "discard_summary": True,
+                                        "detail_key": "workbenchRuntime.outcomeUnverified",
+                                        "recoverable": True,
+                                    })
+                                    return
+                                collector.evidence.intent = intent
                             try:
                                 source = intent.sources[0] if intent.sources else None
                                 adapter = readers.get((source.server, source.tool)) if isinstance(source, McpRead) else None
@@ -5598,6 +6830,7 @@ class WorkbenchRuntimeBridge:
                                         final_text = ""
                                     if ((collector.full_scope_unverified and not collector.can_deliver_observed_review)
                                             or collector.unverified_page_reads or unverified_tools
+                                            or any(unverified_temp_tools.values())
                                             or collector.evidence.pending_operations
                                             or collector.pending_effects or collector.report_failures
                                             or (collector.calculation_pending and not collector.can_deliver_observed_review)
@@ -5659,15 +6892,24 @@ class WorkbenchRuntimeBridge:
                         detail_reason = (
                             raw_reason if raw_reason in _SURFACED_COLLECTION_REASON_KEYS else "FULL_SCOPE_UNVERIFIED"
                         )
+                        recovery_payload = _build_collection_resume_recovery(
+                            collector,
+                            reason=detail_reason,
+                            original_prompt=user_prompt,
+                            context_tab_id=context_tab_id,
+                        )
                         _emit("turn.incomplete", {
                             "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED",
                             "discard_summary": True,
                             "detail_key": f"workbenchCollection.reason.{detail_reason}",
                             **({"reason_code": detail_reason} if detail_reason != "FULL_SCOPE_UNVERIFIED" else {}),
+                            **({"recovery": recovery_payload} if recovery_payload is not None else {}),
                             "recoverable": True,
                         })
                         return
-                    if (collector.unverified_page_reads or unverified_tools or collector.evidence.pending_operations
+                    if (collector.unverified_page_reads or unverified_tools
+                            or any(unverified_temp_tools.values())
+                            or collector.evidence.pending_operations
                             or active_tool_spans or tool_span_stack):
                         _emit("turn.incomplete", {
                             "code": "WORKBENCH_PAGE_READ_UNVERIFIED",
@@ -5721,6 +6963,20 @@ class WorkbenchRuntimeBridge:
                         return
                     verification = None
                     if runtime_session is not None:
+                        temp_sandbox_browsing_reply = (
+                            used_temp_sandbox_tab_in_turn
+                            and has_temp_tab_read_in_turn
+                            and not touched_enterprise_tab_in_turn
+                            and not opened_app_tab_in_turn
+                            and not contract
+                            and not collector.delivered_artifacts
+                            and not collector.evidence.sources
+                            and not collector.evidence.results
+                            and not collector.fill_plan
+                            and not collector.requires_human_submit
+                            and has_answer
+                        )
+                        collector.evidence.external_web_browsing = temp_sandbox_browsing_reply
                         verification = await asyncio.to_thread(
                             collector.evidence.evaluate, entry.session_dir, user_prompt, has_answer,
                         )
@@ -5729,10 +6985,15 @@ class WorkbenchRuntimeBridge:
                             verification["candidate"] = None
                             if not (tool_span_seq or collector.step_counter or collector.delivered_artifacts):
                                 verification.update(status="incomplete", missing=["execution"])
-                        if verification["status"] == "reply" and completed_direct_nav_reply is None and (
-                            claims_execution(final_text) or hints and not hints.advice
-                            and not (collector.step_counter or tool_span_seq or collector.delivered_artifacts)
-                            and (any(c.isdigit() for c in final_text) or re.search("一致|成功", final_text))
+                        if (
+                            verification["status"] == "reply"
+                            and completed_direct_nav_reply is None
+                            and not temp_sandbox_browsing_reply
+                            and (
+                                claims_execution(final_text) or hints and not hints.advice
+                                and not (collector.step_counter or tool_span_seq or collector.delivered_artifacts)
+                                and (any(c.isdigit() for c in final_text) or re.search("一致|成功", final_text))
+                            )
                         ):
                             verification.update(status="incomplete", missing=["execution"])
                         if verification["status"] == "reply" and (tool_span_seq or collector.step_counter or collector.delivered_artifacts):
@@ -5743,7 +7004,7 @@ class WorkbenchRuntimeBridge:
                                                         "search_workbench_knowledge", "workbench_ocr_image_attachment"})
                                 and not collector.fill_plan and not collector.requires_human_submit
                             )
-                            if explanation:
+                            if explanation or temp_sandbox_browsing_reply:
                                 verification["advice_only"] = True
                             else:
                                 verification["status"] = "observed"
@@ -5772,6 +7033,15 @@ class WorkbenchRuntimeBridge:
                             )
                         verification["request_id"] = payload.get("turn_request_id")
                         await collector.check_runtime_access()
+                        if collector.oa_draft_review and verification["status"] == "observed":
+                            inspected = collector.inspected_target_forms[collector.fill_plan_target_tab_id]
+                            collector.emit_event("ui.fill_plan", {
+                                "fill_plan": collector.fill_plan,
+                                "target_fill_guard": inspected.fill_guard,
+                                "target_app_id": inspected.app_id, "target_tab_id": inspected.tab_id,
+                                "target_app_name": inspected.app_name, "target_url_path": inspected.url_path,
+                                "requires_human_submit": True, "oa_draft_review": collector.oa_draft_review,
+                            })
                         if verification["status"] == "incomplete":
                             missing_tags = ",".join(str(m) for m in (verification.get("missing") or [])[:6]) or "unknown"
                             _log_workbench_diag(
@@ -5859,6 +7129,7 @@ class WorkbenchRuntimeBridge:
                                 nav_fingerprint=active_nav_fingerprint,
                                 field_labels=collector.field_labels,
                                 replaces_recipe_id=active_recipe.recipe_id if (active_recipe and recipe_drifted) else None,
+                                expected_digest=active_recipe.digest if (active_recipe and recipe_drifted) else None,
                                 replaces_recipe_name=active_recipe.name if (active_recipe and recipe_drifted) else None,
                             )
                     if (verification or {}).get("status") in {"verified", "observed"} or (
@@ -5947,9 +7218,15 @@ class WorkbenchRuntimeBridge:
                     )
                     _emit("turn.error", {
                         "code": exc.code, "discard_summary": True, "recoverable": True,
-                        "detail_key": "workbenchVerification.unmet" if exc.code in {
-                            "WORKBENCH_EVIDENCE_CHANGED", "WORKBENCH_ARTIFACT_CHANGED", "CALCULATION_CHECK_FAILED",
-                        } else "workbenchRuntime.bindingUnavailable",
+                        "detail_key": (
+                            "workbenchVerification.unmet"
+                            if exc.code in {
+                                "WORKBENCH_EVIDENCE_CHANGED",
+                                "WORKBENCH_ARTIFACT_CHANGED",
+                                "CALCULATION_CHECK_FAILED",
+                            }
+                            else _RUNTIME_DETAIL_KEYS.get(exc.code, "workbenchRuntime.bindingUnavailable")
+                        ),
                     })
                 except asyncio.CancelledError:
                     stage_tracker.finish("error")
@@ -6379,12 +7656,97 @@ def register_workbench_http_routes(app: FastAPI) -> None:
         except (TypeError, ValueError, OSError, RecursionError):
             return _runtime_error(WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "Invalid automation revision"))
 
+    def _resolve_authorized_origins(app_id_v: str, agent_id_v: str) -> list[str] | None:
+        origins_fn = getattr(bridge.execution, "origins_for", None)
+        agent_fn = getattr(bridge.execution, "agent_for", None)
+        if callable(origins_fn) and callable(agent_fn):
+            return [o for o in (origins_fn(app_id_v, agent_fn(agent_id_v)) or []) if isinstance(o, str) and o]
+        return None
+
+    def _verify_automation_origin(
+        app_id_v: str,
+        agent_id_v: str,
+        expected_origin: str | None,
+        *,
+        require_origin: bool,
+    ) -> None:
+        clean_origin = str(expected_origin or "").strip()
+        if require_origin and not clean_origin:
+            raise WorkbenchError(403, "WORKBENCH_ORIGIN_MISMATCH", "缺少受信任的目标页面来源")
+        allowed = _resolve_authorized_origins(app_id_v, agent_id_v)
+        if allowed is None:
+            return
+        if require_origin and not allowed:
+            raise WorkbenchError(403, "WORKBENCH_ORIGIN_MISMATCH", "当前应用未配置受信任的页面来源")
+        if clean_origin and clean_origin.lower() not in {o.lower() for o in allowed}:
+            raise WorkbenchError(403, "WORKBENCH_ORIGIN_MISMATCH", "目标页面来源不在该应用授权范围内")
+
+    def automation_runner_for(
+        scope: dict,
+        store: DraftStore,
+        workspace: Path,
+        args: tuple,
+        *,
+        expected_origin: str | None = None,
+        require_write_mode: bool = False,
+        allow_controlled_exports: bool = False,
+        document: dict[str, Any] | None = None,
+    ) -> UnifiedAutomationRunner:
+        runner = UnifiedAutomationRunner()
+        runner.application_binding = scope
+        runner.token_store = ConfirmationTokenStore(workspace, store.namespace)
+        runner.evidence_store = TrialEvidenceStore(workspace, store.namespace)
+        runner.dataset_store = AutomationDatasetStore(workspace, store.namespace)
+        runner.write_contracts = dict(getattr(bridge.execution, "automation_write_contracts", {}))
+        runner.field_rules = dict(getattr(bridge.execution, "automation_field_rules", runner.field_rules))
+
+        if (
+            allow_controlled_exports
+            and args[2] == "guided_auto"
+            and str(expected_origin or "").strip()
+            and isinstance(document, dict)
+        ):
+            from jiuwenswarm.genesis_workbench.automation_runner import (
+                collect_all_controlled_export_step_ids,
+            )
+
+            doc_steps = ((document.get("revision") or {}).get("definition") or {}).get("steps") or []
+            export_step_ids = collect_all_controlled_export_step_ids(doc_steps)
+            if export_step_ids:
+                export_dir = (workspace / "automation_exports" / store.namespace).resolve()
+                export_dir.mkdir(parents=True, exist_ok=True)
+                runner.export_session_dir = export_dir
+                runner.authorized_export_steps = set(export_step_ids)
+
+        require_guided = bool(require_write_mode or allow_controlled_exports)
+
+        def reauthorize() -> bool:
+            Lifecycle(store, bridge.execution).require("design")
+            if require_guided and args[2] != "guided_auto":
+                return False
+            _verify_automation_origin(args[0], args[1], expected_origin, require_origin=require_guided)
+            return bridge.execution.draft_binding(*args) == scope
+
+        runner.reauthorize = reauthorize
+        return runner
+
+    def _strict_draft_binding(*bind_args: Any) -> dict[str, str]:
+        try:
+            return bridge.execution.draft_binding(*bind_args, strict_catalog=True)
+        except TypeError:
+            return bridge.execution.draft_binding(*bind_args)
+
     @router.post("/task-drafts/automation/{draft_id}/preflight", dependencies=[Depends(_require_same_origin)])
     async def preflight_automation_draft(draft_id: str, request: Request) -> JSONResponse:
         try:
             spec = AutomationPreflightRequest.model_validate(await _request_object(request))
+            if spec.mode != "guided_auto":
+                raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "当前为仅查看模式，执行写入预检需切换至协同模式")
             args = (spec.app_id, spec.agent_id, spec.mode)
-            scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
+            scope = await asyncio.to_thread(_strict_draft_binding, *args)
+            await asyncio.to_thread(
+                _verify_automation_origin, spec.app_id, spec.agent_id, spec.expected_origin, require_origin=True,
+            )
             workspace = get_workspace_root_dir()
             store = DraftStore(workspace, scope)
             await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
@@ -6392,20 +7754,27 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             body = doc["revision"]["definition"]
             policy = body.get("policy") or {}
             risk_tier = str(policy.get("risk_tier") or "readonly")
-            evidence_store = TrialEvidenceStore(workspace, store.namespace)
-            token_store = ConfirmationTokenStore(workspace, store.namespace)
-            issued = await asyncio.to_thread(
-                token_store.issue,
-                definition_digest=ref["definition_digest"],
-                inputs=spec.inputs,
-                tab_id=spec.tab_id,
+            category = automation_admission(body["steps"])
+            runner = automation_runner_for(
+                scope,
+                store,
+                workspace,
+                args,
                 expected_origin=spec.expected_origin,
-                risk_tier=risk_tier,
-                require_trial_evidence=True,
-                evidence_store=evidence_store,
+                require_write_mode=category == "write_or_interactive",
+                allow_controlled_exports=category == "controlled_export",
+                document=doc,
             )
-            if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
+            issued = await asyncio.to_thread(
+                runner.preflight, document=doc, namespace=store.namespace, tab_id=spec.tab_id,
+                expected_origin=spec.expected_origin, inputs=spec.inputs, execution_mode=spec.execution_mode,
+                sample_limit=spec.sample_limit, dataset_id=spec.dataset_id, dataset_binding=spec.dataset_binding,
+                resume_run_id=spec.resume_run_id, resume_from_human=spec.resume_from_human, draft_id=draft_id,
+            )
+            if await asyncio.to_thread(_strict_draft_binding, *args) != scope:
                 raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
+            if category != "write_or_interactive":
+                return JSONResponse(issued, headers={"Cache-Control": "no-store"})
             return JSONResponse(
                 {
                     "draft_id": draft_id,
@@ -6419,6 +7788,10 @@ def register_workbench_http_routes(app: FastAPI) -> None:
                     "confirmation_token": issued["confirmation_token"],
                     "expires_in_seconds": issued["expires_in_seconds"],
                     "trial_evidence": issued["evidence"],
+                    "execution_mode": issued["execution_mode"],
+                    "approved_keys": issued["approved_keys"],
+                    "total": issued["total"],
+                    "prior_confirmed": issued["prior_confirmed"],
                 },
                 headers={"Cache-Control": "no-store"},
             )
@@ -6440,15 +7813,40 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             store = DraftStore(workspace, scope)
             await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
             doc, ref, _ = await asyncio.to_thread(store.load_automation_document, draft_id)
-            risk_tier = ((doc.get("revision") or {}).get("definition") or {}).get("policy", {}).get("risk_tier")
-            evidence_store = TrialEvidenceStore(workspace, store.namespace)
-            dataset_store = AutomationDatasetStore(workspace, store.namespace)
-            runner = UnifiedAutomationRunner()
-            if runner.evidence_store is None:
-                runner.evidence_store = evidence_store
-            if runner.dataset_store is None:
-                runner.dataset_store = dataset_store
-
+            category = automation_admission(doc["revision"]["definition"]["steps"])
+            readonly_flow = category == "strict_readonly"
+            is_controlled_export_only = category == "controlled_export"
+            needs_guided_mode = (
+                not spec.single_step_id
+                and spec.execution_mode != "dry_run"
+                and not readonly_flow
+            )
+            needs_write_confirmation = needs_guided_mode and not is_controlled_export_only
+            if needs_guided_mode and spec.mode != "guided_auto":
+                raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "当前为仅查看模式，执行导出或写入流程需切换至协同模式")
+            if needs_write_confirmation and not spec.confirm_write_batch:
+                raise WorkbenchError(403, "WORKBENCH_WRITE_CONFIRMATION_REQUIRED", "请确认本次真实写入范围")
+            if needs_write_confirmation:
+                strict_scope = await asyncio.to_thread(_strict_draft_binding, *args)
+                if strict_scope != scope:
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "应用权限已变化")
+            await asyncio.to_thread(
+                _verify_automation_origin,
+                spec.app_id,
+                spec.agent_id,
+                spec.expected_origin,
+                require_origin=needs_guided_mode,
+            )
+            # Plan A scope: only flows made purely of read-only steps plus controlled exports are auto-authorized.
+            # Mixed write flows, loops containing exports and single-step inspection never receive export authority.
+            allow_controlled_exports = bool(needs_guided_mode and is_controlled_export_only)
+            runner = automation_runner_for(
+                scope, store, workspace, args,
+                expected_origin=spec.expected_origin,
+                require_write_mode=needs_write_confirmation,
+                allow_controlled_exports=allow_controlled_exports,
+                document=doc,
+            )
             if spec.single_step_id:
                 result = await asyncio.to_thread(
                     runner.execute_single_step,
@@ -6463,44 +7861,6 @@ def register_workbench_http_routes(app: FastAPI) -> None:
                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
                 return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
-            run_id_override: str | None = None
-            if spec.resume_run_id:
-                existing_state = await asyncio.to_thread(runner.run_store.get_state, spec.resume_run_id)
-                if existing_state.get("namespace") != store.namespace:
-                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无法跨账号或应用续跑")
-                if existing_state.get("definition_digest") and existing_state.get("definition_digest") != ref["definition_digest"]:
-                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "流程版本已变更，无法沿用旧运行续跑")
-                if risk_tier == "write_batch" and spec.execution_mode == "execute" and existing_state.get("execution_mode") != "execute":
-                    raise WorkbenchError(
-                        403,
-                        "WORKBENCH_WRITE_CONFIRMATION_REQUIRED",
-                        "无法使用预演或试跑记录跳过放量确认，请先完成放量预检确认",
-                    )
-            elif risk_tier == "write_batch" and spec.execution_mode == "execute":
-                if not spec.confirmation_token:
-                    raise WorkbenchError(
-                        403,
-                        "WORKBENCH_WRITE_CONFIRMATION_REQUIRED",
-                        "受控批量写操作正式放量前必须先完成预演/试跑并获取一次性确认令牌",
-                    )
-                req_id = spec.request_id or f"req_{uuid.uuid4().hex[:16]}"
-                planned_run_id = f"run_{uuid.uuid4().hex[:12]}"
-                token_store = ConfirmationTokenStore(workspace, store.namespace)
-                replayed, effective_run_id = await asyncio.to_thread(
-                    token_store.consume,
-                    spec.confirmation_token,
-                    definition_digest=ref["definition_digest"],
-                    inputs=spec.inputs,
-                    tab_id=spec.tab_id,
-                    expected_origin=spec.expected_origin,
-                    request_id=req_id,
-                    run_id=planned_run_id,
-                )
-                if replayed:
-                    result = await asyncio.to_thread(runner.snapshot_result, effective_run_id, store.namespace)
-                    return JSONResponse({**result, "replayed": True}, headers={"Cache-Control": "no-store"})
-                run_id_override = effective_run_id
-
             result = await asyncio.to_thread(
                 runner.execute,
                 document=doc,
@@ -6511,9 +7871,12 @@ def register_workbench_http_routes(app: FastAPI) -> None:
                 inputs=spec.inputs,
                 expected_origin=spec.expected_origin,
                 resume_run_id=spec.resume_run_id,
-                run_id_override=run_id_override,
+                confirmation_token=spec.confirmation_token,
+                request_id=spec.request_id,
                 resume_from_human=spec.resume_from_human,
                 dataset_id=spec.dataset_id,
+                dataset_binding=spec.dataset_binding,
+                draft_id=draft_id,
             )
             if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
                 raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
@@ -6530,17 +7893,21 @@ def register_workbench_http_routes(app: FastAPI) -> None:
     async def resolve_automation_unknown_row(run_id: str, request: Request) -> JSONResponse:
         try:
             spec = ResolveUnknownRowRequest.model_validate(await _request_object(request))
+            if spec.mode != "guided_auto":
+                raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "人工核对业务写入结果需在协同模式下执行")
             args = (spec.app_id, spec.agent_id, spec.mode)
             scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
             store = DraftStore(get_workspace_root_dir(), scope)
             await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
-            runner = UnifiedAutomationRunner()
+            runner = automation_runner_for(scope, store, get_workspace_root_dir(), args, require_write_mode=False)
             out = await asyncio.to_thread(
                 runner.resolve_unknown_row,
                 run_id=run_id,
                 namespace=store.namespace,
                 row_key_hash=spec.row_key_hash,
                 resolution=spec.resolution,
+                evidence_ref=spec.evidence_ref,
+                expected_seq=spec.expected_seq,
             )
             if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
                 raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
@@ -6557,17 +7924,28 @@ def register_workbench_http_routes(app: FastAPI) -> None:
         try:
             args = (app_id, agent_id, mode)
             scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
-            store = DraftStore(get_workspace_root_dir(), scope)
+            workspace = get_workspace_root_dir()
+            store = DraftStore(workspace, scope)
             await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
-            runner = UnifiedAutomationRunner()
+            runner = automation_runner_for(scope, store, workspace, args, require_write_mode=False)
 
             def build_xlsx() -> bytes:
-                state = runner.run_store.get_state(run_id)
-                if state.get("namespace") != store.namespace:
+                try:
+                    peek_state = runner.run_store.get_state(run_id)
+                except FileNotFoundError as exc:
+                    raise WorkbenchError(404, "WORKBENCH_RUN_NOT_FOUND", "未找到对应的运行记录") from exc
+                if peek_state.get("namespace") != store.namespace:
                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权导出其他账号或应用的账本")
-                ledger = RowLedger(runner.run_store._resolve_run_dir(run_id) / "ledger.jsonl", recover_dangling=False)
+                with runner.run_store.claim_workbench_execution(run_id):
+                    state = runner.run_store.get_state(run_id)
+                    if state.get("namespace") != store.namespace:
+                        raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权导出其他账号或应用的账本")
+                    if state.get("status") == "running":
+                        raise WorkbenchError(409, "WORKBENCH_RUN_BUSY", "任务正在写入账本，请稍后重试导出")
+                    ledger = RowLedger(runner.run_store._resolve_run_dir(run_id) / "ledger.jsonl", recover_dangling=False)
+                receipt = build_run_receipt(run_id, state, ledger)
                 final_rows = [r for r in ledger.entries if r.get("phase") == "final"]
-                return export_ledger_xlsx(run_id=run_id, state=state, ledger_rows=final_rows)
+                return export_ledger_xlsx(run_id=run_id, state=state, ledger_rows=final_rows, receipt=receipt)
 
             content = await asyncio.to_thread(build_xlsx)
             if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
@@ -6618,6 +7996,165 @@ def register_workbench_http_routes(app: FastAPI) -> None:
         except (TypeError, ValueError, OSError):
             return _runtime_error(WorkbenchError(400, "WORKBENCH_DATASET_INVALID", "Invalid dataset upload"))
 
+    @router.get("/task-drafts/automation/runs/{run_id}")
+    async def get_automation_run_detail(
+        run_id: str,
+        app_id: str,
+        agent_id: str,
+        mode: str = "guided_auto",
+    ) -> JSONResponse:
+        try:
+            args = (app_id, agent_id, mode)
+            scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
+            workspace = get_workspace_root_dir()
+            store = DraftStore(workspace, scope)
+            await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
+            from jiuwenswarm.genesis_workbench.automation_runner import RowLedger, project_run_receipt
+
+            runner = automation_runner_for(scope, store, workspace, args, require_write_mode=False)
+            run_store = runner.run_store
+
+            def load_projected() -> dict[str, Any]:
+                try:
+                    peek_state = run_store.get_state(run_id)
+                except FileNotFoundError as exc:
+                    raise WorkbenchError(404, "WORKBENCH_RUN_NOT_FOUND", "未找到对应的运行记录") from exc
+                except ValueError as exc:
+                    raise WorkbenchError(400, "WORKBENCH_RUN_INVALID", "运行标识格式无效") from exc
+                if peek_state.get("namespace") != store.namespace:
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权查看其他账号或应用的运行详情")
+                with run_store.claim_workbench_execution(run_id):
+                    state = run_store.get_state(run_id)
+                    if state.get("namespace") != store.namespace:
+                        raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权查看其他账号或应用的运行详情")
+                    run_dir = run_store._resolve_run_dir(run_id)
+                    ledger = RowLedger(run_dir / "ledger.jsonl", recover_dangling=False)
+                    return project_run_receipt(run_id, state, ledger, audience="operator_card")
+
+            view = await asyncio.to_thread(load_projected)
+            if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
+            return JSONResponse(view, headers={"Cache-Control": "no-store"})
+        except WorkbenchError as exc:
+            return _runtime_error(exc)
+
+    @router.get("/task-drafts/automation/runs/{run_id}/ledger")
+    async def get_automation_run_ledger(
+        run_id: str,
+        app_id: str,
+        agent_id: str,
+        mode: str = "guided_auto",
+        view: str = "issues",
+        error_category: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> JSONResponse:
+        try:
+            args = (app_id, agent_id, mode)
+            scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
+            workspace = get_workspace_root_dir()
+            store = DraftStore(workspace, scope)
+            await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
+            from jiuwenswarm.genesis_workbench.automation_history import query_ledger_snapshot
+            from jiuwenswarm.genesis_workbench.automation_runner import RowLedger
+
+            runner = automation_runner_for(scope, store, workspace, args, require_write_mode=False)
+            run_store = runner.run_store
+
+            def load_and_query() -> dict[str, Any]:
+                try:
+                    peek_state = run_store.get_state(run_id)
+                except FileNotFoundError as exc:
+                    raise WorkbenchError(404, "WORKBENCH_RUN_NOT_FOUND", "未找到对应的运行记录") from exc
+                except ValueError as exc:
+                    raise WorkbenchError(400, "WORKBENCH_RUN_INVALID", "运行标识格式无效") from exc
+                if peek_state.get("namespace") != store.namespace:
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权查看其他账号或应用的账本")
+                with run_store.claim_workbench_execution(run_id):
+                    state = run_store.get_state(run_id)
+                    if state.get("namespace") != store.namespace:
+                        raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权查看其他账号或应用的账本")
+                    if state.get("status") == "running":
+                        raise WorkbenchError(409, "WORKBENCH_RUN_BUSY", "任务正在写入账本，请稍后重试")
+                    run_dir = run_store._resolve_run_dir(run_id)
+                    ledger = RowLedger(run_dir / "ledger.jsonl", recover_dangling=False)
+                # Paginate verified in-memory snapshot outside execution lock (§5.8).
+                return query_ledger_snapshot(
+                    run_id=run_id,
+                    namespace=store.namespace,
+                    state=state,
+                    ledger=ledger,
+                    view=view,
+                    error_category=error_category,
+                    cursor=cursor,
+                    limit=limit,
+                )
+
+            out = await asyncio.to_thread(load_and_query)
+            if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
+            return JSONResponse(out, headers={"Cache-Control": "no-store"})
+        except WorkbenchError as exc:
+            return _runtime_error(exc)
+        except (TypeError, ValueError, OSError):
+            return _runtime_error(WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "Invalid ledger query"))
+
+    @router.get("/task-drafts/automation/{draft_id}/history")
+    async def get_automation_draft_history(
+        draft_id: str,
+        app_id: str,
+        agent_id: str,
+        mode: str = "guided_auto",
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> JSONResponse:
+        try:
+            args = (app_id, agent_id, mode)
+            scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
+            workspace = get_workspace_root_dir()
+            store = DraftStore(workspace, scope)
+            await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
+            out = await asyncio.to_thread(
+                store.list_automation_history,
+                draft_id,
+                cursor=cursor,
+                limit=limit,
+            )
+            if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
+            return JSONResponse(out, headers={"Cache-Control": "no-store"})
+        except WorkbenchError as exc:
+            return _runtime_error(exc)
+        except (TypeError, ValueError, OSError):
+            return _runtime_error(WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "Invalid history query"))
+
+    @router.get("/task-drafts/automation/{draft_id}/revisions/{target_draft_id}")
+    async def get_automation_historical_revision(
+        draft_id: str,
+        target_draft_id: str,
+        app_id: str,
+        agent_id: str,
+        mode: str = "guided_auto",
+    ) -> JSONResponse:
+        try:
+            args = (app_id, agent_id, mode)
+            scope = await asyncio.to_thread(bridge.execution.draft_binding, *args)
+            workspace = get_workspace_root_dir()
+            store = DraftStore(workspace, scope)
+            await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
+            out = await asyncio.to_thread(
+                store.load_historical_automation_revision,
+                draft_id,
+                target_draft_id,
+            )
+            if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
+            return JSONResponse(out, headers={"Cache-Control": "no-store"})
+        except WorkbenchError as exc:
+            return _runtime_error(exc)
+        except (TypeError, ValueError, OSError):
+            return _runtime_error(WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "Invalid historical revision query"))
+
     @router.post("/task-drafts/automation/runs/{run_id}/heal", dependencies=[Depends(_require_same_origin)])
     async def confirm_automation_heal(run_id: str, request: Request) -> JSONResponse:
         try:
@@ -6627,66 +8164,98 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             workspace = get_workspace_root_dir()
             store = DraftStore(workspace, scope)
             await asyncio.to_thread(Lifecycle(store, bridge.execution).require, "design")
-            runner = UnifiedAutomationRunner()
-            if (
-                spec.action == "confirm_heal"
-                and spec.save_patch_as_draft
-                and spec.draft_id
-            ):
-                run_state_before = await asyncio.to_thread(runner.run_store.get_state, run_id)
-                if run_state_before.get("namespace") != store.namespace:
-                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权操作其他账号或应用的自愈建议")
-                _, target_ref_doc, _ = await asyncio.to_thread(store.load_automation_document, spec.draft_id)
-                if (
-                    run_state_before.get("definition_digest")
-                    and target_ref_doc.get("definition_digest") != run_state_before.get("definition_digest")
-                ):
-                    raise WorkbenchError(
-                        409,
-                        "WORKBENCH_RESUME_MISMATCH",
-                        "自愈目标草稿版本与当前运行不一致，已拒绝写回",
-                    )
+            from jiuwenswarm.genesis_workbench.heal_protocol import is_target_saveable_as_draft
+
+            # Reconstruct original expected_origin from server-persisted run state (never trust client target/origin).
+            base_runner = UnifiedAutomationRunner()
+            try:
+                peek_state = await asyncio.to_thread(base_runner.run_store.get_state, run_id)
+            except FileNotFoundError as exc:
+                raise WorkbenchError(404, "WORKBENCH_RUN_NOT_FOUND", "未找到对应的运行记录") from exc
+            if peek_state.get("namespace") != store.namespace:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权操作其他账号或应用的自愈建议")
+
+            runner = automation_runner_for(
+                scope,
+                store,
+                workspace,
+                args,
+                expected_origin=peek_state.get("expected_origin"),
+                require_write_mode=False,
+            )
             out = await asyncio.to_thread(
                 runner.resolve_heal,
                 run_id=run_id,
                 namespace=store.namespace,
                 action=spec.action,
+                ticket=spec.ticket,
+                candidate_id=spec.candidate_id,
+                failure_batch_id=spec.failure_batch_id,
                 candidate_index=spec.candidate_index,
             )
+            internal_strategies = out.pop("_strategies", None)
             saved_draft = None
+            draft_save = "not_requested"
+            draft_save_reason: str | None = None
+
+            # §5.5: Temporary heal is already committed and run lock released.
+            # Save-as-draft runs separately under draft lock; failure/conflict NEVER rolls back or re-consumes the ticket,
+            # and original run's definition_digest is NEVER modified (sync_run_digest removed).
             if (
                 spec.action == "confirm_heal"
                 and spec.save_patch_as_draft
                 and spec.draft_id
                 and spec.expected_edit_version
                 and out.get("target_ref")
-                and out.get("strategies")
+                and isinstance(internal_strategies, list)
+                and internal_strategies
             ):
-                rev_req = AutomationRevisionRequest(
-                    app_id=spec.app_id,
-                    agent_id=spec.agent_id,
-                    mode=spec.mode,
-                    expected_edit_version=spec.expected_edit_version,
-                    action="update_target",
-                    payload={
-                        "target_id": out["target_ref"],
-                        "strategies": out["strategies"],
-                    },
-                )
-                saved_draft = await asyncio.to_thread(store.revise_automation_draft, spec.draft_id, rev_req)
-                # Keep definition_digest in run state aligned with the server-verified heal patch so resume works seamlessly
-                new_digest = (saved_draft.get("flow_ref") or {}).get("definition_digest")
-                if new_digest:
-                    def sync_run_digest() -> None:
-                        with runner.run_store.claim_workbench_execution(run_id):
-                            st = runner.run_store.get_state(run_id)
-                            if st.get("namespace") == store.namespace:
-                                st["definition_digest"] = new_digest
-                                runner.run_store.save_state(run_id, st)
-                    await asyncio.to_thread(sync_run_digest)
+                try:
+                    doc_for_save, ref_for_save, _ = await asyncio.to_thread(store.load_automation_document, spec.draft_id)
+                    run_digest = out.get("definition_digest") or peek_state.get("definition_digest")
+                    if run_digest and ref_for_save.get("definition_digest") != run_digest:
+                        draft_save = "conflict"
+                        draft_save_reason = "DRAFT_DIGEST_MISMATCH"
+                    else:
+                        saveable, why_not = is_target_saveable_as_draft(
+                            doc_for_save,
+                            target_ref=str(out["target_ref"]),
+                            strategies=internal_strategies,
+                        )
+                        if not saveable:
+                            draft_save = "failed"
+                            draft_save_reason = why_not
+                        else:
+                            rev_req = AutomationRevisionRequest(
+                                app_id=spec.app_id,
+                                agent_id=spec.agent_id,
+                                mode=spec.mode,
+                                expected_edit_version=spec.expected_edit_version,
+                                action="update_target",
+                                payload={
+                                    "target_id": out["target_ref"],
+                                    "strategies": internal_strategies,
+                                },
+                            )
+                            saved_draft = await asyncio.to_thread(store.revise_automation_draft, spec.draft_id, rev_req)
+                            draft_save = "saved"
+                except WorkbenchError as save_exc:
+                    draft_save = "conflict" if save_exc.status == 409 else "failed"
+                    draft_save_reason = save_exc.code
+                except (FlowError, TypeError, ValueError, OSError):
+                    draft_save = "failed"
+                    draft_save_reason = "DRAFT_SAVE_FAILED"
+
             if await asyncio.to_thread(bridge.execution.draft_binding, *args) != scope:
                 raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Account changed")
-            return JSONResponse({**out, "saved_draft": saved_draft}, headers={"Cache-Control": "no-store"})
+
+            resp_payload = {
+                **out,
+                "draft_save": draft_save,
+                **({"draft_save_reason": draft_save_reason} if draft_save_reason else {}),
+                "saved_draft": saved_draft,
+            }
+            return JSONResponse(resp_payload, headers={"Cache-Control": "no-store"})
         except WorkbenchError as exc:
             return _runtime_error(exc)
         except FlowError as exc:
@@ -6707,16 +8276,22 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             runner = UnifiedAutomationRunner()
 
             def build_extracted() -> bytes:
-                state = runner.run_store.get_state(run_id)
-                if state.get("namespace") != store.namespace:
+                from jiuwenswarm.genesis_workbench.jsonl_integrity import read_extracted_jsonl_strict
+
+                try:
+                    peek_state = runner.run_store.get_state(run_id)
+                except FileNotFoundError as exc:
+                    raise WorkbenchError(404, "WORKBENCH_RUN_NOT_FOUND", "未找到对应的运行记录") from exc
+                if peek_state.get("namespace") != store.namespace:
                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权导出其他账号或应用的抽取结果")
-                ext_path = runner.run_store._resolve_run_dir(run_id) / "extracted.jsonl"
-                records: list[dict[str, Any]] = []
-                if ext_path.is_file():
-                    for line in ext_path.read_text(encoding="utf-8").splitlines():
-                        cleaned = line.strip()
-                        if cleaned:
-                            records.append(json.loads(cleaned))
+                with runner.run_store.claim_workbench_execution(run_id):
+                    state = runner.run_store.get_state(run_id)
+                    if state.get("namespace") != store.namespace:
+                        raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无权导出其他账号或应用的抽取结果")
+                    if state.get("status") == "running":
+                        raise WorkbenchError(409, "WORKBENCH_RUN_BUSY", "任务正在写入抽取结果，请稍后重试导出")
+                    ext_path = runner.run_store._resolve_run_dir(run_id) / "extracted.jsonl"
+                    _, _, records = read_extracted_jsonl_strict(ext_path, require_trailing_lf=False)
                 return export_extracted_xlsx(run_id=run_id, records=records)
 
             content = await asyncio.to_thread(build_extracted)
@@ -6930,7 +8505,7 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             agent_id = str(payload.get("agent_id") or "default-general").strip()
             mode = str(payload.get("mode") or "guided_auto").strip()
             execution_mode = str(payload.get("execution_mode") or "sample_trial").strip()
-            if execution_mode not in {"sample_trial", "execute"}:
+            if execution_mode not in {"dry_run", "sample_trial", "execute"}:
                 raise WorkbenchError(400, "INVALID_EXECUTION_MODE", "不支持的执行模式")
             if mode != "guided_auto":
                 raise WorkbenchError(403, "READ_ONLY_POLICY_BLOCKED", "执行流程提案需在协同模式下运行")
@@ -6968,104 +8543,16 @@ def register_workbench_http_routes(app: FastAPI) -> None:
             scope = await asyncio.to_thread(bridge.execution.draft_binding, target_app_id, agent_id, mode)
             store = DraftStore(workspace, scope)
             doc, _, _ = await asyncio.to_thread(store.load_automation_document, str(proposal["draft_id"]))
-            runner = UnifiedAutomationRunner()
-            runner.evidence_store = TrialEvidenceStore(workspace, store.namespace)
-            runner.dataset_store = AutomationDatasetStore(workspace, store.namespace)
-
-            if proposal["mode"] == "single":
-                res = await asyncio.to_thread(
-                    runner.execute,
-                    document=doc,
-                    namespace=store.namespace,
-                    tab_id=target_tab_id,
-                    execution_mode=execution_mode,
-                    sample_limit=1,
-                    inputs=dict(proposal.get("inputs") or {}),
-                    expected_origin=effective_origin,
-                )
-                return JSONResponse(
-                    {
-                        "ok": res.get("status") in {"completed", "waiting_human"},
-                        "proposal_id": proposal_id,
-                        "mode": "single",
-                        "status": res.get("status"),
-                        "total_rows": 1,
-                        "processed_rows": 1,
-                        "succeeded_rows": 1 if res.get("status") == "completed" else 0,
-                        "failed_rows": 0 if res.get("status") in {"completed", "waiting_human"} else 1,
-                        "waiting_human": res.get("status") == "waiting_human",
-                        "stop_reason": res.get("stop_reason"),
-                        "human_instruction": res.get("human_instruction"),
-                    },
-                    headers={"Cache-Control": "no-store"},
-                )
-
-            # mode == "batch_from_dataset"
-            if proposal.get("has_batch_loop"):
-                raise WorkbenchError(
-                    409,
-                    "WORKBENCH_BATCH_FLOW_REQUIRES_STUDIO",
-                    "该流程已内置循环结构，请在流程工作台直接运行",
-                )
-            policy = ((doc.get("revision") or {}).get("definition") or {}).get("policy") or {}
-            max_rows = max(1, min(int(policy.get("max_rows") or 5000), 5000))
-            row_cap = sample_limit if execution_mode == "sample_trial" else max_rows
-            mapped_rows = await asyncio.to_thread(
-                extract_mapped_rows_from_dataset,
-                session_dir,
-                str(proposal["source_dataset_id"]),
-                dict(proposal.get("field_mapping") or {}),
-                limit=row_cap,
+            # No durable parent admission exists for this route. Validate mappings and return a preview without starting children.
+            preview = await asyncio.to_thread(
+                evaluate_proposal_preview,
+                session_dir=session_dir,
+                proposal=proposal,
+                doc=doc,
+                execution_mode=execution_mode,
+                sample_limit=sample_limit,
             )
-            if not mapped_rows:
-                raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集中没有可执行的记录")
-
-            succeeded_rows = 0
-            failed_rows = 0
-            last_status = "completed"
-            last_stop_reason: str | None = None
-            last_human_instruction: str | None = None
-            for row_inputs in mapped_rows:
-                res = await asyncio.to_thread(
-                    runner.execute,
-                    document=doc,
-                    namespace=store.namespace,
-                    tab_id=target_tab_id,
-                    execution_mode=execution_mode,
-                    sample_limit=1,
-                    inputs=row_inputs,
-                    expected_origin=effective_origin,
-                )
-                row_status = str(res.get("status") or "failed")
-                last_status = row_status
-                last_stop_reason = res.get("stop_reason")
-                last_human_instruction = res.get("human_instruction")
-                if row_status == "completed":
-                    succeeded_rows += 1
-                elif row_status in {"waiting_human", "waiting_heal"}:
-                    break
-                else:
-                    failed_rows += 1
-                    if failed_rows >= 3:
-                        break
-            processed_rows = succeeded_rows + failed_rows + (1 if last_status in {"waiting_human", "waiting_heal"} else 0)
-            return JSONResponse(
-                {
-                    "ok": failed_rows == 0 and last_status in {"completed", "waiting_human"},
-                    "proposal_id": proposal_id,
-                    "mode": "batch_from_dataset",
-                    "execution_mode": execution_mode,
-                    "status": last_status,
-                    "total_rows": int(proposal.get("source_row_count") or len(mapped_rows)),
-                    "processed_rows": processed_rows,
-                    "succeeded_rows": succeeded_rows,
-                    "failed_rows": failed_rows,
-                    "waiting_human": last_status == "waiting_human",
-                    "stop_reason": last_stop_reason,
-                    "human_instruction": last_human_instruction,
-                },
-                headers={"Cache-Control": "no-store"},
-            )
+            return JSONResponse(preview, headers={"Cache-Control": "no-store"})
         except WorkbenchError as exc:
             return _runtime_error(exc)
         except (TypeError, ValueError, OSError, RecursionError):

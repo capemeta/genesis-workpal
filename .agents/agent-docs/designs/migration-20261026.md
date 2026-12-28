@@ -27,7 +27,7 @@ files: []
 | team_plan_design.md | [文档](archive/team_plan_design.md) | JiuwenSwarm Team 模式配置、装配或应用接入设计 |
 | team_worktree_isolation_agenttool_cn.md | [文档](archive/team_worktree_isolation_agenttool_cn.md) | JiuwenSwarm Team 模式配置、装配或应用接入设计 |
 
-另一仓库设计见 [设计索引](../../../../openjiuwen-develop-re/.agents/agent-docs/designs/INDEX.md)。跨仓相对链接按当前两个仓库同级放置；其他目录布局按稳定设计标识到相应仓库索引定位。
+另一仓库设计见 设计索引（历史引用 `../../../../openjiuwen-develop-re/.agents/agent-docs/designs/INDEX.md`，原文当前不可用）。跨仓相对链接按当前两个仓库同级放置；其他目录布局按稳定设计标识到相应仓库索引定位。
 SDD-0009、SDD-0010、SDD-0028 中的历史 `agent_teams/workflow` 模块名属于 core；迁移不批量改写历史元信息。
 SDD-0029 的历史 `modules: [agent_teams]` 与正文所有权不同，应用运行时归属以正文与源码为准。
 SDD-0019 的 allocator/模型组协议、SDD-0022/0023/0024 的 core 观测框架、导出与投影，以及群聊 core 协议仍由 core 维护。

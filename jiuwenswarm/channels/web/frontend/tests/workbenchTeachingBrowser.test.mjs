@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { createRecorder } from '../../../desktop/electron/workbench_recording.cjs';
 
-test('P5.3 teaching panel captures a real page, pauses, repairs, binds and discards in a narrow drawer', {
+test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and discards in a narrow drawer', {
   skip: !process.env.SWARM_TEST_MODULES,
 }, async () => {
   const { chromium } = createRequire(import.meta.url)(resolve(process.env.SWARM_TEST_MODULES, 'playwright'));
@@ -20,12 +20,16 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, binds and disca
           import { useState } from 'react';
           import i18n from 'i18next';
           import { initReactI18next } from 'react-i18next';
+          import { ReadProbe } from './src/genesis/workbench/ReadProbe';
           import { TeachingPanel, newTeaching } from './src/genesis/workbench/TeachingPanel';
           const root = createRoot(document.getElementById('root'));
           function Example() {
             const [editor, change] = useState(newTeaching());
-            return editor ? <TeachingPanel tabId="tab" appId="orders" mode="guided_auto"
-              editor={editor} agentId="default" change={change} disabled={false} /> : <button onClick={()=>change(newTeaching())}>Done</button>;
+            return editor ? <div data-testid="teaching-example">
+              <ReadProbe tabId="tab" disabled={!!editor.live} repair={{scope:'c'.repeat(64), app_id:'orders',
+                agent_id:'default',mode:'guided_auto',provider_revision:'c'.repeat(64),host:'helper.invalid'}} />
+              <TeachingPanel tabId="tab" appId="orders" mode="guided_auto"
+              editor={editor} agentId="default" change={change} disabled={false} /></div> : <button onClick={()=>change(newTeaching())}>Done</button>;
           }
           window.show = async (locale, resources) => {
             await i18n.use(initReactI18next).init({ lng: locale, resources: { [locale]: { translation: resources } } });
@@ -44,6 +48,21 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, binds and disca
       plugins: [{ name: 'teaching', setup(ctx) {
         ctx.onResolve({ filter: /workbenchApi$/ }, () => ({ path: 'api', namespace: 'fixture' }));
         ctx.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
+          export function reviseTask() { throw new Error('Unexpected call to reviseTask'); }
+          export function automationStopReason() { throw new Error('Unexpected call to automationStopReason'); }
+          export function favoriteTask() { throw new Error('Unexpected call to favoriteTask'); }
+          export function reviseAutomationDraft() { throw new Error('Unexpected call to reviseAutomationDraft'); }
+          export function runAutomationDraft() { throw new Error('Unexpected call to runAutomationDraft'); }
+          export function saveTaskDraft() { throw new Error('Unexpected call to saveTaskDraft'); }
+          export function switchTaskRevision() { throw new Error('Unexpected call to switchTaskRevision'); }
+          export async function compileTeachingNote(scope, noteId, options) {
+            if (!window.firstCompile) {
+              window.firstCompile = { scope, noteId, options };
+              throw new Error('compile failed');
+            }
+            window.retryCompile = { scope, noteId, options };
+            return base;
+          }
           const base = { draft_id:'wbd_'+'a'.repeat(64), flow_ref:{namespace:'c'.repeat(64),task_id:'task_'+'a'.repeat(48),revision:1,definition_digest:'b'.repeat(64)},
             definition:{schema_version:2,purpose:'verified',steps:[{op:'data.collect'}]},status:'draft', runnable:false, summary: {
             name:'Inventory', sources:[{kind:'api',app_id:'orders'}], goals:[{kind:'metric'}],
@@ -54,10 +73,10 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, binds and disca
             return {advisory:true,index:window.wrong ? 22 : 0};
           }
           export async function saveTeaching(data){
-            const changed = !window.sent;
+            if (window.sent) throw new Error('Original note must not be saved twice');
             window.sent=data;
             return {...base, draft_id:'wbd_'+'b'.repeat(64), summary:{ ...base.summary, name:data.name,
-              goals:changed ? [] : base.summary.goals,
+              goals:base.summary.goals,
               teaching:{version:2,steps:data.steps,gaps:data.gaps} }};
           }` }));
       }}],
@@ -121,7 +140,7 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, binds and disca
       await page.getByTestId('workbench-pick-next').click();
       await probe('suggest').click();
       assert.equal(await page.evaluate(() => window.repairPayload),undefined);
-      assert.match(await page.getByTestId('teaching').innerText(),/helper\.invalid/);
+      assert.match(await page.getByTestId('teaching-example').innerText(),/helper\.invalid/);
       await page.evaluate(() => window.wrong=true);
       await probe('approve').click();
       await page.getByText(resources.workbenchProbe.unavailable).waitFor();
@@ -148,34 +167,29 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, binds and disca
       await btn('stop').click();
       await page.locator('li').nth(2).waitFor();
       assert.equal(await page.locator('li').count(), 3);
-      await btn('delete').last().click();
-      await btn('insert').last().click();
+      // The compact recorder now saves the original and compiles it. Editing belongs to the studio.
+      await btn('append').click();
       await btn('pause').waitFor();
       await site.locator('button').click();
       await btn('stop').click();
-      await page.locator('li').nth(2).waitFor();
-      await page.getByLabel(words.mark).nth(1).selectOption('pagination');
-      await page.getByLabel(words.mark).last().selectOption('result');
-      await page.getByLabel(words.name).fill('Weekly inventory');
-      await page.getByTestId('workbench-probe-open').press('Enter');
-      await page.getByTestId('workbench-probe-authorized').click();
-      await page.getByTestId('workbench-probe-choose').click();
-      assert.equal(await page.getByLabel(words.link).evaluate(el => el === document.activeElement),true);
-      await page.getByLabel(words.link).selectOption({ label:'Inventory' });
-      assert.equal(await btn('save').isDisabled(), true);
-      await page.getByLabel(words.map).selectOption('s1.team');
+      await page.getByTestId('teaching').locator('li').nth(3).waitFor();
+      await page.getByTestId('workbench-teaching-name-input').fill('Weekly inventory');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await btn('save').click();
+      const save = page.getByTestId('workbench-teaching-save-compile-btn');
+      await save.click();
       await page.getByText(words.invalid).waitFor();
-      assert.equal(await btn('list').count(), 0);
-      await btn('save').click();
-      await btn('list').waitFor();
+      assert.equal(await page.getByTestId('teaching-compiled-card').count(), 0);
+      await save.click();
+      await page.getByTestId('teaching-compiled-card').waitFor();
       const saved = await page.evaluate(() => window.sent);
-      assert.equal(saved.steps[0].target, 's1.team');
-      assert.equal(saved.steps[1].mark, 'pagination');
+      assert.equal(saved.steps.length, 4);
+      assert.equal(saved.name, 'Weekly inventory');
+      const first = await page.evaluate(() => window.firstCompile);
+      assert.equal(first.noteId, 'wbd_'+'b'.repeat(64));
+      assert.deepEqual(await page.evaluate(() => window.retryCompile), first);
       assert.doesNotMatch(JSON.stringify(saved), /private-|eventId|recordingId/);
       assert.doesNotMatch(await page.innerText('#root'), /workbenchTeaching\./);
-      await btn('list').click();
+      await page.getByTestId('workbench-teaching-done-btn').click();
       await page.getByText('Done', { exact: true }).click();
       await btn('start').click();
       await btn('pause').waitFor();

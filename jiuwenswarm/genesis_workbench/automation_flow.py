@@ -14,6 +14,10 @@ from typing import Any, Callable, Literal
 
 from pydantic import Field
 
+from .automation_dependencies import (
+    analyze_automation_dependencies,
+    apply_dependency_cleanup_and_diff,
+)
 from .flow_contract import FlowError, _check_json, fingerprint
 from .skills_recorder import RecordedControlHint, Teaching, TeachingStep
 from .task_planning import digest
@@ -93,8 +97,10 @@ class AutomationRevisionRequest(StrictModel):
         "delete_step",
         "update_step",
         "set_ai_callable",
+        "restore_revision",
     ]
     payload: dict[str, Any] = Field(default_factory=dict)
+    preview_only: bool = False
 
 
 def is_safe_css_selector(selector: str) -> bool:
@@ -503,6 +509,34 @@ def _collect_ops(steps: list[dict[str, Any]], out: set[str]) -> None:
             _collect_ops(step.get("else") or [], out)
 
 
+def _has_extract_required_aliases(steps: list[dict[str, Any]]) -> bool:
+    for step in steps:
+        if step.get("op") == "data.extract_fields" and (step.get("required_aliases") or []):
+            return True
+        if step.get("op") in {"table.for_each_row", "dataset.for_each"} and _has_extract_required_aliases(step.get("body") or []):
+            return True
+        if step.get("op") == "flow.if" and (
+            _has_extract_required_aliases(step.get("then") or [])
+            or _has_extract_required_aliases(step.get("else") or [])
+        ):
+            return True
+    return False
+
+
+def _collect_existing_extract_aliases(steps: list[dict[str, Any]], out: set[str]) -> None:
+    for step in steps:
+        op = step.get("op")
+        if op == "data.extract_fields":
+            for f in step.get("fields") or []:
+                if isinstance(f, dict) and isinstance(f.get("alias"), str) and f["alias"]:
+                    out.add(f["alias"])
+        elif op in {"table.for_each_row", "dataset.for_each"}:
+            _collect_existing_extract_aliases(step.get("body") or [], out)
+        elif op == "flow.if":
+            _collect_existing_extract_aliases(step.get("then") or [], out)
+            _collect_existing_extract_aliases(step.get("else") or [], out)
+
+
 def _build_lock(body: dict[str, Any], catalog: dict[str, Any]) -> list[dict[str, str]]:
     resources: dict[tuple[str, str], Any] = {
         ("app", body["app_ref"]): catalog.get("entry_page") or {},
@@ -512,6 +546,8 @@ def _build_lock(body: dict[str, Any], catalog: dict[str, Any]) -> list[dict[str,
     _collect_ops(body["steps"], ops)
     for op in ops:
         resources[("op", op)] = AUTOMATION_ABI
+    if _has_extract_required_aliases(body["steps"]):
+        resources[("feature", "extract_required_aliases")] = AUTOMATION_ABI
     for target_id, target_spec in (catalog.get("targets") or {}).items():
         resources[("target", target_id)] = target_spec
     for col_id, col_spec in (catalog.get("columns") or {}).items():
@@ -630,6 +666,7 @@ def _validate_steps_recursive(
             fields = step.get("fields")
             if not isinstance(fields, list) or not fields or len(fields) > 30:
                 raise FlowError("invalid_extract_fields", step_id, "schema")
+            step_aliases: set[str] = set()
             for f in fields:
                 if not isinstance(f, dict):
                     raise FlowError("invalid_extract_field", step_id, "schema")
@@ -637,8 +674,22 @@ def _validate_steps_recursive(
                 tref = f.get("target_ref")
                 if not isinstance(alias, str) or not _ASCII_KEY_RE.fullmatch(alias):
                     raise FlowError("invalid_extract_alias", str(alias), "schema")
+                if alias in step_aliases:
+                    raise FlowError("duplicate_extract_alias", alias, "schema")
+                step_aliases.add(alias)
                 if not isinstance(tref, str) or tref not in targets:
                     raise FlowError("unknown_extract_target", str(tref), "compile")
+            if "required_aliases" in step:
+                req_aliases = step.get("required_aliases")
+                if not isinstance(req_aliases, list):
+                    raise FlowError("invalid_required_aliases", step_id, "schema")
+                seen_req: set[str] = set()
+                for ra in req_aliases:
+                    if not isinstance(ra, str) or not ra or ra in seen_req:
+                        raise FlowError("invalid_required_aliases", str(ra), "schema")
+                    if ra not in step_aliases:
+                        raise FlowError("unknown_required_alias", ra, "compile")
+                    seen_req.add(ra)
         elif op == "browser.download":
             if not isinstance(target_ref, str) or target_ref not in targets:
                 raise FlowError("unknown_download_target", step_id, "compile")
@@ -710,6 +761,17 @@ def validate_automation_document(document: dict[str, Any], namespace: str) -> No
     expected_digest = fingerprint(body, lock)
     if ref.get("namespace") != namespace or ref.get("definition_digest") != expected_digest:
         raise FlowError("definition_digest_mismatch", "flow_ref", "admission")
+    edit_meta = document.get("edit_meta")
+    if edit_meta is not None:
+        if not isinstance(edit_meta, dict):
+            raise FlowError("invalid_edit_meta", "edit_meta", "schema")
+        for ref_field in ("parent_draft_id", "restored_from_draft_id"):
+            ref_val = edit_meta.get(ref_field)
+            if ref_val is not None and (not isinstance(ref_val, str) or not re.fullmatch(r"wbd_[a-f0-9]{64}", ref_val)):
+                raise FlowError("invalid_edit_meta", f"edit_meta.{ref_field}", "schema")
+        act_val = edit_meta.get("action")
+        if act_val is not None and (not isinstance(act_val, str) or not act_val.strip() or len(act_val) > 64):
+            raise FlowError("invalid_edit_meta", "edit_meta.action", "schema")
 
 
 def _seal_automation_revision(
@@ -730,6 +792,9 @@ def _seal_automation_revision(
     if any(s.get("op") == "table.for_each_row" and s.get("post_assert") for s in body["steps"]):
         if "post_assert" not in checks:
             checks.append("post_assert")
+    if _has_extract_required_aliases(body["steps"]):
+        if "extract_required_aliases" not in checks:
+            checks.append("extract_required_aliases")
     body["require"] = {"outputs": [body["steps"][-1]["id"]], "checks": checks}
     lock = _build_lock(body, catalog)
     doc["revision"]["lock"] = lock
@@ -743,17 +808,70 @@ def _seal_automation_revision(
     return doc
 
 
-def apply_automation_revision(
+def _select_contiguous_top_level_steps(
+    top_steps: list[dict[str, Any]],
+    raw_step_ids: Any,
+    *,
+    forbidden_ops: frozenset[str],
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Validate and slice a strictly contiguous top-level step range for batch upgrades (G5-09/G5-10)."""
+    id_to_index = {str(s.get("id") or ""): i for i, s in enumerate(top_steps)}
+    if raw_step_ids is None:
+        selected_indices = [
+            i for i, s in enumerate(top_steps) if s.get("op") not in forbidden_ops
+        ]
+        if not selected_indices:
+            raise FlowError("no_steps_selected", "step_ids", "compile")
+        first_idx, last_idx = selected_indices[0], selected_indices[-1]
+        if selected_indices != list(range(first_idx, last_idx + 1)):
+            raise FlowError("non_contiguous_step_selection", "step_ids", "schema")
+        wrapped = [copy.deepcopy(top_steps[i]) for i in selected_indices]
+        return first_idx, last_idx, wrapped
+
+    if not isinstance(raw_step_ids, list) or len(raw_step_ids) == 0:
+        raise FlowError("empty_step_selection", "step_ids", "schema")
+    cleaned_ids: list[str] = []
+    seen: set[str] = set()
+    for raw_id in raw_step_ids:
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise FlowError("invalid_step_selection", "step_ids", "schema")
+        sid = raw_id.strip()
+        if sid in seen:
+            raise FlowError("duplicate_step_selection", sid, "schema")
+        seen.add(sid)
+        cleaned_ids.append(sid)
+
+    selected_indices: list[int] = []
+    for sid in cleaned_ids:
+        if sid not in id_to_index:
+            raise FlowError("invalid_step_selection", sid, "compile")
+        idx = id_to_index[sid]
+        if top_steps[idx].get("op") in forbidden_ops:
+            raise FlowError("nested_loop_forbidden", sid, "schema")
+        selected_indices.append(idx)
+
+    selected_indices.sort()
+    first_idx, last_idx = selected_indices[0], selected_indices[-1]
+    expected_range = list(range(first_idx, last_idx + 1))
+    if selected_indices != expected_range:
+        missing_idx = next(i for i in expected_range if i not in set(selected_indices))
+        missing_id = str(top_steps[missing_idx].get("id") or "step_ids")
+        raise FlowError("non_contiguous_step_selection", missing_id, "schema")
+
+    wrapped = [copy.deepcopy(top_steps[i]) for i in selected_indices]
+    return first_idx, last_idx, wrapped
+
+
+def _apply_revision_mutation(
     doc: dict[str, Any],
     request: AutomationRevisionRequest,
     namespace: str,
 ) -> dict[str, Any]:
-    """Apply a structured M2/M3 authoring mutation and produce revision r+1."""
+    """Mutate a deep copy of `doc` according to `request` without sealing yet."""
     validate_automation_document(doc, namespace)
     updated = copy.deepcopy(doc)
     body = updated["revision"]["definition"]
     catalog = updated["catalog"]
-    ref = updated["revision"]["flow_ref"]
     payload = request.payload
 
     if request.action == "update_target":
@@ -784,6 +902,14 @@ def apply_automation_revision(
                 raise FlowError("invalid_target_strategies", target_id, "schema")
             for strat in strategies:
                 validate_strategy(strat)
+                param_check = validate_reusable_parameterization({
+                    "selector": strat.get("selector") if isinstance(strat, dict) else "",
+                    "url": strat.get("url") if isinstance(strat, dict) else "",
+                    "position_intent": strat.get("position_intent") if isinstance(strat, dict) else "",
+                    "sort_by": strat.get("sort_by") if isinstance(strat, dict) else None,
+                })
+                if not param_check["ok"]:
+                    raise FlowError(str(param_check["code"]), target_id, "schema")
             spec["strategies"] = strategies
         if "similar_evidence" in payload and isinstance(payload["similar_evidence"], dict):
             spec["similar_evidence"] = payload["similar_evidence"]
@@ -795,17 +921,12 @@ def apply_automation_revision(
         ]
 
     elif request.action == "upgrade_batch":
-        step_ids = payload.get("step_ids")
         top_steps = body["steps"]
-        if not isinstance(step_ids, list) or not step_ids:
-            step_ids = [s["id"] for s in top_steps if s.get("op") != "table.for_each_row"]
-        selected_indices = [i for i, s in enumerate(top_steps) if s["id"] in step_ids]
-        if not selected_indices:
-            raise FlowError("no_steps_selected", "step_ids", "compile")
-        first_idx, last_idx = selected_indices[0], selected_indices[-1]
-        wrapped = [copy.deepcopy(s) for s in top_steps[first_idx:last_idx + 1]]
-        if any(s.get("op") in {"table.for_each_row", "dataset.for_each"} for s in wrapped):
-            raise FlowError("nested_loop_forbidden", "step_ids", "schema")
+        first_idx, last_idx, wrapped = _select_contiguous_top_level_steps(
+            top_steps,
+            payload.get("step_ids") if "step_ids" in payload else None,
+            forbidden_ops=frozenset({"table.for_each_row", "dataset.for_each"}),
+        )
 
         # Bind wrapped steps' targets to $current_row unless already scoped to a dialog/container
         for s in wrapped:
@@ -818,6 +939,12 @@ def apply_automation_revision(
         row_strategies = payload.get("row_strategies") or [{"by": "css_safe", "selector": "tbody > tr"}]
         for strat in [*table_strategies, *row_strategies]:
             validate_strategy(strat)
+            param_check = validate_reusable_parameterization({
+                "selector": strat.get("selector") if isinstance(strat, dict) else "",
+                "url": strat.get("url") if isinstance(strat, dict) else "",
+            })
+            if not param_check["ok"]:
+                raise FlowError(str(param_check["code"]), "upgrade_batch", "schema")
         catalog["targets"]["t_batch_table"] = {
             "label": str(payload.get("table_label") or "业务数据列表")[:80],
             "cardinality": "one",
@@ -908,11 +1035,18 @@ def apply_automation_revision(
         if pagination_mode == "next_button":
             next_strategies = payload.get("next_strategies") or [
                 {"by": "role", "role": "button", "name": "下一页", "exact": False},
-                {"by": "class_tokens", "tag": "button", "tokens": ["btn-next"]},
-                {"by": "text", "tag": "button", "value": "下一页", "match": "contains"},
+                {"by": "role", "role": "link", "name": "下一页", "exact": False},
+                {"by": "class_tokens", "tokens": ["btn-next"]},
+                {"by": "text", "value": "下一页", "match": "contains"},
             ]
             for strat in next_strategies:
                 validate_strategy(strat)
+                param_check = validate_reusable_parameterization({
+                    "selector": strat.get("selector") if isinstance(strat, dict) else "",
+                    "url": strat.get("url") if isinstance(strat, dict) else "",
+                })
+                if not param_check["ok"]:
+                    raise FlowError(str(param_check["code"]), "t_batch_next", "schema")
             catalog["targets"]["t_batch_next"] = {
                 "label": "下一页按钮",
                 "cardinality": "one",
@@ -960,17 +1094,12 @@ def apply_automation_revision(
         catalog.setdefault("step_labels", {})[batch_id] = f"跨页表格批处理{title_cond}"
 
     elif request.action == "upgrade_dataset_batch":
-        step_ids = payload.get("step_ids")
         top_steps = body["steps"]
-        if not isinstance(step_ids, list) or not step_ids:
-            step_ids = [s["id"] for s in top_steps if s.get("op") not in {"table.for_each_row", "dataset.for_each"}]
-        selected_indices = [i for i, s in enumerate(top_steps) if s["id"] in step_ids]
-        if not selected_indices:
-            raise FlowError("no_steps_selected", "step_ids", "compile")
-        first_idx, last_idx = selected_indices[0], selected_indices[-1]
-        wrapped = [copy.deepcopy(s) for s in top_steps[first_idx:last_idx + 1]]
-        if any(s.get("op") in {"table.for_each_row", "dataset.for_each"} for s in wrapped):
-            raise FlowError("nested_loop_forbidden", "step_ids", "schema")
+        first_idx, last_idx, wrapped = _select_contiguous_top_level_steps(
+            top_steps,
+            payload.get("step_ids") if "step_ids" in payload else None,
+            forbidden_ops=frozenset({"table.for_each_row", "dataset.for_each"}),
+        )
 
         dataset_id = str(payload.get("dataset_id") or "").strip()
         if dataset_id and not re.fullmatch(r"^ds_[0-9a-f]{24}$", dataset_id):
@@ -1046,11 +1175,28 @@ def apply_automation_revision(
         raw_fields = payload.get("fields")
         if not isinstance(raw_fields, list) or not raw_fields:
             raise FlowError("invalid_extract_fields", "fields", "schema")
+        if len(raw_fields) > 20:
+            raise FlowError("too_many_extract_fields", "fields", "schema")
+        if "required_aliases" in payload:
+            raw_req_aliases = payload.get("required_aliases")
+            if not isinstance(raw_req_aliases, list) or any(
+                not isinstance(x, str) or not x.strip() for x in raw_req_aliases
+            ):
+                raise FlowError("invalid_required_aliases", "required_aliases", "schema")
+            normalized_req_payload = [x.strip().lower() for x in raw_req_aliases]
+            if len(set(normalized_req_payload)) != len(normalized_req_payload):
+                raise FlowError("duplicate_required_aliases", "required_aliases", "schema")
+        else:
+            normalized_req_payload = None
+
         seen_ids: set[str] = set()
         _validate_steps_recursive(
             body["steps"], targets=catalog["targets"], columns=catalog.get("columns") or {},
             inputs=body.get("inputs") or {}, seen_ids=seen_ids,
         )
+        existing_aliases: set[str] = set()
+        _collect_existing_extract_aliases(body["steps"], existing_aliases)
+
         seq = len(seen_ids) + 1
         ext_id = f"extract_fields_{seq}"
         while ext_id in seen_ids:
@@ -1059,19 +1205,48 @@ def apply_automation_revision(
 
         built_fields: list[dict[str, Any]] = []
         field_labels: list[str] = []
-        for idx, item in enumerate(raw_fields[:20], 1):
+        step_alias_seen: set[str] = set()
+        item_required_flags: dict[str, bool | None] = {}
+        step_label_map: dict[str, dict[str, str]] = {}
+
+        for idx, item in enumerate(raw_fields, 1):
             if not isinstance(item, dict):
                 raise FlowError("invalid_extract_field", "fields", "schema")
             label = str(item.get("label") or f"字段{idx}").strip()[:48] or f"字段{idx}"
-            alias = str(item.get("alias") or f"field_{seq}_{idx}").strip().lower()
-            if not _ASCII_KEY_RE.fullmatch(alias):
+            source_label = str(item.get("source_label") or "").strip()[:32]
+            raw_alias = item.get("alias")
+            if raw_alias is not None and str(raw_alias).strip():
+                alias = str(raw_alias).strip().lower()
+                if not _ASCII_KEY_RE.fullmatch(alias):
+                    raise FlowError("invalid_extract_alias", alias, "schema")
+            else:
                 alias = f"field_{seq}_{idx}"
+                while alias in step_alias_seen or alias in existing_aliases:
+                    seq += 1
+                    alias = f"field_{seq}_{idx}"
+
+            if alias in step_alias_seen:
+                raise FlowError("duplicate_extract_alias", alias, "schema")
+            if alias in existing_aliases:
+                raise FlowError("cross_step_duplicate_extract_alias", alias, "compile")
+            step_alias_seen.add(alias)
+
+            if "required" in item:
+                if not isinstance(item["required"], bool):
+                    raise FlowError("invalid_required_aliases", alias, "schema")
+                item_required_flags[alias] = item["required"]
+            else:
+                item_required_flags[alias] = None
+
             extract_mode = str(item.get("extract") or "text")
             if extract_mode not in {"text", "value", "attr"}:
                 extract_mode = "text"
             t_id = str(item.get("target_ref") or "").strip()
             if not t_id or t_id not in catalog["targets"]:
                 t_id = f"t_ext_{seq}_{idx}"
+                while t_id in catalog["targets"]:
+                    seq += 1
+                    t_id = f"t_ext_{seq}_{idx}"
                 strats = item.get("strategies")
                 if not isinstance(strats, list) or not strats:
                     selector = str(item.get("selector") or "").strip()
@@ -1082,12 +1257,15 @@ def apply_automation_revision(
                     )
                 for st in strats:
                     validate_strategy(st)
+                within_val = item.get("within_ref")
+                if within_val is None and item.get("within_row"):
+                    within_val = "$current_row"
                 catalog["targets"][t_id] = {
                     "label": label,
                     "cardinality": "one",
                     "frame_chain": [],
                     "strategies": strats[:MAX_STRATEGIES_PER_TARGET],
-                    **({"within_ref": "$current_row"} if item.get("within_row") else {}),
+                    **({"within_ref": within_val} if within_val else {}),
                 }
             entry: dict[str, Any] = {
                 "alias": alias,
@@ -1098,13 +1276,33 @@ def apply_automation_revision(
                 entry["attr_name"] = str(item["attr_name"]).strip()[:40]
             built_fields.append(entry)
             field_labels.append(label)
-            catalog.setdefault("extract_labels", {})[alias] = label
+            step_label_map[alias] = {"label": label, **({"source_label": source_label} if source_label else {})}
+            # Preserve legacy flat extract_labels without clobbering earlier steps' titles.
+            catalog.setdefault("extract_labels", {}).setdefault(alias, label)
 
-        ext_step = {
+        # Reconcile item-level `required` flags and step-level `required_aliases` without contradictions (G1-21).
+        resolved_required: list[str] = []
+        if normalized_req_payload is not None:
+            for ra in normalized_req_payload:
+                if ra not in step_alias_seen:
+                    raise FlowError("unknown_required_alias", ra, "compile")
+                if item_required_flags.get(ra) is False:
+                    raise FlowError("conflicting_required_aliases", ra, "schema")
+            for alias, flag in item_required_flags.items():
+                if flag is True and alias not in normalized_req_payload:
+                    raise FlowError("conflicting_required_aliases", alias, "schema")
+            resolved_required = list(normalized_req_payload)
+        else:
+            resolved_required = [f["alias"] for f in built_fields if item_required_flags.get(f["alias"]) is True]
+
+        catalog.setdefault("extract_step_labels", {})[ext_id] = step_label_map
+        ext_step: dict[str, Any] = {
             "id": ext_id,
             "op": "data.extract_fields",
             "fields": built_fields,
         }
+        if resolved_required:
+            ext_step["required_aliases"] = resolved_required
         catalog.setdefault("step_labels", {})[ext_id] = f"抽取页面字段（{'、'.join(field_labels[:3])}）"
         if parent_loop_id:
             loop_step = next(
@@ -1146,7 +1344,10 @@ def apply_automation_revision(
                 "strategies": strats[:MAX_STRATEGIES_PER_TARGET],
                 **({"within_ref": "$current_row"} if payload.get("within_row") else {}),
             }
-        dl_step = {"id": dl_id, "op": "browser.download", "target_ref": t_id}
+        dl_step = {
+            "id": dl_id, "op": "browser.download", "target_ref": t_id,
+            "controlled_export": True, "required_full": False,
+        }
         catalog.setdefault("step_labels", {})[dl_id] = f"触发下载「{dl_label}」"
         if parent_loop_id:
             loop_step = next(
@@ -1443,6 +1644,7 @@ def apply_automation_revision(
         if not deleted_step:
             raise FlowError("cannot_delete_last_step", target_step_id, "compile")
         (catalog.get("step_labels") or {}).pop(target_step_id, None)
+        (catalog.get("extract_step_labels") or {}).pop(target_step_id, None)
         catalog["review_items"] = [
             item for item in (catalog.get("review_items") or [])
             if item.get("step_id") != target_step_id
@@ -1456,6 +1658,36 @@ def apply_automation_revision(
             policy["ai_description"] = desc
         body["policy"] = policy
 
+    return updated
+
+
+def preview_automation_revision(
+    doc: dict[str, Any],
+    request: AutomationRevisionRequest,
+    namespace: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run an in-memory revision mutation + dependency impact analysis without mutating storage."""
+    updated = _apply_revision_mutation(doc, request, namespace)
+    impact = apply_dependency_cleanup_and_diff(updated, before_doc=doc)
+    return updated, impact
+
+
+def apply_automation_revision(
+    doc: dict[str, Any],
+    request: AutomationRevisionRequest,
+    namespace: str,
+) -> dict[str, Any]:
+    """Apply a structured M2/M3 authoring mutation, prune proven compiler-unused inputs, and seal revision r+1."""
+    updated = _apply_revision_mutation(doc, request, namespace)
+    impact = apply_dependency_cleanup_and_diff(updated, before_doc=doc)
+    if impact["blocking_reasons"]:
+        first = impact["blocking_reasons"][0]
+        raise FlowError(
+            "dangling_reference",
+            f"{first['step_id']}.{first['ref']}",
+            "compile",
+        )
+    ref = updated["revision"]["flow_ref"]
     return _seal_automation_revision(
         updated,
         namespace=namespace,
@@ -1616,7 +1848,7 @@ def compile_teaching_note(
             arg_seq += 1
             arg_key = f"arg_{arg_seq}"
             inputs[arg_key] = {"type": "string"}
-            input_meta[arg_key] = {"label": target_label, "required": True}
+            input_meta[arg_key] = {"label": target_label, "required": True, "origin": "compiler_generated"}
             steps.append({
                 "id": step_id,
                 "op": "browser.fill",
@@ -1628,7 +1860,7 @@ def compile_teaching_note(
             arg_seq += 1
             arg_key = f"arg_{arg_seq}"
             inputs[arg_key] = {"type": "string"}
-            input_meta[arg_key] = {"label": target_label, "required": True}
+            input_meta[arg_key] = {"label": target_label, "required": True, "origin": "compiler_generated"}
             steps.append({
                 "id": step_id,
                 "op": "browser.select",
@@ -1744,14 +1976,18 @@ def describe_automation_draft(
     revision = doc["revision"]
     body = revision["definition"]
     catalog = doc["catalog"]
+    analysis = analyze_automation_dependencies(doc)
     parameters = [
         {
-            "target": arg_key,
-            "type": spec.get("type", "string"),
+            "target": item["ref"],
+            "type": item["type"],
             "mode": "ask",
-            "label": (catalog.get("input_meta") or {}).get(arg_key, {}).get("label", arg_key),
+            "label": item["label"],
+            "required": item["required"],
+            "origin": item["origin"],
+            "status": item["status"],
         }
-        for arg_key, spec in (body.get("inputs") or {}).items()
+        for item in analysis.effective_inputs
     ]
     return {
         "draft_id": key,
@@ -1767,8 +2003,10 @@ def describe_automation_draft(
             "columns": catalog.get("columns") or {},
             "dataset_columns": catalog.get("dataset_columns") or {},
             "extract_labels": catalog.get("extract_labels") or {},
+            "extract_step_labels": catalog.get("extract_step_labels") or {},
             "step_labels": catalog.get("step_labels") or {},
             "input_meta": catalog.get("input_meta") or {},
+            "effective_inputs": analysis.effective_inputs,
             "review_items": catalog.get("review_items") or [],
             "source_teaching_id": catalog.get("source_teaching_id"),
             "compile_mode": catalog.get("compile_mode", "direct"),
@@ -1792,3 +2030,53 @@ def describe_automation_draft(
         "pending_summary": None,
         "activation": {"status": "testing", "passed": 0},
     }
+
+
+# ---------------------------------------------------------------------------
+# F-1: Reusable Parameterization Guard (blocks literals, ephemeral IDs, query URLs, static positions)
+# ---------------------------------------------------------------------------
+
+_TEMPLATE_PARAM_RE = re.compile(r"^\{\{[A-Za-z_][A-Za-z0-9_.-]{0,63}\}\}$")
+_LITERAL_BIZ_ID_RE = re.compile(r"^(?:[A-Z]{2,6}[-_]?\d{4,}[-_\d]*|\d{6,})$")
+_EPHEMERAL_NODE_ID_RE = re.compile(
+    r"(?::r[0-9a-z]+:|#el-id-\d+-\d+|#[a-z_-]*[0-9a-f]{8,}[-0-9a-f]*\b)",
+    re.I,
+)
+_STATIC_CSS_POS_RE = re.compile(r":nth-(?:child|of-type)\(\s*\d+\s*\)", re.I)
+_STATIC_TEXT_POS_RE = re.compile(r"^(?:最新(?:一条|一笔)?|第\s*\d+\s*(?:条|行|笔)|latest|first\s+row)$", re.I)
+_PERSONAL_FIELD_RE = re.compile(r"(?:name|owner|assignee|approver|applicant|customer|姓名|经办人|负责人|审批人|申请人)", re.I)
+
+
+def validate_reusable_parameterization(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate that a persisted recipe/revision uses parameterized rules instead of live literals (F06)."""
+    if not isinstance(payload, dict):
+        return {"ok": False, "code": "INVALID_PARAMETERIZATION_PAYLOAD"}
+
+    selector = str(payload.get("selector") or "").strip()
+    if selector:
+        if _EPHEMERAL_NODE_ID_RE.search(selector):
+            return {"ok": False, "code": "EPHEMERAL_NODE_ID_FORBIDDEN"}
+        if _STATIC_CSS_POS_RE.search(selector):
+            return {"ok": False, "code": "STATIC_POSITION_FORBIDDEN"}
+
+    url = str(payload.get("url") or "").strip()
+    if url and "?" in url:
+        return {"ok": False, "code": "PARAMETERIZED_URL_REQUIRED"}
+
+    pos_intent = str(payload.get("position_intent") or "").strip()
+    if pos_intent and _STATIC_TEXT_POS_RE.search(pos_intent):
+        sort_by = payload.get("sort_by")
+        if not isinstance(sort_by, dict) or not str(sort_by.get("field") or "").strip():
+            return {"ok": False, "code": "STATIC_POSITION_FORBIDDEN"}
+
+    raw_val = payload.get("value")
+    field_name = str(payload.get("field") or "").strip()
+    if isinstance(raw_val, str) and raw_val.strip():
+        val = raw_val.strip()
+        if not _TEMPLATE_PARAM_RE.fullmatch(val):
+            if _LITERAL_BIZ_ID_RE.fullmatch(val):
+                return {"ok": False, "code": "LITERAL_BUSINESS_ID_FORBIDDEN"}
+            if field_name and _PERSONAL_FIELD_RE.search(field_name):
+                return {"ok": False, "code": "UNDECLARED_LITERAL_FORBIDDEN"}
+
+    return {"ok": True, "code": None}

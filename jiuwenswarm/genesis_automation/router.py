@@ -40,7 +40,7 @@ from jiuwenswarm.genesis_automation.refiner import (
     DEFAULT_REFINE_TIMEOUT_S,
     refine_automation_skill_draft,
 )
-from jiuwenswarm.genesis_automation.run_state import RunStateStore
+from jiuwenswarm.genesis_automation.run_state import RunStateStore, is_workbench_automation_run
 from jiuwenswarm.genesis_automation.runner import AutomationSkillRunner
 from jiuwenswarm.genesis_workbench.assistant import _default_llm_caller, append_audit_event
 from jiuwenswarm.genesis_workbench.automation_skill_storage import (
@@ -525,7 +525,8 @@ def dispatch_genesis_automation_request(
 
         # GET /api/genesis/automation/runs
         if method == "GET" and subpath == "/runs":
-            _write_json(handler, 200, {"runs": store.list_runs()})
+            public_runs = [r for r in store.list_runs() if not is_workbench_automation_run(r)]
+            _write_json(handler, 200, {"runs": public_runs})
             return True
 
         # POST /api/genesis/automation/runs
@@ -573,12 +574,21 @@ def dispatch_genesis_automation_request(
             rest = subpath[len("/runs/"):]
             if method == "GET" and "/" not in rest:
                 run_id = unquote(rest).strip()
-                _write_json(handler, 200, {"run": store.get_state(run_id)})
+                run_state = store.get_state(run_id)
+                if is_workbench_automation_run(run_state):
+                    _write_json(handler, 403, {"error": {"code": "WORKBENCH_RUNTIME_REQUIRED",
+                                                         "detail_key": "workbenchSkills.changed"}})
+                    return True
+                _write_json(handler, 200, {"run": run_state})
                 return True
             if method == "POST" and rest.endswith("/resume"):
                 run_id = unquote(rest[: -len("/resume")]).strip()
                 body = _read_json_body(handler)
                 existing = store.get_state(run_id)
+                if is_workbench_automation_run(existing):
+                    _write_json(handler, 403, {"error": {"code": "WORKBENCH_RUNTIME_REQUIRED",
+                                                         "detail_key": "workbenchSkills.changed"}})
+                    return True
                 root = compiled_skill_root(skills_dir)
                 workbench_local = root == workbench_compiled_skills_dir().resolve()
                 decision = str(body.get("decision") or "resume").strip().lower()

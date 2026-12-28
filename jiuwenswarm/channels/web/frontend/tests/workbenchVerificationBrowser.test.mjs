@@ -118,6 +118,9 @@ test('scope, recovery and permissions remain usable in a narrow WorkPal drawer',
       plugins: [{ name: 'local-quota-fixture', setup(ctx) {
         ctx.onResolve({ filter: /workbenchApi$/ }, () => ({ path: 'quota', namespace: 'fixture' }));
         ctx.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
+          export function automationStopReason() { throw new Error('Unexpected call to automationStopReason'); }
+          export function reviseAutomationDraft() { throw new Error('Unexpected call to reviseAutomationDraft'); }
+          export function runAutomationDraft() { throw new Error('Unexpected call to runAutomationDraft'); }
           export class WorkbenchApiError extends Error {}
           export async function getWorkbenchRun(){return {run_id:'run-a',state_version:2,step_index:2,goal_count:5,
             actions:[],status:'paused',verification:'unknown',reason_key:null,observed_rows:null};}

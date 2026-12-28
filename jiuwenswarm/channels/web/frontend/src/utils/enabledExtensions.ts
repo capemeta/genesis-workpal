@@ -4,6 +4,7 @@ import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorSto
 import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
+import { syncSessionWithGlobalDefaultMcps } from '../genesis/connectors/globalMcpDefaults';
 
 /**
  * 会话内"扩展"面板（ChatPanel/ExtensionPickerPanel.tsx）的启用开关只在用户点击那一刻校验过
@@ -88,6 +89,7 @@ export function restoreSessionEquipment(
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
   seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
+  syncSessionWithGlobalDefaultMcps(sessionId, { force: true });
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {

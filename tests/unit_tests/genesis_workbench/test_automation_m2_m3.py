@@ -23,6 +23,7 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
+from automation_interpreter_fixture import run_interpreter
 from jiuwenswarm.genesis_auth import dev_server
 from jiuwenswarm.genesis_automation.run_state import RunStateStore
 from jiuwenswarm.genesis_workbench import runtime_bridge
@@ -33,7 +34,7 @@ from jiuwenswarm.genesis_workbench.automation_flow import (
     evaluate_condition,
     validate_automation_document,
 )
-from jiuwenswarm.genesis_workbench.automation_runner import RowLedger, UnifiedAutomationRunner
+from jiuwenswarm.genesis_workbench.automation_runner import ElectronAutomationBridgeClient, RowLedger, UnifiedAutomationRunner
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.flow_contract import FlowError
 from jiuwenswarm.genesis_workbench.skills_recorder import (
@@ -181,13 +182,26 @@ class SimulatedTableDriver:
                     else:
                         cells[col_ref] = rec["status"]
             rows_out.append({"domIndex": i, "rawKey": rk, "cells": cells, "cellMissing": missing})
+        vis_total = len(self._visible_records())
+        page_count = max(1, (vis_total + self.page_size - 1) // self.page_size)
+        next_state = "enabled" if has_next else "disabled"
         return {
             "ok": True,
             "pageUrl": f"https://demo.local/proofApply?page={self.current_page}",
             "rowCount": len(rows_out),
             "rows": rows_out,
             "duplicateKeysDetected": dup,
-            "nextButtonState": "enabled" if has_next else "disabled",
+            "nextButtonState": next_state,
+            "pager": {
+                "current": self.current_page,
+                "pageCount": page_count,
+                "totalRows": vis_total,
+                "nextState": next_state,
+                "candidateCount": 1,
+                "busy": False,
+                "tableRef": "sim-tbl-1",
+                "queryRef": "sim-q-1",
+            },
         }
 
     def exec_step(self, _tab_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -341,7 +355,7 @@ def test_100_page_conditional_batch_submit_static_pagination_zero_llm(tmp_path: 
         run_store=RunStateStore(tmp_path / "runs"),
         sleep_fn=lambda _s: None,
     )
-    result = runner.execute(
+    result = run_interpreter(runner,
         document=doc,
         namespace=ns,
         tab_id="tab_cert",
@@ -359,8 +373,8 @@ def test_100_page_conditional_batch_submit_static_pagination_zero_llm(tmp_path: 
     assert driver.confirm_clicks == 10
 
 
-def test_shrink_on_mutate_pagination_submits_all_rows_without_skipping_or_duplicates(tmp_path: Path):
-    """When submitting removes the row from a filtered list (>200 rows), rescanning prevents skipping shifted rows."""
+def test_shrink_on_mutate_requires_independent_verification(tmp_path: Path):
+    """A disappearing record is insufficient evidence for the first write."""
     ns = "b" * 64
     doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(ns), ns, with_dialog=False)
 
@@ -371,15 +385,95 @@ def test_shrink_on_mutate_pagination_submits_all_rows_without_skipping_or_duplic
         run_store=RunStateStore(tmp_path / "runs"),
         sleep_fn=lambda _s: None,
     )
-    result = runner.execute(
+    result = run_interpreter(runner,
         document=doc,
         namespace=ns,
         tab_id="tab_cert",
         execution_mode="execute",
     )
 
+    assert result["status"] == "paused"
+    assert result["counters"]["succeeded"] == 0
+    assert result["counters"]["unknown_outcome"] == 1
+    assert driver.submitted_ids == ["SHRINK-001"]
+
+
+def test_shrink_on_mutate_250_rows_with_verified_business_callback(tmp_path: Path):
+    """250-row shrink_on_mutate list succeeds when backed by a verifiable read-only business query."""
+    from jiuwenswarm.genesis_workbench.automation_runner import build_readonly_write_contract
+    from jiuwenswarm.genesis_workbench.automation_safety import ConfirmationTokenStore, TrialEvidenceStore
+
+    ns = "b" * 64
+    doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(ns), ns, with_dialog=False)
+    # Single-page batch write of 250 shrinking records (page_size=250 keeps current_page boundary)
+    doc["revision"]["definition"]["steps"][0]["pagination"] = {"mode": "current_page"}
+    from jiuwenswarm.genesis_workbench.automation_flow import _seal_automation_revision
+    _seal_automation_revision(doc, namespace=ns, task_id=doc["revision"]["flow_ref"]["task_id"], next_revision=3)
+    def_digest = doc["revision"]["flow_ref"]["definition_digest"]
+
+    records = [{"id": f"SHRINK-{i:03d}", "status": "待提交"} for i in range(1, 251)]
+    driver = SimulatedTableDriver(records, page_size=250, shrink_on_mutate=True)
+    orig_scan = driver.scan_table
+
+    def scan_with_meta(tab_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        res = orig_scan(tab_id, payload)
+        if res.get("ok") and "rows" in res:
+            res["tableInstance"] = "shrink-table-1"
+            res["rowCount"] = len(res["rows"])
+            for r in res["rows"]:
+                r["tableInstance"] = "shrink-table-1"
+                r["recordVersion"] = "v1"
+        return res
+
+    driver.scan_table = scan_with_meta
+    runner = UnifiedAutomationRunner(
+        driver=driver,
+        run_store=RunStateStore(tmp_path / "runs_shrink_ok"),
+        evidence_store=TrialEvidenceStore(tmp_path / "runs_shrink_ok", ns),
+        sleep_fn=lambda _s: None,
+    )
+    runner.application_binding = {"owner": "op-shrink", "app_id": "app_cert"}
+    runner.token_store = ConfirmationTokenStore(tmp_path / "runs_shrink_ok", ns)
+
+    def query_shrink(request: dict[str, Any]) -> dict[str, Any] | None:
+        key = (request.get("row") or {}).get("key")
+        if not key:
+            return None
+        submitted = key in driver.submitted_ids
+        return {
+            "business_id": key,
+            "org_id": "org-cert",
+            "state": "已提交" if submitted else "待提交",
+            "version": "v2" if submitted else "v1",
+            "proof": f"rcpt-{key}" if submitted else f"init-{key}",
+            "operation_id": request.get("operation_id"),
+            "value_digest": request.get("value"),
+        }
+
+    origin = "https://cert.local"
+    runner.write_contracts[("op-shrink", "app_cert", origin, def_digest)] = build_readonly_write_contract(
+        action="submit-shrink",
+        query_record=query_shrink,
+        ready_states=frozenset({"待提交"}),
+        target_states=frozenset({"已提交"}),
+        expected_org="org-cert",
+    )
+    runner.execute(
+        document=doc, namespace=ns, tab_id="tab_cert", expected_origin=origin, execution_mode="dry_run",
+    )
+    pre = runner.preflight(
+        document=doc, namespace=ns, tab_id="tab_cert", expected_origin=origin,
+        inputs={}, execution_mode="execute", sample_limit=3, dataset_id=None,
+    )
+    assert pre["total"] == 250 and len(pre["approved_keys"]) == 250
+    result = runner.execute(
+        document=doc, namespace=ns, tab_id="tab_cert", expected_origin=origin,
+        execution_mode="execute", confirmation_token=pre["confirmation_token"],
+        request_id="req_shrink_250_ok",
+    )
     assert result["status"] == "completed"
-    assert result["counters"]["succeeded"] == 250
+    assert result["outcome_summary"]["succeeded"] == 250
+    assert result["outcome_summary"]["unknown_outcome"] == 0
     assert len(driver.submitted_ids) == 250
     assert len(set(driver.submitted_ids)) == 250
 
@@ -460,7 +554,7 @@ def test_dry_run_zero_writes_and_sample_trial_caps_at_3(tmp_path: Path):
     assert driver.dry_run_highlights[0]["uncertainDomIndices"] == [3]
 
     # 2. Sample trial: executes exactly 3 matched rows and stops cleanly
-    trial = runner.execute(document=doc, namespace=ns, tab_id="tab_cert", execution_mode="sample_trial", sample_limit=3)
+    trial = run_interpreter(runner, document=doc, namespace=ns, tab_id="tab_cert", execution_mode="sample_trial", sample_limit=3)
     assert trial["status"] == "completed"
     assert trial["stop_reason"] == "SAMPLE_LIMIT_REACHED"
     assert trial["counters"]["succeeded"] == 3
@@ -476,7 +570,7 @@ def test_wal_crash_recovery_and_idempotent_resume_never_double_submits(tmp_path:
     # First run crashes right on the 6th submission
     driver1 = SimulatedTableDriver(copy.deepcopy(records), page_size=5, fail_after_submit_count=5)
     runner1 = UnifiedAutomationRunner(driver=driver1, run_store=run_store, sleep_fn=lambda _s: None)
-    first = runner1.execute(document=doc, namespace=ns, tab_id="tab_cert", execution_mode="execute")
+    first = run_interpreter(runner1, document=doc, namespace=ns, tab_id="tab_cert", execution_mode="execute")
     assert first["status"] == "paused"
     assert first["stop_reason"] == "DISPATCH_EXCEPTION"
     assert driver1.submitted_ids == ["WAL-01", "WAL-02", "WAL-03", "WAL-04", "WAL-05"]
@@ -493,19 +587,14 @@ def test_wal_crash_recovery_and_idempotent_resume_never_double_submits(tmp_path:
     assert reloaded.latest_by_key["hmac:dangling_crash_key_000000000000"]["outcome"] == "unknown_outcome"
     assert reloaded.is_processed("hmac:dangling_crash_key_000000000000") is True
 
-    # Resume on a fresh driver starting from page 1: WAL-01..05 skipped (succeeded), WAL-06 frozen (unknown_outcome), WAL-07..10 submitted!
     driver2 = SimulatedTableDriver(copy.deepcopy(records), page_size=5)
     runner2 = UnifiedAutomationRunner(driver=driver2, run_store=run_store, sleep_fn=lambda _s: None)
-    resumed = runner2.execute(
-        document=doc,
-        namespace=ns,
-        tab_id="tab_cert",
-        execution_mode="execute",
-        resume_run_id=first["run_id"],
-    )
-    assert resumed["status"] == "completed"
-    assert driver2.submitted_ids == ["WAL-07", "WAL-08", "WAL-09", "WAL-10"]
-    assert resumed["counters"]["succeeded"] == 4
+    for _ in range(2):
+        with pytest.raises(WorkbenchError):
+            run_interpreter(runner2, document=doc, namespace=ns, tab_id="tab_cert",
+                            execution_mode="execute", resume_run_id=first["run_id"])
+    assert driver2.submitted_ids == []
+    assert runner2.snapshot_result(first["run_id"], ns)["status"] == "paused"
 
 
 def test_duplicate_row_key_collision_hard_blocks_with_zero_writes(tmp_path: Path):
@@ -521,7 +610,7 @@ def test_duplicate_row_key_collision_hard_blocks_with_zero_writes(tmp_path: Path
         run_store=RunStateStore(tmp_path / "runs"),
         sleep_fn=lambda _s: None,
     )
-    res = runner.execute(document=doc, namespace=ns, tab_id="tab_cert", execution_mode="execute")
+    res = run_interpreter(runner, document=doc, namespace=ns, tab_id="tab_cert", execution_mode="execute")
     assert res["status"] == "paused"
     assert res["stop_reason"] == "ROW_KEY_COLLISION"
     assert driver.write_calls == 0
@@ -703,3 +792,91 @@ def test_dev_server_proxy_allows_automation_revise_and_run():
     assert dev_server._RUNTIME_ROUTES["POST"].fullmatch(f"task-drafts/automation/{wbd}/revise")
     assert dev_server._RUNTIME_ROUTES["POST"].fullmatch(f"task-drafts/automation/{wbd}/run")
     assert not dev_server._RUNTIME_ROUTES["POST"].fullmatch(f"task-drafts/automation/{wbd}/eval")
+
+def test_a1_row_dispatch_carries_validated_key_and_original_cells(tmp_path: Path):
+    namespace = "b" * 64
+    doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(namespace), namespace, with_dialog=False)
+    driver = SimulatedTableDriver([{"id": "001", "status": "待提交"}])
+    calls = []
+    original = driver.exec_step
+
+    def capture(tab_id, payload):
+        if payload["op"] == "browser.click":
+            calls.append(payload["withinRow"])
+        return original(tab_id, payload)
+
+    driver.exec_step = capture
+    runner = UnifiedAutomationRunner(driver=driver, run_store=RunStateStore(tmp_path / "runs"))
+    run_interpreter(runner, document=doc, namespace=namespace, tab_id="tab_cert", execution_mode="execute")
+    assert len(calls) == 1
+    assert calls[0]["expectedKeyParts"] == ["001"]
+    assert calls[0]["keyColumnRefs"] == ["col_row_key"]
+    assert "待提交" in calls[0]["expectedCells"].values()
+    assert driver.submitted_ids == ["001"]
+
+
+def test_a30_serializes_owner_and_app_across_tabs_and_releases_on_error(tmp_path: Path):
+    runner = UnifiedAutomationRunner(driver=SimulatedTableDriver([]), run_store=RunStateStore(tmp_path / "runs"))
+    other = UnifiedAutomationRunner(driver=SimulatedTableDriver([]), run_store=RunStateStore(tmp_path / "runs"))
+    runner.application_binding = _binding()
+    other.application_binding = _binding()
+    with pytest.raises(RuntimeError, match="interrupt"):
+        with runner._claim_target("a" * 64, "run_owned", "tab_a", None):
+            with pytest.raises(WorkbenchError) as busy:
+                with other._claim_target("b" * 64, "run_other", "tab_b", None):
+                    pytest.fail("competing writer entered")
+            assert busy.value.status == 409
+            other.application_binding = _binding(app_id="other_app")
+            with other._claim_target("c" * 64, "run_other", "tab_b", None):
+                pass
+            raise RuntimeError("interrupt")
+    other.application_binding = _binding()
+    with other._claim_target("a" * 64, "run_owned", "tab_b", None):
+        pass
+
+@pytest.mark.parametrize("key", ["", "001|002", "00*", "00…", None])
+def test_a16_rejects_incomplete_or_ambiguous_key_before_side_effects(tmp_path: Path, key: str | None):
+    namespace = "b" * 64
+    doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(namespace), namespace, with_dialog=False)
+    driver = SimulatedTableDriver([{"id": "001", "status": "待提交"}])
+    scan = driver.scan_table
+
+    def invalid_scan(tab_id, payload):
+        result = scan(tab_id, payload)
+        result["rows"][0]["cells"]["col_row_key"] = key
+        return result
+
+    driver.scan_table = invalid_scan
+    runner = UnifiedAutomationRunner(driver=driver, run_store=RunStateStore(tmp_path / "runs"))
+    res = run_interpreter(runner, document=doc, namespace=namespace, tab_id="tab_cert", execution_mode="execute")
+    assert res["status"] == "paused"
+    assert res["stop_reason"] == "ROW_KEY_MISSING"
+    assert driver.submitted_ids == []
+
+
+def test_a30_bridge_owns_each_call_and_releases_after_exception(monkeypatch: pytest.MonkeyPatch):
+    bridge = ElectronAutomationBridgeClient()
+    monkeypatch.setattr(bridge, "_load_endpoint", lambda: ("http://127.0.0.1:1", "test"))
+    sent = []
+
+    def receive(_client, url, **kwargs):
+        sent.append((url, kwargs["json"]))
+        return httpx.Response(200, json={"ok": True, "credential": "ephemeral"})
+
+    monkeypatch.setattr(httpx.Client, "post", receive)
+    with pytest.raises(RuntimeError, match="cancel"):
+        with bridge.claim_tab("tab_cert", "run_bridge", "https://corp.example", "app_cert"):
+            bridge.scan_table("tab_cert", {})
+            bridge.exec_step("tab_cert", {"op": "browser.click"})
+            bridge.observe_candidates("tab_cert", {})
+            bridge.set_mask("tab_cert", {"mode": "off"})
+            raise RuntimeError("cancel")
+    assert [url.rsplit("/", 1)[1] for url, _ in sent] == [
+        "begin", "scan-table", "exec-step", "observe-candidates", "mask", "end",
+    ]
+    assert all(p["runId"] == "run_bridge" and p["tabId"] == "tab_cert" for _, p in sent)
+    assert "credential" not in sent[0][1]
+    assert all(p["credential"] == "ephemeral" for _, p in sent[1:])
+    assert not bridge.exec_step("tab_cert", {"op": "browser.click"})["ok"]
+    assert not bridge.scan_table("tab_cert", {})["ok"]
+    assert len(sent) == 6

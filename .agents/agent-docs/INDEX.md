@@ -65,6 +65,7 @@ generated: true
 | [jiuwenswarm/channels/tui/frontend](#module-jiuwenswarm-channels-tui-frontend) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
+| [jiuwenswarm/channels/web/frontend/src](#module-jiuwenswarm-channels-web-frontend-src) |
 | [jiuwenswarm/channels/web/frontend/src/applicationPlugins](#module-jiuwenswarm-channels-web-frontend-src-applicationPlugins) |
 | [jiuwenswarm/channels/web/frontend/src/components](#module-jiuwenswarm-channels-web-frontend-src-components) |
 | [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel) |
@@ -170,10 +171,12 @@ generated: true
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
 | [tests](#module-tests) |
+| [tests/electron](#module-tests-electron) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
 | [tests/unit_tests/common](#module-tests-unit_tests-common) |
 | [tests/unit_tests/gateway](#module-tests-unit_tests-gateway) |
+| [tests/unit_tests/genesis_workbench](#module-tests-unit_tests-genesis_workbench) |
 | [tests/unit_tests/personal_context](#module-tests-unit_tests-personal_context) |
 | [tests/unit_tests/server](#module-tests-unit_tests-server) |
 | [tests/unit_tests/server/extensions](#module-tests-unit_tests-server-extensions) |
@@ -681,6 +684,20 @@ generated: true
 | [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261224_1106_workbench-menu-navigation-engine](features/F_20261224_1106_workbench-menu-navigation-engine.md) | F | Workbench 菜单导航引擎 M1–M4 实施记录 | caoshouling | [D-20261224-0905-workbench-menu-navigation-engine](designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) |
 | [F_20261226_0546_workbench-crosstab-phase2](features/F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
+| [F_20261227_0830_workbench-automation-ownership](features/F_20261227_0830_workbench-automation-ownership.md) | F | 应用助理浏览器自动化第一阶段 A-1 执行权与业务行复核 | caoshouling | 无独立 D：本次依据用户确认的 WorkPal 专项设计第 14.1.1 节实施，方案在 docs/workpal 下，无独立 D 编号。 |
+| [F_20261227_2300_workbench-automation-fields](features/F_20261227_2300_workbench-automation-fields.md) | F | 应用助理浏览器自动化第一阶段 A-2 字段回读与提交复核 | caoshouling | 无独立 D：依据已确认的浏览器自动化专项设计第 4.2 和第 14.1 节，方案在 docs/workpal 下，无独立 D 编号。 |
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0546_workbench-automation-group-c](features/F_20261228_0546_workbench-automation-group-c.md) | F | 应用助理浏览器自动化能力组 C（C-1～C-3：编号/接口分页、交互分页与增量/虚拟列表）实施与审查记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 7、8、13.2、14、15、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0822_workbench-automation-runtime-wirings](features/F_20261228_0822_workbench-automation-runtime-wirings.md) | F | 应用助理浏览器自动化运行时主链路接线（D-2 / D-3 / E-1～E-2 / F-1）实施与审查闭环记录 | caoshouling | 无独立 D：本次将第 1～7 轮及 F-1 已实现的受控导出、防循环与摘要、跨系统 OA 预填与参数化守卫全部接入真实 Electron / Python / Web 运行时主链路，并完成 /review-fix-rereview 闭环。 |
+| [F_20261228_1043_workbench-rpa-1b-wait-and-query-guard](features/F_20261228_1043_workbench-rpa-1b-wait-and-query-guard.md) | F | 应用助理操作核验第 1B 轮（等待状态谓词拆分与旧查询误用防护）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.6、7.1、7.3～7.4 节与分批交接文档第 1B 轮。 |
+| [F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export](features/F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export.md) | F | 应用助理操作核验第 3A 轮（操作回执、字段限域提取与无损导出）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.1～3.3、3.5、5.4、9.3 节与分批交接文档第 3A 轮。 |
+| [F_20261228_1150_workbench-rpa-3b-reachability-loop-and-recovery](features/F_20261228_1150_workbench-rpa-3b-reachability-loop-and-recovery.md) | F | 应用助理操作核验第 3B 轮（多点命中遮罩、失败分流与共享预算）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.7、4.1～4.4 节与分批交接文档第 3B 轮。 |
+| [F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling](features/F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling.md) | F | 应用助理操作核验第 3C 轮（候选确认、另存解耦与续跑重验）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.1～5.6、4.2 节与分批交接文档第 3C 轮。 |
+| [F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2](features/F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2.md) | F | 应用助理操作核验第 4A 轮（查询代次、常用任务 v2 与交付边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 7.1～7.4 节与分批交接文档第 4A 轮。 |
+| [F_20261228_1315_workbench-rpa-task-d-controlled-download](features/F_20261228_1315_workbench-rpa-task-d-controlled-download.md) | F | 应用助理操作核验独立任务 D（受控下载生命周期、防迟到串单与 4A 查询口径绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.7、4.4、7.3 节与分批交接文档独立任务 D。 |
+| [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [B_20261126_1634_desktop-app-permissions](bugfix/jiuwenswarm/channels/desktop/electron/B_20261126_1634_desktop-app-permissions.md) | B | 桌面应用鼠标锁定与全屏权限 | kdgmpw | 无独立 D：局部修复以应用市场分端展示契约和网页版已有权限为依据。 |
 | [B_20261201_1615_browser-download-filename](bugfix/jiuwenswarm/channels/desktop/B_20261201_1615_browser-download-filename.md) | B | 内置浏览器下载记录显示实际保存名 | taozhenyu | 无独立 D：修正现有下载记录的名称展示，沿用 Electron 保存路径和下载记录 IPC 契约。 |
 | [B_20261208_1357_browser-member-busy](bugfix/jiuwenswarm/channels/desktop/B_20261208_1357_browser-member-busy.md) | B | 集群浏览器任务结束后成员页签持续忙碌 | ShowHsiang | 无独立 D：用户确认 issue 14233 现场分析后要求同步分支并修复，沿用现有生命周期及面板状态契约，无独立设计。 |
@@ -799,8 +816,8 @@ generated: true
 | [F_20261204_1551_skills-list-page](features/F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) |
 | [F_20261205_1755_session-leader-harness](features/F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261207_0143_external-cli-history-and-hint-fixes](features/F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
-| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录连接器接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
+| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 | [F_20261219_1546_workbench-local-admission](features/F_20261219_1546_workbench-local-admission.md) | F | WorkPal P5.0 本地任务统一受理与核验 | caoshouling | 无独立 D：用户已确认 docs/workpal/应用助理 下修订后的设计与分阶段实施计划，本次只实现 P5.0，无独立 D。 |
 | [F_20261219_1930_workbench-read-sources](features/F_20261219_1930_workbench-read-sources.md) | F | WorkPal P5.1 只读来源与 MCP 快照适配 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 下修订后的设计与实施计划授权本地 P5.1，真实业务正式验收另行开展。无独立 D。 |
 | [F_20261220_0140_workbench-task-drafts](features/F_20261220_0140_workbench-task-drafts.md) | F | WorkPal P5.2 从已核验运行保存个人任务草稿 | caoshouling | 无独立 D：用户按 docs/workpal/应用助理 的修订设计与实施计划授权 P5.2，仅本地 WorkPal 验收，无独立 D。 |
@@ -817,6 +834,7 @@ generated: true
 | [F_20261224_1106_workbench-menu-navigation-engine](features/F_20261224_1106_workbench-menu-navigation-engine.md) | F | Workbench 菜单导航引擎 M1–M4 实施记录 | caoshouling | [D-20261224-0905-workbench-menu-navigation-engine](designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) |
 | [F_20261226_0455_workbench-multitab-phase1](features/F_20261226_0455_workbench-multitab-phase1.md) | F | 应用助手跨系统多标签连接池与多源 SQL 联合分析（Phase 1）实施记录 | caoshouling | [D-20261226-0340-workbench-multitab-pool-and-multisource](designs/active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) |
 | [F_20261226_0546_workbench-crosstab-phase2](features/F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
+| [F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary](features/F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary.md) | F | 应用助理操作核验第 4B 轮（单字段澄清状态机与 320 字符关键事实优先历史摘要）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 6、10 节与分批交接文档第 4B 轮。 |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -887,6 +905,14 @@ generated: true
 | [S_03_app-hub-distribution](specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src"></a>
+
+## jiuwenswarm/channels/web/frontend/src
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261227_2300_workbench-automation-fields](features/F_20261227_2300_workbench-automation-fields.md) | F | 应用助理浏览器自动化第一阶段 A-2 字段回读与提交复核 | caoshouling | 无独立 D：依据已确认的浏览器自动化专项设计第 4.2 和第 14.1 节，方案在 docs/workpal 下，无独立 D 编号。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
@@ -1169,6 +1195,15 @@ generated: true
 | [F_20261218_0728_workbench-calculation-delivery](features/F_20261218_0728_workbench-calculation-delivery.md) | F | WorkPal P3 确定性计算、跨源核对与可验证交付 | caoshouling | 无独立 D：按用户确认的 WorkPal 应用助理实施计划 P3 开发。 |
 | [F_20261218_0747_workbench-release-gates](features/F_20261218_0747_workbench-release-gates.md) | F | WorkPal P4 核心链路故障验收与修复 | caoshouling | 无独立 D：根据用户确认的 WorkPal 应用助理实施计划 P4 完成本地技术验收与修复。 |
 | [F_20261226_0639_workbench-delegation-phase3](features/F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0822_workbench-automation-runtime-wirings](features/F_20261228_0822_workbench-automation-runtime-wirings.md) | F | 应用助理浏览器自动化运行时主链路接线（D-2 / D-3 / E-1～E-2 / F-1）实施与审查闭环记录 | caoshouling | 无独立 D：本次将第 1～7 轮及 F-1 已实现的受控导出、防循环与摘要、跨系统 OA 预填与参数化守卫全部接入真实 Electron / Python / Web 运行时主链路，并完成 /review-fix-rereview 闭环。 |
+| [F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping](features/F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping.md) | F | 应用助理轻量 RPA 第 1A 轮（原稿与同名重编保护、CSV/XLSX 无损导入与列映射、连续编组与预览）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.1、8.2(预览协议)、8.3、8.4、9.1、10.5 节与分批交接文档第 1A 轮。 |
+| [F_20261228_1106_workbench-rpa-2b-deps-and-dynamic-binding](features/F_20261228_1106_workbench-rpa-2b-deps-and-dynamic-binding.md) | F | 应用助理操作核验第 2B 轮（参数依赖分析与动态数据绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.2～8.4、2.4 节与分批交接文档第 2B 轮。 |
+| [F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export](features/F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export.md) | F | 应用助理操作核验第 3A 轮（操作回执、字段限域提取与无损导出）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.1～3.3、3.5、5.4、9.3 节与分批交接文档第 3A 轮。 |
+| [F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling](features/F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling.md) | F | 应用助理操作核验第 3C 轮（候选确认、另存解耦与续跑重验）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.1～5.6、4.2 节与分批交接文档第 3C 轮。 |
+| [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](features/F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
+| [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [B_20261208_1919_current_page_trend_closure](bugfix/workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1186,6 +1221,13 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261228_0546_workbench-automation-group-c](features/F_20261228_0546_workbench-automation-group-c.md) | F | 应用助理浏览器自动化能力组 C（C-1～C-3：编号/接口分页、交互分页与增量/虚拟列表）实施与审查记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 7、8、13.2、14、15、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0556_workbench-automation-round5-d1-d2-e1](features/F_20261228_0556_workbench-automation-round5-d1-d2-e1.md) | F | 应用助理浏览器自动化第五轮（D-1 来源资格与文件输入、D-2 受控导出、E-1 采购订单联合核对）实施与审查记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 9、11.1～11.3、11.5、13.1、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0602_workbench-automation-round6-d3](features/F_20261228_0602_workbench-automation-round6-d3.md) | F | 应用助理浏览器自动化第六轮（D-3 受控恢复：失败证据、共享预算、防循环与受限模型恢复）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 10、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0606_workbench-automation-round7-e2](features/F_20261228_0606_workbench-automation-round7-e2.md) | F | 应用助理浏览器自动化第七轮（E-2 跨系统预填与复核及第 1～7 轮全链收口）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 11.4～11.5、13.1、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0611_workbench-automation-f1](features/F_20261228_0611_workbench-automation-f1.md) | F | 应用助理浏览器自动化条件工作包 F-1（经验复用、参数化守卫与版本隔离）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 12、15 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0822_workbench-automation-runtime-wirings](features/F_20261228_0822_workbench-automation-runtime-wirings.md) | F | 应用助理浏览器自动化运行时主链路接线（D-2 / D-3 / E-1～E-2 / F-1）实施与审查闭环记录 | caoshouling | 无独立 D：本次将第 1～7 轮及 F-1 已实现的受控导出、防循环与摘要、跨系统 OA 预填与参数化守卫全部接入真实 Electron / Python / Web 运行时主链路，并完成 /review-fix-rereview 闭环。 |
+| [F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping](features/F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping.md) | F | 应用助理轻量 RPA 第 1A 轮（原稿与同名重编保护、CSV/XLSX 无损导入与列映射、连续编组与预览）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.1、8.2(预览协议)、8.3、8.4、9.1、10.5 节与分批交接文档第 1A 轮。 |
 | [B_20261201_1510_free-model-quota-label](bugfix/jiuwenswarm/channels/web/B_20261201_1510_free-model-quota-label.md) | B | 免费模型额度标签写明为剩余额度 | weixin_44262710 | 无独立 D：仅修正现有免费模型卡片的额度文案歧义，不涉及新契约，无独立设计。 |
 | [B_20261201_1617_free-model-quota-refresh-text](bugfix/jiuwenswarm/B_20261201_1617_free-model-quota-refresh-text.md) | B | 免费模型卡片写死“每周一8点刷新”，与后端每日刷新策略不符 | weixin_44262710 | 无独立 D：恢复已约定的“按额度接口 reset_period/reset_at 展示刷新节奏”契约，仅改前端展示，不调整后端额度策略。 |
 
@@ -1311,8 +1353,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261116_2021_local-req-method](features/F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
-| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录连接器接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
+| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 | [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261209_2119_response-language-auto-single-entry](bugfix/jiuwenswarm/enterprise/config/B_20261209_2119_response-language-auto-single-entry.md) | B | 回复语言单入口，信封 auto，思考语言放开 | whds5279 | 无独立 D：无独立 D。收敛既有 preferred_response_language 契约：决议入口改为 resolve_turn_language_state，模型信封使用 auto/zh/en，显式 zh/en 约束最终回复，思考语言不再要求与回复同语。 |
 
@@ -1487,6 +1529,8 @@ generated: true
 | [F_20261220_1310_workbench-definition-v2](features/F_20261220_1310_workbench-definition-v2.md) | F | WorkPal P5.5 只读流程契约、统一受理和版本一致性 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261220_2223_workbench-task-maintenance](features/F_20261220_2223_workbench-task-maintenance.md) | F | WorkPal P5.9 常用任务、网页试读与同一修订的两种编辑视图 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261220_2316_workbench-design-advice](features/F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](features/F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
+| [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](features/F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
 <a id="module-jiuwenswarm-genesis_automation"></a>
@@ -1515,6 +1559,11 @@ generated: true
 | [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261220_1826_workbench-parameter-execution](features/F_20261220_1826_workbench-parameter-execution.md) | F | WorkPal P5.8 类型化参数、业务日与执行检查点核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261221_0747_workbench-desktop-governance](features/F_20261221_0747_workbench-desktop-governance.md) | F | WorkPal 桌面应用助理独占执行与会话存储治理 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261227_0830_workbench-automation-ownership](features/F_20261227_0830_workbench-automation-ownership.md) | F | 应用助理浏览器自动化第一阶段 A-1 执行权与业务行复核 | caoshouling | 无独立 D：本次依据用户确认的 WorkPal 专项设计第 14.1.1 节实施，方案在 docs/workpal 下，无独立 D 编号。 |
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0602_workbench-automation-round6-d3](features/F_20261228_0602_workbench-automation-round6-d3.md) | F | 应用助理浏览器自动化第六轮（D-3 受控恢复：失败证据、共享预算、防循环与受限模型恢复）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 10、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](features/F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
+| [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [S_02_workbench_session_datasets](specs/jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_04_workbench_report_handoff_and_skills](specs/jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
@@ -1586,6 +1635,30 @@ generated: true
 | [F_20261226_0455_workbench-multitab-phase1](features/F_20261226_0455_workbench-multitab-phase1.md) | F | 应用助手跨系统多标签连接池与多源 SQL 联合分析（Phase 1）实施记录 | caoshouling | [D-20261226-0340-workbench-multitab-pool-and-multisource](designs/active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) |
 | [F_20261226_0546_workbench-crosstab-phase2](features/F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
 | [F_20261226_0639_workbench-delegation-phase3](features/F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
+| [F_20261227_0830_workbench-automation-ownership](features/F_20261227_0830_workbench-automation-ownership.md) | F | 应用助理浏览器自动化第一阶段 A-1 执行权与业务行复核 | caoshouling | 无独立 D：本次依据用户确认的 WorkPal 专项设计第 14.1.1 节实施，方案在 docs/workpal 下，无独立 D 编号。 |
+| [F_20261227_2300_workbench-automation-fields](features/F_20261227_2300_workbench-automation-fields.md) | F | 应用助理浏览器自动化第一阶段 A-2 字段回读与提交复核 | caoshouling | 无独立 D：依据已确认的浏览器自动化专项设计第 4.2 和第 14.1 节，方案在 docs/workpal 下，无独立 D 编号。 |
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0546_workbench-automation-group-c](features/F_20261228_0546_workbench-automation-group-c.md) | F | 应用助理浏览器自动化能力组 C（C-1～C-3：编号/接口分页、交互分页与增量/虚拟列表）实施与审查记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 7、8、13.2、14、15、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0556_workbench-automation-round5-d1-d2-e1](features/F_20261228_0556_workbench-automation-round5-d1-d2-e1.md) | F | 应用助理浏览器自动化第五轮（D-1 来源资格与文件输入、D-2 受控导出、E-1 采购订单联合核对）实施与审查记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 9、11.1～11.3、11.5、13.1、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0602_workbench-automation-round6-d3](features/F_20261228_0602_workbench-automation-round6-d3.md) | F | 应用助理浏览器自动化第六轮（D-3 受控恢复：失败证据、共享预算、防循环与受限模型恢复）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 10、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0606_workbench-automation-round7-e2](features/F_20261228_0606_workbench-automation-round7-e2.md) | F | 应用助理浏览器自动化第七轮（E-2 跨系统预填与复核及第 1～7 轮全链收口）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 11.4～11.5、13.1、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0611_workbench-automation-f1](features/F_20261228_0611_workbench-automation-f1.md) | F | 应用助理浏览器自动化条件工作包 F-1（经验复用、参数化守卫与版本隔离）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 12、15 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
+| [F_20261228_0822_workbench-automation-runtime-wirings](features/F_20261228_0822_workbench-automation-runtime-wirings.md) | F | 应用助理浏览器自动化运行时主链路接线（D-2 / D-3 / E-1～E-2 / F-1）实施与审查闭环记录 | caoshouling | 无独立 D：本次将第 1～7 轮及 F-1 已实现的受控导出、防循环与摘要、跨系统 OA 预填与参数化守卫全部接入真实 Electron / Python / Web 运行时主链路，并完成 /review-fix-rereview 闭环。 |
+| [F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping](features/F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping.md) | F | 应用助理轻量 RPA 第 1A 轮（原稿与同名重编保护、CSV/XLSX 无损导入与列映射、连续编组与预览）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.1、8.2(预览协议)、8.3、8.4、9.1、10.5 节与分批交接文档第 1A 轮。 |
+| [F_20261228_1043_workbench-rpa-1b-wait-and-query-guard](features/F_20261228_1043_workbench-rpa-1b-wait-and-query-guard.md) | F | 应用助理操作核验第 1B 轮（等待状态谓词拆分与旧查询误用防护）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.6、7.1、7.3～7.4 节与分批交接文档第 1B 轮。 |
+| [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](features/F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
+| [F_20261228_1106_workbench-rpa-2b-deps-and-dynamic-binding](features/F_20261228_1106_workbench-rpa-2b-deps-and-dynamic-binding.md) | F | 应用助理操作核验第 2B 轮（参数依赖分析与动态数据绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.2～8.4、2.4 节与分批交接文档第 2B 轮。 |
+| [F_20261228_1114_workbench-rpa-2c-jsonl-and-resume-admission](features/F_20261228_1114_workbench-rpa-2c-jsonl-and-resume-admission.md) | F | 应用助理操作核验第 2C 轮（JSONL 完整性校验与续跑准入前移）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.4～5.6、2.4 节与分批交接文档第 2C 轮。 |
+| [F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export](features/F_20261228_1132_workbench-rpa-3a-receipts-scope-and-export.md) | F | 应用助理操作核验第 3A 轮（操作回执、字段限域提取与无损导出）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.1～3.3、3.5、5.4、9.3 节与分批交接文档第 3A 轮。 |
+| [F_20261228_1150_workbench-rpa-3b-reachability-loop-and-recovery](features/F_20261228_1150_workbench-rpa-3b-reachability-loop-and-recovery.md) | F | 应用助理操作核验第 3B 轮（多点命中遮罩、失败分流与共享预算）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 3.7、4.1～4.4 节与分批交接文档第 3B 轮。 |
+| [F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling](features/F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling.md) | F | 应用助理操作核验第 3C 轮（候选确认、另存解耦与续跑重验）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.1～5.6、4.2 节与分批交接文档第 3C 轮。 |
+| [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](features/F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
+| [F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2](features/F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2.md) | F | 应用助理操作核验第 4A 轮（查询代次、常用任务 v2 与交付边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 7.1～7.4 节与分批交接文档第 4A 轮。 |
+| [F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary](features/F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary.md) | F | 应用助理操作核验第 4B 轮（单字段澄清状态机与 320 字符关键事实优先历史摘要）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 6、10 节与分批交接文档第 4B 轮。 |
+| [F_20261228_1315_workbench-rpa-task-d-controlled-download](features/F_20261228_1315_workbench-rpa-task-d-controlled-download.md) | F | 应用助理操作核验独立任务 D（受控下载生命周期、防迟到串单与 4A 查询口径绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.7、4.4、7.3 节与分批交接文档独立任务 D。 |
+| [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261210_1056_workbench_opened_tab_interaction](bugfix/workbench/B_20261210_1056_workbench_opened_tab_interaction.md) | B | 工作台聊天打开应用后浏览器操作落在起始标签 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
@@ -1802,8 +1875,8 @@ generated: true
 | [F_20261204_1551_skills-list-page](features/F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1650_server-memory-equivalent-changes](features/F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
-| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录连接器接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
+| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 | [B_20261029_0927_missing-supervisor-entry](bugfix/jiuwenswarm/server/B_20261029_0927_missing-supervisor-entry.md) | B | 重启 AgentServer 时缺少 supervisor 启动函数 | xinyang_bali | 无独立 D：用户请求重启时发现当前工作区入口不完整，恢复既有 Front/Worker 启动契约。 |
 | [B_20261031_1042_pr9317-review](bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md) | B | PR 9317 插件模式校验与 Front 遗留启动链清理 | xinyang_bali | 无独立 D：根据 openJiuwen-bot 检视意见清理现有实现，不引入新接口或架构方案，无独立 D。 |
 | [B_20261116_1540_interrupt-intent-contract](bugfix/jiuwenswarm/server/B_20261116_1540_interrupt-intent-contract.md) | B | chat.interrupt 未知 intent 静默假成功：WS/HTTP 双入口统一契约校验 | ZHANGPP_ | 无独立 D：依据联调现场与 PR 检视意见定位，无独立设计文档；修复限定 intent 契约校验范围，并补回归测试。 |
@@ -1922,7 +1995,7 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 | [B_20261110_1849_group-lock-cancellation](bugfix/jiuwenswarm/server/runtime/B_20261110_1849_group-lock-cancellation.md) | B | 群任务取消期间等待文件锁清理完成 | ShowHsiang | 无独立 D：修复现有群锁的取消清理契约，不新增管理器或调整任务并发策略。 |
 | [B_20261116_1701_my-plugin-installed-only](bugfix/jiuwenswarm/server/runtime/B_20261116_1701_my-plugin-installed-only.md) | B | 未安装插件草稿混入我的扩展并显示安装按钮 | lizhiyuan | 无独立 D：用户在本次对话明确确认插件列表归属及按钮策略，属于现有市场行为的小范围修复，无独立设计文档。 |
 | [B_20261128_1329_group-reinstall-team-memory](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261128_1329_group-reinstall-team-memory.md) | B | 专家团重装后恢复团队记忆访问 | zhengpeng | 无独立 D：沿用稳定团队身份和显式成员管理契约。 |
@@ -1964,7 +2037,7 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261204_1022_session-hitt-toggle](features/F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [F_20261205_1755_session-leader-harness](features/F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
-| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 | [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | [B_20261031_1042_pr9317-review](bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md) | B | PR 9317 插件模式校验与 Front 遗留启动链清理 | xinyang_bali | 无独立 D：根据 openJiuwen-bot 检视意见清理现有实现，不引入新接口或架构方案，无独立 D。 |
@@ -2076,7 +2149,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | 待确认 | 无独立 D：— |
+| [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | caoshouling | 无独立 D：原文档标记为无独立设计。本文记录连接器接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
@@ -2239,6 +2312,7 @@ generated: true
 | [F_20261120_1707_multica_acp](features/F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
 | [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
 | [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
 | [B_20261031_1006_ttse-runtime-fixture](bugfix/tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
 | [B_20261118_1150_memory-frozen-registration](bugfix/scripts/B_20261118_1150_memory-frozen-registration.md) | B | 修复冻结后端中 JiuwenMemory 动态实现漏包 | ToNy_St4rk | 无独立 D：按已确认的发布包故障进行局部打包修复，不改变 Memory 的公共接口或运行时配置契约。 |
 | [B_20261125_2150_windows-installer-restore-bootstrap](bugfix/scripts/B_20261125_2150_windows-installer-restore-bootstrap.md) | B | Windows 安装器恢复进程隔离初始化与分派测试修正 | XinchenZzz | 无独立 D：对 Issue 7056 已有恢复事务的局部故障修复及测试适配，没有新增独立设计。 |
@@ -2280,6 +2354,16 @@ generated: true
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](features/F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
 
+<a id="module-tests-electron"></a>
+
+## tests/electron
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+
 <a id="module-tests-fixtures-ttse_plugin"></a>
 
 ## tests/fixtures/ttse_plugin
@@ -2317,6 +2401,16 @@ generated: true
 |---|---|---|---|---|
 | [B_20261031_1038_cron-migration-ut](bugfix/tests/unit_tests/B_20261031_1038_cron-migration-ut.md) | B | cron 会话迁移的实时流测试与类清点兼容修复 | kdgmpw | 无独立 D：对现有测试契约和解释器兼容性的小范围修复，无独立设计。 |
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
+
+<a id="module-tests-unit_tests-genesis_workbench"></a>
+
+## tests/unit_tests/genesis_workbench
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
 
 <a id="module-tests-unit_tests-personal_context"></a>
 

@@ -53,6 +53,7 @@ test('P5.4 the WorkPal drawer preserves prompt text and routes a flow and a meth
   await input.fill('Keep original /guide');
   await page.getByRole('option',{name:/Guide/i}).click();
   await input.press('Enter');
+  await page.waitForFunction(() => window.trials.length === 2);
   const method=await page.evaluate(()=>window.trials[1]);
   assert.equal(method.prompt.trim(),'Keep original');
   assert.equal(method.options.explicitSkill.revision,'e'.repeat(64));

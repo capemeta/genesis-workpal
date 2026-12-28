@@ -226,3 +226,59 @@ test('ConfirmDialog renders danger summary, reassurance note, error state, and f
   assert.match(html, /workbench-teaching-delete-dialog-error/);
   assert.match(html, /genesis-confirm__cta--danger/);
 });
+
+test('WorkbenchPageTrendCard formats percentages with fixed percentDecimals and Largest Remainder fallback', async () => {
+  await build({
+    entryPoints: [resolve(rootDir, 'src/genesis/workbench/WorkbenchPageTrendCard.tsx')],
+    bundle: true, packages: 'external', platform: 'node', format: 'esm', jsx: 'automatic',
+    outfile: resolve(rootDir, 'node_modules/.cache/workbench-chart/card-pct.mjs'),
+  });
+  const { WorkbenchChartCard } = await import('../node_modules/.cache/workbench-chart/card-pct.mjs');
+  const render = (chart) => renderToStaticMarkup(createElement(WorkbenchChartCard, { chart }));
+
+  // 1. Default 2 decimals preserves trailing zero (38.6 -> 38.60%)
+  const html2 = render({
+    chartType: 'donut',
+    rowCount: 399,
+    excludedCount: 0,
+    total: 399,
+    categories: [
+      { label: '已回执(2)', value: 165, count: 165, percent: 41.35 },
+      { label: '已重新申请(5)', value: 154, count: 154, percent: 38.6 },
+      { label: '其他', value: 80, count: 80, percent: 20.05 },
+    ],
+  });
+  assert.match(html2, /41\.35%/);
+  assert.match(html2, /38\.60%/);
+  assert.match(html2, /20\.05%/);
+
+  // 2. Explicit 4 decimals honors percentDecimals=4
+  const html4 = render({
+    chartType: 'horizontal_bar',
+    rowCount: 399,
+    excludedCount: 0,
+    total: 399,
+    percentDecimals: 4,
+    categories: [
+      { label: '已回执(2)', value: 165, count: 165, percent: 41.3534 },
+      { label: '已重新申请(5)', value: 154, count: 154, percent: 38.5965 },
+    ],
+  });
+  assert.match(html4, /41\.3534%/);
+  assert.match(html4, /38\.5965%/);
+
+  // 3. Fallback when percent is omitted uses Largest Remainder summing to 100.00%
+  const htmlFallback = render({
+    chartType: 'donut',
+    rowCount: 3,
+    excludedCount: 0,
+    total: 3,
+    categories: [
+      { label: 'A', value: 1, count: 1 },
+      { label: 'B', value: 1, count: 1 },
+      { label: 'C', value: 1, count: 1 },
+    ],
+  });
+  assert.match(htmlFallback, /33\.34%/);
+  assert.match(htmlFallback, /33\.33%/);
+});

@@ -19,6 +19,7 @@ from .automation_flow import (
     apply_automation_revision,
     compile_teaching_note as _compile_teaching_automation,
     describe_automation_draft,
+    preview_automation_revision,
     validate_automation_document,
 )
 from .batch_store import atomic
@@ -534,14 +535,42 @@ class DraftStore:
         )
         validate_automation_document(automation_doc, self.namespace)
         with self.writing(task_id):
-            key = self._store(automation_doc)
             head_path = self.root / (task_id + ".head")
             if head_path.exists():
                 head = self.head(task_id)
-                head["current"] = key
-                self.commit_head(task_id, head)
-            else:
-                self.commit_head(task_id, {"current": key, "active": None, "activation_id": None, "pending": None, "changes": []})
+                current_id = head["current"]
+                current_doc = self.document(current_id)
+                current_ref = (current_doc.get("revision") or {}).get("flow_ref") or {}
+                current_cat = current_doc.get("catalog") or {}
+                new_ref = automation_doc["revision"]["flow_ref"]
+                new_cat = automation_doc["catalog"]
+                is_identical_initial = (
+                    current_ref.get("revision") == 1
+                    and current_ref.get("definition_digest") == new_ref.get("definition_digest")
+                    and current_doc.get("name") == automation_doc.get("name")
+                    and current_cat.get("source_teaching_id") == new_cat.get("source_teaching_id")
+                    and current_cat.get("compile_mode") == new_cat.get("compile_mode")
+                    and current_cat.get("targets") == new_cat.get("targets")
+                    and current_cat.get("columns") == new_cat.get("columns")
+                    and current_cat.get("step_labels") == new_cat.get("step_labels")
+                    and current_cat.get("input_meta") == new_cat.get("input_meta")
+                    and current_cat.get("entry_page") == new_cat.get("entry_page")
+                )
+                if is_identical_initial:
+                    return self._describe(current_id)[0]
+                raise WorkbenchError(
+                    409,
+                    "WORKBENCH_COMPILE_NAME_CONFLICT",
+                    "当前已存在同名且已修改的流程草稿，请保留当前流程或使用新名称另建。",
+                    {
+                        "task_id": task_id,
+                        "existing_draft_id": current_id,
+                        "existing_revision": current_ref.get("revision"),
+                        "name": target_name,
+                    },
+                )
+            key = self._store(automation_doc)
+            self.commit_head(task_id, {"current": key, "active": None, "activation_id": None, "pending": None, "changes": []})
             return self._describe(key)[0]
 
     def load_automation_document(self, draft_id: str) -> tuple[dict, dict, dict]:
@@ -557,6 +586,36 @@ class DraftStore:
             _reject()
         return doc, ref, head
 
+    def list_automation_history(
+        self,
+        draft_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> dict:
+        """Return paginated verified parent-chain history strictly read-only (§8.5)."""
+        from .automation_history import paginate_history_chain, walk_verified_parent_chain
+
+        chain, chain_complete = walk_verified_parent_chain(self, draft_id)
+        return paginate_history_chain(
+            chain,
+            namespace=self.namespace,
+            current_draft_id=draft_id,
+            chain_complete=chain_complete,
+            cursor=cursor,
+            limit=limit,
+        )
+
+    def load_historical_automation_revision(self, current_draft_id: str, target_draft_id: str) -> dict:
+        """Load a historical revision strictly read-only if on current_draft_id's verified parent chain (§8.5)."""
+        from .automation_history import resolve_verified_historical_revision
+
+        return resolve_verified_historical_revision(
+            self,
+            current_draft_id=current_draft_id,
+            target_draft_id=target_draft_id,
+        )
+
     def revise_automation_draft(self, draft_id: str, request: AutomationRevisionRequest) -> dict:
         if not re.fullmatch(r"wbd_[a-f0-9]{64}", draft_id):
             _reject()
@@ -564,11 +623,115 @@ class DraftStore:
         if (doc.get("revision") or {}).get("definition", {}).get("purpose") != "automation":
             _reject()
         task_id = doc["revision"]["flow_ref"]["task_id"]
+
+        if request.action == "restore_revision":
+            from .automation_dataset import AutomationDatasetStore
+            from .automation_history import build_restore_revision_document, walk_verified_parent_chain
+
+            source_draft_id = str((request.payload or {}).get("source_draft_id") or "").strip()
+            if not re.fullmatch(r"wbd_[a-f0-9]{64}", source_draft_id):
+                raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "恢复来源版本标识格式无效")
+            ds_store = AutomationDatasetStore(self.workspace, self.namespace)
+
+            def _build_restored(cur_doc: dict) -> dict:
+                chain, _ = walk_verified_parent_chain(self, draft_id)
+                match = next((e for e in chain if e["draft_id"] == source_draft_id), None)
+                if match is None:
+                    raise WorkbenchError(404, "WORKBENCH_REVISION_UNVERIFIED", "恢复来源版本不在当前流程的可验证历史链中")
+                return build_restore_revision_document(
+                    cur_doc,
+                    match["doc"],
+                    current_draft_id=draft_id,
+                    source_draft_id=source_draft_id,
+                    namespace=self.namespace,
+                    dataset_store=ds_store,
+                )
+
+            if request.preview_only:
+                head = self.head(task_id)
+                if head["current"] != draft_id or digest(head) != request.expected_edit_version:
+                    raise WorkbenchError(409, "WORKBENCH_ACTIVATION_CHANGED", "Reload before editing")
+                restored = _build_restored(doc)
+                cur_steps = doc["revision"]["definition"]["steps"]
+                new_steps = restored["revision"]["definition"]["steps"]
+                return {
+                    "preview_only": True,
+                    "draft_id": draft_id,
+                    "source_draft_id": source_draft_id,
+                    "expected_edit_version": request.expected_edit_version,
+                    "action": "restore_revision",
+                    "target_revision": restored["revision"]["flow_ref"]["revision"],
+                    "current_step_ids": [str(s.get("id") or "") for s in cur_steps if isinstance(s, dict)],
+                    "restored_step_ids": [str(s.get("id") or "") for s in new_steps if isinstance(s, dict)],
+                    "step_labels": dict((restored.get("catalog") or {}).get("step_labels") or {}),
+                    "formal_write_eligible": False,
+                    "warnings": ["RESTORE_CREATES_NEW_REVISION_NO_EXTERNAL_UNDO"],
+                }
+
+            with self.writing(task_id):
+                head = self.head(task_id)
+                if head["current"] != draft_id or digest(head) != request.expected_edit_version:
+                    raise WorkbenchError(409, "WORKBENCH_ACTIVATION_CHANGED", "Reload before editing")
+                cur_doc = self.document(draft_id)
+                restored = _build_restored(cur_doc)
+                new_key = self._store(restored)
+                head["current"] = new_key
+                self.commit_head(task_id, head)
+                return self._describe(new_key)[0]
+
+        if request.preview_only:
+            head = self.head(task_id)
+            if head["current"] != draft_id or digest(head) != request.expected_edit_version:
+                raise WorkbenchError(409, "WORKBENCH_ACTIVATION_CHANGED", "Reload before editing")
+            revised, impact = preview_automation_revision(doc, request, self.namespace)
+            rev_steps = revised["revision"]["definition"]["steps"]
+            loop_step_ids: list[str] = []
+            outside_step_ids: list[str] = []
+            for step in rev_steps:
+                if step.get("op") in {"table.for_each_row", "dataset.for_each"}:
+                    loop_step_ids.extend(
+                        str(child.get("id") or "")
+                        for child in (step.get("body") or [])
+                        if isinstance(child, dict) and child.get("id")
+                    )
+                else:
+                    outside_step_ids.append(str(step.get("id") or ""))
+            formal_write_eligible = (
+                len(rev_steps) == 1
+                and rev_steps[0].get("op") in {"table.for_each_row", "dataset.for_each"}
+                and not impact["blocking_reasons"]
+            )
+            return {
+                "preview_only": True,
+                "draft_id": draft_id,
+                "expected_edit_version": request.expected_edit_version,
+                "action": request.action,
+                "loop_step_ids": loop_step_ids,
+                "outside_step_ids": outside_step_ids,
+                "formal_write_eligible": formal_write_eligible,
+                "still_required_inputs": impact["still_required_inputs"],
+                "effective_inputs": impact["effective_inputs"],
+                "moved_to_row_fields": impact["moved_to_row_fields"],
+                "removed_inputs": impact["removed_inputs"],
+                "preserved_unused_inputs": impact["preserved_unused_inputs"],
+                "blocking_reasons": impact["blocking_reasons"],
+                "warnings": impact["warnings"],
+                "formal_write_reason": (
+                    None
+                    if formal_write_eligible
+                    else "PARTIAL_LOOP_OUTSIDE_STEPS_NOT_ELIGIBLE_FOR_FORMAL_WRITE"
+                ),
+                "step_labels": dict((revised.get("catalog") or {}).get("step_labels") or {}),
+            }
         with self.writing(task_id):
             head = self.head(task_id)
             if head["current"] != draft_id or digest(head) != request.expected_edit_version:
                 raise WorkbenchError(409, "WORKBENCH_ACTIVATION_CHANGED", "Reload before editing")
             revised = apply_automation_revision(doc, request, self.namespace)
+            revised["edit_meta"] = {
+                "parent_draft_id": draft_id,
+                "action": request.action,
+            }
             new_key = self._store(revised)
             head["current"] = new_key
             self.commit_head(task_id, head)

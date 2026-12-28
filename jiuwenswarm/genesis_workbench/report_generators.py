@@ -17,7 +17,7 @@ from .analysis import build_chart_spec, read_calculation
 from .batch_store import before_publish, check_export, desktop_job
 from .datasets import is_exhausted_observed_api_capture, load_dataset
 from .errors import WorkbenchError
-from .measurement import as_decimal
+from .measurement import as_decimal, format_percent, resolve_metadata_percent_decimals
 from .session_storage import check_storage_growth
 from .word_report import (
     _CN_NUMERALS,
@@ -329,7 +329,8 @@ def generate_ppt_report(
             top = sorted_rows[0]
             top_name = _sanitize_xml_text(top.get("group") or top.get("period") or "未填写")
             top_val = _format_num(top.get("value", top.get("count")))
-            pct = f"{float(top['percent']):.1f}%" if top.get("percent") is not None else ""
+            pct_decimals = resolve_metadata_percent_decimals(sec["metadata"])
+            pct = format_percent(top["percent"], pct_decimals) if top.get("percent") is not None else ""
             if len(kpi_cards) < 3:
                 kpi_cards.append((sec["heading"].split("（", 1)[0][:18], f"{top_name[:12]}", f"最高项：{top_val}（{pct}）" if pct else f"最高项：{top_val}"))
             highlights.append(

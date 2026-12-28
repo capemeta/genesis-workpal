@@ -29,6 +29,7 @@ export interface WorkbenchPageTrend {
   rowCount: number;
   excludedCount: number;
   total?: number;
+  percentDecimals?: number;
   coverage?: WorkbenchChartCoverage;
   supportedViews?: WorkbenchChartView[];
   points?: Array<{ period: string; count: number }>;

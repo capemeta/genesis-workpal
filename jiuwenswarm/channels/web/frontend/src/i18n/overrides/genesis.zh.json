@@ -13,7 +13,11 @@
     "blankHint": "在上方输入地址打开网页。",
     "loadingApp": "正在加载「{{name}}」…",
     "openedInBackground": "已在新标签打开「{{title}}」",
-    "switchedToOpenedTab": "已打开并切换至「{{title}}」"
+    "switchedToOpenedTab": "已打开并切换至「{{title}}」",
+    "tempSessionBadge": "临时会话",
+    "viewOpenedTab": "查看标签",
+    "returnToOriginTab": "返回「{{app}}」",
+    "closeOpenedTab": "关闭该标签"
   },
   "workbenchTrace": {
     "viewResult": "查看结果",
@@ -56,6 +60,7 @@
       "completed": "已完成",
       "blocked": "待前置就绪",
       "incomplete": "未全部完成",
+      "historyEnded": "历史已结束",
       "failed": "执行失败",
       "cancelled": "已中止"
     }
@@ -231,7 +236,7 @@
       "uiTableExtract": "数据来自页面提取，使用前请核对条数与关键字段",
       "formWritten": "涉及表单写入，提交前请核对关键字段",
       "dataDeliverable": "涉及业务数据与产物，外发流转前请按需确认",
-      "observedLiveDeliverable": "数据来自当前页面实时采集，对外流转或正式上报前请人工核对",
+      "observedLiveDeliverable": "基于当前页面即时统计，正式使用前建议核对关键数据",
       "historySnapshot": "当前为历史记录快照，业务数据可能已更新，使用前请核实最新数据",
       "numericSummary": "涉及关键数值汇总，使用前请以业务系统为准"
     },
@@ -247,7 +252,16 @@
       "fieldsMore": "另有 {{count}} 项请在左侧页面核对",
       "manualDone": "我已手动点击，继续",
       "approveOnce": "仅本次授权点击",
-      "abort": "中止"
+      "abort": "中止",
+      "handoffTitle": "需要人工协助 · 完成后继续",
+      "handoffGuide": "请在左侧打开的页面中完成验证或登录后，点击下方按钮让助手继续执行。",
+      "handoffTaskLabel": "协助事项：",
+      "handoffDone": "我已完成，继续执行",
+      "switchToTargetPage": "切换至目标页面",
+      "externalOpenTitle": "安全确认 · 是否打开外部网页",
+      "externalOpenGuide": "请核对即将打开的完整网址确认安全且不含敏感业务数据后再放行。",
+      "externalUrlLabel": "目标网址：",
+      "externalOpenApprove": "允许本次打开"
     }
   },
   "workbenchReport": {

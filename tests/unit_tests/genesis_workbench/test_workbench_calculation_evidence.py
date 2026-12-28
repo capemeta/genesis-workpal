@@ -570,3 +570,258 @@ def test_original_requirements_survive_partial_observation(tmp_path):
     receipt = evidence.evaluate(tmp_path, query, True)
     assert not receipt["candidate"] and receipt["status"] == "incomplete"
     assert receipt["missing"] == ["goal:2", "goal:3"]
+
+
+def test_allocate_percentages_largest_remainder_exact_100_across_precisions():
+    from decimal import Decimal
+    from jiuwenswarm.genesis_workbench.measurement import (
+        allocate_percentages,
+        format_percent,
+        normalize_percent_decimals,
+        total_percent_label,
+    )
+
+    # Real 399-record distributions from Workbench proofApply screen
+    dept_2 = allocate_percentages([392, 5, 1, 1], decimals=2, tie_keys=["行政审批局", "上犹县", "民政局", "自然资源局"])
+    assert [format_percent(v, 2) for v in dept_2] == ["98.25%", "1.25%", "0.25%", "0.25%"]
+    assert sum(dept_2, Decimal(0)) == Decimal("100.00")
+
+    dept_4 = allocate_percentages([392, 5, 1, 1], decimals=4, tie_keys=["行政审批局", "上犹县", "民政局", "自然资源局"])
+    assert sum(dept_4, Decimal(0)) == Decimal("100.0000")
+    assert all(len(format_percent(v, 4).split(".")[1]) == 5 for v in dept_4)  # 4 digits + '%'
+
+    status_2 = allocate_percentages([165, 154, 61, 15, 3, 1], decimals=2)
+    assert [format_percent(v, 2) for v in status_2] == ["41.35%", "38.60%", "15.29%", "3.76%", "0.75%", "0.25%"]
+    assert sum(status_2, Decimal(0)) == Decimal("100.00")
+
+    status_4 = allocate_percentages([165, 154, 61, 15, 3, 1], decimals=4)
+    assert sum(status_4, Decimal(0)) == Decimal("100.0000")
+
+    # Equal 3-way split & zero-value invariance across precisions 0, 1, 2, 4, 6
+    for prec in (0, 1, 2, 4, 6):
+        three = allocate_percentages([1, 1, 1], decimals=prec)
+        assert sum(three, Decimal(0)) == Decimal("100")
+        with_zero = allocate_percentages([1, 1, 1, 0], decimals=prec)
+        assert with_zero[-1] == Decimal(0)
+        assert sum(with_zero, Decimal(0)) == Decimal("100")
+        assert total_percent_label(prec) == (f"100.{'0' * prec}%" if prec else "100%")
+
+    # Huge decimals > 2^53 stay exact
+    huge = allocate_percentages(["9007199254740993.03", "0.2"], decimals=2)
+    assert sum(huge, Decimal(0)) == Decimal("100.00")
+
+    # Negative / empty / all-zero inputs return empty list (never fabricate 100%)
+    assert allocate_percentages([]) == []
+    assert allocate_percentages([0, 0]) == []
+    assert allocate_percentages([10, -2]) == []
+
+    # Invalid precision rejected
+    for bad in (-1, 7, True, "2"):
+        with pytest.raises(WorkbenchError) as exc:
+            normalize_percent_decimals(bad)
+        assert exc.value.code == "INVALID_PERCENT_DECIMALS"
+
+
+def test_analyze_dataset_percent_decimals_and_evidence_shares_end_to_end(tmp_path):
+    from decimal import Decimal
+    from jiuwenswarm.genesis_workbench.verification import TaskContract, TurnEvidence
+
+    counts = [("已回执(2)", 165), ("已重新申请(5)", 154), ("已驳回(3)", 61), ("已超时(4)", 15), ("待提交(0)", 3), ("申请待审核(7)", 1)]
+    records = []
+    idx = 0
+    for label, n in counts:
+        for _ in range(n):
+            idx += 1
+            records.append({"id": f"r{idx}", "status": label, "amount": "10.00", "unit": "CNY"})
+    source = _save(tmp_path, records)
+    source_meta = load_dataset(tmp_path, source)[0]
+
+    # 1. Default precision (2 decimals, percent_decimals omitted from definition for replay compatibility)
+    default_res = analysis.analyze_dataset(tmp_path, source, "Status default", metric="count", group_column="status")
+    assert "percent_decimals" not in default_res["derivation"]["definition"]
+    default_meta, default_rows = load_dataset(tmp_path, default_res["dataset_id"])
+    assert sum(Decimal(str(r["percent"])) for r in default_rows) == Decimal("100.00")
+    assert analysis.read_calculation(tmp_path, default_meta, default_rows) == default_meta["derivation"]
+
+    ev_default = TurnEvidence(sources={source: source_meta}, results={default_res["dataset_id"]: default_res})
+    receipt_default = ev_default.evaluate(tmp_path, "", True)
+    fact_default = receipt_default["facts"][0]
+    assert "percent_decimals" not in fact_default
+    assert sorted(fact_default["shares"], key=lambda s: Decimal(s[:-1]), reverse=True) == [
+        "41.35%", "38.60%", "15.29%", "3.76%", "0.75%", "0.25%",
+    ]
+    assert all(set(item.keys()) == {"period", "label", "value"} for item in fact_default["breakdown"]["items"])
+
+    # 2. Explicit 4 decimals end-to-end (definition, replay, TurnEvidence shares, TaskContract verification, chart top_n folding)
+    res_4 = analysis.analyze_dataset(
+        tmp_path, source, "Status 4dp", metric="count", group_column="status", percent_decimals=4,
+    )
+    assert res_4["derivation"]["definition"]["percent_decimals"] == 4
+    meta_4, rows_4 = load_dataset(tmp_path, res_4["dataset_id"])
+    assert sum(Decimal(str(r["percent"])) for r in rows_4) == Decimal("100.0000")
+    assert analysis.read_calculation(tmp_path, meta_4, rows_4) == meta_4["derivation"]
+
+    ev_4 = TurnEvidence(sources={source: source_meta}, results={res_4["dataset_id"]: res_4})
+    candidate_4 = ev_4.evaluate(tmp_path, "", True)["candidate"]
+    assert candidate_4["metrics"][0]["percent_decimals"] == 4
+    ev_4.contract = TaskContract.parse(candidate_4)
+    verified_4 = ev_4.evaluate(tmp_path, "", True)
+    assert verified_4["status"] == "verified"
+    fact_4 = verified_4["facts"][0]
+    assert fact_4["percent_decimals"] == 4
+    assert sum(Decimal(s[:-1]) for s in fact_4["shares"]) == Decimal("100.0000")
+    assert all(len(s.split(".")[1]) == 5 for s in fact_4["shares"])
+
+    chart_4 = analysis.build_chart_spec(tmp_path, res_4["dataset_id"], top_n=3)
+    assert chart_4["percentDecimals"] == 4
+    assert len(chart_4["categories"]) == 3  # top 2 + 其他
+    assert chart_4["categories"][-1]["label"] == "其他"
+    assert sum(Decimal(str(c["percent"])) for c in chart_4["categories"]) == Decimal("100.0000")
+
+    # 3. Explicit 0 decimals (integer percentages)
+    res_0 = analysis.analyze_dataset(
+        tmp_path, source, "Status 0dp", metric="count", group_column="status", percent_decimals=0,
+    )
+    _, rows_0 = load_dataset(tmp_path, res_0["dataset_id"])
+    assert sum(Decimal(str(r["percent"])) for r in rows_0) == Decimal("100")
+    ev_0 = TurnEvidence(sources={source: source_meta}, results={res_0["dataset_id"]: res_0})
+    fact_0 = ev_0.evaluate(tmp_path, "", True)["facts"][0]
+    assert fact_0["percent_decimals"] == 0
+    assert all("." not in s and s.endswith("%") for s in fact_0["shares"])
+    assert sum(Decimal(s[:-1]) for s in fact_0["shares"]) == Decimal("100")
+
+    # 4. Non-additive (avg) and negative sums do NOT get percentages or shares
+    avg_res = analysis.analyze_dataset(
+        tmp_path, source, "Avg amount", metric="avg", value_column="amount", unit_column="unit", group_column="status",
+    )
+    _, avg_rows = load_dataset(tmp_path, avg_res["dataset_id"])
+    assert all("percent" not in r for r in avg_rows)
+    ev_avg = TurnEvidence(sources={source: source_meta}, results={avg_res["dataset_id"]: avg_res})
+    assert "shares" not in ev_avg.evaluate(tmp_path, "", True)["facts"][0]
+
+    neg_src = _save(tmp_path, [
+        {"id": "1", "dept": "A", "amount": "10", "unit": "CNY"},
+        {"id": "2", "dept": "B", "amount": "-3", "unit": "CNY"},
+    ])
+    neg_res = analysis.analyze_dataset(
+        tmp_path, neg_src, "Net sum", metric="sum", value_column="amount", unit_column="unit", group_column="dept",
+    )
+    _, neg_rows = load_dataset(tmp_path, neg_res["dataset_id"])
+    assert all("percent" not in r for r in neg_rows)
+
+    # 5. Grouped ratio renders horizontal_bar without percentages; undefined (0/0) cleanly raises CHART_VALUES_REQUIRE_TABLE
+    ratio_src = _save(tmp_path, [
+        {"id": "1", "dept": "A", "n": "1", "d": "2", "unit": "pcs"},
+        {"id": "2", "dept": "B", "n": "3", "d": "4", "unit": "pcs"},
+    ])
+    ratio_res = analysis.analyze_dataset(
+        tmp_path, ratio_src, "Dept ratio", metric="ratio", value_column="n", denominator_column="d", unit_column="unit", group_column="dept",
+    )
+    ratio_chart = analysis.build_chart_spec(tmp_path, ratio_res["dataset_id"])
+    assert ratio_chart["chartType"] == "horizontal_bar"
+    assert all("percent" not in c for c in ratio_chart["categories"])
+    undef_ratio_src = _save(tmp_path, [
+        {"id": "1", "dept": "A", "n": "1", "d": "2", "unit": "pcs"},
+        {"id": "2", "dept": "B", "n": "0", "d": "0", "unit": "pcs"},
+    ])
+    undef_ratio_res = analysis.analyze_dataset(
+        tmp_path, undef_ratio_src, "Dept ratio undef", metric="ratio", value_column="n", denominator_column="d", unit_column="unit", group_column="dept",
+    )
+    with pytest.raises(WorkbenchError) as ratio_exc:
+        analysis.build_chart_spec(tmp_path, undef_ratio_res["dataset_id"])
+    assert ratio_exc.value.code == "CHART_VALUES_REQUIRE_TABLE"
+
+
+def test_allocate_percentages_mathematical_invariants_and_adversarial_stress(tmp_path):
+    """Verify conservation, quota (<1 ulp), monotonicity, zero invariance, permutation invariance, and hostile inputs."""
+    from decimal import Decimal
+    from fractions import Fraction
+    import random
+    from jiuwenswarm.genesis_workbench.measurement import allocate_percentages, format_percent
+
+    rng = random.Random(20261228)
+
+    adversarial_cases: list[list[Any]] = [
+        [392, 5, 1, 1],
+        [165, 154, 61, 15, 3, 1],
+        [Decimal("0.1"), Decimal("0.2")],
+        [Decimal("0.1"), Decimal("0.2"), Decimal("0.3"), Decimal("0.7")],
+        [Decimal("0.1")] * 10,
+        [Decimal("0.7")] * 5,
+        [10**18, 1, 1, 0],
+        ["9007199254740993.03", "9007199254740992.01", "0.2"],
+        [10**32, 10**32, 10**32],
+        [0, 0, 1, 0],
+        *([1] * k for k in (1, 2, 3, 6, 7, 11, 13, 17, 29, 37)),
+    ]
+    # Add 250 randomized integer & decimal distributions
+    for _ in range(150):
+        n = rng.randint(1, 25)
+        vec = [0 if rng.random() < 0.15 else rng.randint(1, 10_000) for _ in range(n)]
+        if sum(vec) > 0:
+            adversarial_cases.append(vec)
+    for _ in range(100):
+        n = rng.randint(2, 15)
+        vec = [Decimal(rng.randint(0, 50_000)) / Decimal(10 ** rng.randint(0, 6)) for _ in range(n)]
+        if sum(vec) > 0:
+            adversarial_cases.append(vec)
+
+    for case in adversarial_cases:
+        fracs = [Fraction(Decimal(str(v))) for v in case]
+        total = sum(fracs, Fraction(0))
+        labels = [f"G{i:03d}" for i in range(len(case))]
+        for prec in (0, 1, 2, 3, 4, 6):
+            alloc = allocate_percentages(case, decimals=prec, tie_keys=labels)
+            assert len(alloc) == len(case)
+            # 1. Exact conservation: sum == 100
+            assert sum(alloc, Decimal(0)) == Decimal(100)
+            # 2. Quota property: |alloc - exact| < 10^-prec
+            ulp = Fraction(1, 10**prec)
+            for frac, pct in zip(fracs, alloc):
+                exact = (frac * 100) / total
+                assert abs(Fraction(pct) - exact) < ulp
+                # 3. Zero invariance
+                if frac == 0:
+                    assert pct == Decimal(0)
+            # 4. Monotonicity: x_i >= x_j => alloc_i >= alloc_j
+            for i in range(len(case)):
+                for j in range(len(case)):
+                    if fracs[i] > fracs[j]:
+                        assert alloc[i] >= alloc[j]
+            # 5. Formatting has exact decimal places & never produces -0
+            for pct in alloc:
+                txt = format_percent(pct, prec)
+                assert txt.endswith("%") and not txt.startswith("-")
+                if prec == 0:
+                    assert "." not in txt
+                else:
+                    assert len(txt[:-1].split(".")[1]) == prec
+
+        # 6. Permutation invariance (order independence when tie_keys are provided)
+        base_map = dict(zip(labels, allocate_percentages(case, decimals=4, tie_keys=labels)))
+        order = list(range(len(case)))
+        rng.shuffle(order)
+        shuf_vals = [case[i] for i in order]
+        shuf_labels = [labels[i] for i in order]
+        shuf_map = dict(zip(shuf_labels, allocate_percentages(shuf_vals, decimals=4, tie_keys=shuf_labels)))
+        assert shuf_map == base_map
+
+    # 7. Hostile inputs to format_percent never crash and never produce -0.00%
+    assert format_percent(Decimal("NaN"), 2) == ""
+    assert format_percent(Decimal("Infinity"), 2) == ""
+    assert format_percent(Decimal("-Infinity"), 2) == ""
+    assert format_percent(Decimal("-0.0001"), 2) == "0.00%"
+    assert format_percent(Decimal("-0.0"), 4) == "0.0000%"
+    assert format_percent(Decimal("1e50"), 2).endswith(".00%")
+
+    # 8. Huge sum > 10^30 (exceeds as_decimal adjusted() <= 30) still allocates exact 50.00% / 50.00% in analyze_dataset
+    huge_rows = []
+    for i in range(20):
+        huge_rows.append({"id": f"a{i}", "grp": "A", "amt": "1000000000000000000000000000000", "u": "CNY"})
+        huge_rows.append({"id": f"b{i}", "grp": "B", "amt": "1000000000000000000000000000000", "u": "CNY"})
+    huge_src = _save(tmp_path, huge_rows)
+    huge_res = analysis.analyze_dataset(
+        tmp_path, huge_src, "Huge sum", metric="sum", value_column="amt", unit_column="u", group_column="grp",
+    )
+    _, huge_out = load_dataset(tmp_path, huge_res["dataset_id"])
+    assert [r["percent"] for r in huge_out] == [50.0, 50.0]

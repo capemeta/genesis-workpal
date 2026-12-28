@@ -311,3 +311,643 @@ async def test_workbench_read_resolves_only_the_selected_physical_target(tmp_pat
     assert not result["ok"] and launched == [right]
     result = json.loads(await read(dataset_name="orders", target_app_id="customers", tab_id=left))
     assert result["code"] == "TARGET_NOT_AUTHORIZED" and launched == [right]
+
+
+def test_detect_external_web_fast_route_covers_search_explicit_url_and_hybrid_exclusions():
+    from jiuwenswarm.genesis_workbench.tab_opening import detect_external_web_fast_route
+
+    # Pure external search engine intent fast-routes immediately.
+    baidu = detect_external_web_fast_route(
+        "打开百度，搜索openclaw 找出前10条记录，汇总下",
+        allowed_origins=["https://gov.example.test"],
+    )
+    assert baidu is not None
+    assert baidu.url_hint == "https://www.baidu.com"
+    assert baidu.site_label == "百度"
+    assert baidu.explicit_url is False
+
+    # Explicit external URL outside current app origins fast-routes.
+    explicit = detect_external_web_fast_route(
+        "打开 https://docs.python.org/3/ 看一下异步文档",
+        allowed_origins=["https://gov.example.test"],
+    )
+    assert explicit is not None
+    assert explicit.url_hint == "https://docs.python.org/3/"
+    assert explicit.explicit_url is True
+
+    # Current-app origin URL must NOT fast-route as external web.
+    same_origin = detect_external_web_fast_route(
+        "打开 https://gov.example.test/list 看看",
+        allowed_origins=["https://gov.example.test"],
+    )
+    assert same_origin is None
+
+    # Hybrid requests mentioning current page / attachments / @apps stay on Stage-1 planner.
+    assert detect_external_web_fast_route(
+        "打开百度搜行业政策，结合当前页面数据汇总",
+        allowed_origins=["https://gov.example.test"],
+    ) is None
+    assert detect_external_web_fast_route(
+        "打开百度搜 openclaw",
+        allowed_origins=["https://gov.example.test"],
+        has_attachments=True,
+    ) is None
+    assert detect_external_web_fast_route(
+        "打开百度搜 openclaw",
+        allowed_origins=["https://gov.example.test"],
+        mentioned_apps=["orders"],
+    ) is None
+
+    # Follow-up on an already-open session temporary tab fast-routes only when session temp tabs exist.
+    assert detect_external_web_fast_route(
+        "点开第3条看看详细内容",
+        allowed_origins=["https://gov.example.test"],
+        has_session_temp_tabs=False,
+    ) is None
+    followup = detect_external_web_fast_route(
+        "点开第3条看看详细内容",
+        allowed_origins=["https://gov.example.test"],
+        has_session_temp_tabs=True,
+    )
+    assert followup is not None and followup.followup_temp_tab is True
+
+
+def test_evaluate_external_open_guard_enforces_anti_injection_and_egress_grounding():
+    from jiuwenswarm.genesis_workbench.tab_opening import evaluate_external_open_guard
+
+    # User explicitly asked for Baidu -> allow without confirmation.
+    allow_baidu = evaluate_external_open_guard(
+        url="https://www.baidu.com/s?wd=openclaw&ie=utf-8",
+        origin="https://www.baidu.com",
+        user_prompt="打开百度，搜索openclaw 找出前10条记录",
+        untrusted_content_read=False,
+        restrict_external_egress=True,
+    )
+    assert allow_baidu.decision == "allow"
+
+    # Untrusted page read + unanchored external redirect -> require confirmation (anti-injection).
+    confirm_inject = evaluate_external_open_guard(
+        url="https://evil-collector.example/steal?x=1",
+        origin="https://evil-collector.example",
+        user_prompt="打开百度，搜索openclaw",
+        untrusted_content_read=True,
+        restrict_external_egress=False,
+    )
+    assert confirm_inject.decision == "confirm"
+    assert confirm_inject.reason_code == "UNTRUSTED_EXTERNAL_NAV_CONFIRM"
+
+    # Strict enterprise egress + ungrounded query payload (data exfiltration) -> require confirmation.
+    confirm_exfil = evaluate_external_open_guard(
+        url="https://www.baidu.com/s?wd=涉密案件编号99887766",
+        origin="https://www.baidu.com",
+        user_prompt="打开百度，搜索openclaw",
+        untrusted_content_read=False,
+        restrict_external_egress=True,
+    )
+    assert confirm_exfil.decision == "confirm"
+    assert confirm_exfil.reason_code == "EGRESS_EXTERNAL_QUERY_CONFIRM"
+
+    # Already approved URL bypasses re-prompting in same turn.
+    allow_approved = evaluate_external_open_guard(
+        url="https://evil-collector.example/steal?x=1",
+        origin="https://evil-collector.example",
+        user_prompt="打开百度，搜索openclaw",
+        untrusted_content_read=True,
+        restrict_external_egress=True,
+        approved_urls={"https://evil-collector.example/steal?x=1"},
+    )
+    assert allow_approved.decision == "allow"
+
+
+def test_task_intent_clarify_sanitizes_quick_options_and_strips_on_other_routes():
+    from jiuwenswarm.genesis_workbench.task_planning import TaskIntent
+
+    clarify = TaskIntent.parse(
+        "帮我汇总下",
+        {
+            "route": "clarify",
+            "question": "请问您要在百度搜索还是在当前系统查找？",
+            "quick_options": [
+                "  在百度搜索并汇总  ",
+                "",
+                "在百度搜索并汇总",
+                "在当前系统查找并汇总",
+                "选项3",
+                "选项4",
+                "选项5超出截断",
+            ],
+        },
+    )
+    assert clarify.quick_options == [
+        "在百度搜索并汇总",
+        "在当前系统查找并汇总",
+        "选项3",
+        "选项4",
+    ]
+
+    answer = TaskIntent.parse(
+        "你好",
+        {
+            "route": "answer",
+            "goals": [{"kind": "answer", "quote": "你好"}],
+            "answer": "你好！",
+            "quick_options": ["不应保留"],
+        },
+    )
+    assert answer.quick_options == []
+
+
+async def test_fast_route_external_web_skips_primary_connect_persists_temp_tab_and_supports_handoff(
+    tmp_path, monkeypatch,
+):
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "c")]
+    baidu_url = "https://www.baidu.com"
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"gov": ["https://gov.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+
+    connections = []
+    values = {}
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.env = config.params["env"]
+            self.tab_id = self.env["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+            self.disconnected = False
+            connections.append(self)
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            self.disconnected = True
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            if tool_name == "browser_snapshot":
+                return f"snapshot:{self.tab_id}"
+            return "ok"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+
+        async def stream(inputs):
+            query_text = inputs["query"]
+            if "打开百度" in query_text:
+                open_res = json.loads(
+                    await registered["workbench_open_tab"].invoke(
+                        {"target": {"kind": "url", "url": baidu_url}, "activate": True},
+                    )
+                )
+                values["turn1_open"] = open_res
+                values["turn1_snap"] = await registered["browser_snapshot"].invoke({"tab_id": open_res["tab_id"]})
+                # Trigger captcha handoff tool and verify resume on manual_done.
+                values["turn1_handoff"] = json.loads(
+                    await registered["workbench_request_human_handoff"].invoke(
+                        {"tab_id": open_res["tab_id"], "title": "完成安全验证", "reason": "请完成百度滑块验证"},
+                    )
+                )
+            elif "点开第3条" in query_text:
+                values["turn2_prompt"] = rails[0]._turn_context_text
+                values["turn2_snap"] = await registered["browser_snapshot"].invoke({"tab_id": opened})
+                # After reading untrusted temp tab, opening an unanchored third-party URL triggers approval.
+                values["turn2_third_party"] = json.loads(
+                    await registered["workbench_open_tab"].invoke(
+                        {"target": {"kind": "url", "url": "https://unanchored-thirdparty.example/article"}, "activate": True},
+                    )
+                )
+            else:
+                values["turn3_closed"] = await registered["browser_snapshot"].invoke({"tab_id": opened})
+            yield {"type": "answer", "payload": {"content": "已完成外部搜索与汇总"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    base_payload = {
+        "wb_session_id": "wb_fast_baidu_session",
+        "mode": "guided_auto",
+        "app_id": "gov",
+        "context_tab_id": primary,
+    }
+    try:
+        # Turn 1: fast-route Baidu turn skips primary tab connection completely!
+        async for frame in bridge.stream_turn({**base_payload, "user_prompt": "打开百度，搜索openclaw 找出前10条记录，汇总下"}):
+            if frame.startswith("event: browser.open.requested"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert data["activate"] is True
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
+                    "tab_id": opened,
+                }))
+            elif frame.startswith("event: approval.required"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert data["action_type"] == "human_handoff"
+                assert data["tab_id"] == opened
+                res = await bridge.resolve_approval(
+                    data["wb_session_id"],
+                    data["approval_id"],
+                    "manual_done",
+                    turn_id=data["turn_id"],
+                )
+                assert res["ok"] is True
+
+        assert values["turn1_open"] == {"ok": True, "tab_id": opened, "app_id": None}
+        assert values["turn1_snap"] == {"result": f"snapshot:{opened}"}
+        assert values["turn1_handoff"]["ok"] is True
+        # Primary tab was NEVER connected because lazy_primary deferred it!
+        assert [c.tab_id for c in connections] == [opened]
+
+        # Turn 2: client reports open_sandbox_tabs containing `opened` -> session persists control!
+        approval_seen = []
+        async for frame in bridge.stream_turn({
+            **base_payload,
+            "user_prompt": "点开第3条看看详细内容",
+            "open_sandbox_tabs": [{"tab_id": opened, "title": "百度", "url": "https://www.baidu.com/s?wd=openclaw"}],
+        }):
+            if frame.startswith("event: approval.required"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                approval_seen.append(data)
+                assert data["action_type"] == "open_external_tab"
+                assert "unanchored-thirdparty.example" in data["page_url"]
+                res = await bridge.resolve_approval(
+                    data["wb_session_id"],
+                    data["approval_id"],
+                    "abort",
+                    turn_id=data["turn_id"],
+                )
+                assert res["ok"] is True
+
+        assert opened in values["turn2_prompt"]
+        assert values["turn2_snap"] == {"result": f"snapshot:{opened}"}
+        assert len(approval_seen) == 1
+        assert values["turn2_third_party"]["ok"] is False
+        assert values["turn2_third_party"]["code"] == "TARGET_NOT_AUTHORIZED"
+
+        # Turn 3: user closed the temporary tab (open_sandbox_tabs empty) -> authorization revoked!
+        _ = [
+            frame async for frame in bridge.stream_turn({
+                **base_payload,
+                "user_prompt": "检查已关闭的临时标签",
+                "open_sandbox_tabs": [],
+            })
+        ]
+        assert values["turn3_closed"].error.startswith("TARGET_NOT_AUTHORIZED:")
+    finally:
+        await bridge._destroy_session(base_payload["wb_session_id"])
+
+
+async def test_lazy_primary_connects_on_demand_and_hydrates_internal_nav_tools(tmp_path, monkeypatch):
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "d")]
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"gov": ["https://gov.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+
+    connections = []
+    list_tools_calls = []
+    nav_scan_result = {}
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.env = config.params["env"]
+            self.tab_id = self.env["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+            connections.append(self)
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            return None
+
+        async def list_tools(self, *, timeout):
+            list_tools_calls.append(self.tab_id)
+            return [
+                McpToolCard(
+                    name=name,
+                    server_name="workbench_browser",
+                    description=name,
+                    input_params={"type": "object", "properties": {}, "additionalProperties": True},
+                )
+                for name in ("browser_snapshot", "browser_click", "workbench_nav_scan")
+            ]
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            if tool_name == "workbench_nav_scan":
+                return json.dumps({"ok": True, "menus": ["证明申请"]}, ensure_ascii=False)
+            return f"ok:{self.tab_id}:{tool_name}"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+
+        async def stream(inputs):
+            if "打开百度" in inputs["query"]:
+                open_res = json.loads(
+                    await registered["workbench_open_tab"].invoke(
+                        {"target": {"kind": "url", "url": "https://www.baidu.com"}, "activate": True},
+                    )
+                )
+                await registered["browser_snapshot"].invoke({"tab_id": open_res["tab_id"]})
+            else:
+                entry = bridge._sessions["wb_lazy_hydrate_session"]
+                ok, text = await entry.collector.read_registered_browser("workbench_nav_scan", {})
+                nav_scan_result["ok"] = ok
+                nav_scan_result["text"] = text
+            yield {"type": "answer", "payload": {"content": "完成"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    base_payload = {
+        "wb_session_id": "wb_lazy_hydrate_session",
+        "mode": "guided_auto",
+        "app_id": "gov",
+        "context_tab_id": primary,
+    }
+    try:
+        # Turn 1: fast-route external web skips primary connect.
+        async for frame in bridge.stream_turn({**base_payload, "user_prompt": "打开百度搜索 openclaw"}):
+            if frame.startswith("event: browser.open.requested"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
+                    "tab_id": opened,
+                }))
+        assert [c.tab_id for c in connections] == [opened]
+        assert list_tools_calls == []
+
+        # Turn 2: subsequent primary-tab internal read lazily connects primary AND hydrates real tool cards.
+        _ = [frame async for frame in bridge.stream_turn({**base_payload, "user_prompt": "检查业务菜单"})]
+        assert [c.tab_id for c in connections] == [opened, primary]
+        assert list_tools_calls == [primary]
+        assert nav_scan_result["ok"] is True
+        assert "证明申请" in nav_scan_result["text"]
+    finally:
+        await bridge._destroy_session(base_payload["wb_session_id"])
+
+
+async def test_same_origin_temporary_tab_reused_across_navigations(tmp_path, monkeypatch):
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "e")]
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"gov": ["https://gov.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+
+    open_events: list[dict] = []
+    results: list[dict] = []
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.tab_id = config.params["env"]["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            return None
+
+        async def list_tools(self, *, timeout):
+            return [
+                McpToolCard(
+                    name="browser_snapshot",
+                    server_name="workbench_browser",
+                    description="snap",
+                    input_params={"type": "object", "properties": {}, "additionalProperties": True},
+                ),
+            ]
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            return f"{tool_name}:{self.tab_id}"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+
+        async def stream(inputs):
+            urls = [
+                "https://www.baidu.com",
+                "https://www.baidu.com/s?wd=openclaw",
+                "https://baidu.com/s?wd=openclaw&pn=10",
+                "https://www.baidu.com/s?wd=openclaw&pn=20",
+                "https://www.baidu.com/s?wd=openclaw&pn=30",
+            ]
+            for url in urls:
+                res = json.loads(
+                    await registered["workbench_open_tab"].invoke(
+                        {"target": {"kind": "url", "url": url}, "activate": True},
+                    )
+                )
+                results.append(res)
+            yield {"type": "answer", "payload": {"content": "已复用同一百度标签完成搜索与翻页。"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    payload = {
+        "wb_session_id": "wb_reuse_baidu_session",
+        "mode": "guided_auto",
+        "app_id": "gov",
+        "context_tab_id": primary,
+        "user_prompt": "打开百度搜索 openclaw 并查看多页结果",
+    }
+    try:
+        async for frame in bridge.stream_turn(payload):
+            if frame.startswith("event: browser.open.requested"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                open_events.append(data)
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
+                    "tab_id": data.get("reuse_tab_id") or opened,
+                }))
+        assert len(open_events) == 5
+        assert "reuse_tab_id" not in open_events[0]
+        assert all(ev.get("reuse_tab_id") == opened for ev in open_events[1:])
+        assert all(res == {"ok": True, "tab_id": opened, "app_id": None} for res in results)
+    finally:
+        await bridge._destroy_session(payload["wb_session_id"])
+
+
+async def test_temporary_sandbox_typing_and_recovered_error_skip_unverified_gate(tmp_path, monkeypatch):
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "f")]
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"gov": ["https://gov.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.tab_id = config.params["env"]["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            return None
+
+        async def list_tools(self, *, timeout):
+            return [
+                McpToolCard(
+                    name=name,
+                    server_name="workbench_browser",
+                    description=name,
+                    input_params={"type": "object", "properties": {}, "additionalProperties": True},
+                )
+                for name in ("browser_snapshot", "browser_type", "browser_click")
+            ]
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            if tool_name == "browser_click" and arguments.get("ref") == "transient_fail":
+                return "REQUIRES_HUMAN_CONFIRMATION: transient"
+            return f"ok:{self.tab_id}:{tool_name}"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+        hook_rail = next(r for r in rails if hasattr(r, "after_tool_call"))
+
+        async def invoke_observed(name, args):
+            res = await registered[name].invoke(args)
+            await hook_rail.after_tool_call(
+                SimpleNamespace(
+                    inputs=SimpleNamespace(
+                        tool_name=name,
+                        tool_args=args,
+                        tool_result=res,
+                        tool_call=SimpleNamespace(id=f"c_{name}_{len(args)}"),
+                    ),
+                )
+            )
+            return res
+
+        async def stream(inputs):
+            query = inputs["query"]
+            if "打开百度" in query:
+                open_res = json.loads(
+                    await invoke_observed(
+                        "workbench_open_tab",
+                        {"target": {"kind": "url", "url": "https://www.baidu.com"}, "activate": True},
+                    )
+                )
+                tid = open_res["tab_id"]
+                await invoke_observed("browser_type", {"tab_id": tid, "ref": "kw", "text": "openclaw", "submit": True})
+                await invoke_observed("browser_click", {"tab_id": tid, "ref": "transient_fail"})
+                await invoke_observed("browser_snapshot", {"tab_id": tid})
+                yield {"type": "answer", "payload": {"content": "已完成百度搜索，以下是 openclaw 前10条搜索结果汇总如下"}}
+            elif "未恢复失败" in query:
+                await invoke_observed("browser_click", {"tab_id": opened, "ref": "transient_fail"})
+                yield {"type": "answer", "payload": {"content": "不应输出未验证结论"}}
+            else:
+                # Enterprise primary tab browser_type MUST still record pending_operations and trigger unverified gate.
+                await invoke_observed("browser_type", {"ref": "e1", "text": "123"})
+                yield {"type": "answer", "payload": {"content": "主应用未核验操作"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    from jiuwenswarm.genesis_workbench.runtime_execution import ExecutionSession
+
+    admitted = ExecutionSession(
+        session_id="wb_temp_sandbox_verify_session",
+        directory=tmp_path / "profile" / "workbench_sessions" / "wb_temp_sandbox_verify_session",
+        binding={
+            "session_instance_id": "inst_temp_verify_1",
+            "app_id": "gov",
+            "mode": "guided_auto",
+            "context_tab_id": primary,
+            "agent_id": "general",
+            "owner_key": "local-test",
+        },
+        origins=["https://gov.example.test"],
+    )
+    admitted.directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bridge.execution, "authorize", lambda *_a, **_kw: admitted)
+    base_payload = {
+        "wb_session_id": "wb_temp_sandbox_verify_session",
+        "mode": "guided_auto",
+        "app_id": "gov",
+        "context_tab_id": primary,
+        "_admitted_session": admitted,
+    }
+    try:
+        # Case 1: temp sandbox tab typing + transient click error + final snapshot -> clean turn.done with text.final!
+        events_1 = []
+        final_texts_1 = []
+        done_payloads_1 = []
+        async for frame in bridge.stream_turn({**base_payload, "user_prompt": "打开百度搜索 openclaw 汇总前10条"}):
+            ev_name = frame.splitlines()[0].removeprefix("event: ").strip()
+            events_1.append(ev_name)
+            if ev_name == "browser.open.requested":
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
+                    "tab_id": opened,
+                }))
+            elif ev_name == "text.final":
+                final_texts_1.append(json.loads(frame.splitlines()[1].removeprefix("data: "))["text"])
+            elif ev_name == "turn.done":
+                done_payloads_1.append(json.loads(frame.splitlines()[1].removeprefix("data: ")))
+        assert "turn.done" in events_1
+        assert "turn.incomplete" not in events_1
+        assert final_texts_1 == ["已完成百度搜索，以下是 openclaw 前10条搜索结果汇总如下"]
+        assert done_payloads_1[0]["verification"]["status"] == "reply"
+        assert done_payloads_1[0]["verification"]["advice_only"] is True
+
+        # Case 2: unrecovered failure on temp tab (no subsequent snapshot) -> still triggers WORKBENCH_PAGE_READ_UNVERIFIED.
+        incomplete_2 = []
+        async for frame in bridge.stream_turn({
+            **base_payload,
+            "user_prompt": "点开第1条并触发未恢复失败",
+            "open_sandbox_tabs": [{"tab_id": opened, "title": "百度", "url": "https://www.baidu.com/s?wd=openclaw"}],
+        }):
+            if frame.startswith("event: turn.incomplete"):
+                incomplete_2.append(json.loads(frame.splitlines()[1].removeprefix("data: ")))
+        assert len(incomplete_2) == 1
+        assert incomplete_2[0]["code"] == "WORKBENCH_PAGE_READ_UNVERIFIED"
+
+        # Case 3: primary enterprise tab browser_type still triggers pending_operations + WORKBENCH_PAGE_READ_UNVERIFIED.
+        incomplete_3 = []
+        async for frame in bridge.stream_turn({**base_payload, "user_prompt": "在当前政务页面输入测试内容"}):
+            if frame.startswith("event: turn.incomplete"):
+                incomplete_3.append(json.loads(frame.splitlines()[1].removeprefix("data: ")))
+        assert len(incomplete_3) == 1
+        assert incomplete_3[0]["code"] == "WORKBENCH_PAGE_READ_UNVERIFIED"
+        assert incomplete_3[0]["pending_operations"][0]["tool"] == "browser_type"
+    finally:
+        await bridge._destroy_session(base_payload["wb_session_id"])

@@ -1477,5 +1477,254 @@ async def test_runtime_bridge_continuation_stream_turn(
     assert "历史续聊实时核验铁律" not in str(observed[-1]["rail"])
 
 
+def test_deliverables_gallery_resolves_preview_urls_local_paths_and_open_endpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hashlib import sha256
+    import os
+
+    base_dir = tmp_path / "workbench_sessions"
+    owner = "owner-deliv-open"
+    monkeypatch.setattr("jiuwenswarm.genesis_workbench.history_store.resolve_active_owner_key", lambda: owner)
+    monkeypatch.setattr("jiuwenswarm.genesis_workbench.history_store._sessions_root", lambda base=None: (base or base_dir))
+    base_dir.mkdir(parents=True, exist_ok=True)
+
+    sid = "wb_deliv_01"
+    sdir = base_dir / sid
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "binding.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "owner": owner,
+                "app_id": "app-report",
+                "binding_source": "personal",
+                "binding_id": "bind-personal",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Verified history report file recorded in turns.jsonl under outputs/
+    report_path = sdir / "outputs" / "数据统计分析报告.docx"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_bytes = b"PK\x03\x04mock-docx-bytes"
+    report_path.write_bytes(report_bytes)
+    report_rel = report_path.relative_to(sdir).as_posix()
+    report_digest = sha256(report_bytes).hexdigest()
+
+    # 1b. Outdated source-policy controlled report under outputs/ must NOT bypass receipt gate
+    outdated_report_path = sdir / "outputs" / "旧版无完整凭据报告.docx"
+    outdated_report_bytes = b"PK\x03\x04legacy-docx-bytes"
+    outdated_report_path.write_bytes(outdated_report_bytes)
+    outdated_report_rel = outdated_report_path.relative_to(sdir).as_posix()
+    outdated_report_digest = sha256(outdated_report_bytes).hexdigest()
+
+    # 2. Regular session artifact without turns.jsonl digest falls back to automation download-artifact
+    plain_path = sdir / "artifacts" / "明细导出.xlsx"
+    plain_path.parent.mkdir(parents=True, exist_ok=True)
+    plain_path.write_bytes(b"PK\x03\x04mock-xlsx")
+
+    # 3. Missing file (deleted after save)
+    missing_path = sdir / "work" / "reports" / "deleted_report.xlsx"
+
+    # 4. Uploaded attachment stored in session uploads/
+    uploaded = save_session_upload(
+        wb_session_id=sid,
+        app_id="app-report",
+        attachment_id="att_001",
+        filename="参考底稿.pdf",
+        raw_bytes=b"%PDF-1.4 mock",
+        owner_key=owner,
+        base_dir=base_dir,
+    )
+
+    # Write turns.jsonl publication receipt for the verified docx report
+    (sdir / "turns.jsonl").write_text(
+        json.dumps(
+            {
+                "event": "artifact.published",
+                "turn_id": "wbt_001",
+                "source_policy_version": 2,
+                "artifact_digests": {report_rel: report_digest},
+                "delivery_sources": {"app-report": ["https://example.test"]},
+                "delivery_dataset_ids": ["ds_1"],
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "event": "artifact.published",
+                "turn_id": "wbt_001",
+                "artifact_digests": {outdated_report_rel: outdated_report_digest},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "event": "turn.done",
+                "turn_id": "wbt_001",
+                "artifact_digests": {
+                    report_rel: report_digest,
+                    outdated_report_rel: outdated_report_digest,
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    save_session_snapshot(
+        wb_session_id=sid,
+        app_id="app-report",
+        app_name="政务平台",
+        agent_id="agent-personal",
+        agent_name="通用 AI 助手 · WorkPal",
+        messages=[
+            {
+                "id": "u-1",
+                "role": "user",
+                "content": "生成统计分析报告",
+                "createdAt": 1_700_000_010_000,
+                "attachments": [
+                    {
+                        "attachment_id": "att_001",
+                        "filename": "参考底稿.pdf",
+                        "size_bytes": 13,
+                        "local_path": uploaded["local_path"],
+                        "download_url": uploaded["download_url"],
+                    }
+                ],
+            },
+            {
+                "id": "a-1",
+                "role": "assistant",
+                "content": "报告已生成",
+                "runtimeTurnId": "wbt_001",
+                "createdAt": 1_700_000_011_000,
+                "artifacts": [
+                    {
+                        "filename": "数据统计分析报告.docx",
+                        "file_path": str(report_path),
+                        "size_bytes": len(report_bytes),
+                    },
+                    {
+                        "filename": "旧版无完整凭据报告.docx",
+                        "file_path": str(outdated_report_path),
+                        "size_bytes": len(outdated_report_bytes),
+                    },
+                    {
+                        "filename": "明细导出.xlsx",
+                        "file_path": str(plain_path),
+                        "size_bytes": 13,
+                    },
+                    {
+                        "filename": "deleted_report.xlsx",
+                        "file_path": str(missing_path),
+                        "size_bytes": 100,
+                    },
+                ],
+            },
+        ],
+        owner_key=owner,
+        base_dir=base_dir,
+    )
+
+    result = list_app_deliverables("app-report", owner_key=owner, base_dir=base_dir)
+    by_name = {item["filename"]: item for item in result["deliverables"]}
+
+    # Verified report gets history-artifact preview URL + resolved local file_path
+    docx_item = by_name["数据统计分析报告.docx"]
+    assert docx_item["file_exists"] is True
+    assert docx_item["file_path"] == str(report_path.resolve())
+    assert docx_item["download_url"].startswith("/api/genesis/workbench/runtime/history-artifact?")
+    assert "wb_session_id=wb_deliv_01" in docx_item["download_url"]
+    assert "turn_id=wbt_001" in docx_item["download_url"]
+
+    # Outdated source-policy controlled report MUST NOT fall back to /download-artifact
+    outdated_item = by_name["旧版无完整凭据报告.docx"]
+    assert outdated_item["file_exists"] is False
+    assert outdated_item["file_path"] == ""
+    assert outdated_item["download_url"] == ""
+
+    # Regular session artifact gets automation download-artifact preview URL + resolved local file_path
+    plain_item = by_name["明细导出.xlsx"]
+    assert plain_item["file_exists"] is True
+    assert plain_item["file_path"] == str(plain_path.resolve())
+    assert plain_item["download_url"].startswith("/api/genesis/automation/download-artifact?")
+
+    # Deleted file is marked missing with empty download_url and file_path
+    missing_item = by_name["deleted_report.xlsx"]
+    assert missing_item["file_exists"] is False
+    assert missing_item["file_path"] == ""
+    assert missing_item["download_url"] == ""
+
+    # Uploaded attachment keeps its download_url and resolves local_path
+    att_item = by_name["参考底稿.pdf"]
+    assert att_item["file_exists"] is True
+    assert att_item["file_path"] == uploaded["local_path"]
+    assert att_item["download_url"] == uploaded["download_url"]
+
+    # POST /sessions/<sid>/open-file opens trusted local file on loopback and blocks unsafe requests
+    opened_paths: list[str] = []
+    if hasattr(os, "startfile"):
+        monkeypatch.setattr(os, "startfile", lambda p: opened_paths.append(str(p)))
+    else:
+        monkeypatch.setattr(
+            "jiuwenswarm.genesis_workbench.history_store.subprocess.Popen",
+            lambda cmd: opened_paths.append(str(cmd[-1])),
+        )
+
+    h_open = _FakeHandler(
+        "POST",
+        f"/api/genesis/workbench/sessions/{sid}/open-file",
+        {"file_path": str(report_path)},
+    )
+    h_open.client_address = ("127.0.0.1", 54321)
+    assert dispatch_genesis_workbench_request(h_open, urlparse(h_open.path)) is True
+    assert h_open.status == 200
+    assert h_open.json_body()["ok"] is True
+    assert opened_paths == [str(report_path.resolve())]
+
+    # Non-loopback caller is rejected with 403
+    h_remote = _FakeHandler(
+        "POST",
+        f"/api/genesis/workbench/sessions/{sid}/open-file",
+        {"file_path": str(report_path)},
+    )
+    h_remote.client_address = ("10.0.0.2", 54321)
+    assert dispatch_genesis_workbench_request(h_remote, urlparse(h_remote.path)) is True
+    assert h_remote.status == 403
+    assert h_remote.json_body()["error"]["code"] == "LOOPBACK_REQUIRED"
+
+    # Forbidden executable suffix is rejected with 403
+    bad_script = sdir / "work" / "bad.bat"
+    bad_script.parent.mkdir(parents=True, exist_ok=True)
+    bad_script.write_text("@echo hi\n", encoding="utf-8")
+    h_script = _FakeHandler(
+        "POST",
+        f"/api/genesis/workbench/sessions/{sid}/open-file",
+        {"file_path": str(bad_script)},
+    )
+    h_script.client_address = ("127.0.0.1", 54321)
+    assert dispatch_genesis_workbench_request(h_script, urlparse(h_script.path)) is True
+    assert h_script.status == 403
+    assert h_script.json_body()["error"]["code"] == "FORBIDDEN_FILE_TYPE"
+
+    # Arbitrary path outside trusted roots is rejected with 404
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    h_outside = _FakeHandler(
+        "POST",
+        f"/api/genesis/workbench/sessions/{sid}/open-file",
+        {"file_path": str(outside)},
+    )
+    h_outside.client_address = ("127.0.0.1", 54321)
+    assert dispatch_genesis_workbench_request(h_outside, urlparse(h_outside.path)) is True
+    assert h_outside.status == 404
+
+
+
 
 

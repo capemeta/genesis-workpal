@@ -1008,6 +1008,8 @@ interface SessionState {
   addEnabledMcp: (sessionId: string, mcpName: string, options?: { hydrate?: boolean }) => void;
   /** 本会话启用MCP：移除指定项 */
   removeEnabledMcp: (sessionId: string, mcpName: string) => void;
+  /** 本会话启用MCP：整体设置（支持空数组并可选置位 hydrated） */
+  setEnabledMcps: (sessionId: string, mcpNames: string[], options?: { hydrate?: boolean }) => void;
   /** 本会话启用MCP：清空 */
   clearEnabledMcps: (sessionId: string) => void;
   /**
@@ -2232,6 +2234,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...runtime,
             enabledMcps: runtime.enabledMcps.filter((s) => s !== normalized),
             extensionsHydrated: true,
+          },
+        },
+      };
+    });
+  },
+
+  setEnabledMcps: (sessionId, mcpNames, options) => {
+    const names = Array.from(
+      new Set(mcpNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+    );
+    const hydrate = options?.hydrate !== false;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const nextHydrated = hydrate ? true : runtime.extensionsHydrated;
+      const unchanged = runtime.extensionsHydrated === nextHydrated
+        && runtime.enabledMcps.length === names.length
+        && runtime.enabledMcps.every((item, idx) => item === names[idx]);
+      if (unchanged) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            enabledMcps: names,
+            extensionsHydrated: nextHydrated,
           },
         },
       };

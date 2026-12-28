@@ -260,7 +260,12 @@ def apply_session_sideview_target(
     if clean_allowed:
         env_map["PLAYWRIGHT_MCP_ALLOWED_TARGETS"] = ",".join(clean_allowed)
     if action_policy.strip().lower() in {"read_only", "guided_auto"}:
-        env_map["WORKBENCH_ACTION_POLICY"] = action_policy.strip().lower()
+        normalized_policy = action_policy.strip().lower()
+        env_map["WORKBENCH_ACTION_POLICY"] = normalized_policy
+        if normalized_policy == "guided_auto":
+            env_map["WORKBENCH_SAFE_INTERACTIVE_PAGER"] = "1"
+        else:
+            env_map.pop("WORKBENCH_SAFE_INTERACTIVE_PAGER", None)
     if auto_open:
         env_map["PLAYWRIGHT_MCP_AUTO_OPEN"] = "1"
     params["env"] = env_map

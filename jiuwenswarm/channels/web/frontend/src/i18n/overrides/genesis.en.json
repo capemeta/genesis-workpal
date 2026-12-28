@@ -13,7 +13,11 @@
     "blankHint": "Enter an address above to open a webpage.",
     "loadingApp": "Loading “{{name}}”…",
     "openedInBackground": "Opened “{{title}}” in a new tab",
-    "switchedToOpenedTab": "Opened and switched to “{{title}}”"
+    "switchedToOpenedTab": "Opened and switched to “{{title}}”",
+    "tempSessionBadge": "Temp session",
+    "viewOpenedTab": "View tab",
+    "returnToOriginTab": "Back to “{{app}}”",
+    "closeOpenedTab": "Close tab"
   },
   "workbenchTrace": {
     "viewResult": "View result",
@@ -60,6 +64,7 @@
       "completed": "Completed",
       "blocked": "Needs action",
       "incomplete": "Incomplete",
+      "historyEnded": "Historical run ended",
       "failed": "Failed",
       "cancelled": "Stopped"
     }
@@ -235,7 +240,7 @@
       "uiTableExtract": "Extracted from the page view — verify row counts and key fields before use.",
       "formWritten": "Form fields were updated — review key values before submitting.",
       "dataDeliverable": "Contains business data or deliverables — review as needed before sharing.",
-      "observedLiveDeliverable": "Collected from the live page view — review manually before sharing or formal reporting.",
+      "observedLiveDeliverable": "Calculated from the live page — please verify key figures before formal use.",
       "historySnapshot": "Historical snapshot — business data may have changed; verify latest figures before use.",
       "numericSummary": "Contains key numeric totals — confirm figures against the business system."
     },
@@ -251,7 +256,16 @@
       "fieldsMore": "{{count}} more on the left page",
       "manualDone": "I clicked it manually, continue",
       "approveOnce": "Allow click once",
-      "abort": "Stop"
+      "abort": "Stop",
+      "handoffTitle": "Human assistance needed · Continue when ready",
+      "handoffGuide": "Complete the verification or sign-in on the page to the left, then click below to resume.",
+      "handoffTaskLabel": "Assistance:",
+      "handoffDone": "Done, continue",
+      "switchToTargetPage": "Switch to target page",
+      "externalOpenTitle": "Security confirmation · Open external page?",
+      "externalOpenGuide": "Review the full URL below to confirm it is safe and contains no sensitive business data before opening.",
+      "externalUrlLabel": "Target URL:",
+      "externalOpenApprove": "Allow opening once"
     }
   },
   "workbenchReport": {

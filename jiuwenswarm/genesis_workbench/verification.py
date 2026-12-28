@@ -18,6 +18,12 @@ from jiuwenswarm.genesis_workbench.datasets import (
     sensitive_field,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.measurement import (
+    DEFAULT_PERCENT_DECIMALS,
+    MAX_PERCENT_DECIMALS,
+    MIN_PERCENT_DECIMALS,
+    format_percent,
+)
 
 
 if TYPE_CHECKING:
@@ -165,6 +171,7 @@ class Metric(PathBinding):
     until_date: str | None = None
     input_unit: str | None = None
     measure_unit: str | None = None
+    percent_decimals: int | None = Field(default=None, ge=MIN_PERCENT_DECIMALS, le=MAX_PERCENT_DECIMALS)
 
     @model_validator(mode="after")
     def validate_metric(self) -> "Metric":
@@ -251,6 +258,8 @@ class TurnEvidence:
     field_labels: dict[str, str] = field(default_factory=dict)
     fill_plan_target_tab: str | None = None
     fill_plan_count: int = 0
+    reconciled_sources: dict[str, str] = field(default_factory=dict)
+    external_web_browsing: bool = False
 
     def record_output(self, artifact: dict[str, Any], ids: list[str]) -> None:
         if not re.fullmatch(r"[a-f0-9]{64}", str(artifact.get("delivery_sha256"))) or not artifact.get("checked_artifact_ref"):
@@ -351,7 +360,11 @@ class TurnEvidence:
         required = self.required_results()
         formats = set(self.contract.formats if self.contract else ())
         charts = bool(self.contract and self.contract.charts)
-        hints = None if self.contract or self.intent else request_hints(prompt)
+        hints = (
+            None
+            if self.contract or self.intent or self.external_web_browsing
+            else request_hints(prompt)
+        )
         if hints:
             formats.update(hints.formats)
             charts = hints.charts
@@ -373,6 +386,8 @@ class TurnEvidence:
             missing.extend(self.intent.gaps(self))
             # P0-3: Multi-source joint analysis (>=2 systems, not pure fill) MUST execute
             # a real SQL/reconciliation/aggregation calculation — never pretend observed via LLM hand-waving!
+            if self.intent.route == "multi_source" and self.intent.tab_plans and len(self.sources) < len(self.intent.tab_plans):
+                missing.append("scope")
             if (
                 self.intent.route == "multi_source"
                 and len(self.intent.tab_plans) >= 2
@@ -446,8 +461,22 @@ class TurnEvidence:
                 grp_col = definition.get("group_column")
                 val_label = self.field_labels.get(val_col) if isinstance(val_col, str) else None
                 grp_label = self.field_labels.get(grp_col) if isinstance(grp_col, str) else None
+                raw_pd = definition.get("percent_decimals")
+                percent_decimals = (
+                    raw_pd
+                    if type(raw_pd) is int and MIN_PERCENT_DECIMALS <= raw_pd <= MAX_PERCENT_DECIMALS
+                    else None
+                )
+                eff_decimals = percent_decimals if percent_decimals is not None else DEFAULT_PERCENT_DECIMALS
+                shares: list[str] | None = None
+                if grouped and not definition.get("time_bucket") and rows:
+                    preview_slice = rows[:100]
+                    if all(row.get("percent") is not None for row in preview_slice):
+                        shares = [format_percent(row["percent"], eff_decimals) for row in preview_slice]
                 facts.append({
                     **({"breakdown": group_preview(rows)} if grouped else {}),
+                    **({"shares": shares} if shares else {}),
+                    **({"percent_decimals": percent_decimals} if percent_decimals is not None else {}),
                     "dataset_id": key, "metric": definition.get("metric", "reconciliation"),
                     "definition": definition.get("value_fields") or self._metric(result),
                     "inputs": meta["input_dataset_ids"], "input_digests": result["input_digests"],
@@ -549,6 +578,9 @@ class TurnEvidence:
             )[:80]
             cov = src_meta.get("coverage") if isinstance(src_meta.get("coverage"), dict) else {}
             cov_status = str(cov.get("status") or "unknown")
+            cov_reason = str(cov.get("reason") or "").strip()[:64]
+            raw_expected = cov.get("expected_rows")
+            expected_rows = raw_expected if type(raw_expected) is int and raw_expected >= 0 else None
             src_rows_count = int(src_meta.get("total_records") or 0)
             src_pages_fetched = int(src_meta.get("pages_fetched") or 1)
             suspected_single_page_cap = bool(
@@ -561,7 +593,9 @@ class TurnEvidence:
                 "app_name": src_app_name,
                 "captured_at": str(src_meta.get("created_at") or ""),
                 "rows": src_rows_count,
+                "expected_rows": expected_rows,
                 "coverage_status": cov_status if cov_status in {"complete", "partial", "unknown"} else "unknown",
+                **({"coverage_reason": cov_reason} if cov_reason else {}),
                 **({"suspected_single_page_cap": True} if suspected_single_page_cap else {}),
             }
             if isinstance(src_meta.get("source_menu_path"), list) and src_meta["source_menu_path"]:

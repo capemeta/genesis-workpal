@@ -152,12 +152,27 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   const activeRunEntry = useMemo(() => {
     if (!activeTab) return null;
     for (const [ownerTabId, run] of Object.entries(automationRunByTab)) {
-      if (ownerTabId === activeTab.tabId || run.activeTargetTabId === activeTab.tabId) {
+      if (
+        ownerTabId === activeTab.tabId
+        || run.activeTargetTabId === activeTab.tabId
+        || (Boolean(activeTab.ownerDrawerTabId) && ownerTabId === activeTab.ownerDrawerTabId)
+      ) {
         return { ownerTabId, run };
       }
     }
     return null;
   }, [activeTab, automationRunByTab]);
+  // Keep the AI drawer anchored to the originating conversation tab when viewing an AI-opened
+  // temporary sandbox tab or while a cross-tab automation run is actively operating on this tab.
+  const linkedDrawerOwnerId =
+    (activeTab?.ownerDrawerTabId && openTabs.some((t) => t.tabId === activeTab.ownerDrawerTabId)
+      ? activeTab.ownerDrawerTabId
+      : null)
+    ?? (activeRunEntry && activeRunEntry.ownerTabId !== activeTab?.tabId ? activeRunEntry.ownerTabId : null);
+  const drawerTab = linkedDrawerOwnerId
+    ? (openTabs.find((t) => t.tabId === linkedDrawerOwnerId) ?? activeTab)
+    : activeTab;
+  const drawerApp = drawerTab?.appId ? allAppsById.get(drawerTab.appId) ?? null : null;
   const activeSkillBanner = activeTab ? skillRunBannerByTab[activeTab.tabId] ?? null : null;
   const activeCrossTabFillBanner = activeTab ? crossTabFillBannerByTab[activeTab.tabId] ?? null : null;
   const recording = activeTab ? recordingByTab[activeTab.tabId]?.live : undefined;
@@ -905,8 +920,8 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
               </div>
             ) : null}
 
-            {aiDrawerOpen ? (
-              <WorkbenchAiDrawer key={activeTab.tabId} tab={activeTab} app={activeApp} hidden={!drawerVisible} />
+            {aiDrawerOpen && drawerTab ? (
+              <WorkbenchAiDrawer key={drawerTab.tabId} tab={drawerTab} app={drawerApp} hidden={!drawerVisible} />
             ) : null}
           </div>
         </div>

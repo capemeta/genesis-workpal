@@ -159,7 +159,26 @@ function collectSimilarCandidatesDom(request) {
   return { ok: true, candidates: items };
 }
 
-function scanTablePageDom(request) {
+const { intersectStrategyResults } = require('./workbench_element_evidence.cjs');
+
+function selectStrategyMatches(strategies, locate, plural = false) {
+  const sets = (Array.isArray(strategies) ? strategies.slice(0, 5) : []).map(strategy => ({
+    strong: ['id', 'test_id', 'attr', 'css_safe', 'role', 'text', 'label'].includes(strategy?.by),
+    ids: locate(strategy),
+  }));
+  const result = intersectStrategyResults(sets);
+  if (plural && result.status === 'conflict') return [];
+  return result.status === 'conflict' ? [...new Set(sets.flatMap(set => set.ids))] : result.ids;
+}
+
+// Inject the scanner explicitly because the isolated world has no module scope.
+function automationScript(fn, payload) {
+  const scan = payload.withinRow || payload.rowGuard ? scanTablePageDom.toString() : 'undefined';
+  const helpers = intersectStrategyResults.toString() + '\n' + selectStrategyMatches.toString();
+  return '(() => {' + helpers + ';return (' + fn.toString() + ')(' + JSON.stringify(payload) + ', ' + scan + ');})()';
+}
+
+function scanTablePageDom(request, resolveRow = false) {
   const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
   const safeCss = sel => {
     if (typeof sel !== 'string') return false;
@@ -200,23 +219,23 @@ function scanTablePageDom(request) {
       const tag = /^[a-z][a-z0-9_-]{0,23}$/i.test(spec.tag || '') ? spec.tag : '*';
       const tokens = Array.isArray(spec.tokens) ? spec.tokens.filter(t => /^[A-Za-z_-][A-Za-z0-9_-]{0,47}$/.test(t)) : [];
       if (!tokens.length) return [];
-      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))].slice(0, 3001);
+      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))];
     }
     if (spec.by === 'css_safe') {
       if (!safeCss(spec.selector)) return [];
-      try { return [...root.querySelectorAll(spec.selector)].slice(0, 3001); } catch { return []; }
+      try { return [...root.querySelectorAll(spec.selector)]; } catch { return []; }
     }
     if (spec.by === 'text') {
       const tag = /^[a-z][a-z0-9_-]{0,23}$/i.test(spec.tag || '') ? spec.tag : 'a,button,[role="button"],span,div,td,th';
       const val = clean(spec.value);
       if (!val) return [];
-      return [...root.querySelectorAll(tag)].slice(0, 3000).filter(el => {
+      return [...root.querySelectorAll(tag)].filter(el => {
         const txt = clean(el.innerText || el.textContent || '');
         return spec.match === 'contains' ? txt.includes(val) : txt === val;
       });
     }
     if (spec.by === 'role') {
-      const nodes = [...root.querySelectorAll('a,button,input,textarea,select,[role],table,form,nav')].slice(0, 3000);
+      const nodes = [...root.querySelectorAll('a,button,input,textarea,select,[role],table,form,nav')];
       return nodes.filter(el => {
         if (inferRole(el) !== spec.role) return false;
         const actual = clean(el.getAttribute('aria-label') || el.innerText || el.title || '');
@@ -225,13 +244,13 @@ function scanTablePageDom(request) {
     }
     return [];
   };
-  const locateByStrategies = (root, strategies, cardinality) => {
+  const locateByStrategies = (root, strategies, plural = false) => {
+    if (typeof selectStrategyMatches === 'function') {
+      return selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el => isVisible(el) && !skipFixedClone(el)), plural);
+    }
     for (const s of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
-      const found = locateOneStrategy(root, s).filter(isVisible);
-      if (found.length > 0) {
-        if (cardinality === 'many' || found.length === 1) return found;
-        return found;
-      }
+      const found = locateOneStrategy(root, s).filter(el => isVisible(el) && !skipFixedClone(el));
+      if (found.length) return found;
     }
     return [];
   };
@@ -244,13 +263,20 @@ function scanTablePageDom(request) {
   };
 
   const tableStrategies = request?.tableStrategies || [];
-  const tableCandidates = tableStrategies.length
-    ? locateByStrategies(document, tableStrategies, 'one').filter(el => !skipFixedClone(el))
-    : [document];
-  const tableRoot = tableCandidates.length >= 1 ? tableCandidates[0] : document;
+  const fail = status => ({ ok: false, status, rows: [] });
+  if (!tableStrategies.length) return fail('scope_missing');
+  const tables = locateByStrategies(document, tableStrategies).filter(el => !skipFixedClone(el));
+  if (!tables.length) return fail('scope_missing');
+  if (tables.length !== 1) return fail('scope_ambiguous');
+  const tableRoot = tables[0];
+  const guard = globalThis.__workpalAutomationGuard;
+  if (request.guardRequired && !guard?.valid()) return fail('precondition_changed');
+  const tableInstance = guard?.tableId(tableRoot) ?? null;
+  if (resolveRow && (request.tableInstance ?? null) !== tableInstance) return fail('precondition_changed');
 
   // Build header -> column index map (supports ElementUI split header/body tables)
   const headerMap = new Map();
+  const duplicateHeaders = new Set();
   const findHeaders = () => {
     const scope = (tableRoot !== document && tableRoot.closest && tableRoot.closest('.el-table,.ant-table,[role="table"],[role="grid"]')) || tableRoot;
     const headerRow = scope.querySelector('thead tr,[role="row"]:has([role="columnheader"]),tr:has(th)');
@@ -258,34 +284,42 @@ function scanTablePageDom(request) {
     const ths = [...headerRow.children].filter(el => el.tagName === 'TH' || el.tagName === 'TD' || el.getAttribute('role') === 'columnheader');
     ths.forEach((th, idx) => {
       const label = clean(th.innerText || th.textContent || '');
+      if (headerMap.has(label)) duplicateHeaders.add(label);
       if (label && !headerMap.has(label)) headerMap.set(label, idx);
     });
   };
-  try { findHeaders(); } catch {}
+  try { findHeaders(); } catch { return fail('scope_missing'); }
+  const keyColumnRefs = Array.isArray(request?.keyColumnRefs) ? request.keyColumnRefs : [];
+  if (resolveRow && (!keyColumnRefs.length || !Array.isArray(request.expectedKeyParts) ||
+      keyColumnRefs.length !== request.expectedKeyParts.length)) return fail('row_key_missing');
 
   const rowStrategies = request?.rowStrategies || [{ by: 'css_safe', selector: 'tbody > tr' }];
-  const rowNodes = locateByStrategies(tableRoot, rowStrategies, 'many').filter(el => !skipFixedClone(el));
+  // Row sets are plural. Conflicting locators must never union rows from different lists.
+  const rowNodes = locateByStrategies(tableRoot, rowStrategies, true).filter(el => !skipFixedClone(el));
   const columns = request?.columns || {};
-  const keyColumnRefs = Array.isArray(request?.keyColumnRefs) ? request.keyColumnRefs : [];
-
   const rows = [];
   const seenKeys = new Set();
   let duplicateKeysDetected = false;
 
   for (let i = 0; i < rowNodes.length; i++) {
     const rowEl = rowNodes[i];
+    const grid = rowEl.closest?.('table,[role="grid"],[role="table"]');
+    if (keyColumnRefs.length && grid && !tableRoot.contains?.(grid) && !grid.contains(tableRoot)) {
+      return fail('scope_ambiguous');
+    }
     const cellNodes = [...rowEl.children].filter(el => el.tagName === 'TD' || el.tagName === 'TH' || el.getAttribute('role') === 'cell' || el.getAttribute('role') === 'gridcell');
     const cells = {};
     const cellMissing = [];
     for (const [colRef, spec] of Object.entries(columns)) {
       let cellEl = null;
       if (spec.by === 'header_match') {
+        if (duplicateHeaders.has(clean(spec.header))) return fail('scope_ambiguous');
         const idx = headerMap.get(clean(spec.header));
         if (idx !== undefined && idx < cellNodes.length) cellEl = cellNodes[idx];
       } else if (spec.by === 'col_index' && Number.isInteger(spec.index) && spec.index >= 0 && spec.index < cellNodes.length) {
         cellEl = cellNodes[spec.index];
       } else if (Array.isArray(spec.strategies)) {
-        const found = locateByStrategies(rowEl, spec.strategies, 'one');
+        const found = locateByStrategies(rowEl, spec.strategies);
         if (found.length === 1) cellEl = found[0];
       }
       if (!cellEl) {
@@ -300,7 +334,10 @@ function scanTablePageDom(request) {
     const domRowKey = rowEl.getAttribute('data-row-key') || rowEl.getAttribute('data-id') || '';
     if (keyColumnRefs.length > 0) {
       const parts = keyColumnRefs.map(k => cells[k] ?? '');
-      if (parts.some(Boolean)) rawKey = parts.join('|');
+      if (parts.some(part => !part || part.includes('|') || /[*…]|•{2}|[.]{3}/.test(part))) {
+        return fail('row_key_missing');
+      }
+      rawKey = parts.join('|');
     }
     if (!rawKey && domRowKey) {
       rawKey = 'dom:' + domRowKey;
@@ -315,9 +352,28 @@ function scanTablePageDom(request) {
     rows.push({
       domIndex: i,
       rawKey,
+      tableInstance,
+      recordVersion: rowEl.getAttribute('data-version') ?? rowEl.getAttribute('data-revision') ?? null,
       cells,
       cellMissing,
     });
+  }
+
+  if (resolveRow) {
+    if (duplicateKeysDetected) return fail('row_key_collision');
+    if (!request.expectedKeyParts.every(p => typeof p === 'string' && p.trim())) return fail('row_key_missing');
+    const row = rows.find(item => keyColumnRefs.every((k, j) => item.cells[k] === request.expectedKeyParts[j]));
+    if (!row) return fail('row_key_missing');
+    if (!request.expectedCells || Object.keys(request.expectedCells).length !== Object.keys(columns).length ||
+        row.cellMissing.length ||
+        Object.entries(request.expectedCells).some(([ref, value]) => row.cells[ref] !== value) ||
+        (request.recordVersion ?? null) !== row.recordVersion) return fail('precondition_changed');
+    const root = rowNodes[row.domIndex];
+    const editor = document.activeElement;
+    if (editor && root.contains?.(editor) && editor.matches?.('input,textarea,select,[contenteditable=true]') &&
+        (editor.value !== editor.defaultValue || editor.isContentEditable)) return fail('precondition_changed');
+    if (guard?.edited(root)) return fail('precondition_changed');
+    return { ok: true, root };
   }
 
   // Optional Dry-Run visual highlight overlay on matched / skipped / uncertain rows
@@ -352,34 +408,83 @@ function scanTablePageDom(request) {
     setTimeout(cleanup, 5000);
   }
 
-  // Probe next-page button state
+  // Probe next-page button state and optional same-panel pager telemetry
   let nextButtonState = 'missing';
+  let candidateCount = 0;
+  let nextBtnEl = null;
   const nextStrategies = request?.nextStrategies || [];
   if (nextStrategies.length) {
-    const foundNext = locateByStrategies(document, nextStrategies, 'one');
+    const foundNext = locateByStrategies(document, nextStrategies);
+    candidateCount = foundNext.length;
     if (foundNext.length === 1) {
-      const btn = foundNext[0];
+      nextBtnEl = foundNext[0];
       const disabled = Boolean(
-        btn.disabled ||
-        btn.getAttribute('disabled') !== null ||
-        btn.getAttribute('aria-disabled') === 'true' ||
-        (btn.classList && (btn.classList.contains('is-disabled') || btn.classList.contains('disabled')))
+        nextBtnEl.disabled ||
+        nextBtnEl.getAttribute('disabled') !== null ||
+        nextBtnEl.getAttribute('aria-disabled') === 'true' ||
+        (nextBtnEl.classList && (nextBtnEl.classList.contains('is-disabled') || nextBtnEl.classList.contains('disabled')))
       );
       nextButtonState = disabled ? 'disabled' : 'enabled';
+    } else if (foundNext.length > 1) {
+      nextButtonState = 'ambiguous';
     }
   }
+
+  let pagerCurrent = null;
+  let pagerPageCount = null;
+  let pagerTotalRows = null;
+  let pagerBusy = false;
+  try {
+    const tableScope = (tableRoot !== document && tableRoot.closest && tableRoot.closest('.el-table,.ant-table,[role="table"],[role="grid"]')) || tableRoot;
+    pagerBusy = Boolean(
+      tableScope?.getAttribute?.('aria-busy') === 'true' ||
+      tableScope?.querySelector?.('.el-loading-mask,.ant-spin-spinning,[aria-busy="true"]')
+    );
+    const pagerRoot = nextBtnEl?.closest?.('.el-pagination,.ant-pagination,[role="navigation"],.pagination') || null;
+    if (pagerRoot) {
+      const activeNode = pagerRoot.querySelector?.('.active,.ant-pagination-item-active,[aria-current="page"]');
+      const curNum = activeNode ? parseInt(clean(activeNode.innerText || activeNode.textContent || ''), 10) : NaN;
+      if (Number.isInteger(curNum) && curNum >= 1) pagerCurrent = curNum;
+      const totalNode = pagerRoot.querySelector?.('.el-pagination__total,.ant-pagination-total-text');
+      const totalTxt = totalNode ? clean(totalNode.innerText || totalNode.textContent || '') : '';
+      const totalMatch = totalTxt.match(/(?:共|total)\s*([0-9,]+)/i);
+      if (totalMatch) {
+        const parsedTotal = parseInt(totalMatch[1].replace(/,/g, ''), 10);
+        if (Number.isInteger(parsedTotal) && parsedTotal >= 0) pagerTotalRows = parsedTotal;
+      }
+      const pageNums = [...(pagerRoot.querySelectorAll?.('.number,.ant-pagination-item,button,a') || [])]
+        .map(el => parseInt(clean(el.innerText || el.textContent || ''), 10))
+        .filter(n => Number.isInteger(n) && n >= 1);
+      if (pageNums.length) pagerPageCount = Math.max(...pageNums);
+    }
+  } catch {}
+
+  const queryRef = typeof location !== 'undefined'
+    ? String((location.pathname || '') + (location.search || '') + (location.hash || '')) || null
+    : null;
 
   return {
     ok: true,
     pageUrl: typeof location !== 'undefined' ? String(location.href || '') : '',
     rowCount: rows.length,
+    tableInstance,
     rows,
     duplicateKeysDetected,
     nextButtonState,
+    pager: {
+      current: pagerCurrent,
+      pageCount: pagerPageCount,
+      totalRows: pagerTotalRows,
+      nextState: nextButtonState,
+      candidateCount,
+      busy: pagerBusy,
+      tableRef: tableInstance,
+      queryRef,
+    },
   };
 }
 
-async function execAutomationStepDom(request) {
+async function execAutomationStepDom(request, scan) {
   const startedAt = Date.now();
   const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
   const safeCss = sel => {
@@ -417,7 +522,7 @@ async function execAutomationStepDom(request) {
     let bestZ = -1;
     for (const m of nodes) {
       if (!(m instanceof Element) || !m.isConnected) continue;
-      if (m.id === '__workpalExecutionMaskRoot' || m.id === '__workpalHealOverlay') continue;
+      if (m === globalThis.__workpalTrustedMask?.node || m === globalThis.__workpalOwnedHealOverlay) continue;
       if (m.style?.display === 'none' || m.style?.visibility === 'hidden') continue;
       try {
         if (typeof getComputedStyle === 'function') {
@@ -511,23 +616,23 @@ async function execAutomationStepDom(request) {
       const tag = /^[a-z][a-z0-9_-]{0,23}$/i.test(spec.tag || '') ? spec.tag : '*';
       const tokens = Array.isArray(spec.tokens) ? spec.tokens.filter(t => /^[A-Za-z_-][A-Za-z0-9_-]{0,47}$/.test(t)) : [];
       if (!tokens.length) return [];
-      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))].slice(0, 3001);
+      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))];
     }
     if (spec.by === 'css_safe') {
       if (!safeCss(spec.selector)) return [];
-      try { return [...root.querySelectorAll(spec.selector)].slice(0, 3001); } catch { return []; }
+      try { return [...root.querySelectorAll(spec.selector)]; } catch { return []; }
     }
     if (spec.by === 'text') {
       const tag = /^[a-z][a-z0-9_-]{0,23}$/i.test(spec.tag || '') ? spec.tag : 'a,button,[role="button"],input,span,div';
       const val = clean(spec.value);
       if (!val) return [];
-      return [...root.querySelectorAll(tag)].slice(0, 3000).filter(el => {
+      return [...root.querySelectorAll(tag)].filter(el => {
         const txt = clean(el.innerText || el.textContent || '');
         return spec.match === 'contains' ? txt.includes(val) : txt === val;
       });
     }
     if (spec.by === 'role') {
-      const nodes = [...root.querySelectorAll('a,button,input,textarea,select,[role],table,form,nav,div[role="dialog"]')].slice(0, 3000);
+      const nodes = [...root.querySelectorAll('a,button,input,textarea,select,[role],table,form,nav,div[role="dialog"]')];
       return nodes.filter(el => {
         if (inferRole(el) !== spec.role) return false;
         const actual = clean(el.getAttribute('aria-label') || el.innerText || el.title || '');
@@ -535,7 +640,7 @@ async function execAutomationStepDom(request) {
       });
     }
     if (spec.by === 'label') {
-      const nodes = [...root.querySelectorAll('input,textarea,select,[role="textbox"],[role="combobox"]')].slice(0, 3000);
+      const nodes = [...root.querySelectorAll('input,textarea,select,[role="textbox"],[role="combobox"]')];
       return nodes.filter(el => {
         let lbl = el.labels?.length === 1 ? clean(el.labels[0].innerText) : '';
         if (!lbl) {
@@ -553,55 +658,90 @@ async function execAutomationStepDom(request) {
     }
     return [];
   };
+  const isStrongStrategy = (spec) =>
+    Boolean(spec && ['id', 'test_id', 'attr', 'css_safe', 'role', 'text', 'label'].includes(spec.by));
   const locateByStrategies = (root, strategies, onlyVisible = true, preferUnique = true) => {
-    let fallbackFound = [];
-    for (const s of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
-      const raw = locateOneStrategy(root, s).filter(el => !skipFixedClone(el));
+    let candidates = [];
+    if (typeof selectStrategyMatches === 'function') {
+      return selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el =>
+        !skipFixedClone(el) && (onlyVisible ? isVisible(el) : el instanceof Element && el.isConnected)));
+    }
+    let strongMatched = false;
+    for (const strategy of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
+      const raw = locateOneStrategy(root, strategy).filter(el => !skipFixedClone(el));
       const found = onlyVisible ? raw.filter(isVisible) : raw.filter(el => el instanceof Element && el.isConnected);
-      if (found.length === 1) return found;
-      if (found.length > 0) {
-        if (!preferUnique) return found;
-        if (!fallbackFound.length) fallbackFound = found;
+      if (!found.length) continue;
+      if (!preferUnique) return found;
+      const strong = isStrongStrategy(strategy);
+      // A second strategy may disambiguate the original set, but cannot switch objects.
+      // When two strong strategies both match disjoint real nodes, treat as conflict (ambiguous).
+      if (!candidates.length) {
+        candidates = found;
+        strongMatched = strong;
+      } else {
+        const allowed = new Set(candidates);
+        const common = found.filter(el => allowed.has(el));
+        if (!common.length) {
+          if (strong && strongMatched) {
+            return [...new Set([...candidates, ...found])];
+          }
+          continue;
+        }
+        candidates = common;
+        if (strong) strongMatched = true;
       }
     }
-    return fallbackFound;
+    return candidates;
   };
 
-  // Resolve scope root (supports static container strategies OR table row domIndex)
+  // The scan index is a display hint only. Resolve the live key again after each await.
   const resolveScope = () => {
-    if (request.withinRow) {
-      const tbl = request.withinRow.tableStrategies?.length
-        ? (locateByStrategies(document, request.withinRow.tableStrategies)[0] || document)
-        : document;
-      const rows = locateByStrategies(
-        tbl,
-        request.withinRow.rowStrategies || [{ by: 'css_safe', selector: 'tbody > tr' }],
-        true,
-        false,
-      );
-      const rowEl = rows[request.withinRow.domIndex];
-      return rowEl ? { ok: true, root: rowEl } : { ok: false, status: 'not_found' };
+    if (request.guardRequired && !globalThis.__workpalAutomationGuard?.valid()) {
+      return { ok: false, status: 'precondition_changed' };
     }
+    if (request.unboundScope || (request.withinStrategies && !request.withinStrategies.length)) {
+      return { ok: false, status: 'scope_missing' };
+    }
+    if (request.rowGuard) {
+      const original = scan?.(request.rowGuard, true);
+      if (!original?.ok) return { ok: false, status: original?.status || 'scope_missing' };
+    }
+    if (request.withinRow) return scan ? scan(request.withinRow, true) : { ok: false, status: 'scope_missing' };
     if (Array.isArray(request.withinStrategies) && request.withinStrategies.length) {
-      const roots = locateByStrategies(document, request.withinStrategies);
-      if (roots.length === 0) return { ok: false, status: 'not_found' };
-      if (roots.length > 1) return { ok: false, status: 'ambiguous', matchCount: roots.length };
+      const roots = locateByStrategies(document, request.withinStrategies, true, false);
+      if (roots.length === 0) return { ok: false, status: 'scope_missing' };
+      if (roots.length > 1) return { ok: false, status: 'scope_ambiguous', matchCount: roots.length };
       return { ok: true, root: roots[0] };
     }
     return { ok: true, root: document };
   };
 
   const op = request?.op;
-  const allowedOps = new Set(['element_exists', 'browser.click', 'browser.fill', 'browser.select', 'browser.check', 'browser.wait_for', 'browser.download', 'data.extract_fields']);
+  const allowedOps = new Set(['element_exists', 'browser.verify_candidate', 'browser.click', 'browser.fill', 'browser.select', 'browser.check', 'browser.wait_for', 'browser.download', 'data.extract_fields']);
   if (!allowedOps.has(op)) {
     return { ok: false, status: 'unsupported_op', durationMs: Date.now() - startedAt };
   }
+  const maskInterrupt = (dispatched = false) => {
+    const ctrl = String(globalThis.__workpalMaskControl || 'none');
+    if (ctrl === 'none') return null;
+    return {
+      ok: false,
+      status: 'mask_interrupted',
+      maskControl: ctrl,
+      observed: { dispatch: dispatched ? 'dispatched' : 'not_dispatched' },
+      durationMs: Date.now() - startedAt,
+    };
+  };
 
   // 1. element_exists probe (zero side effects)
   if (op === 'element_exists') {
     const scope = resolveScope();
-    if (!scope.ok) return { ok: true, status: 'applied', observed: { exists: false, matchCount: 0 }, durationMs: Date.now() - startedAt };
+    if (!scope.ok && scope.status === 'scope_missing' && request.withinStrategies?.length && !request.rowGuard) {
+      return { ok: true, status: 'applied', observed: { exists: false, matchCount: 0 } };
+    }
+    if (!scope.ok) return { ok: false, status: scope.status };
     const found = locateByStrategies(scope.root, request.strategies, request.visible !== false);
+    if (found.length > 1 && (request.withinRow || request.withinStrategies)) return { ok: false, status: 'ambiguous' };
     const enabledOk = request.enabled ? found.every(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true') : true;
     return {
       ok: true,
@@ -611,43 +751,200 @@ async function execAutomationStepDom(request) {
     };
   }
 
+  // Strict element hidden check (Stagehand checkState-inspired): never treats read error or overlay occlusion as hidden.
+  const isElementTrulyHidden = el => {
+    if (!el || !el.isConnected) return true;
+    try {
+      let cur = el;
+      for (let d = 0; cur && cur !== document.documentElement && d < 64; d++, cur = cur.parentElement) {
+        if (cur.hidden === true) return true;
+        if (typeof getComputedStyle === 'function') {
+          const st = getComputedStyle(cur);
+          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return true;
+        }
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 && rect.height <= 0) return true;
+      }
+      return false;
+    } catch {
+      return null;
+    }
+  };
+
   // 2. browser.wait_for polling inside isolated world (max 30s)
   if (op === 'browser.wait_for') {
     const until = request.until || 'visible';
     const timeoutMs = Math.max(200, Math.min(30000, Number(request.timeoutMs) || 5000));
     const deadline = Date.now() + timeoutMs;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const corrId = typeof request.actionCorrelationId === 'string' && request.actionCorrelationId
+      ? request.actionCorrelationId
+      : '';
+    const guardGen = globalThis.__workpalAutomationGuard?.generation || 'noguard';
+    const trackedKey = corrId ? `${guardGen}:${corrId}` : '';
+    const trackedMap = globalThis.__workpalTrackedNodes instanceof Map ? globalThis.__workpalTrackedNodes : null;
+    const trackedNode = trackedKey && trackedMap ? trackedMap.get(trackedKey) || null : null;
+    if (corrId && !trackedNode) {
+      return { ok: false, status: 'instance_unknown', observed: { state: 'unknown' }, durationMs: Date.now() - startedAt };
+    }
+
     while (Date.now() <= deadline) {
+      const masked = maskInterrupt(false);
+      if (masked) return masked;
       activeModal = getTopActiveModal();
       const scope = resolveScope();
-      const found = scope.ok ? locateByStrategies(scope.root, request.strategies, until === 'visible') : [];
-      if (until === 'visible' && found.length >= 1) {
-        return { ok: true, status: 'applied', observed: { matchCount: found.length }, durationMs: Date.now() - startedAt };
+      // Lost parent/frame/row/guard scope MUST fail with unknown, never satisfy hidden/detached.
+      if (!scope.ok) {
+        return { ok: false, status: scope.status, observed: { state: 'unknown' }, durationMs: Date.now() - startedAt };
       }
-      if ((until === 'hidden' || until === 'detached') && found.length === 0) {
-        return { ok: true, status: 'applied', observed: { matchCount: 0 }, durationMs: Date.now() - startedAt };
-      }
+
       if (until === 'network_idle') {
-        await sleep(Math.min(400, timeoutMs));
-        return { ok: true, status: 'applied', observed: { matchCount: 0 }, durationMs: Date.now() - startedAt };
+        return {
+          ok: false,
+          status: 'network_idle_unverifiable',
+          observed: { dispatch: 'not_dispatched', effect: 'read', state: 'unknown', matchCount: 0 },
+          durationMs: Date.now() - startedAt,
+        };
+      }
+
+      // If a correlated instance was tracked before the action, verify it directly even if its text/role changed.
+      if (trackedNode && (until === 'hidden' || until === 'detached')) {
+        if (!trackedNode.isConnected) {
+          trackedMap?.delete(trackedKey);
+          return { ok: true, status: 'applied', observed: { state: 'detached', matchCount: 0 }, durationMs: Date.now() - startedAt };
+        }
+        if (until === 'hidden') {
+          const hid = isElementTrulyHidden(trackedNode);
+          if (hid === true) {
+            trackedMap?.delete(trackedKey);
+            return { ok: true, status: 'applied', observed: { state: 'hidden', matchCount: 1 }, durationMs: Date.now() - startedAt };
+          }
+        }
+        await sleep(150);
+        continue;
+      }
+
+      const connected = locateByStrategies(scope.root, request.strategies, false, true);
+      if (until === 'visible') {
+        const visibleNodes = connected.filter(el => isVisible(el));
+        if (visibleNodes.length >= 1) {
+          return { ok: true, status: 'applied', observed: { state: 'visible', matchCount: visibleNodes.length }, durationMs: Date.now() - startedAt };
+        }
+      } else if (until === 'hidden') {
+        if (connected.length === 0) {
+          return { ok: true, status: 'applied', observed: { state: 'detached', matchCount: 0 }, durationMs: Date.now() - startedAt };
+        }
+        const statuses = connected.map(isElementTrulyHidden);
+        if (statuses.every(s => s === true)) {
+          return { ok: true, status: 'applied', observed: { state: 'hidden', matchCount: connected.length }, durationMs: Date.now() - startedAt };
+        }
+      } else if (until === 'detached') {
+        if (connected.length === 0) {
+          return { ok: true, status: 'applied', observed: { state: 'detached', matchCount: 0 }, durationMs: Date.now() - startedAt };
+        }
       }
       await sleep(150);
     }
-    return { ok: false, status: 'timeout', durationMs: Date.now() - startedAt };
+    if (trackedKey && trackedMap) trackedMap.delete(trackedKey);
+    return { ok: false, status: 'timeout', observed: { state: 'unknown' }, durationMs: Date.now() - startedAt };
   }
 
-  // 3. data.extract_fields (zero side effects)
+  // 3. data.extract_fields (zero side effects, per-field explicit scope, strict key-set partition)
   if (op === 'data.extract_fields') {
-    const scope = resolveScope();
-    if (!scope.ok) {
-      return { ok: false, status: scope.status, observed: { matchCount: scope.matchCount || 0 }, durationMs: Date.now() - startedAt };
+    const stepScope = resolveScope();
+    const fieldScopeCache = new Map();
+    const resolveFieldScope = (fieldScope) => {
+      if (!fieldScope || typeof fieldScope !== 'object') {
+        return stepScope;
+      }
+      if (fieldScope.unboundScope) {
+        return { ok: false, status: 'scope_missing' };
+      }
+      const cacheKey = JSON.stringify(fieldScope);
+      if (fieldScopeCache.has(cacheKey)) {
+        return fieldScopeCache.get(cacheKey);
+      }
+      let root = document;
+      if (fieldScope.withinRow) {
+        const rowRes = scan ? scan(fieldScope.withinRow, true) : { ok: false, status: 'scope_missing' };
+        if (!rowRes || !rowRes.ok) {
+          const miss = { ok: false, status: rowRes?.status || 'scope_missing' };
+          fieldScopeCache.set(cacheKey, miss);
+          return miss;
+        }
+        root = rowRes.root;
+      }
+      if (Array.isArray(fieldScope.withinStrategiesChain) && fieldScope.withinStrategiesChain.length) {
+        for (const strats of fieldScope.withinStrategiesChain) {
+          const roots = locateByStrategies(root, strats, true, false);
+          if (roots.length === 0) {
+            const miss = { ok: false, status: 'scope_missing' };
+            fieldScopeCache.set(cacheKey, miss);
+            return miss;
+          }
+          if (roots.length > 1) {
+            const amb = { ok: false, status: 'scope_ambiguous', matchCount: roots.length };
+            fieldScopeCache.set(cacheKey, amb);
+            return amb;
+          }
+          root = roots[0];
+        }
+      } else if (Array.isArray(fieldScope.withinStrategies) && fieldScope.withinStrategies.length) {
+        const roots = locateByStrategies(root, fieldScope.withinStrategies, true, false);
+        if (roots.length === 0) {
+          const miss = { ok: false, status: 'scope_missing' };
+          fieldScopeCache.set(cacheKey, miss);
+          return miss;
+        }
+        if (roots.length > 1) {
+          const amb = { ok: false, status: 'scope_ambiguous', matchCount: roots.length };
+          fieldScopeCache.set(cacheKey, amb);
+          return amb;
+        }
+        root = roots[0];
+      }
+      const resolved = { ok: true, root };
+      fieldScopeCache.set(cacheKey, resolved);
+      return resolved;
+    };
+
+    const rawFields = Array.isArray(request.fields) ? request.fields : [];
+    const hasPerFieldScopes = rawFields.some(f => f && f.scope && typeof f.scope === 'object');
+    if (!hasPerFieldScopes && !stepScope.ok) {
+      return {
+        ok: false,
+        status: stepScope.status,
+        observed: {
+          dispatch: 'not_dispatched',
+          effect: 'read',
+          matchCount: stepScope.matchCount || 0,
+          ...(request.actionCorrelationId ? { actionCorrelationId: request.actionCorrelationId } : {}),
+        },
+        durationMs: Date.now() - startedAt,
+      };
     }
+
     const extracted = {};
     const missing = [];
-    for (const field of (Array.isArray(request.fields) ? request.fields : [])) {
-      const found = locateByStrategies(scope.root, field.strategies, true);
-      if (found.length !== 1) {
+    const missingReasons = {};
+    for (const field of rawFields) {
+      const fScope = resolveFieldScope(field.scope);
+      if (!fScope.ok) {
         missing.push(field.alias);
+        missingReasons[field.alias] = fScope.status === 'scope_ambiguous' ? 'scope_ambiguous' : 'scope_missing';
+        continue;
+      }
+      const found = locateByStrategies(fScope.root, field.strategies, true);
+      if (found.length === 0) {
+        missing.push(field.alias);
+        missingReasons[field.alias] = 'missing';
+        continue;
+      }
+      if (found.length > 1) {
+        missing.push(field.alias);
+        missingReasons[field.alias] = 'ambiguous';
         continue;
       }
       const el = found[0];
@@ -655,43 +952,272 @@ async function execAutomationStepDom(request) {
       else if (field.extract === 'attr' && field.attrName) extracted[field.alias] = String(el.getAttribute(field.attrName) ?? '');
       else extracted[field.alias] = clean(el.innerText || el.textContent || '');
     }
-    return { ok: true, status: 'applied', observed: { extracted, missing }, durationMs: Date.now() - startedAt };
+    return {
+      ok: true,
+      status: 'applied',
+      observed: {
+        dispatch: 'not_dispatched',
+        effect: 'read',
+        extracted,
+        missing,
+        missingReasons,
+        ...(request.actionCorrelationId ? { actionCorrelationId: request.actionCorrelationId } : {}),
+      },
+      durationMs: Date.now() - startedAt,
+    };
   }
 
   // 4. Mutating/interactive actions require strictly unique match (cardinality === 'one').
   // Support Playwright-style actionability auto-wait so SPA route/modal transitions settle cleanly.
-  const actionWaitMs = request.dryRun
+  const actionWaitMs = request.dryRun && !request.preflight
     ? 0
     : Math.max(0, Math.min(10000, Number(request.actionWaitMs) || 0));
   const actionDeadline = Date.now() + actionWaitMs;
   const isDisabledTarget = node =>
-    (op === 'browser.click' || op === 'browser.download') &&
-    (node.disabled || node.getAttribute?.('aria-disabled') === 'true');
+    node.disabled || node.getAttribute?.('aria-disabled') === 'true' || node.closest?.('[inert]');
+  const resolveEventTarget = target => {
+    let clickNode = target;
+    try {
+      if (target?.classList && (target.classList.contains('el-submenu') || target.classList.contains('ant-menu-submenu'))) {
+        const titleEl = target.querySelector(':scope > .el-submenu__title, :scope > .ant-menu-submenu-title');
+        if (titleEl && isVisible(titleEl)) clickNode = titleEl;
+      }
+    } catch {}
+    return clickNode;
+  };
+  const isTransientLoadingBlocker = node => {
+    if (!(node instanceof Element)) return false;
+    try {
+      return Boolean(node.closest(
+        '.el-loading-mask,.ant-spin-nested-loading > .ant-spin,.ant-spin-spinning,[aria-busy="true"],[role="progressbar"],[data-loading="true"],.loading-mask,.spinner-overlay',
+      ));
+    } catch { return false; }
+  };
+  // Multi-point fragment hit-test skipping ONLY the host-registered trusted execution mask backdrop (G1-16/17, G2-18).
+  const probeClickableHitTest = target => {
+    const elNode = resolveEventTarget(target);
+    if (!elNode || !elNode.isConnected) return { reachable: false, reason: 'not_connected' };
+    const rootNode = typeof elNode.getRootNode === 'function' ? elNode.getRootNode() : document;
+    if (typeof rootNode?.elementsFromPoint !== 'function' && typeof rootNode?.elementFromPoint !== 'function') {
+      return { reachable: false, reason: 'occlusion_unverifiable' };
+    }
+    const labels = Array.from(elNode.labels || []);
+    const reaches = hit => {
+      if (!hit) return false;
+      for (let n = hit; n;) {
+        if (n === elNode || n === target) return true;
+        n = n.parentNode || n.host || null;
+      }
+      return labels.some(l => l === hit || l.contains(hit));
+    };
+    let bounds;
+    try { bounds = elNode.getBoundingClientRect(); } catch { return { reachable: false, reason: 'measure_failed' }; }
+    if (!bounds || !(bounds.width > 0 && bounds.height > 0)) {
+      return { reachable: false, reason: 'zero_bounds' };
+    }
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    let clipLeft = 0;
+    let clipTop = 0;
+    let clipRight = vw;
+    let clipBottom = vh;
+    let anc = elNode.parentElement;
+    for (let d = 0; anc && anc !== document.documentElement && d < 16; d++, anc = anc.parentElement) {
+      try {
+        const st = getComputedStyle(anc);
+        if (/(?:auto|scroll|hidden|clip)/.test(`${st.overflowX} ${st.overflowY}`)) {
+          const ar = anc.getBoundingClientRect();
+          clipLeft = Math.max(clipLeft, ar.left);
+          clipTop = Math.max(clipTop, ar.top);
+          clipRight = Math.min(clipRight, ar.right);
+          clipBottom = Math.min(clipBottom, ar.bottom);
+        }
+      } catch {}
+    }
+    const rawRects = typeof elNode.getClientRects === 'function' ? Array.from(elNode.getClientRects()) : [bounds];
+    const validFragments = rawRects.filter(r => r && r.width > 0 && r.height > 0);
+    const fragments = validFragments.length ? validFragments : [bounds];
+    const clippedFragments = [];
+    for (const f of fragments) {
+      const l = Math.max(f.left, clipLeft);
+      const t = Math.max(f.top, clipTop);
+      const r = Math.min(f.right, clipRight);
+      const b = Math.min(f.bottom, clipBottom);
+      if (r - l >= 1 && b - t >= 1) {
+        clippedFragments.push({ left: l, top: t, width: r - l, height: b - t });
+      }
+    }
+    if (!clippedFragments.length) {
+      return { reachable: false, reason: 'clipped_or_offscreen' };
+    }
+    const trustedMask = globalThis.__workpalTrustedMask;
+    const activeGen = globalThis.__workpalAutomationGuard?.generation ? String(globalThis.__workpalAutomationGuard.generation) : '';
+    const isTrustedMaskBackdrop = hit => {
+      if (!hit || !trustedMask || hit !== trustedMask.node) return false;
+      if (activeGen && trustedMask.generation && trustedMask.generation !== activeGen) return false;
+      return true;
+    };
+    const offsets = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
+    let sawLoading = false;
+    let sawUnverifiable = false;
+    for (const rect of clippedFragments) {
+      for (const [fx, fy] of offsets) {
+        const x = rect.left + rect.width * fx;
+        const y = rect.top + rect.height * fy;
+        if (typeof rootNode.elementsFromPoint === 'function') {
+          const stack = rootNode.elementsFromPoint(x, y) || [];
+          let blocker = null;
+          for (const hit of stack) {
+            if (isTrustedMaskBackdrop(hit)) continue;
+            blocker = hit;
+            break;
+          }
+          if (reaches(blocker)) {
+            return { reachable: true, reason: 'reachable', point: { x, y } };
+          }
+          if (blocker && isTransientLoadingBlocker(blocker)) sawLoading = true;
+        } else {
+          const hit = rootNode.elementFromPoint(x, y);
+          if (reaches(hit)) return { reachable: true, reason: 'reachable', point: { x, y } };
+          if (isTrustedMaskBackdrop(hit)) sawUnverifiable = true;
+          else if (hit && isTransientLoadingBlocker(hit)) sawLoading = true;
+        }
+      }
+    }
+    if (sawUnverifiable) return { reachable: false, reason: 'occlusion_unverifiable' };
+    if (sawLoading) return { reachable: false, reason: 'occluded_loading' };
+    return { reachable: false, reason: 'occluded' };
+  };
+  // 3b. Read-only live candidate re-verification before confirming a heal ticket (G2-07, zero dispatch)
+  if (op === 'browser.verify_candidate') {
+    const scope = resolveScope();
+    if (!scope.ok) {
+      return { ok: false, status: scope.status, observed: { dispatch: 'not_dispatched', matchCount: 0 }, durationMs: Date.now() - startedAt };
+    }
+    const requireInteractive = request.targetKind !== 'extract';
+    const found = locateByStrategies(scope.root, request.strategies, false, !requireInteractive);
+    if (found.length === 0) {
+      return { ok: false, status: 'not_found', observed: { dispatch: 'not_dispatched', matchCount: 0 }, durationMs: Date.now() - startedAt };
+    }
+    if (found.length > 1) {
+      return { ok: false, status: 'ambiguous', observed: { dispatch: 'not_dispatched', matchCount: found.length }, durationMs: Date.now() - startedAt };
+    }
+    const target = found[0];
+    if (!isVisible(target)) {
+      return { ok: false, status: 'not_found', observed: { dispatch: 'not_dispatched', matchCount: 0 }, durationMs: Date.now() - startedAt };
+    }
+    if (requireInteractive) {
+      if (isDisabledTarget(target)) {
+        return { ok: false, status: 'disabled', observed: { dispatch: 'not_dispatched', matchCount: 1 }, durationMs: Date.now() - startedAt };
+      }
+      const hit = probeClickableHitTest(resolveEventTarget(target));
+      if (!hit.reachable) {
+        return {
+          ok: false,
+          status: hit.reason === 'occluded_loading' ? 'occluded' : (hit.reason || 'occluded'),
+          observed: { dispatch: 'not_dispatched', matchCount: 1, hitReason: hit.reason },
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
+    return {
+      ok: true,
+      status: 'verified',
+      observed: {
+        dispatch: 'not_dispatched',
+        matchCount: 1,
+        tag: String(target.tagName || '').toLowerCase(),
+        role: String(target.getAttribute?.('role') || '').toLowerCase(),
+      },
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  const needsHitCheck = !request.dryRun && !request.preflight && ['browser.click', 'browser.download', 'browser.check'].includes(op);
+
   let scope = resolveScope();
   let found = scope.ok ? locateByStrategies(scope.root, request.strategies, true) : [];
   while (actionWaitMs > 0 && Date.now() < actionDeadline) {
-    if (scope.ok && found.length === 1 && !isDisabledTarget(found[0])) break;
+    const masked = maskInterrupt(false);
+    if (masked) return masked;
+    if (!scope.ok && (request.withinRow || request.withinStrategies || request.rowGuard ||
+        scope.status === 'precondition_changed')) break;
+    if (scope.ok && found.length === 1 && !isDisabledTarget(found[0])) {
+      if (!needsHitCheck) break;
+      const hitCheck = probeClickableHitTest(found[0]);
+      if (hitCheck.reachable || hitCheck.reason !== 'occluded_loading') break;
+    }
     await new Promise(r => setTimeout(r, 120));
+    const maskedAfter = maskInterrupt(false);
+    if (maskedAfter) return maskedAfter;
     activeModal = getTopActiveModal();
     scope = resolveScope();
     found = scope.ok ? locateByStrategies(scope.root, request.strategies, true) : [];
   }
+  const maskedBeforeDispatch = maskInterrupt(false);
+  if (maskedBeforeDispatch) return maskedBeforeDispatch;
   if (!scope.ok) {
-    return { ok: false, status: scope.status, observed: { matchCount: scope.matchCount || 0 }, durationMs: Date.now() - startedAt };
+    return { ok: false, status: scope.status, observed: { dispatch: 'not_dispatched', matchCount: scope.matchCount || 0 }, durationMs: Date.now() - startedAt };
   }
   if (found.length === 0) {
-    return { ok: false, status: 'not_found', observed: { matchCount: 0 }, durationMs: Date.now() - startedAt };
+    return { ok: false, status: 'not_found', observed: { dispatch: 'not_dispatched', matchCount: 0 }, durationMs: Date.now() - startedAt };
   }
   if (found.length > 1) {
-    return { ok: false, status: 'ambiguous', observed: { matchCount: found.length }, durationMs: Date.now() - startedAt };
+    return { ok: false, status: 'ambiguous', observed: { dispatch: 'not_dispatched', matchCount: found.length }, durationMs: Date.now() - startedAt };
   }
   const el = found[0];
-  if (request.dryRun) {
-    return { ok: true, status: 'dry_run_matched', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
+  const fieldAction = ['browser.fill', 'browser.select', 'browser.check'].includes(op);
+  if (request.dryRun && !request.preflight) {
+    return { ok: true, status: 'dry_run_matched', observed: { dispatch: 'not_dispatched', matchCount: 1 }, durationMs: Date.now() - startedAt };
   }
 
-  try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+  if (!request.preflight) {
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+  }
 
+  const stillBound = () => {
+    if ((globalThis.__workpalMaskControl || 'none') !== 'none') return false;
+    activeModal = getTopActiveModal();
+    const live = resolveScope();
+    if (!live.ok || live.root !== scope.root) return false;
+    const matches = locateByStrategies(live.root, request.strategies, true);
+    return matches.length === 1 && matches[0] === el;
+  };
+  const maskedBeforeBound = maskInterrupt(false);
+  if (maskedBeforeBound) return maskedBeforeBound;
+  if (!stillBound()) return { ok: false, status: 'precondition_changed', observed: { dispatch: 'not_dispatched' } };
+  if (isDisabledTarget(el)) return { ok: false, status: 'disabled', observed: { dispatch: 'not_dispatched', matchCount: 1 } };
+  if (needsHitCheck) {
+    const finalHit = probeClickableHitTest(el);
+    if (!finalHit.reachable) {
+      return {
+        ok: false,
+        status: finalHit.reason === 'clipped_or_offscreen' ? 'clipped_or_offscreen' : 'occluded',
+        observed: { dispatch: 'not_dispatched', matchCount: 1, occlusionReason: finalHit.reason },
+        durationMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  const fields = globalThis.__workpalAutomationGuard?.fields;
+  const formRoot = node => node.form || node.closest('form,[role=form],[role=dialog],dialog,[data-form-id]') ||
+    (request.withinRow || request.withinStrategies ? scope.root : null);
+  const formIdentity = root => root && JSON.stringify([
+    root.id, root.getAttribute('data-record-id'), root.getAttribute('data-business-id'), root.getAttribute('data-form-id'), root.getAttribute('data-version'),
+    [...root.querySelectorAll('input[type=hidden],[data-record-id],[data-business-id]')].map(item =>
+      [item.name, item.value, item.getAttribute('data-record-id'), item.getAttribute('data-business-id')]),
+  ]);
+  const dependenciesValid = (root, changing = null) => {
+    if (!fields) return !request.requiredFields?.length;
+    const required = request.requiredFields || [];
+    if (required.length !== fields.size || new Set(required).size !== required.length ||
+        required.some(id => !fields.has(id))) return false;
+    for (const field of fields.values()) {
+      if (field === changing) continue;
+      if (!root || field.root !== root || (field.check ? field.check() !== true : !field.ready())) return false;
+    }
+    return true;
+  };
   const dispatchClick = target => {
     // ElementUI / AntD put role="menuitem" on outer li.el-submenu while binding @click on .el-submenu__title
     let clickNode = target;
@@ -719,6 +1245,7 @@ async function execAutomationStepDom(request) {
     };
     const Ev = typeof MouseEvent === 'function' ? MouseEvent : Event;
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      if (!stillBound()) throw Error('precondition_changed');
       clickNode.dispatchEvent(new Ev(type, opts));
     }
   };
@@ -727,75 +1254,258 @@ async function execAutomationStepDom(request) {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
       return { ok: false, status: 'disabled', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
     }
+    if (typeof request.actionCorrelationId === 'string' && request.actionCorrelationId && Array.isArray(request.trackContainerStrategies) && request.trackContainerStrategies.length) {
+      const trackedTargets = locateByStrategies(document, request.trackContainerStrategies, true, true);
+      if (trackedTargets.length === 1) {
+        if (!(globalThis.__workpalTrackedNodes instanceof Map)) {
+          globalThis.__workpalTrackedNodes = new Map();
+        }
+        const guardGen = globalThis.__workpalAutomationGuard?.generation || 'noguard';
+        const tKey = `${guardGen}:${request.actionCorrelationId}`;
+        if (globalThis.__workpalTrackedNodes.size >= 16) {
+          const oldest = globalThis.__workpalTrackedNodes.keys().next().value;
+          if (oldest !== undefined) globalThis.__workpalTrackedNodes.delete(oldest);
+        }
+        globalThis.__workpalTrackedNodes.set(tKey, trackedTargets[0]);
+      }
+    }
+    if (fields?.size || request.requiredFields?.length) {
+      const root = formRoot(el);
+      if (!dependenciesValid(root) || [...fields.values()].some(field => !field.check) ||
+          root.querySelector('[aria-invalid=true],[aria-busy=true],:invalid') || !stillBound()) {
+        return { ok: false, status: 'field_dependency_changed', observed: { dispatch: 'not_dispatched' } };
+      }
+    }
     dispatchClick(el);
-    return { ok: true, status: 'applied', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
+    if (request.consumeFields) fields?.clear();
+    const observed = { matchCount: 1, dispatch: 'dispatched' };
+    if (request.requiredFields?.length) observed.fieldsVerified = true;
+    return { ok: true, status: 'applied', observed, durationMs: Date.now() - startedAt };
   }
 
-  if (op === 'browser.fill') {
-    const val = String(request.value ?? '');
-    // React/Vue controlled-input compatible setter (borrowing Page Agent patchReact idea)
-    try {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && typeof desc.set === 'function') desc.set.call(el, val);
-      else el.value = val;
-    } catch {
-      el.value = val;
+  if (fieldAction) {
+    // Only the host supplies local-only contracts. A page attribute cannot grant permission.
+    const rule = request.fieldRule;
+    const id = request.fieldId;
+    const result = (verification, reason, dispatched = false) => ({
+      ok: verification === 'confirmed',
+      status: verification === 'confirmed' ? 'applied' : 'field_unverified',
+      observed: { verification, reason, dispatch: dispatched ? 'dispatched' : 'not_dispatched' },
+    });
+    const unknown = reason => result('inconclusive', reason);
+    const mayPersist = () => el.closest('[data-autosave]:not([data-autosave="false"]),[data-auto-save]:not([data-auto-save="false"])');
+    const authorizedAutosave = Boolean(
+      rule?.effect === 'autosave' && rule?.autosaveAuthorized === true && request.autosaveTracked === true,
+    );
+    if (!fields || typeof id !== 'string' || !id || (rule?.effect !== 'local' && !authorizedAutosave) ||
+        (!authorizedAutosave && mayPersist())) {
+      return unknown('FIELD_EFFECT_UNKNOWN');
     }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true, status: 'applied', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
-  }
+    const root = formRoot(el);
+    const modal = activeModal?.wrapper;
+    const identity = formIdentity(root);
+    const bound = () => stillBound() && activeModal?.wrapper === modal && (authorizedAutosave || !mayPersist()) &&
+      !isDisabledTarget(el) && formRoot(el) === root &&
+      formIdentity(root) === identity && !el.matches(':disabled,[readonly],[aria-readonly=true]');
+    if (!root || !bound() || !dependenciesValid(root)) return unknown('FIELD_CONTEXT_CHANGED');
 
-  if (op === 'browser.select') {
-    const val = String(request.value ?? '');
-    if (el.tagName === 'SELECT') {
-      const opt = [...(el.options || [])].find(o => o.value === val || clean(o.text) === val);
-      if (!opt) return { ok: false, status: 'not_found', observed: { matchCount: 0 }, durationMs: Date.now() - startedAt };
-      el.value = opt.value;
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true, status: 'applied', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
+    if (op !== 'browser.check' && !['string', 'number'].includes(typeof request.value)) return unknown('FIELD_INPUT_MISSING');
+    if (el.required && op !== 'browser.check' && request.value === '') return unknown('FIELD_INPUT_MISSING');
+    const expected = String(request.value);
+    if (op === 'browser.fill' && (
+      (el.required && !expected) || (el.maxLength >= 0 && expected.length > el.maxLength) ||
+      (el.minLength > 0 && expected && expected.length < el.minLength)
+    )) return unknown('FIELD_INPUT_INVALID');
+    const tag = el.tagName;
+    const optionLabel = opt => clean(opt.label ?? opt.innerText ?? opt.textContent);
+    const byCode = rule.optionBy === 'value';
+    const findOption = options => {
+      const hits = options.filter(item => {
+        const value = item.value ?? item.getAttribute('data-value');
+        return (rule.optionBy !== 'label' && value === expected) || (!byCode && optionLabel(item) === expected);
+      });
+      if (hits.length !== 1) return null;
+      const hit = hits[0];
+      const code = hit.value ?? hit.getAttribute('data-value');
+      if (!code || options.filter(o => (o.value ?? o.getAttribute('data-value')) === code).length !== 1 ||
+          hit.matches(':disabled,[aria-disabled=true],.is-disabled,.ant-select-item-option-disabled') ||
+          (!byCode && options.filter(o => optionLabel(o) === optionLabel(hit)).length > 1)) return null;
+      return hit;
+    };
+    const snapshot = () => JSON.stringify([el.name, el.type, el.getAttribute('aria-label'), el.value, el.checked, el.indeterminate, el.getAttribute('aria-checked'),
+      el.getAttribute('data-value'), el.getAttribute('aria-controls'), el.selectedIndex,
+      el.selectedOptions?.[0]?.label, el.isContentEditable ? el.innerText : null,
+      el.options && Array.from(el.options, opt => [opt.value, opt.label, opt.matches(':disabled')])]);
+    let verify;
+    let apply;
+    const change = () => el.dispatchEvent(new Event('change', { bubbles: true }));
+    const selectPopup = tag !== 'SELECT' && op === 'browser.select';
+    if (rule.optionBy && !['value', 'label'].includes(rule.optionBy)) return unknown('OPTION_UNRESOLVED');
+    if (op === 'browser.fill') {
+      if (!(el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement &&
+          ['text', 'email', 'tel', 'search', 'url', 'number', 'date', 'time', 'datetime-local'].includes(el.type)))) {
+        return unknown('FIELD_UNSUPPORTED');
+      }
+      if (el.type === 'datetime-local' && !rule.timeZone) return unknown('FORMAT_UNKNOWN');
+      if (['date', 'time', 'datetime-local'].includes(el.type)) {
+        const probe = document.createElement('input');
+        probe.type = el.type;
+        probe.value = expected;
+        if (probe.value !== expected) return unknown('FORMAT_UNKNOWN');
+      }
+      const normalize = value => {
+        if (rule.format !== 'decimal') return value;
+        const scale = rule.scale;
+        if (!Number.isInteger(scale) || scale < 0 || scale > 12 || typeof rule.unit !== 'string' || !rule.unit ||
+            rule.locale !== 'en-US' || !/^-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$/.test(value)) return null;
+        const [whole, fraction = ''] = value.replaceAll(',', '').split('.');
+        if (fraction.length > scale) return null;
+        return whole + '.' + fraction.padEnd(scale, '0');
+      };
+      if (el.maxLength >= 0 && expected.length > el.maxLength) return unknown('FIELD_INPUT_INVALID');
+      const target = normalize(expected);
+      if (target === null || (rule.format && !['text', 'decimal'].includes(rule.format))) return unknown('FORMAT_UNKNOWN');
+      verify = () => {
+        if (el.type === 'password' || el.hasAttribute('data-masked') ||
+            /[*•●]{2,}/.test(el.value)) return null;
+        return normalize(el.value) === target;
+      };
+      apply = () => {
+        const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, expected);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        if (bound()) change();
+      };
+    } else if (op === 'browser.check') {
+      const native = tag === 'INPUT' && ['checkbox', 'radio'].includes(el.type);
+      const desired = request.checked;
+      if (typeof desired !== 'boolean' || (!native && !el.matches('[role=checkbox],[role=switch]')) ||
+          (el.type === 'radio' && !desired)) return unknown('CHECK_UNSUPPORTED');
+      verify = () => {
+        if (native) return el.indeterminate ? null : el.checked === desired;
+        const state = el.getAttribute('aria-checked');
+        return ['true', 'false'].includes(state) ? state === String(desired) : null;
+      };
+      if (verify() === null) return unknown('CHECK_MIXED');
+      apply = () => {
+        const guard = globalThis.__workpalAutomationGuard;
+        guard.activating = el;
+        try { dispatchClick(el); } finally { guard.activating = null; }
+      };
+    } else if (!selectPopup) {
+      if (el.multiple || el.matches('[aria-busy=true]') || !el.options.length || el.options.length > 5000) {
+        return unknown('OPTIONS_INCOMPLETE');
+      }
+      const option = findOption([...el.options]);
+      if (!option) return unknown('OPTION_UNRESOLVED');
+      const code = option.value;
+      const label = optionLabel(option);
+      if (rule.label && label !== rule.label) return unknown('OPTION_CONFLICT');
+      verify = () => {
+        const current = findOption([...el.options]);
+        return !!current && current.selected && current.value === code && optionLabel(current) === label && el.value === code;
+      };
+      apply = () => {
+        el.value = code;
+        change();
+      };
+    } else {
+      const listId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+      if (!listId || !byCode || !expected || !el.hasAttribute('data-value') ||
+          el.getAttribute('aria-expanded') !== 'false') return unknown('OPTION_UNBOUND');
+      const label = () => clean(el.tagName === 'INPUT' ? el.value : el.innerText);
+      let chosen = rule.label || null;
+      verify = () => !!chosen && el.getAttribute('data-value') === expected && label() === chosen &&
+        el.getAttribute('aria-expanded') === 'false';
+      apply = async () => {
+        const previous = document.getElementById(listId);
+        if (previous && isVisible(previous)) return;
+        dispatchClick(el);
+        const deadline = Date.now() + 900;
+        do {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          if ((globalThis.__workpalMaskControl || 'none') !== 'none') return;
+          if (!bound() || !dependenciesValid(root, plan)) return;
+          if (el.getAttribute('aria-expanded') !== 'true') continue;
+          if ((el.getAttribute('aria-controls') || el.getAttribute('aria-owns')) !== listId) return;
+          const list = document.getElementById(listId);
+          if (!list || !isVisible(list) || list.matches('[aria-busy=true],[aria-multiselectable=true]')) continue;
+          if (list.querySelector('[aria-busy=true]') || list.querySelector('[aria-setsize="-1"]')) continue;
+          if (document.querySelectorAll('#' + CSS.escape(listId)).length !== 1) return;
+          const options = [...list.querySelectorAll('[role=option],.el-select-dropdown__item,.ant-select-item-option')].filter(isVisible);
+          if (options.some(opt => Number(opt.getAttribute('aria-setsize')) > options.length)) continue;
+          const option = findOption(options);
+          if (!option) continue;
+          const text = optionLabel(option);
+          if (!text || (chosen && chosen !== text)) return;
+          const optHit = probeClickableHitTest(option);
+          if (!optHit.reachable) return;
+          chosen = text;
+          dispatchClick(option);
+          return;
+        } while (Date.now() < deadline);
+      };
     }
-    // Custom dropdown (ElementUI / AntD / ARIA listbox): click trigger then poll up to 900ms for visible option
-    dispatchClick(el);
-    const optSel = '.el-select-dropdown__item,.ant-select-item-option,[role="option"],.el-cascader-node';
-    let hit = null;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      await new Promise(r => setTimeout(r, 75));
-      const opts = [...document.querySelectorAll(optSel)].filter(isVisible);
-      hit = opts.find(o => clean(o.innerText || o.textContent || '') === val) || null;
-      if (hit) break;
-    }
-    if (!hit) return { ok: false, status: 'not_found', observed: { matchCount: 0 }, durationMs: Date.now() - startedAt };
-    dispatchClick(hit);
-    // Avoid re-clicking an already-selected option during CSS fade-out (prevents multi-select toggle/double change).
-    const isSelected = () =>
-      Boolean((typeof hit.classList?.contains === 'function' && hit.classList.contains('selected')) ||
-        hit.getAttribute?.('aria-selected') === 'true') ||
-      clean(el.value || '') === val;
-    await new Promise(r => setTimeout(r, 80));
-    if (!isSelected() && hit.isConnected && isVisible(hit) && typeof hit.dispatchEvent === 'function') {
-      const Ev = typeof MouseEvent === 'function' ? MouseEvent : Event;
-      const opts = { bubbles: true, cancelable: true, composed: true };
-      hit.dispatchEvent(new Ev('mousedown', opts));
-      hit.dispatchEvent(new Ev('mouseup', opts));
-      hit.dispatchEvent(new Ev('click', opts));
-    }
-    // Wait briefly for Vue/AntD popper close transition so subsequent steps see a settled DOM
-    for (let settle = 0; settle < 3; settle++) {
-      if (!hit.isConnected || !isVisible(hit)) break;
-      await new Promise(r => setTimeout(r, 80));
-    }
-    return { ok: true, status: 'applied', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
-  }
 
-  if (op === 'browser.check') {
-    const desired = Boolean(request.checked);
-    if (Boolean(el.checked) !== desired) dispatchClick(el);
-    return { ok: true, status: 'applied', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
+    if (request.preflight) {
+      if (request.verifyOnly && verify() !== true) return unknown('FIELD_READBACK_REQUIRED');
+      if (op === 'browser.fill' && tag === 'INPUT' && ['date', 'time', 'datetime-local', 'number'].includes(el.type)) {
+        const preview = el.cloneNode(false);
+        preview.value = expected;
+        if (preview.value !== expected || preview.validity?.valid === false ||
+            (el.type === 'datetime-local' && !rule.timeZone)) return unknown('FIELD_INPUT_INVALID');
+      }
+      if (!request.dryRun) return unknown('FIELD_CONTEXT_CHANGED');
+      if (fields.has(id) || [...fields.values()].some(field => field.el === el || field.root !== root)) {
+        return unknown('FIELD_CONTEXT_CHANGED');
+      }
+      const old = snapshot();
+      const preview = () => bound() && snapshot() === old;
+      fields.set(id, { root, el, ready: preview });
+      return { ok: true, status: 'field_ready', observed: { dispatch: 'not_dispatched' } };
+    }
+    if (request.dryRun) return unknown('FIELD_CONTEXT_CHANGED');
+    const plan = fields.get(id);
+    if (plan?.el !== el || plan.root !== root || !plan.ready?.()) return unknown('FIELD_PREVIEW_CHANGED');
+    const dispatched = verify() !== true;
+    if (request.verifyOnly && dispatched) return unknown('FIELD_READBACK_REQUIRED');
+    if (dispatched) {
+      try { await apply(); } catch { return result('inconclusive', 'FIELD_CONTEXT_CHANGED', true); }
+    }
+    const check = () => {
+      if (!bound() || el.closest('[aria-busy=true]') || el.getAttribute('aria-invalid') === 'true' ||
+          el.validity?.valid === false) return false;
+      return verify();
+    };
+    // One event sequence only. Let reactive handlers settle, then check once more at the submit boundary.
+    const settleMs = Math.min(3000, Math.max(160, Number(rule.settleMs) || 160));
+    const deadline = Date.now() + Math.max(800, settleMs + 500);
+    let since = 0;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const maskedDuringSettle = maskInterrupt(dispatched);
+      if (maskedDuringSettle) return maskedDuringSettle;
+      if (!bound()) return result('inconclusive', 'FIELD_CONTEXT_CHANGED', dispatched);
+      const match = check();
+      if (match !== true) since = 0;
+      else if (!since) since = Date.now();
+      if (match === true && Date.now() - since >= settleMs) {
+        if (fields.get(id) !== plan || !dependenciesValid(root, plan)) return result('inconclusive', 'FIELD_CONTEXT_CHANGED', dispatched);
+        if (authorizedAutosave) {
+          fields.clear();
+        } else {
+          fields.set(id, { root, el, check });
+        }
+        return result('confirmed', 'FIELD_MATCHED', dispatched);
+      }
+    } while (Date.now() < deadline);
+    return result(check() === false ? 'contradicted' : 'inconclusive', 'FIELD_NOT_VERIFIED', dispatched);
   }
 
   if (op === 'browser.download') {
+    if ((fields?.size || request.requiredFields?.length) && !dependenciesValid(formRoot(el))) {
+      return { ok: false, status: 'field_dependency_changed' };
+    }
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
       return { ok: false, status: 'disabled', observed: { matchCount: 1 }, durationMs: Date.now() - startedAt };
     }
@@ -813,7 +1523,7 @@ async function execAutomationStepDom(request) {
   return { ok: false, status: 'unsupported_op', durationMs: Date.now() - startedAt };
 }
 
-function observeCandidatesDom(request) {
+function observeCandidatesDom(request, scan) {
   const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
   const maskText = text => clean(text).replace(/\d{7,}/g, m => `${m.slice(0, 3)}****${m.slice(-4)}`).slice(0, 40);
   const safeCss = sel => {
@@ -863,7 +1573,7 @@ function observeCandidatesDom(request) {
     let bestZ = -1;
     for (const m of nodes) {
       if (!(m instanceof Element) || !m.isConnected) continue;
-      if (m.id === '__workpalExecutionMaskRoot' || m.id === '__workpalHealOverlay') continue;
+      if (m === globalThis.__workpalTrustedMask?.node || m === globalThis.__workpalOwnedHealOverlay) continue;
       if (m.style?.display === 'none' || m.style?.visibility === 'hidden') continue;
       try {
         if (typeof getComputedStyle === 'function') {
@@ -944,17 +1654,20 @@ function observeCandidatesDom(request) {
       return [...root.querySelectorAll('[' + attr + '="' + CSS.escape(String(spec.value || '')) + '"]')];
     }
     if (spec.by === 'css_safe' && safeCss(spec.selector)) {
-      try { return [...root.querySelectorAll(spec.selector)].slice(0, 500); } catch { return []; }
+      try { return [...root.querySelectorAll(spec.selector)]; } catch { return []; }
     }
     if (spec.by === 'class_tokens') {
       const tag = /^[a-z][a-z0-9_-]{0,23}$/i.test(spec.tag || '') ? spec.tag : '*';
       const tokens = Array.isArray(spec.tokens) ? spec.tokens.filter(t => /^[A-Za-z_-][A-Za-z0-9_-]{0,47}$/.test(t)) : [];
       if (!tokens.length) return [];
-      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))].slice(0, 500);
+      return [...root.querySelectorAll(tag + tokens.map(t => '.' + CSS.escape(t)).join(''))];
     }
     return [];
   };
   const locateFirst = (root, strategies) => {
+    if (typeof selectStrategyMatches === 'function') {
+      return selectStrategyMatches(strategies, s => locateOne(root, s).filter(isVisible));
+    }
     for (const s of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
       const found = locateOne(root, s).filter(isVisible);
       if (found.length > 0) return found;
@@ -963,15 +1676,18 @@ function observeCandidatesDom(request) {
   };
 
   let scopeRoot = document;
+  if (request?.rowGuard || request?.unboundScope || (request?.withinStrategies && !request.withinStrategies.length)) {
+    return { ok: false, status: 'scope_missing', candidates: [] };
+  }
   if (request?.withinRow) {
-    const tbl = request.withinRow.tableStrategies?.length
-      ? (locateFirst(document, request.withinRow.tableStrategies)[0] || document)
-      : document;
-    const rows = locateFirst(tbl, request.withinRow.rowStrategies || [{ by: 'css_safe', selector: 'tbody > tr' }]);
-    if (rows[request.withinRow.domIndex]) scopeRoot = rows[request.withinRow.domIndex];
+    if (!scan) return { ok: false, status: 'scope_missing', candidates: [] };
+    const scope = scan(request.withinRow, true);
+    if (!scope.ok) return { ok: false, status: scope.status, candidates: [] };
+    scopeRoot = scope.root;
   } else if (Array.isArray(request?.withinStrategies) && request.withinStrategies.length) {
     const roots = locateFirst(document, request.withinStrategies);
-    if (roots.length === 1) scopeRoot = roots[0];
+    if (roots.length !== 1) return { ok: false, status: roots.length ? 'scope_ambiguous' : 'scope_missing', candidates: [] };
+    scopeRoot = roots[0];
   }
 
   const failedLabel = clean(request?.targetLabel || '');
@@ -995,8 +1711,52 @@ function observeCandidatesDom(request) {
     }
   }
 
-  const selector = 'button,a,input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[data-testid],[data-action]';
-  const rawNodes = [...scopeRoot.querySelectorAll(selector)].filter(isVisible).slice(0, 400);
+  const isTrustedHostMask = (node) => {
+    const trusted = globalThis.__workpalTrustedMask;
+    if (!trusted || !trusted.node) return false;
+    const guardGen = globalThis.__workpalAutomationGuard?.generation || '';
+    if (trusted.generation && guardGen && trusted.generation !== guardGen) return false;
+    return node === trusted.node || (typeof trusted.node.contains === 'function' && trusted.node.contains(node));
+  };
+  const isCandidateOccluded = (el) => {
+    if (typeof document.elementsFromPoint !== 'function') return true;
+    let rect;
+    try { rect = el.getBoundingClientRect(); } catch { return true; }
+    if (!rect || rect.width <= 0 || rect.height <= 0) return true;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    if (cx < 0 || cy < 0) return true;
+    let stack = [];
+    try { stack = document.elementsFromPoint(cx, cy) || []; } catch { return true; }
+    if (!Array.isArray(stack) || !stack.length) return true;
+    for (const top of stack) {
+      if (!top) continue;
+      if (isTrustedHostMask(top)) continue;
+      if (top === el || (typeof el.contains === 'function' && el.contains(top)) || (typeof top.contains === 'function' && top.contains(el))) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  const isCandidateDisabled = (el) => Boolean(
+    el.disabled || el.getAttribute?.('aria-disabled') === 'true' || el.classList?.contains?.('is-disabled')
+  );
+  const isExtractMode = request?.targetKind === 'extract';
+  const hasExplicitScope = Boolean(request?.withinRow || (Array.isArray(request?.withinStrategies) && request.withinStrategies.length));
+  const selector = isExtractMode
+    ? (hasExplicitScope
+      ? '[data-testid],[data-field],td,th,span[id],div[id],dd,p,button,a'
+      : '[data-testid],[data-field],button,a,input,textarea,select,[role="button"],[role="link"]')
+    : 'button,a,input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[data-testid],[data-action]';
+  const pool = scopeRoot.querySelectorAll(selector);
+  if (pool.length > 400) return { ok: false, status: 'scan_incomplete', candidates: [] };
+  const rawNodes = [...pool].filter(el => {
+    if (!isVisible(el)) return false;
+    if (!isExtractMode && isCandidateDisabled(el)) return false;
+    if (!isExtractMode && isCandidateOccluded(el)) return false;
+    return true;
+  });
   const scored = [];
   for (const el of rawNodes) {
     const tag = el.tagName.toLowerCase();
@@ -1080,14 +1840,20 @@ function observeCandidatesDom(request) {
   }
 
   scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 8);
+  const sensitive = request?.withinRow?.expectedKeyParts || [];
+  const top = scored.filter(item => {
+    if (!sensitive.length) return true;
+    const evidence = JSON.stringify([item.maskedText, item.strategies, item.stableClasses]);
+    return !sensitive.some(part => evidence.includes(part));
+  }).slice(0, 8);
 
   // Paint lightweight numbered candidate highlights on the live page (cleaned up automatically on reload/next call)
   try {
-    const oldOverlay = document.getElementById('__workpalHealOverlay');
+    const oldOverlay = globalThis.__workpalOwnedHealOverlay;
     if (oldOverlay) oldOverlay.remove();
     if (top.length > 0 && document.documentElement) {
       const overlay = document.createElement('div');
+      globalThis.__workpalOwnedHealOverlay = overlay;
       overlay.id = '__workpalHealOverlay';
       overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
       top.forEach((item, idx) => {
@@ -1142,7 +1908,13 @@ function setExecutionMaskDom(request) {
   };
 
   if (mode === 'off') {
+    const existing = document.getElementById(maskId);
+    const existingGen = existing?.getAttribute?.('data-generation') || existing?.dataset?.generation || '';
+    if (request?.generation && existingGen && existingGen !== String(request.generation)) {
+      return { ok: false, status: 'ownership_lost', maskControl: globalThis[ctrlKey] || 'none' };
+    }
     removeMask();
+    delete globalThis.__workpalTrustedMask;
     const lastCtrl = globalThis[ctrlKey] || 'none';
     delete globalThis[ctrlKey];
     return { ok: true, maskControl: lastCtrl };
@@ -1161,6 +1933,14 @@ function setExecutionMaskDom(request) {
     root.setAttribute('data-workpal-execution-mask', '1');
     document.documentElement.appendChild(root);
   }
+  if (request?.generation) {
+    root.setAttribute('data-generation', String(request.generation));
+  }
+  // Register exact host-created mask node & generation in isolated world so fake page masks can never be bypassed (G1-16).
+  globalThis.__workpalTrustedMask = {
+    node: root,
+    generation: request?.generation ? String(request.generation) : '',
+  };
 
   const progress = request?.progress || {};
   const page = Number(progress.page || 0);
@@ -1230,6 +2010,7 @@ function readMaskControlDom() {
 }
 
 module.exports = {
+  automationScript,
   induceSimilarLocator,
   collectSimilarCandidatesDom,
   scanTablePageDom,

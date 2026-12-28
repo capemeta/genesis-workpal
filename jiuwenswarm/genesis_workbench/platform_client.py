@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -26,9 +27,32 @@ from jiuwenswarm.genesis_workbench.models import WorkbenchApp, WorkbenchIcon, ut
 logger = logging.getLogger(__name__)
 
 _CACHE_TTL_SECONDS = 180.0
-_REQUEST_TIMEOUT_SECONDS = 8.0
+_REQUEST_TIMEOUT_SECONDS = 12.0
 _CONNECT_TIMEOUT_SECONDS = 3.0
 _CACHE_LOCK = threading.RLock()
+
+
+def _effective_request_timeout_seconds() -> float:
+    raw = os.environ.get("WORKBENCH_CATALOG_TIMEOUT_SECONDS")
+    if raw:
+        try:
+            val = float(raw)
+            if 2.0 <= val <= 30.0:
+                return val
+        except ValueError:
+            pass
+    return _REQUEST_TIMEOUT_SECONDS
+
+
+class _InFlightCatalogCall:
+    __slots__ = ("done", "result")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: dict[str, Any] | None = None
+
+
+_IN_FLIGHT_REQUESTS: dict[str, _InFlightCatalogCall] = {}
 
 HttpClientFactory = Callable[[float], httpx.Client]
 
@@ -204,16 +228,21 @@ class WorkbenchPlatformClient:
         now_ts = time.time()
         stale_cached: dict[str, Any] | None = None
         in_unreachable_backoff = False
+        waiter_flight: _InFlightCatalogCall | None = None
+        leader_flight: _InFlightCatalogCall | None = None
         with _CACHE_LOCK:
             cached = _read_disk_cache()
             if cached and cached.get("cache_key") == cache_key:
                 stale_cached = cached
-                if not force_refresh and (now_ts - float(cached.get("fetched_ts") or 0.0)) < _CACHE_TTL_SECONDS:
+                age_s = max(0.0, now_ts - float(cached.get("fetched_ts") or 0.0))
+                if not force_refresh and age_s < _CACHE_TTL_SECONDS:
                     return {
                         "authenticated": True,
                         "org_id": cached.get("org_id") or org_id or None,
                         "org_name": cached.get("org_name") or org_name,
                         "sync_source": cached.get("sync_source") or "cache",
+                        "cached_sync_source": str(cached.get("sync_source") or ""),
+                        "cache_age_s": round(age_s, 3),
                         "synced_at": cached.get("synced_at"),
                         "apps": cached.get("apps") or [],
                         "error": None,
@@ -221,6 +250,43 @@ class WorkbenchPlatformClient:
             last_fail_ts = _UNREACHABLE_BACKOFF.get(cache_key)
             if last_fail_ts is not None and (now_ts - last_fail_ts) < _UNREACHABLE_BACKOFF_SECONDS:
                 in_unreachable_backoff = True
+            elif cache_key in _IN_FLIGHT_REQUESTS:
+                waiter_flight = _IN_FLIGHT_REQUESTS[cache_key]
+            else:
+                leader_flight = _InFlightCatalogCall()
+                _IN_FLIGHT_REQUESTS[cache_key] = leader_flight
+
+        if waiter_flight is not None:
+            timeout_s = _effective_request_timeout_seconds()
+            waiter_flight.done.wait(timeout=timeout_s + 2.0)
+            if isinstance(waiter_flight.result, dict):
+                return copy.deepcopy(waiter_flight.result)
+            waiter_error = {
+                "code": "PLATFORM_UNREACHABLE",
+                "message": "暂时无法连接启元平台应用目录，已展示缓存或基础入口",
+            }
+            if stale_cached and isinstance(stale_cached.get("apps"), list) and stale_cached["apps"]:
+                stale_age = round(max(0.0, time.time() - float(stale_cached.get("fetched_ts") or 0.0)), 3)
+                return {
+                    "authenticated": True,
+                    "org_id": stale_cached.get("org_id") or org_id or None,
+                    "org_name": stale_cached.get("org_name") or org_name,
+                    "sync_source": "stale_cache",
+                    "cached_sync_source": str(stale_cached.get("sync_source") or ""),
+                    "cache_age_s": stale_age,
+                    "synced_at": stale_cached.get("synced_at"),
+                    "apps": copy.deepcopy(stale_cached["apps"]),
+                    "error": waiter_error,
+                }
+            return {
+                "authenticated": True,
+                "org_id": org_id or None,
+                "org_name": org_name,
+                "sync_source": "configured_ecosystem",
+                "synced_at": utc_now_iso(),
+                "apps": [app.to_dict() for app in fallback_apps],
+                "error": waiter_error,
+            }
 
         if in_unreachable_backoff:
             backoff_error = {
@@ -228,11 +294,14 @@ class WorkbenchPlatformClient:
                 "message": "暂时无法连接启元平台应用目录，已展示缓存或基础入口",
             }
             if stale_cached and isinstance(stale_cached.get("apps"), list) and stale_cached["apps"]:
+                stale_age = round(max(0.0, time.time() - float(stale_cached.get("fetched_ts") or 0.0)), 3)
                 return {
                     "authenticated": True,
                     "org_id": stale_cached.get("org_id") or org_id or None,
                     "org_name": stale_cached.get("org_name") or org_name,
                     "sync_source": "stale_cache",
+                    "cached_sync_source": str(stale_cached.get("sync_source") or ""),
+                    "cache_age_s": stale_age,
                     "synced_at": stale_cached.get("synced_at"),
                     "apps": stale_cached["apps"],
                     "error": backoff_error,
@@ -247,6 +316,48 @@ class WorkbenchPlatformClient:
                 "error": backoff_error,
             }
 
+        def _finish_flight(result: dict[str, Any]) -> dict[str, Any]:
+            if leader_flight is not None:
+                leader_flight.result = copy.deepcopy(result)
+                with _CACHE_LOCK:
+                    if _IN_FLIGHT_REQUESTS.get(cache_key) is leader_flight:
+                        _IN_FLIGHT_REQUESTS.pop(cache_key, None)
+                leader_flight.done.set()
+            return result
+
+        try:
+            return _finish_flight(
+                self._fetch_org_apps_from_platform(
+                    platform_base=platform_base,
+                    org_id=org_id,
+                    org_name=org_name,
+                    cache_key=cache_key,
+                    now_ts=now_ts,
+                    stale_cached=stale_cached,
+                    fallback_apps=fallback_apps,
+                    force_refresh=force_refresh,
+                )
+            )
+        except Exception:
+            if leader_flight is not None:
+                with _CACHE_LOCK:
+                    if _IN_FLIGHT_REQUESTS.get(cache_key) is leader_flight:
+                        _IN_FLIGHT_REQUESTS.pop(cache_key, None)
+                leader_flight.done.set()
+            raise
+
+    def _fetch_org_apps_from_platform(
+        self,
+        *,
+        platform_base: str,
+        org_id: str,
+        org_name: str,
+        cache_key: str,
+        now_ts: float,
+        stale_cached: dict[str, Any] | None,
+        fallback_apps: list[WorkbenchApp],
+        force_refresh: bool,
+    ) -> dict[str, Any]:
         endpoint = prefer_ipv4_loopback(f"{platform_base}/api/v1/workbench/apps?surface=workpal")
         extra_headers: dict[str, str] = {"Accept": "application/json"}
         if org_id:
@@ -261,6 +372,7 @@ class WorkbenchPlatformClient:
             if stale_cached and stale_cached.get("fetched_ts") is not None
             else None
         )
+        timeout_seconds = _effective_request_timeout_seconds()
         req_t0 = time.monotonic()
 
         try:
@@ -269,7 +381,7 @@ class WorkbenchPlatformClient:
                     "GET",
                     endpoint,
                     headers=extra_headers,
-                    timeout_seconds=_REQUEST_TIMEOUT_SECONDS,
+                    timeout_seconds=timeout_seconds,
                     http_client_factory=self._http_factory,
                     report_401_issue=True,
                     issue_source="workbench",
@@ -280,7 +392,7 @@ class WorkbenchPlatformClient:
                     **extra_headers,
                     "Authorization": f"Bearer {access_token}",
                 }
-                with self._http_factory(_REQUEST_TIMEOUT_SECONDS) as client:
+                with self._http_factory(timeout_seconds) as client:
                     resp = client.get(endpoint, headers=headers)
         except GenesisAuthError as exc:
             if exc.code == "SESSION_EXPIRED" or exc.http_status == 401:
@@ -313,7 +425,7 @@ class WorkbenchPlatformClient:
                 "Failed to fetch Genesis workbench org apps: %s (ms=%d timeout=%.1fs force_refresh=%s cache_age_s=%s)",
                 exc,
                 elapsed_ms,
-                _REQUEST_TIMEOUT_SECONDS,
+                timeout_seconds,
                 force_refresh,
                 f"{cache_age_s:.1f}" if cache_age_s is not None else "-",
             )
@@ -375,11 +487,14 @@ class WorkbenchPlatformClient:
         if sync_error is not None:
             # Do not overwrite healthy disk cache on transient errors; prefer stale cache if available.
             if stale_cached and isinstance(stale_cached.get("apps"), list) and stale_cached["apps"]:
+                stale_age = round(max(0.0, time.time() - float(stale_cached.get("fetched_ts") or 0.0)), 3)
                 return {
                     "authenticated": True,
                     "org_id": stale_cached.get("org_id") or org_id or None,
                     "org_name": stale_cached.get("org_name") or remote_org_name,
                     "sync_source": "stale_cache",
+                    "cached_sync_source": str(stale_cached.get("sync_source") or ""),
+                    "cache_age_s": stale_age,
                     "synced_at": stale_cached.get("synced_at"),
                     "apps": stale_cached["apps"],
                     "error": sync_error,
@@ -399,7 +514,7 @@ class WorkbenchPlatformClient:
             _write_disk_cache(
                 {
                     "cache_key": cache_key,
-                    "fetched_ts": now_ts,
+                    "fetched_ts": time.time(),
                     "org_id": org_id or None,
                     "org_name": remote_org_name,
                     "sync_source": sync_source,
@@ -413,6 +528,8 @@ class WorkbenchPlatformClient:
             "org_id": org_id or None,
             "org_name": remote_org_name,
             "sync_source": sync_source,
+            "cached_sync_source": sync_source,
+            "cache_age_s": 0.0,
             "synced_at": synced_at,
             "apps": serialized,
             "error": None,

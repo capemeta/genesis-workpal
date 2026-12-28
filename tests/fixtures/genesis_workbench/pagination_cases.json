@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "c01_start_on_page_4_rejected",
+      "mode": "numbered",
+      "before": null,
+      "observations": [
+        { "page": 4, "keys": ["K31", "K32"], "query": "q1", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["blocked"],
+      "expectedReason": "COLLECTION_START_REQUIRED",
+      "dispatches": 0
+    },
+    {
+      "id": "c06_page_changed_rows_stale_then_stable",
+      "mode": "numbered",
+      "before": { "page": 1, "keys": ["A", "B"], "query": "q1", "queryGen": 1 },
+      "observations": [
+        { "page": 2, "keys": ["A", "B"], "query": "q1", "queryGen": 1, "busy": true },
+        { "page": 2, "keys": ["A", "B"], "query": "q1", "queryGen": 1, "busy": false },
+        { "page": 2, "keys": ["C", "D"], "query": "q1", "queryGen": 1, "busy": false },
+        { "page": 2, "keys": ["C", "D"], "query": "q1", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["wait", "wait", "wait", "advanced"],
+      "expectedReason": null,
+      "dispatches": 1
+    },
+    {
+      "id": "c03_page_loop_1_2_1_blocked",
+      "mode": "numbered",
+      "before": { "page": 2, "keys": ["C", "D"], "query": "q1", "queryGen": 1, "seenPages": [1, 2], "seenKeys": ["A", "B", "C", "D"] },
+      "observations": [
+        { "page": 1, "keys": ["A", "B"], "query": "q1", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["blocked"],
+      "expectedReason": "COLLECTION_PAGE_GAP",
+      "dispatches": 1
+    },
+    {
+      "id": "c03_same_total_one_duplicate_one_missing",
+      "mode": "numbered",
+      "before": { "page": 1, "keys": ["A", "B"], "query": "q1", "queryGen": 1, "seenPages": [1], "seenKeys": ["A", "B"] },
+      "observations": [
+        { "page": 2, "keys": ["B", "C"], "query": "q1", "queryGen": 1, "busy": false },
+        { "page": 2, "keys": ["B", "C"], "query": "q1", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["blocked", "blocked"],
+      "expectedReason": "COLLECTION_DUPLICATE_KEY",
+      "dispatches": 1
+    },
+    {
+      "id": "x09_stale_query_q1_arrives_after_q2",
+      "mode": "numbered",
+      "before": { "page": 1, "keys": ["Q2-1", "Q2-2"], "query": "q2", "queryGen": 2 },
+      "observations": [
+        { "page": 2, "keys": ["Q1-3", "Q1-4"], "query": "q1", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["blocked"],
+      "expectedReason": "STALE_QUERY_RESPONSE",
+      "dispatches": 1
+    },
+    {
+      "id": "c09_page_size_change_resets_filter_scope",
+      "mode": "numbered",
+      "before": { "page": 1, "keys": ["A", "B"], "query": "status=open", "queryGen": 1 },
+      "observations": [
+        { "page": 2, "keys": ["X", "Y"], "query": "status=all", "queryGen": 1, "busy": false }
+      ],
+      "expected": ["blocked"],
+      "expectedReason": "COLLECTION_SCOPE_MISMATCH",
+      "dispatches": 1
+    }
+  ]
+}

@@ -9,7 +9,7 @@
 
 function collectNavCandidates(args) {
   const REGISTRY = Symbol.for('workpal.nav.registry');
-  const stripPua = value => String(value || '').replace(/[\uE000-\uF8FF]+/g, '').trim();
+  const stripPua = value => String(value || '').replace(/[\uE000-\uF8FF]+/g, '').replace(/[\u0085\u2028\u2029]+/g, ' ').trim();
   const norm = value => stripPua(value).replace(/\s+/g, ' ').trim().toLowerCase();
   const secretRe = new RegExp(args.secretSource, 'i');
   const piiRe = new RegExp(args.piiSource, 'i');
@@ -56,7 +56,10 @@ function collectNavCandidates(args) {
     return stripPua(el.getAttribute('title') || '');
   };
   const firstLine = el => {
-    const lines = textOf(el).split('\n').map(s => stripPua(s)).filter(Boolean);
+    const lines = textOf(el)
+      .split(/[\r\n\u0085\u2028\u2029]+/)
+      .map(s => stripPua(s).replace(/(?:^|\s)ref\s*=\s*\S+/gi, '').trim())
+      .filter(Boolean);
     if (!lines.length) return '';
     const nonNumeric = lines.find(line => !/^\d+\+?$/.test(line));
     return nonNumeric || lines[0];

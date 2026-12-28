@@ -37,6 +37,27 @@ VALID_RUN_STATUSES = frozenset(
     },
 )
 
+_WORKBENCH_RUN_CONTEXT_KEYS = frozenset({
+    "namespace",
+    "write_manifest",
+    "active_heal",
+    "healed_targets",
+    "definition_digest",
+    "expected_origin",
+    "tab_id",
+    "admission_category",
+    "pending_field_ids",
+})
+
+
+def is_workbench_automation_run(state: dict[str, Any] | None) -> bool:
+    """Identify new and legacy Workbench runs purely from server-owned state fields (G2-26)."""
+    if not isinstance(state, dict):
+        return False
+    if state.get("run_kind") == "workbench_automation":
+        return True
+    return any(k in state and state.get(k) is not None for k in _WORKBENCH_RUN_CONTEXT_KEYS)
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -59,6 +80,21 @@ class RunStateStore:
         if not target.is_relative_to(self.base_dir):
             raise WorkbenchError(400, "INVALID_RUN_ID", "运行目录路径非法")
         return target
+
+    @contextmanager
+    def claim_workbench_writer(self, identity: str) -> Iterator[None]:
+        """Serialize executions sharing the same owner and application across tabs and processes."""
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        path = self.base_dir / f".writer-{digest}.lock"
+        lock = portalocker.Lock(str(path), mode="a", timeout=0, fail_when_locked=True)
+        try:
+            lock.acquire()
+        except portalocker.exceptions.LockException as exc:
+            raise WorkbenchError(409, "WORKBENCH_RUN_BUSY", "该账号的目标应用正在执行其他操作") from exc
+        try:
+            yield
+        finally:
+            lock.release()
 
     @contextmanager
     def claim_workbench_execution(self, run_id: str) -> Iterator[None]:

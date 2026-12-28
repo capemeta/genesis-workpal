@@ -52,7 +52,7 @@ import {
 import { WorkbenchSkillRunnerView } from './WorkbenchSkillRunnerView';
 import { TeachingPanel, newTeaching, type TeachingEditor } from './TeachingPanel';
 import { fetchObservedRecipes, type TaskCatalog, type SkillMethod, type TeachingNote } from './workbenchApi';
-import { enabledRead, readDirectory, TaskDraftList, VerifiedDraftCard } from './TaskDraftCards';
+import { enabledRead, readDirectory, OaDraftPrefillReviewCard, TaskDraftList, VerifiedDraftCard } from './TaskDraftCards';
 import { notifyObservedRecipesChanged, ObservedRecipeList, SaveObservedRecipeBar, subscribeObservedRecipesChanged } from './ObservedRecipePanel';
 import { FlowProposalCard } from './FlowProposalCard';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
@@ -107,6 +107,7 @@ import type {
   WorkbenchOpenTab,
   WorkbenchParsedAttachment,
   WorkbenchPendingAttachment,
+  WorkbenchSessionDeliverableItem,
   WorkbenchSessionSummary,
   WorkbenchSkillDraft,
   WorkbenchSkillRefineProgress,
@@ -425,10 +426,12 @@ function StepTimelineRow({
 function StepTraceCard({
   steps,
   outcome,
+  historyExecution,
   defaultExpanded = false,
 }: {
   steps: WorkbenchStepTraceItem[];
   outcome: WorkbenchTurnOutcome;
+  historyExecution?: WorkbenchAssistantMessage['historyExecution'];
   defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
@@ -447,7 +450,7 @@ function StepTraceCard({
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="gwb-exec-card__head-left">
-          <WorkbenchTurnStatus outcome={outcome} />
+          <WorkbenchTurnStatus outcome={outcome} historyExecution={historyExecution} />
           <span className="gwb-exec-card__title">
             {t('workbenchTrace.stepCount', { count: steps.length })}
             {totalMs > 0 ? ` · ${(totalMs / 1000).toFixed(1)}s` : ''}
@@ -896,6 +899,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
   const reserve = useWorkbenchStore(s => s.waitForDesktop);
   const automationRun = useWorkbenchStore((s) => s.automationRunByTab[tab.tabId] ?? null);
   const openTabs = useWorkbenchStore((s) => s.openTabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const setActiveTabId = useWorkbenchStore((s) => s.setActiveTabId);
+  const closeTab = useWorkbenchStore((s) => s.closeTab);
   const personalApps = useWorkbenchStore((s) => s.personalApps);
   const orgApps = useWorkbenchStore((s) => s.orgApps);
   const referencedTabIds = useWorkbenchStore((s) => s.referencedTabsByTab[tab.tabId] ?? EMPTY_REFERENCED_TABS);
@@ -1043,6 +1049,41 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     [agents, activeAgentId],
   );
   const currentAppName = app?.name || tab.title || '当前页面';
+
+  const resolveDeliverableDownloadUrl = useCallback((item: WorkbenchSessionDeliverableItem): string => {
+    return item.download_url ? resolveSessionMediaUrl(item.download_url) : '';
+  }, []);
+
+  const handlePreviewDeliverable = useCallback(
+    (item: WorkbenchSessionDeliverableItem) => {
+      const resolved = resolveDeliverableDownloadUrl(item);
+      if (!resolved) return;
+      openFilePreview({
+        filename: item.filename,
+        filePath: item.file_path || '',
+        downloadUrl: resolved,
+        previewUrl: appendInlinePreviewParam(resolved),
+        sizeBytes: item.size_bytes,
+        subtitle: [item.agent_name, currentAppName].filter(Boolean).join(' · ') || undefined,
+        historyOnly: !item.file_path,
+        wbSessionId: item.wb_session_id,
+      });
+    },
+    [currentAppName, openFilePreview, resolveDeliverableDownloadUrl],
+  );
+
+  const handleOpenDeliverableLocal = useCallback(
+    (item: WorkbenchSessionDeliverableItem) => {
+      const resolved = resolveDeliverableDownloadUrl(item);
+      void openWorkbenchLocalFile(item.file_path || '', resolved, {
+        wbSessionId: item.wb_session_id,
+        onError: () => {
+          toast.open({ content: t('workbenchHistory.openLocalFailed'), variant: 'error' });
+        },
+      });
+    },
+    [resolveDeliverableDownloadUrl, t],
+  );
   const [selectedRead, setSelectedRead] = useState<string>();
   const [catalog, setCatalog] = useState<TaskCatalog | null>();
   const [observedRecipes, setObservedRecipes] = useState<WorkbenchObservedRecipe[]>([]);
@@ -1345,10 +1386,31 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       }
     }
     followMessagesRef.current = true;
+    const latestMsg = messages[messages.length - 1];
+    const activeClarification =
+      !previewHistory &&
+      latestMsg &&
+      latestMsg.role === 'assistant' &&
+      !latestMsg.continuedFromSessionId &&
+      latestMsg.clarification &&
+      latestMsg.clarification.options.length > 0 &&
+      (!latestMsg.clarification.expires_at || Date.parse(latestMsg.clarification.expires_at) > Date.now())
+        ? latestMsg.clarification
+        : null;
+    const shouldAttachClarificationReply = Boolean(
+      activeClarification &&
+        !chosenSkill &&
+        mentionTabIds.length === 0 &&
+        mentionAppIdSet.size === 0 &&
+        attachments.length === 0,
+    );
     await runAiAnalysis(tab.tabId, app, prompt, {
       explicitSkill: chosenSkill,
       mentionTabIds,
       mentionAppIds: Array.from(mentionAppIdSet),
+      ...(shouldAttachClarificationReply && activeClarification
+        ? { clarificationReply: { question_id: activeClarification.question_id } }
+        : {}),
     });
   };
 
@@ -2135,18 +2197,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   onDeleteSession={(sid) => void deleteAppSession(tab.tabId, sid)}
                   onPatchSession={(sid, payload) => patchAppSessionMeta(tab.tabId, sid, payload)}
                   onReload={handleReloadHistory}
-                  onOpenDeliverableUrl={(url, filename) => {
-                    const resolved = resolveSessionMediaUrl(url);
-                    if (!resolved) return;
-                    openFilePreview({
-                      filename,
-                      filePath: '',
-                      downloadUrl: resolved,
-                      previewUrl: appendInlinePreviewParam(resolved),
-                      subtitle: currentAppName,
-                      historyOnly: true,
-                    });
-                  }}
+                  onPreviewDeliverable={handlePreviewDeliverable}
+                  onOpenDeliverableLocal={handleOpenDeliverableLocal}
                   formatTime={formatRelativeSessionTime}
                 />
               </aside>
@@ -2251,18 +2303,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 onDeleteSession={(sid) => void deleteAppSession(tab.tabId, sid)}
                 onPatchSession={(sid, payload) => patchAppSessionMeta(tab.tabId, sid, payload)}
                 onReload={handleReloadHistory}
-                onOpenDeliverableUrl={(url, filename) => {
-                  const resolved = resolveSessionMediaUrl(url);
-                  if (!resolved) return;
-                  openFilePreview({
-                    filename,
-                    filePath: '',
-                    downloadUrl: resolved,
-                    previewUrl: appendInlinePreviewParam(resolved),
-                    subtitle: currentAppName,
-                    historyOnly: true,
-                  });
-                }}
+                onPreviewDeliverable={handlePreviewDeliverable}
+                onOpenDeliverableLocal={handleOpenDeliverableLocal}
                 formatTime={formatRelativeSessionTime}
               />
             ) : editor && drawerTabMode === 'skills' ? (
@@ -2732,9 +2774,17 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
 
                     {/* 1. Execution Process Timeline (First: what steps ran & where it stopped) */}
                     {msg.timeline && msg.timeline.length > 0 ? (
-                      <CompletedSpanTimelineCard spans={msg.timeline} outcome={turnOutcome} />
+                      <CompletedSpanTimelineCard
+                        spans={msg.timeline}
+                        outcome={turnOutcome}
+                        historyExecution={msg.historyExecution}
+                      />
                     ) : msg.stepTrace && msg.stepTrace.length > 0 ? (
-                      <StepTraceCard steps={msg.stepTrace} outcome={turnOutcome} />
+                      <StepTraceCard
+                        steps={msg.stepTrace}
+                        outcome={turnOutcome}
+                        historyExecution={msg.historyExecution}
+                      />
                     ) : null}
 
                     {/* 2. Outcome Verdict, Explanation & Primary Recovery Actions (Below steps) */}
@@ -2827,6 +2877,38 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     ) : (
                       msg.content ? <div className="gwb-ai-msg__text">{msg.content}</div> : null
                     )}
+                    {!isHistoricalMsg &&
+                    !analyzing &&
+                    messages[messages.length - 1] === msg &&
+                    !msg.continuedFromSessionId &&
+                    msg.clarification &&
+                    msg.clarification.options.length > 0 &&
+                    (!msg.clarification.expires_at || Date.parse(msg.clarification.expires_at) > Date.now()) ? (
+                      <div className="gwb-recovery-actions" data-testid="workbench-field-clarification-card">
+                        <div className="gwb-clarify-hint">{t('workbenchPlan.clarifyOptionHint')}</div>
+                        {msg.clarification.options.map((opt, idx) => (
+                          <button
+                            key={opt.option_id}
+                            type="button"
+                            className="gwb-btn-primary gwb-btn-sm"
+                            disabled={analyzing}
+                            data-testid={`workbench-clarify-opt-${idx + 1}`}
+                            onClick={() => {
+                              const clar = msg.clarification;
+                              if (!clar) return;
+                              void runAiAnalysis(tab.tabId, app, opt.label, {
+                                clarificationReply: {
+                                  question_id: clar.question_id,
+                                  option_id: opt.option_id,
+                                },
+                              });
+                            }}
+                          >
+                            {`${idx + 1}. ${opt.label}`}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                     {!isHistoricalMsg && !analyzing && messages[messages.length - 1] === msg && msg.recovery ? (
                       <div className="gwb-recovery-actions" data-testid="workbench-recovery-actions">
                         {msg.recovery.action === 'choose_tab' &&
@@ -2891,6 +2973,35 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             }}
                           />
                         ) : null}
+                        {msg.recovery.action === 'resume_collection' && msg.recovery.original_prompt ? (
+                          <button
+                            type="button"
+                            className="gwb-btn-primary gwb-btn-sm"
+                            title={
+                              msg.recovery.captured_pages && msg.recovery.captured_rows
+                                ? t('workbenchPlan.resumeCollectionHint', {
+                                    pages: msg.recovery.captured_pages,
+                                    rows: msg.recovery.captured_rows,
+                                  })
+                                : undefined
+                            }
+                            onClick={() => {
+                              const rec = msg.recovery;
+                              if (!rec?.original_prompt) return;
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, {
+                                resumeOnCurrentPage: true,
+                                ...(rec.resume_dataset_id ? { resumeDatasetId: rec.resume_dataset_id } : {}),
+                              });
+                            }}
+                          >
+                            {msg.recovery.captured_pages && msg.recovery.captured_rows
+                              ? t('workbenchPlan.resumeCollectionWithCount', {
+                                  pages: msg.recovery.captured_pages,
+                                  rows: msg.recovery.captured_rows,
+                                })
+                              : t('workbenchPlan.resumeCollection')}
+                          </button>
+                        ) : null}
                         {msg.recovery.action === 'continue_on_current_page' && msg.recovery.original_prompt ? (
                           <button
                             type="button"
@@ -2933,6 +3044,27 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           >
                             {t('workbenchPlan.retry')}
                           </button>
+                        ) : null}
+                        {msg.recovery.quick_options && msg.recovery.quick_options.length > 0 ? (
+                          <div
+                            className="gwb-nav-choice__chips"
+                            role="group"
+                            aria-label={t('workbenchPlan.quickOptionsLabel')}
+                            data-testid="workbench-clarify-quick-options"
+                          >
+                            {msg.recovery.quick_options.map((optText, qIdx) => (
+                              <button
+                                key={`${optText}-${qIdx}`}
+                                type="button"
+                                className="gwb-nav-choice__chip"
+                                data-testid={`workbench-quick-option-${qIdx + 1}`}
+                                disabled={analyzing}
+                                onClick={() => void runAiAnalysis(tab.tabId, app, optText)}
+                              >
+                                <span className="gwb-nav-choice__chip-label">{optText}</span>
+                              </button>
+                            ))}
+                          </div>
                         ) : null}
                         {msg.recovery.original_prompt ? (
                           <button
@@ -3098,6 +3230,57 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                         ))}
                       </div>
                     ) : null}
+
+                    {/* Opened Temporary / Linked Tabs Control Strip */}
+                    {!isHistoricalMsg && msg.openedTabs && msg.openedTabs.length > 0 ? (() => {
+                      const liveOpened = msg.openedTabs.filter((ref) =>
+                        openTabs.some((t) => t.tabId === ref.tabId),
+                      );
+                      if (liveOpened.length === 0) return null;
+                      return (
+                        <div className="gwb-nav-choice__chips" data-testid="workbench-opened-tabs-bar">
+                          {liveOpened.map((ref) => {
+                            const liveTab = openTabs.find((t) => t.tabId === ref.tabId);
+                            const label = liveTab?.title || ref.title;
+                            const isViewingThis = activeTabId === ref.tabId;
+                            return (
+                              <div key={ref.tabId} className="gwb-nav-choice__chip" style={{ gap: 6 }}>
+                                <span className="gwb-nav-choice__chip-label">
+                                  {ref.sandbox ? `${t('workbenchTabs.tempSessionBadge')} · ` : ''}
+                                  {label}
+                                </span>
+                                {isViewingThis && tab.tabId !== ref.tabId ? (
+                                  <button
+                                    type="button"
+                                    className="gwb-btn-secondary gwb-btn-sm"
+                                    onClick={() => setActiveTabId(tab.tabId)}
+                                  >
+                                    {t('workbenchTabs.returnToOriginTab', { app: currentAppName })}
+                                  </button>
+                                ) : !isViewingThis ? (
+                                  <button
+                                    type="button"
+                                    className="gwb-btn-secondary gwb-btn-sm"
+                                    onClick={() => setActiveTabId(ref.tabId)}
+                                  >
+                                    {t('workbenchTabs.viewOpenedTab')}
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="gwb-btn-secondary gwb-btn-sm"
+                                  aria-label={t('workbenchTabs.closeOpenedTab')}
+                                  title={t('workbenchTabs.closeOpenedTab')}
+                                  onClick={() => void closeTab(ref.tabId)}
+                                >
+                                  <X size={11} aria-hidden="true" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })() : null}
 
                     {/* 4. Data & Verification Evidence Group (Collapsible below steps, verdict & deliverables) */}
                     {evidenceSummary ? (
@@ -3294,7 +3477,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       })
                     ) : null}
 
-                    {!isHistoricalMsg && turnOutcome === 'observed' && msg.recipeCandidate ? (
+                    {((!isHistoricalMsg && turnOutcome === 'observed') ||
+                      (isHistoricalMsg && msg.historyExecution === 'ended' && !msg.continuedFromSessionId)) &&
+                    msg.recipeCandidate ? (
                       <SaveObservedRecipeBar
                         key={`recipe-${msg.id}`}
                         candidate={msg.recipeCandidate}
@@ -3536,6 +3721,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </div>
                     ) : null}
 
+                    {msg.oaReview && <OaDraftPrefillReviewCard review={msg.oaReview} />}
                     {/* Structured Fill Plan Preview Card */}
                     {msg.fillPlan && msg.fillPlan.length > 0 ? (
                       <div className="gwb-ai-plan-card">
@@ -4058,7 +4244,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       className="gwb-lightbox-action-btn"
                       data-testid="workbench-file-preview-open-local"
                       title={t('workbenchLightbox.openLocally')}
-                      onClick={() => openWorkbenchLocalFile(previewFile.filePath, previewFile.downloadUrl)}
+                      onClick={() =>
+                        void openWorkbenchLocalFile(previewFile.filePath, previewFile.downloadUrl, {
+                          wbSessionId: previewFile.wbSessionId,
+                          onError: () => {
+                            toast.open({ content: t('workbenchHistory.openLocalFailed'), variant: 'error' });
+                          },
+                        })
+                      }
                     >
                       <ExternalLink size={13} />
                       <span>{t('workbenchLightbox.openLocally')}</span>

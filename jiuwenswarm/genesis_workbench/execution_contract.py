@@ -93,11 +93,13 @@ _NAVIGATE = {
     "browser_navigate": "navigate", "browser_navigate_back": "go_back",
     "browser_wait_for": "wait", "workbench_open_tab": "switch_tab",
     "workbench_follow_link": "navigate", "workbench_list_read_targets": "inspect_page",
+    "workbench_request_human_handoff": "inspect_page",
 }
 _ACTION = {
-    "browser_click": "click", "browser_type": "fill", "browser_select_option": "fill",
+    "browser_click": "click", "browser_type": "fill", "browser_press_key": "click",
+    "browser_select_option": "fill", "browser_scroll": "inspect_page",
     "workbench_frame_click": "click", "workbench_propose_fill_plan": "fill",
-    "workbench_inspect_target_form": "fill",
+    "workbench_inspect_target_form": "fill", "workbench_request_human_handoff": "inspect_page",
 }
 
 

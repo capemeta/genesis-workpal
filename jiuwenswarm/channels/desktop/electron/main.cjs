@@ -2177,6 +2177,12 @@ function startBrowserTargetResolver() {
       handleAutomation: async (pathname, body) => {
         const tabId = String(body?.tabId || '').trim();
         if (!tabId) return { statusCode: 400, body: { ok: false, status: 'tab_id_required' } };
+        if (pathname === '/automation/begin') {
+          return { statusCode: 200, body: await workbenchViews.beginAutomation(tabId, body) };
+        }
+        if (pathname === '/automation/end') {
+          return { statusCode: 200, body: await workbenchViews.endAutomation(tabId, body) };
+        }
         if (pathname === '/automation/scan-table') {
           return { statusCode: 200, body: await workbenchViews.scanTablePage(tabId, body) };
         }
@@ -2188,6 +2194,15 @@ function startBrowserTargetResolver() {
         }
         if (pathname === '/automation/observe-candidates') {
           return { statusCode: 200, body: await workbenchViews.observeAutomationCandidates(tabId, body) };
+        }
+        if (pathname === '/automation/download-begin') {
+          return { statusCode: 200, body: await workbenchViews.beginControlledDownload(tabId, body) };
+        }
+        if (pathname === '/automation/download-consume') {
+          return { statusCode: 200, body: await workbenchViews.consumeControlledDownload(tabId, body) };
+        }
+        if (pathname === '/automation/download-close') {
+          return { statusCode: 200, body: await workbenchViews.closeControlledDownload(tabId, body) };
         }
         return { statusCode: 404, body: { ok: false, status: 'unknown_automation_route' } };
       },
@@ -3820,7 +3835,7 @@ function registerIpcHandlers() {
   if (!workbenchSession.__genesisWorkbenchDownloadNotifierAttached) {
     workbenchSession.__genesisWorkbenchDownloadNotifierAttached = true;
     workbenchSession.on('will-download', (_event, item, contents) => {
-      workbenchViews.recordDownload(contents);
+      workbenchViews.recordDownload(contents, item);
       item.once('done', (_doneEvent, state) => {
         if (state !== 'completed') return;
         const savePath = typeof item.getSavePath === 'function' ? item.getSavePath() : '';

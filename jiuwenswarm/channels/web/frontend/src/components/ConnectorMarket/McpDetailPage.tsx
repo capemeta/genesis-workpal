@@ -17,10 +17,10 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { IconAvatar } from './Buttons';
 import { canCancelConnect, deriveCardState, deriveMcpAvailability } from './mcpState';
 import {
-  getEquipmentDefaults,
-  setEquipmentDefaults,
-  type EquipmentDefaultsView,
-} from '../../services/equipmentDefaultsApi';
+  syncGlobalDefaultMcps,
+  toggleGlobalDefaultMcp,
+  useGlobalDefaultMcps,
+} from '../../genesis/connectors/globalMcpDefaults';
 import type {
   ConnectorConnectResponse,
   ConnectorIntegrationType,
@@ -173,27 +173,17 @@ export function McpDetailPage({
   // in loadDetail would keep that empty card until a full reload.
   const presetRefreshKey = useRef<string | null>(null);
 
-  // 全局默认装备开关的视图数据。defaults 为 null（get 未返回）时开关置灰且不参与
-  // 切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他默认项清掉，
-  // 宁可禁用也不盲写。get 失败时整块隐藏（网关未放行 RPC 时即此态），不展示禁用的
-  // 错误态。挂载时读一次即可：runtime 集是用户标记（不随本页连接状态即时变化），
-  // 断连后仍显示开启 + unavailable 提示，重进详情页自然刷新。
-  const [defaultsView, setDefaultsView] = useState<EquipmentDefaultsView | null>(null);
-  const [defaultsLoadFailed, setDefaultsLoadFailed] = useState(false);
-  const [defaultsBusy, setDefaultsBusy] = useState(false);
+  // 全局默认装备开关的视图数据，与对话扩展面板共享全局记忆协调器，两端实时同步。
+  const {
+    view: defaultsView,
+    runtimeMcps: runtimeDefaults,
+    unavailableMcps,
+    rpcUnavailable: defaultsLoadFailed,
+    busy: defaultsBusy,
+  } = useGlobalDefaultMcps();
   const [defaultsError, setDefaultsError] = useState<string | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    getEquipmentDefaults()
-      .then((view) => {
-        if (!cancelled) setDefaultsView(view);
-      })
-      .catch(() => {
-        if (!cancelled) setDefaultsLoadFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+    void syncGlobalDefaultMcps();
   }, []);
 
   // 卡片统一状态机（见 mcpState.ts）。busy 用 busyMap[name]。
@@ -318,11 +308,8 @@ export function McpDetailPage({
   // chat.send mcp 字段同一标识，见 ExtensionPickerPanel 的 enabledMcps 用法）。早捕获
   // 成常量供闭包使用——`if (!connector) return null` 的窄化不会带进嵌套函数（同上）。
   const connectorName = connector.name;
-  const runtimeDefaults = defaultsView?.runtime ?? [];
   const isDefaultOn = runtimeDefaults.includes(connectorName);
-  const defaultsUnavailable = isDefaultOn
-    ? (defaultsView?.unavailable ?? []).includes(connectorName)
-    : false;
+  const defaultsUnavailable = isDefaultOn && unavailableMcps.includes(connectorName);
   const defaultSwitchDisabled = !linked || defaultsBusy || !defaultsView;
   const defaultSwitchTitle = !linked
     ? t('connectorMarket.detail.defaultSwitch.disabledDisconnected')
@@ -330,21 +317,12 @@ export function McpDetailPage({
 
   async function handleToggleDefault(next: boolean) {
     if (!defaultsView || defaultsBusy) return;
-    const nextList = next
-      ? Array.from(new Set([...runtimeDefaults, connectorName]))
-      : runtimeDefaults.filter((n) => n !== connectorName);
-    setDefaultsBusy(true);
     setDefaultsError(null);
     try {
-      // set 是 PUT 语义：传完整期望清单。响应与 GET 同源（写后由后端按落盘
-      // 状态组装，含 unavailable），整体替换本地视图即可。
-      const resp = await setEquipmentDefaults(nextList);
-      setDefaultsView(resp);
+      await toggleGlobalDefaultMcp(connectorName, next, { throwOnError: true });
     } catch (err) {
       // 后端校验（未连接等）错误原样透出，hint 区红字显示；视图保持旧值不动。
       setDefaultsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDefaultsBusy(false);
     }
   }
   // ---------------------------------------------------------------------------

@@ -90,17 +90,49 @@ class WorkbenchExecution:
         skills_dir: Path | None,
         *,
         cached_origins_for: Callable[[str, WorkbenchAgentOption], list[str]] | None = None,
+        strict_origins_for: Callable[[str, WorkbenchAgentOption], list[str]] | None = None,
         authorize_sources: Callable[[Path, str, WorkbenchAgentOption, list[str]], dict] | None = None,
     ) -> None:
         self.owner = owner
         self.agent_for = agent_for
         self.origins_for = origins_for
         self.cached_origins_for = cached_origins_for or origins_for
+        self.strict_origins_for = strict_origins_for or origins_for
         self.skills_dir = skills_dir
         self.authorize_sources = authorize_sources
         self.workers: set[asyncio.Task] = set()
         self.read_adapters: tuple[SnapshotAdapter, ...] = ()
         self.flow_entries: dict[tuple[str, str], dict] = {}
+        self.automation_write_contracts: dict[tuple[str, str, str, str], Any] = {}
+        self.automation_field_rules: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def register_automation_write_contract(
+        self,
+        *,
+        owner: str,
+        app_id: str,
+        origin: str,
+        definition_digest: str,
+        contract: Any,
+    ) -> None:
+        """Register a server-trusted business verifier for one exact owner/app/origin/definition."""
+        if not owner or not app_id or not origin or not definition_digest:
+            raise WorkbenchError(400, "WORKBENCH_BINDING_INVALID", "注册业务回查缺少必要绑定字段")
+        self.automation_write_contracts[(owner, app_id, origin, definition_digest)] = contract
+
+    def register_automation_field_rule(
+        self,
+        *,
+        namespace: str,
+        origin: str,
+        definition_digest: str,
+        step_id: str,
+        rule: dict[str, Any],
+    ) -> None:
+        """Register a server-trusted field side-effect contract for one step."""
+        if not namespace or not origin or not definition_digest or not step_id or not isinstance(rule, dict):
+            raise WorkbenchError(400, "WORKBENCH_BINDING_INVALID", "注册字段规则缺少必要绑定字段")
+        self.automation_field_rules[(namespace, origin, definition_digest, step_id)] = dict(rule)
 
     @staticmethod
     def task_access(owner: str) -> dict[str, bool]:
@@ -123,14 +155,25 @@ class WorkbenchExecution:
         return result
 
     def _policy(
-        self, app_id: str, agent_id: str, mode: str, *, allow_cached_catalog: bool = False,
+        self,
+        app_id: str,
+        agent_id: str,
+        mode: str,
+        *,
+        allow_cached_catalog: bool = False,
+        strict_catalog: bool = False,
     ) -> tuple[str, list[str], WorkbenchAgentOption]:
         agent = self.agent_for(agent_id)
         if not agent.enabled or agent.agent_id != agent_id or (agent.bound_app_ids and app_id not in agent.bound_app_ids):
             raise WorkbenchError(403, "WORKBENCH_AGENT_UNAVAILABLE", "此助理已不可用于当前应用")
         if mode == "guided_auto" and agent.kind != "default" and agent.default_exec_mode == "read_only":
             raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "此助理仅允许查看")
-        origins_resolver = self.cached_origins_for if allow_cached_catalog else self.origins_for
+        if strict_catalog:
+            origins_resolver = self.strict_origins_for
+        elif allow_cached_catalog:
+            origins_resolver = self.cached_origins_for
+        else:
+            origins_resolver = self.origins_for
         origins = sorted(origins_resolver(app_id, agent))
         # Bind the resolved policy, not a caller-supplied manifest or display label.
         digest = _digest([origins, agent.kind, agent.default_exec_mode, agent.tool_allowlist, agent.skills,
@@ -143,12 +186,24 @@ class WorkbenchExecution:
         return digest, origins, agent
 
     def draft_binding(
-        self, app_id: str, agent_id: str, mode: str, *, allow_cached_catalog: bool = False,
+        self,
+        app_id: str,
+        agent_id: str,
+        mode: str,
+        *,
+        allow_cached_catalog: bool = False,
+        strict_catalog: bool = False,
     ) -> dict[str, str]:
         if not app_id or mode not in {"guided_auto", "read_only"}:
             raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "Unknown application or mode")
         owner = self.owner()
-        policy, _, _ = self._policy(app_id, agent_id, mode, allow_cached_catalog=allow_cached_catalog)
+        policy, _, _ = self._policy(
+            app_id,
+            agent_id,
+            mode,
+            allow_cached_catalog=allow_cached_catalog,
+            strict_catalog=strict_catalog,
+        )
         return {"owner": owner, "app_id": app_id, "agent_id": agent_id, "mode": mode, "policy_digest": policy}
 
     def create_session(self, payload: dict[str, Any]) -> dict[str, Any]:

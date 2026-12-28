@@ -96,7 +96,9 @@ export interface WorkbenchStepAction {
     | 'read_api_data'
     | 'fetch_paginated'
     | 'export_excel'
-    | 'capture_screenshot';
+    | 'capture_screenshot'
+    | 'open_external_tab'
+    | 'human_handoff';
   element_id?: string;
   label?: string;
   container_text?: string;
@@ -427,6 +429,8 @@ export interface WorkbenchSessionDeliverableItem {
   kind: 'artifact' | 'attachment';
   size_bytes?: number;
   download_url?: string;
+  file_path?: string;
+  file_exists?: boolean;
   turn_id?: string;
   updated_at: number;
 }
@@ -475,9 +479,28 @@ export interface WorkbenchDeliverablesPageResponse {
   next_offset: number;
 }
 
+export interface WorkbenchFieldClarificationOption {
+  option_id: string;
+  label: string;
+}
+
+export interface WorkbenchFieldClarification {
+  question_id: string;
+  kind: string;
+  question?: string;
+  expires_at?: string;
+  options: WorkbenchFieldClarificationOption[];
+}
+
+export interface WorkbenchClarificationReply {
+  question_id: string;
+  option_id?: string;
+}
+
 export interface WorkbenchSessionDetailResponse {
   session: WorkbenchSessionSummary;
   messages: WorkbenchAssistantMessage[];
+  pending_clarification?: WorkbenchFieldClarification | null;
 }
 
 export type WorkbenchTurnOutcome =
@@ -507,6 +530,7 @@ export interface WorkbenchObservedRecipeCandidate {
   exclusions: string[];
   metric_labels: string[];
   replace_recipe_id?: string;
+  expected_digest?: string;
   ai_callable?: boolean;
   ai_description?: string;
 }
@@ -587,6 +611,7 @@ export interface WorkbenchTabChoice {
 export interface WorkbenchTurnRecovery {
   action:
     | 'continue_on_current_page'
+    | 'resume_collection'
     | 'switch_guided_mode'
     | 'edit_prompt'
     | 'retry'
@@ -606,6 +631,18 @@ export interface WorkbenchTurnRecovery {
   tab_token?: string;
   tab_options?: WorkbenchTabChoiceOption[];
   resume_ticket_id?: string;
+  resume_dataset_id?: string;
+  captured_pages?: number;
+  captured_rows?: number;
+  expected_rows?: number;
+  quick_options?: string[];
+}
+
+export interface WorkbenchOpenedTabRef {
+  tabId: string;
+  title: string;
+  url?: string;
+  sandbox: boolean;
 }
 
 export interface WorkbenchAssistantMessage {
@@ -660,6 +697,7 @@ export interface WorkbenchAssistantMessage {
   errorDetailKey?: string;
   turnOutcome?: WorkbenchTurnOutcome;
   recovery?: WorkbenchTurnRecovery;
+  clarification?: WorkbenchFieldClarification;
   verifiedInput?: import('./workbenchApi').VerifiedInput;
   recipeCandidate?: WorkbenchObservedRecipeCandidate;
   flowProposals?: WorkbenchFlowProposal[];
@@ -687,6 +725,7 @@ export interface WorkbenchAssistantMessage {
   usedVisualFallback?: boolean;
   riskFindings?: WorkbenchRiskFinding[];
   fillPlan?: WorkbenchFillPlanItem[];
+  oaReview?: import('./automationAdmission').OaDraftPrefillReviewCardModel;
   fillAppliedCount?: number | null;
   fillPlanGuard?: string | null;
   fillPlanTargetTabId?: string | null;
@@ -712,6 +751,7 @@ export interface WorkbenchAssistantMessage {
     metricLabels?: string[];
   } | null;
   attachments?: WorkbenchMessageAttachmentRef[];
+  openedTabs?: WorkbenchOpenedTabRef[];
   error?: boolean;
 }
 
@@ -829,6 +869,7 @@ export interface WorkbenchOpenTab {
   pinnedOrigin?: string | null;
   authStatus?: WorkbenchTabAuthStatus;
   authOrigins?: string[];
+  ownerDrawerTabId?: string | null;
 }
 
 export interface PersonalAppPayload {

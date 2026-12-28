@@ -15,11 +15,12 @@ import asyncio
 from dataclasses import dataclass
 import inspect
 import logging
+import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.genesis_workbench.agents import WorkbenchAgentOption
-from jiuwenswarm.genesis_workbench.datasets import load_dataset, sensitive_field
+from jiuwenswarm.genesis_workbench.datasets import ReadResult, load_dataset, sensitive_field
 from jiuwenswarm.genesis_workbench.egress_policy import (
     AppEgressParticipant,
     ModelEgressBinding,
@@ -30,12 +31,16 @@ from jiuwenswarm.genesis_workbench.observed_recipes import (
     ObservedRecipeStore,
     match_live_api_for_recipe,
 )
+from jiuwenswarm.genesis_workbench.reconciliation import (
+    reconcile_purchase_payment_difference,
+)
 from jiuwenswarm.genesis_workbench.resume_ticket import (
     CompletedTabStep,
     CrossTabResumeStore,
     CrossTabResumeTicket,
     InspectedTargetForm,
     WaitingTabStep,
+    build_oa_draft_prefill_plan,
 )
 from jiuwenswarm.genesis_workbench.tab_delegation import (
     TargetTabAssistantResolution,
@@ -51,12 +56,15 @@ from jiuwenswarm.genesis_workbench.tab_opening import (
 )
 from jiuwenswarm.genesis_workbench.task_execution import collect_browser_source
 from jiuwenswarm.genesis_workbench.task_planning import (
+    resolve_source_candidates,
     BrowserRead,
     NavigationTarget,
+    SourceContractError,
     TabFillTarget,
     TabReadPlan,
     TaskIntent,
     api_catalog,
+    enforce_tab_source_scope,
     select_tab_source,
     try_select_tab_source_deterministically,
 )
@@ -84,6 +92,7 @@ def authorize_open_tabs(
     web_origin: Callable[[Any], str],
     context_tab_id: str | None = None,
     require_current_catalog: bool = True,
+    known_app_origins: dict[str, list[str]] | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, list[str]]]:
     """Zero-trust server-side authorization of client-reported open tabs."""
     if not raw_open_tabs:
@@ -97,11 +106,16 @@ def authorize_open_tabs(
             distinct_other_apps.append(item_app)
     authorized_origins: dict[str, list[str]] = {}
     if not distinct_other_apps:
-        authorized_origins.update(resolve_read_targets(app_id, [], agent, require_current_catalog))
+        if isinstance(known_app_origins, dict) and known_app_origins.get(app_id):
+            authorized_origins[app_id] = list(known_app_origins[app_id])
+        else:
+            authorized_origins.update(resolve_read_targets(app_id, [], agent, require_current_catalog))
     else:
         for start in range(0, len(distinct_other_apps), 4):
             chunk = [{"app_id": aid} for aid in distinct_other_apps[start:start + 4]]
             authorized_origins.update(resolve_read_targets(app_id, chunk, agent, require_current_catalog))
+        if isinstance(known_app_origins, dict) and known_app_origins.get(app_id):
+            authorized_origins[app_id] = list(known_app_origins[app_id])
     authorized: list[dict[str, str]] = []
     for item in raw_open_tabs:
         item_app = item["app_id"]
@@ -596,6 +610,219 @@ async def prepare_fill_target(
     return True, inspected
 
 
+async def prepare_reconciled_oa_draft(
+    ctx: MultiSourceContext,
+    fill_target: TabFillTarget,
+    *,
+    orders: list[dict[str, Any]],
+    payments: list[dict[str, Any]],
+    orders_meta: dict[str, Any],
+    payments_meta: dict[str, Any],
+    source_app_ids: list[str],
+    allowed_source_app_ids: set[str],
+    resolved_fill: tuple[str, str, str] | None = None,
+    completed_steps: list[CompletedTabStep] | None = None,
+    resolved_tabs: list[tuple[str, str, str]] | None = None,
+    doc_generation: int = 1,
+    user_action_cap: str = "draft_only",
+    submit_authorized: bool = False,
+    allow_org_to_local: bool = False,
+    extra_fields: list[dict[str, Any]] | None = None,
+    currency: str = "CNY",
+    order_key_field: str = "order_no",
+    order_amount_field: str = "payable_yuan",
+    order_unit: str = "yuan",
+    payment_id_field: str = "payment_id",
+    payment_join_field: str = "source_order_no",
+    payment_amount_field: str = "net_paid_fen",
+    payment_unit: str = "fen",
+    order_key_rule: dict[str, Any] | None = None,
+    payment_key_rule: dict[str, Any] | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Run E-1 PO/payment reconciliation and build a verified E-2 OA draft prefill plan.
+
+    Blocks before ``prepare_fill_target`` whenever reconciliation cannot certify full coverage
+    or yields no eligible discrepancy rows, and keeps ``submit_authorized=False`` by default.
+    """
+    recon = reconcile_purchase_payment_difference(
+        orders=orders,
+        payments=payments,
+        orders_meta=orders_meta,
+        payments_meta=payments_meta,
+        currency=currency,
+        order_key_field=order_key_field,
+        order_amount_field=order_amount_field,
+        order_unit=order_unit,
+        payment_id_field=payment_id_field,
+        payment_join_field=payment_join_field,
+        payment_amount_field=payment_amount_field,
+        payment_unit=payment_unit,
+        order_key_rule=order_key_rule,
+        payment_key_rule=payment_key_rule,
+    )
+    if not recon.get("can_certify_full"):
+        reason = str(recon.get("blocking_reason") or "RECONCILIATION_NOT_CERTIFIED")
+        ctx.stop_plan(
+            "clarify",
+            f"核对未满足全量口径或需先澄清缺失条件（{reason}），已停止进入 OA 预填。",
+            stage="collecting",
+            recovery={"action": "edit_prompt", "original_prompt": ctx.user_prompt},
+        )
+        return False, {"reconciliation": recon, "inspected_form": None, "prefill_plan": None}
+
+    eligible_rows = list(recon.get("prefill_eligible_rows") or [])
+    if not eligible_rows:
+        ctx.stop_plan(
+            "clarify",
+            "未发现符合预填资格的差异行（异常项已隔离在复核列表），未进入 OA 预填。",
+            stage="collecting",
+            recovery={"action": "edit_prompt", "original_prompt": ctx.user_prompt},
+        )
+        return False, {"reconciliation": recon, "inspected_form": None, "prefill_plan": None}
+
+    if len(eligible_rows) != 1:
+        ctx.stop_plan("clarify", "请先选定一笔已核实的差额订单。", stage="collecting")
+        return False, {"reconciliation": recon, "inspected_form": None, "prefill_plan": None}
+    ok, inspected = await prepare_fill_target(
+        ctx, fill_target, resolved_fill=resolved_fill, completed_steps=completed_steps, resolved_tabs=resolved_tabs,
+    )
+    if not ok or inspected is None:
+        return False, {"reconciliation": recon, "inspected_form": inspected, "prefill_plan": None}
+
+    try:
+        plan = build_oa_draft_prefill_plan(
+            reconciliation=recon,
+            target_form=inspected,
+            source_app_ids=list(source_app_ids),
+            allowed_source_app_ids=set(allowed_source_app_ids),
+            doc_generation=doc_generation,
+            user_action_cap="authorized_submit" if user_action_cap == "authorized_submit" else "draft_only",
+            submit_authorized=submit_authorized,
+            allow_org_to_local=allow_org_to_local,
+            egress_envelope=getattr(ctx.collector, "active_egress_envelope", None),
+            extra_fields=extra_fields,
+        )
+    except WorkbenchError as exc:
+        ctx.stop_plan(
+            "clarify",
+            f"生成 OA 草稿预填计划受限（{exc.code}）：{exc.message}",
+            stage="collecting",
+            exc=exc,
+            recovery={"action": "edit_prompt", "original_prompt": ctx.user_prompt},
+        )
+        return False, {"reconciliation": recon, "inspected_form": inspected, "prefill_plan": None, "error_code": exc.code}
+
+    return True, {
+        "reconciliation": recon,
+        "inspected_form": inspected,
+        "prefill_plan": plan,
+    }
+
+
+def _purchase_reconciliation(prompt: str) -> bool:
+    return all(re.search(term, prompt, re.I) for term in (
+        r"采购|应付|验收订单|purchase|payable",
+        r"实付|支付|付款|已入账|payment|paid",
+        r"核对|差异|差额|对账|reconcil|difference",
+    ))
+
+
+def _oa_review_fields(plan: dict[str, Any], form: InspectedTargetForm) -> list[dict[str, Any]]:
+    """Bind a single reviewed discrepancy to unique, blank controls in the inspected document."""
+    aliases = {
+        "f_order_no": {"订单编号", "订单号", "采购订单号", "order_no", "order number"},
+        "f_diff_yuan": {"差额(元)", "差额（元）", "difference_yuan", "diff_yuan", "difference (cny)"},
+    }
+    if not form.fill_guard or len(plan["drafts"]) != 1 or plan["allow_submit"]:
+        return []
+    fields = []
+    for item in plan["drafts"][0]["fields"]:
+        names = aliases[item["field_id"]]
+        matches = [f for f in form.forms_for_prompt if any(
+            str(f.get(key) or "").strip().lower() in names for key in ("label", "name")
+        )]
+        if len(matches) != 1:
+            return []
+        target = matches[0]
+        fid = target["field_id"]
+        allowed = {"text", "textarea"} if item["kind"] == "text" else {"text", "number"}
+        if (fid not in form.valid_field_ids or target.get("disabled") or target.get("current_value")
+                or target.get("input_type") not in allowed or not item["proposed_value"]):
+            return []
+        fields.append({**item, "field_id": fid, "label": target["label"], "original_value": ""})
+    return fields if len({field["field_id"] for field in fields}) == 2 else []
+
+
+async def _prepare_purchase_review(
+    ctx: MultiSourceContext,
+    target: TabFillTarget,
+    steps: list[CompletedTabStep],
+    resolved_tabs: list[tuple[str, str, str]],
+    resolved_fill: tuple[str, str, str],
+) -> bool:
+    collector = ctx.collector
+
+    def clarify() -> bool:
+        ctx.stop_plan(
+            "clarify", "请确认两份全量来源的日期范围、订单号、币种、金额单位及 OA 空白字段后重试。",
+            stage="collecting", recovery={"action": "edit_prompt", "original_prompt": ctx.user_prompt},
+        )
+        return False
+
+    if len(steps) != 2 or len({s.dataset_id for s in steps}) != 2:
+        return clarify()
+    # Capture timestamps cannot prove a business accounting period.
+    if re.search(r"本月|上月|本周|今年|去年|季度|\d{4}[-年/]|(?:this|last) (?:month|year|quarter)", ctx.user_prompt, re.I):
+        return clarify()
+    await collector.require_dataset_sources([step.dataset_id for step in steps])
+    schemas = {
+        "orders": {"order_no", "payable_yuan", "acceptance_status", "currency"},
+        "payments": {"payment_id", "source_order_no", "net_paid_fen", "posting_status", "currency"},
+    }
+    sources = {}
+    for step in steps:
+        meta, rows = await asyncio.to_thread(load_dataset, collector.session_dir, step.dataset_id)
+        if (collector.read_target_tabs.get(step.tab_id) != step.app_id or meta["source_app_id"] != step.app_id
+                or meta.get("records_sha256") != step.records_sha256 or ReadResult.from_dataset(meta).scope != "snapshot"):
+            return clarify()
+        roles = [role for role, keys in schemas.items() if keys.issubset(meta["columns"])]
+        if len(roles) != 1 or roles[0] in sources or any(row.get("currency") != "CNY" for row in rows):
+            return clarify()
+        sources[roles[0]] = ({**meta, "captured_at": meta.get("created_at")}, rows)
+
+    ok, result = await prepare_reconciled_oa_draft(
+        ctx, target, orders=sources["orders"][1], payments=sources["payments"][1],
+        orders_meta=sources["orders"][0], payments_meta=sources["payments"][0],
+        source_app_ids=[step.app_id for step in steps], allowed_source_app_ids=set(collector.read_target_tabs.values()),
+        resolved_fill=resolved_fill, completed_steps=steps, resolved_tabs=resolved_tabs,
+    )
+    if not ok:
+        return False
+    form = result["inspected_form"]
+    fields = _oa_review_fields(result["prefill_plan"], form)
+    if not fields or (form.tab_id, form.app_id) != resolved_fill[:2]:
+        return clarify()
+    await collector.require_dataset_sources([step.dataset_id for step in steps])
+    for field in fields:
+        field["source_dataset_ref"] = " + ".join(step.dataset_id for step in steps)
+    collector.fill_plan = [
+        {"field_id": field["field_id"], "label": field["label"], "value": field["proposed_value"],
+         "source_reason": field["source_dataset_ref"]} for field in fields
+    ]
+    collector.fill_plan_target_tab_id = form.tab_id
+    collector.fill_plan_target_app_name = form.app_name
+    collector.requires_human_submit = True
+    collector.evidence.fill_plan_target_tab = form.tab_id
+    collector.evidence.fill_plan_count = len(fields)
+    collector.evidence.reconciled_sources = {step.dataset_id: step.records_sha256 for step in steps}
+    collector.emit_step(tool_op="workbench_query_datasets", label="采购付款差额核对")
+    collector.oa_draft_review = {
+        "fields": fields, "excluded_review_count": result["prefill_plan"]["excluded_review_count"],
+        "allow_submit": False, "submit_dispatched": 0,
+    }
+    return True
+
+
 async def run_multi_source_collection(
     ctx: MultiSourceContext,
     ms_intent: TaskIntent,
@@ -1078,10 +1305,29 @@ async def run_multi_source_collection(
                     break
 
         tab_url = str(prof.get("url") or "")
+        required_full = bool(ms_intent.full_scope or plan_item.full_scope)
+        effective_plan = (
+            plan_item.model_copy(update={"full_scope": True})
+            if required_full and not plan_item.full_scope
+            else plan_item
+        )
         allow_all = bool(ctx.exec_mode == "guided_auto" and "fetch_paginated" in collector.runtime_permissions)
+        # All three selectors must operate on the same host-authorized catalog.
+        candidates = resolve_source_candidates(
+            [{**api, "kind": "observed_api", "can_traverse": api.get("paginatable")}
+             for api in tab_api_choices],
+            required_full=required_full, allowed_permissions=collector.runtime_permissions, exec_mode=ctx.exec_mode,
+        )
+        eligible_ids = {api.get("reqId") for api in candidates["eligible"]}
+        tab_api_choices = [api for api in tab_api_choices if api.get("reqId") in eligible_ids]
+        if not tab_api_choices and not tbls and candidates["rejected"]:
+            denied = any(item.get("reject_reason") == "PERMISSION_DENIED" for item in candidates["rejected"])
+            collector.fail_collection("SOURCE_PERMISSION_DENIED" if denied else "SOURCE_MISSING", required_full=required_full)
+            ctx.stop_plan("policyBlocked" if denied else "sourceMissing", "当前来源无法满足权限或采集范围要求。", stage="collecting")
+            return False, collected_catalog
         chosen_source: BrowserRead | None = None
 
-        # Tier 1 (L0, 0-LLM): match saved ObservedRecipe for this app
+        # Tier 1 (L0, 0-LLM): match saved ObservedRecipe for this app (never let wide recipe widen scope)
         try:
             app_recipe_store = ObservedRecipeStore(
                 ctx.workspace_root, owner_key=ctx.owner_key, app_id=tab_aid,
@@ -1097,7 +1343,7 @@ async def run_multi_source_collection(
                         kind="api",
                         tab_id=tid,
                         req_id=str(m_api["reqId"]),
-                        all_pages=bool((plan_item.full_scope or rec.full_scope) and allow_all),
+                        all_pages=bool(required_full and allow_all),
                         items_path=rec.items_path or (str(m_api.get("itemsPath") or "").strip() or None),
                         page_param=rec.page_param or None,
                     )
@@ -1108,7 +1354,7 @@ async def run_multi_source_collection(
         # Tier 2 (0-LLM): deterministic unique aligned/list API or sole JSP DOM table
         if chosen_source is None:
             chosen_source = try_select_tab_source_deterministically(
-                plan_item,
+                effective_plan,
                 tid,
                 tab_api_choices,
                 tbls,
@@ -1126,7 +1372,7 @@ async def run_multi_source_collection(
             }
             sel = await select_tab_source(
                 ctx.planner_model,
-                plan_item,
+                effective_plan,
                 tab_ctx,
                 allow_all_pages=allow_all,
                 diag_context=ctx.diag_ctx,
@@ -1144,6 +1390,28 @@ async def run_multi_source_collection(
                 )
                 return False, collected_catalog
             chosen_source = sel
+
+        if chosen_source.tab_id != tid or (chosen_source.kind == "api" and chosen_source.req_id not in eligible_ids):
+            ctx.stop_plan("sourceMissing", "所选来源不在当前标签页的可用列表中。", stage="collecting")
+            return False, collected_catalog
+        # Shared scope & permission gate before any host bridge call (A-5)
+        try:
+            chosen_source = enforce_tab_source_scope(
+                chosen_source,
+                required_full=required_full,
+                exec_mode=ctx.exec_mode,
+                runtime_permissions=collector.runtime_permissions,
+                authorized_tabs=collector.read_target_tabs,
+            )
+        except SourceContractError as scope_exc:
+            collector.fail_collection(scope_exc.code, required_full=required_full)
+            ctx.stop_plan(
+                "policyBlocked" if scope_exc.code == "SOURCE_PERMISSION_DENIED" else "sourceMissing",
+                f"「{display_name}」无法满足采集范围与权限要求：{scope_exc}",
+                stage="collecting",
+                recovery={"action": "retry", "original_prompt": ctx.user_prompt},
+            )
+            return False, collected_catalog
 
         # Pure host collection into immutable ds_*
         try:
@@ -1212,6 +1480,11 @@ async def run_multi_source_collection(
 
     # Phase 2C: If multi_source also carries a cross-tab fill_target, navigate & Electron-inspect it.
     if ms_intent.fill_target is not None:
+        if resolved_fill and _purchase_reconciliation(ctx.user_prompt):
+            ok = await _prepare_purchase_review(
+                ctx, ms_intent.fill_target, completed_steps, resolved_tab_tuples, resolved_fill,
+            )
+            return ok, collected_catalog
         fill_ok, _inspected_form = await prepare_fill_target(
             ctx,
             ms_intent.fill_target,

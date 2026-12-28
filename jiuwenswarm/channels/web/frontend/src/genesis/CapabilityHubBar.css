@@ -111,7 +111,7 @@
   max-width: 248px;
   padding: 0 12px;
   border-radius: 9999px;
-  border: 1px solid rgba(var(--color-action-primary-rgb), 0.28);
+  border: 1px solid color-mix(in srgb, var(--color-action-primary) 28%, transparent);
   background: var(--color-action-primary-subtle);
   color: var(--color-action-primary);
   font-size: 12.5px;
@@ -136,7 +136,7 @@
 }
 
 .genesis-capability-bar__return-btn:hover {
-  background: rgba(var(--color-action-primary-rgb), 0.16);
+  background: color-mix(in srgb, var(--color-action-primary) 16%, transparent);
   border-color: var(--color-border-accent);
   color: var(--color-action-primary-hover);
   box-shadow: 0 1px 4px var(--color-action-primary-glow);
@@ -147,7 +147,7 @@
 }
 
 .genesis-capability-bar__return-btn:active {
-  background: rgba(var(--color-action-primary-rgb), 0.22);
+  background: color-mix(in srgb, var(--color-action-primary) 22%, transparent);
   box-shadow: none;
 }
 

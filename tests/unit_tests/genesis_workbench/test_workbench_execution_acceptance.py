@@ -626,6 +626,9 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
     if not modules:
         pytest.skip("Set SWARM_TEST_MODULES to installed Playwright and WorkPal's pinned MCP package")
     fixture_script = Path(__file__).resolve().parents[2] / "electron" / "workbench_runtime_browser_fixture.cjs"
+    if os.name == "nt":
+        # Chrome needs a resolvable Local AppData under pytest's private profile.
+        (Path(os.environ["USERPROFILE"]) / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
     with subprocess.Popen(
         ["node", str(fixture_script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
     ) as process:
@@ -1227,7 +1230,12 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
                     assert all(marker not in response.text for marker in ("Wrong register accepted", "event: turn.done", "event: ui.artifact"))
         finally:
             process.stdin.close()
-            await asyncio.to_thread(process.wait, timeout=10)
+            try:
+                await asyncio.to_thread(process.wait, timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                await asyncio.to_thread(process.wait, timeout=5)
+                raise
 
 
 async def test_dialogue_run_uses_same_durable_run_and_can_be_queried(tmp_path, monkeypatch):
@@ -3697,6 +3705,8 @@ async def test_p59_chromium_editor_roundtrip_registered_api(tmp_path, monkeypatc
     if not chrome or not (front / "node_modules/esbuild").is_dir():
         pytest.skip("Set WORKPAL_TEST_CHROMIUM and install frontend dependencies")
     playwright = pytest.importorskip("playwright.async_api")
+    if os.name == "nt":
+        (Path(os.environ["USERPROFILE"]) / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
     fixture = runtime_fixture(tmp_path, monkeypatch)
     binding = fixture.bridge.execution.draft_binding(APP, "default-general", "guided_auto")
     store = DraftStore(tmp_path, binding)
@@ -3720,9 +3730,11 @@ async def test_p59_chromium_editor_roundtrip_registered_api(tmp_path, monkeypatc
             mode="guided_auto" disabled={false} onTrial={(p, trial) => window.trial=trial}/>);
         window.openView(false);
       `,resolveDir:process.cwd(),loader:'tsx'},bundle:true,jsx:'automatic',platform:'browser',
+      loader:{'.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.woff':'empty','.woff2':'empty','.ttf':'empty'},
       plugins:[{name:'tabs',setup(build){
         build.onResolve({filter:/useWorkbenchStore$/}, () => ({path:'state',namespace:'mock'}));
         build.onLoad({filter:/.*/,namespace:'mock'}, () => ({contents:`
+          export const isElectronWorkbenchAvailable=()=> false;
           export const resolveEffectiveExecMode=()=> 'guided_auto';
           export const resolveEffectiveAgentId=()=> 'default-general';
           export const useWorkbenchStore=fn=>fn({activeTabId:'a',openTabs:[{tabId:'a',appId:'orders',title:'Orders'}],
@@ -3775,7 +3787,8 @@ async def test_p59_chromium_editor_roundtrip_registered_api(tmp_path, monkeypatc
             assert await by("workbench-group-g1").input_value() == "department"
             await by("workbench-freeze").click()
             await by("workbench-commit-settings").click()
-            await page.get_by_text("Order count · r2", exact=False).first.wait_for()
+            row = page.locator(".wfs-flow-item").filter(has_text="Order count")
+            await row.get_by_text("r2", exact=True).wait_for()
             await page.evaluate("window.openView(false)")
             await by("workbench-draft-select").click()
             await by("workbench-draft-value-s1.area").fill("West")

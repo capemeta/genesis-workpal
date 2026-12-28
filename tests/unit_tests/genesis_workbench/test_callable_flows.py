@@ -394,23 +394,21 @@ async def test_http_toggle_and_execute_proposal_guards(tmp_path: Path, monkeypat
         )
         assert evil.status_code == 403
 
-        # Sample trial: 3 rows, proposal tab/origin win over client-supplied tab.
+        # Without a durable parent, neither a sample nor a full run may dispatch a child.
         trial = await client.post(
             f"{API}/callable-flows/execute-proposal", headers=HEADERS,
             json={**body, "mode": "guided_auto", "execution_mode": "sample_trial", "tab_id": TAB_A},
         )
         assert trial.status_code == 200, trial.text
-        assert trial.json()["succeeded_rows"] == 3
-        assert len(calls) == 3
-        assert all(c["tab_id"] == TAB_B and c["expected_origin"] == ORIGIN_B for c in calls)
-        assert calls[0]["inputs"] == {"owner_name": "市民1", "owner_phone": "13800001001"}
-
-        calls.clear()
+        assert trial.json()["ok"] is False
+        assert trial.json()["not_started"] == 5
+        assert trial.json()["succeeded_rows"] == 0
+        assert calls == []
         full = await client.post(
             f"{API}/callable-flows/execute-proposal", headers=HEADERS,
             json={**body, "mode": "guided_auto", "execution_mode": "execute"},
         )
-        assert full.json()["succeeded_rows"] == 5 and len(calls) == 5
+        assert full.json()["not_started"] == 5 and calls == []
 
         owner_state["owner"] = "other-operator"
         other = await client.post(

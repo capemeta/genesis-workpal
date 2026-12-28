@@ -12,11 +12,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from uuid import uuid4
 from typing import Any, Callable, Iterator
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlencode
 
 import portalocker
 
@@ -25,7 +27,10 @@ from jiuwenswarm.common.paths import get_workspace_root_dir
 from jiuwenswarm.genesis_auth.oidc import get_genesis_auth_service
 from jiuwenswarm.genesis_library.storage import get_library_root
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
-from jiuwenswarm.genesis_workbench.file_parser import get_default_downloads_dirs
+from jiuwenswarm.genesis_workbench.file_parser import (
+    get_default_downloads_dirs,
+    is_forbidden_download_suffix,
+)
 from jiuwenswarm.genesis_workbench.session_storage import check_storage_growth, session_storage_summary
 
 logger = logging.getLogger(__name__)
@@ -115,7 +120,12 @@ def claim_desktop(root: Path | None = None) -> Iterator[None]:
     base = _sessions_root(root)
     directory = base / ".leases"
     directory.mkdir(exist_ok=True)
-    lock = portalocker.Lock(str(directory / "desktop.lock"), mode="a", timeout=0, fail_when_locked=True)
+    # On Windows the kernel can release byte-range locks just after process termination.
+    # Only retry the OS lock. Never remove a lease file or bypass a live owner.
+    lock = portalocker.Lock(
+        str(directory / "desktop.lock"), mode="a", timeout=0.1 if os.name == "nt" else 0,
+        check_interval=0.01, fail_when_locked=os.name != "nt",
+    )
     try:
         lock.acquire()
     except portalocker.exceptions.LockException as exc:
@@ -498,8 +508,8 @@ def _count_session_assets(messages: list[dict[str, Any]]) -> tuple[int, int]:
 
 def _safe_relative_download_url(raw: Any) -> str:
     url = str(raw or "").strip()
-    if url.startswith("/api/genesis/workbench/"):
-        return url[:512]
+    if url.startswith("/api/genesis/workbench/") or url.startswith("/api/genesis/automation/"):
+        return url[:1024]
     return ""
 
 
@@ -945,6 +955,223 @@ def list_app_sessions(
     )["sessions"]
 
 
+def _build_verified_history_artifact_url(session_id: str, turn_id: str, artifact_ref: str) -> str:
+    if not session_id or not turn_id or not artifact_ref:
+        return ""
+    qs = urlencode(
+        {
+            "wb_session_id": session_id,
+            "turn_id": turn_id,
+            "artifact_ref": artifact_ref,
+        }
+    )
+    return f"/api/genesis/workbench/runtime/history-artifact?{qs}"
+
+
+def _build_automation_download_url_if_allowed(
+    resolved_path: Path,
+    *,
+    session_dir: Path,
+) -> str:
+    """Build /api/genesis/automation/download-artifact URL when the path is served by that endpoint."""
+    try:
+        from jiuwenswarm.genesis_automation.excel_exporter import (
+            _ALLOWED_ARCHIVE_SUFFIXES,
+            _runs_root,
+        )
+
+        if resolved_path.suffix.lower() not in _ALLOWED_ARCHIVE_SUFFIXES:
+            return ""
+        resolved_session = session_dir.resolve()
+        in_session = resolved_path == resolved_session or resolved_session in resolved_path.parents
+        in_runs = False
+        if not in_session:
+            runs_root = _runs_root(None).resolve()
+            in_runs = resolved_path == runs_root or runs_root in resolved_path.parents
+        if not (in_session or in_runs):
+            return ""
+        return f"/api/genesis/automation/download-artifact?{urlencode({'file_path': str(resolved_path)})}"
+    except Exception:
+        return ""
+
+
+def _resolve_upload_url_to_local_path(session_dir: Path, download_url: str, wb_session_id: str) -> str:
+    """Map /api/genesis/workbench/sessions/<sid>/files/uploads/<name> back to its local path when present."""
+    prefix = f"/api/genesis/workbench/sessions/{wb_session_id}/files/uploads/"
+    if not download_url.startswith(prefix):
+        return ""
+    rest = download_url[len(prefix) :].split("?", 1)[0].split("#", 1)[0]
+    clean_name = Path(unquote(rest).strip()).name
+    if not clean_name or ".." in clean_name:
+        return ""
+    uploads_dir = (session_dir / "uploads").resolve()
+    candidate = (uploads_dir / clean_name).resolve()
+    if candidate.parent == uploads_dir and candidate.is_file():
+        return str(candidate)
+    return ""
+
+
+def _extract_session_deliverables_for_gallery(
+    session_dir: Path,
+    meta: dict[str, Any],
+    *,
+    owner_key: str,
+    app_id: str,
+) -> list[dict[str, Any]]:
+    """Extract deliverable entries with live preview URLs and verified local file paths for the gallery."""
+    messages_path = session_dir / "messages.json"
+    try:
+        if not messages_path.is_file() or messages_path.resolve(strict=True) != messages_path:
+            return _read_session_deliverables(session_dir, meta, max_items=None)
+        raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
+        return _read_session_deliverables(session_dir, meta, max_items=None)
+    if not isinstance(raw_messages, list):
+        return []
+
+    wb_session_id = str(meta.get("wb_session_id") or session_dir.name)
+    annotated = _annotate_message_file_availability(raw_messages, session_dir=session_dir)
+    annotated = _annotate_history_evidence(
+        annotated,
+        session_dir,
+        owner_key=owner_key,
+        app_id=app_id or None,
+    )
+    allowed_roots = _allowed_asset_roots(session_dir)
+
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for msg in reversed(annotated):
+        if not isinstance(msg, dict) or msg.get("continuedFromSessionId"):
+            continue
+        turn_id = str(msg.get("runtimeTurnId") or "").strip()[:120]
+        msg_ts = int(msg.get("createdAt") or 0)
+
+        def _append_artifact(art: dict[str, Any]) -> None:
+            name = Path(str(art.get("filename") or "").strip()).name[:160]
+            if not name:
+                return
+            key = ("artifact", name)
+            if key in seen:
+                return
+            seen.add(key)
+
+            raw_fp = str(art.get("file_path") or "").strip()
+            history_ref = str(art.get("historyArtifactRef") or "").strip()
+            receipt_sid = str(art.get("receiptSessionId") or wb_session_id).strip()
+            integrity = str(art.get("historyIntegrity") or "")
+            explicit_missing = art.get("file_exists") is False or integrity == "changed"
+
+            resolved_local_path = ""
+            file_exists: bool | None = None
+            requires_receipt = False
+            if explicit_missing:
+                file_exists = False
+            elif raw_fp:
+                if _is_existing_allowed_file(raw_fp, allowed_roots):
+                    resolved_obj = Path(raw_fp).expanduser().resolve()
+                    try:
+                        rel_in_session = resolved_obj.relative_to(session_dir.resolve())
+                        requires_receipt = requires_delivery_receipt(rel_in_session)
+                    except ValueError:
+                        requires_receipt = False
+                    if requires_receipt and not history_ref:
+                        # Controlled report without a valid publication receipt (e.g. outdated source policy)
+                        # must NOT bypass verified history-artifact checks via automation download-artifact.
+                        file_exists = False
+                    else:
+                        resolved_local_path = str(resolved_obj)
+                        file_exists = True
+                else:
+                    file_exists = False
+
+            download_url = ""
+            if not explicit_missing and file_exists is not False:
+                if history_ref and turn_id:
+                    download_url = _build_verified_history_artifact_url(receipt_sid, turn_id, history_ref)
+                if not download_url and not requires_receipt:
+                    download_url = _safe_relative_download_url(art.get("download_url"))
+                if not download_url and not requires_receipt and resolved_local_path:
+                    download_url = _build_automation_download_url_if_allowed(
+                        Path(resolved_local_path),
+                        session_dir=session_dir,
+                    )
+
+            entry: dict[str, Any] = {"filename": name, "kind": "artifact"}
+            size_bytes = art.get("size_bytes")
+            if isinstance(size_bytes, int) and size_bytes >= 0:
+                entry["size_bytes"] = size_bytes
+            if download_url:
+                entry["download_url"] = download_url
+            if resolved_local_path:
+                entry["file_path"] = resolved_local_path
+            if file_exists is not None:
+                entry["file_exists"] = file_exists
+            if turn_id:
+                entry["turn_id"] = turn_id
+            if msg_ts > 0:
+                entry["created_at"] = msg_ts
+            items.append(entry)
+
+        def _append_attachment(att: dict[str, Any]) -> None:
+            name = Path(str(att.get("filename") or "").strip()).name[:160]
+            if not name:
+                return
+            key = ("attachment", name)
+            if key in seen:
+                return
+            seen.add(key)
+
+            download_url = _safe_relative_download_url(att.get("download_url"))
+            raw_local = str(att.get("local_path") or "").strip()
+            if not raw_local and download_url:
+                raw_local = _resolve_upload_url_to_local_path(session_dir, download_url, wb_session_id)
+
+            resolved_local_path = ""
+            file_exists: bool | None = None
+            if raw_local:
+                if _is_existing_allowed_file(raw_local, allowed_roots):
+                    resolved_local_path = str(Path(raw_local).expanduser().resolve())
+                    file_exists = True
+                else:
+                    file_exists = False
+            elif download_url:
+                file_exists = True
+
+            entry: dict[str, Any] = {"filename": name, "kind": "attachment"}
+            size_bytes = att.get("size_bytes")
+            if isinstance(size_bytes, int) and size_bytes >= 0:
+                entry["size_bytes"] = size_bytes
+            if download_url:
+                entry["download_url"] = download_url
+            if resolved_local_path:
+                entry["file_path"] = resolved_local_path
+            if file_exists is not None:
+                entry["file_exists"] = file_exists
+            if turn_id:
+                entry["turn_id"] = turn_id
+            if msg_ts > 0:
+                entry["created_at"] = msg_ts
+            items.append(entry)
+
+        excel_art = msg.get("excelArtifact")
+        if isinstance(excel_art, dict):
+            _append_artifact(excel_art)
+        arts = msg.get("artifacts")
+        if isinstance(arts, list):
+            for art in arts:
+                if isinstance(art, dict):
+                    _append_artifact(art)
+        atts = msg.get("attachments")
+        if isinstance(atts, list):
+            for att in atts:
+                if isinstance(att, dict):
+                    _append_attachment(att)
+
+    return items
+
+
 def list_app_deliverables(
     app_id: str,
     *,
@@ -987,9 +1214,14 @@ def list_app_deliverables(
         source_val = str(identity.get("binding_source") or "personal")
         if clean_source and source_val != clean_source:
             continue
-        entries = _read_session_deliverables(child, meta, max_items=None)
+        entries = _extract_session_deliverables_for_gallery(
+            child,
+            meta,
+            owner_key=owner,
+            app_id=clean_app_id,
+        )
         for entry in entries:
-            item = {
+            item: dict[str, Any] = {
                 "wb_session_id": str(meta.get("wb_session_id") or child.name),
                 "session_title": str(meta.get("title") or ""),
                 "agent_name": str(meta.get("agent_name") or ""),
@@ -999,9 +1231,12 @@ def list_app_deliverables(
                 "kind": str(entry.get("kind") or "artifact"),
                 "size_bytes": entry.get("size_bytes"),
                 "download_url": entry.get("download_url") or "",
+                "file_path": entry.get("file_path") or "",
                 "turn_id": entry.get("turn_id") or "",
                 "updated_at": int(entry.get("created_at") or meta.get("updated_at") or 0),
             }
+            if "file_exists" in entry:
+                item["file_exists"] = bool(entry["file_exists"])
             if query_lower:
                 hay = f"{item['filename']} {item['session_title']} {item['agent_name']}".lower()
                 if query_lower not in hay:
@@ -1222,11 +1457,63 @@ def _load_turn_journal_evidence(
     return terminal_events, outdated_sources, published_files
 
 
+def _sanitize_history_recipe_candidate(
+    raw: Any,
+    expected_app_id: str | None,
+) -> dict[str, Any] | None:
+    """Validate and sanitize a persisted recipeCandidate for historical preview reuse.
+
+    Only preserves desensitized structural blueprint fields (never business rows or tokens),
+    and strictly enforces same-app ownership against the session's bound app_id.
+    """
+    if not isinstance(raw, dict):
+        return None
+    cand_app_id = str(raw.get("app_id") or "").strip()
+    if not cand_app_id:
+        return None
+    if expected_app_id and cand_app_id != expected_app_id:
+        return None
+    suggested_name = str(raw.get("suggested_name") or raw.get("name") or "").strip()[:60]
+    if not suggested_name:
+        return None
+    from .observed_recipes import SaveObservedRecipeRequest
+
+    allowed_req_keys = {
+        "app_id", "app_name", "original_prompt", "menu_path", "nav_fingerprint",
+        "target_url_path", "target_route_template", "api_url_path", "items_path",
+        "page_param", "full_scope", "scope_mode", "fixed_scope_filters", "version",
+        "metrics", "deliverables", "field_labels", "exclusions",
+        "replace_recipe_id", "expected_digest", "ai_callable", "ai_description",
+    }
+    req_payload: dict[str, Any] = {"name": suggested_name}
+    for key in allowed_req_keys:
+        if key in raw and raw[key] is not None:
+            req_payload[key] = raw[key]
+    try:
+        validated = SaveObservedRecipeRequest.model_validate(req_payload)
+    except Exception:
+        return None
+    dumped = validated.model_dump(mode="json", exclude_none=True)
+    dumped.pop("name", None)
+    raw_labels = raw.get("metric_labels")
+    metric_labels = (
+        [str(item).strip()[:80] for item in raw_labels if isinstance(item, str) and item.strip()][:10]
+        if isinstance(raw_labels, list)
+        else []
+    )
+    return {
+        "suggested_name": validated.name,
+        **dumped,
+        "metric_labels": metric_labels,
+    }
+
+
 def _annotate_history_evidence(
     messages: list[dict[str, Any]],
     session_dir: Path,
     *,
     owner_key: str | None = None,
+    app_id: str | None = None,
 ) -> list[dict[str, Any]]:
     # Browser-provided completion, coverage and file flags are presentation data.
     terminal_events, outdated_sources, published_files = _load_turn_journal_evidence(session_dir)
@@ -1276,7 +1563,11 @@ def _annotate_history_evidence(
         message.pop("verificationCandidate", None)
         message.pop("taskPlan", None)
         message.pop("verifiedInput", None)
-        message.pop("recipeCandidate", None)
+        raw_recipe_candidate = message.pop("recipeCandidate", None)
+        if recorded == "turn.done" and not continued_from:
+            safe_candidate = _sanitize_history_recipe_candidate(raw_recipe_candidate, app_id)
+            if safe_candidate is not None:
+                message["recipeCandidate"] = safe_candidate
         message["historyVerification"] = "unknown"
         message["historyExecution"] = {
             "turn.done": "ended", "turn.incomplete": "incomplete", "turn.blocked": "blocked",
@@ -1400,7 +1691,25 @@ def get_session_detail(
         raw_messages if isinstance(raw_messages, list) else [],
         session_dir=session_dir,
     )
-    return {"session": enriched_meta, "messages": _annotate_history_evidence(messages, session_dir, owner_key=owner)}
+    from jiuwenswarm.genesis_workbench.field_clarification import PendingClarificationStore
+
+    clar_store = PendingClarificationStore(session_dir)
+    pending_clarification = clar_store.project_public_card(
+        clar_store.load(),
+        is_original_session=True,
+        owner_key=owner,
+        app_id=str(binding.get("app_id") or ""),
+    )
+    return {
+        "session": enriched_meta,
+        "messages": _annotate_history_evidence(
+            messages,
+            session_dir,
+            owner_key=owner,
+            app_id=str(binding.get("app_id") or "") or None,
+        ),
+        **({"pending_clarification": pending_clarification} if pending_clarification is not None else {}),
+    }
 
 
 def delete_session(
@@ -1451,44 +1760,255 @@ def resolve_session_file(
         return target, mime
 
 
+def open_session_local_file(
+    wb_session_id: str,
+    file_path: str,
+    *,
+    owner_key: str | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Open an owned session deliverable or attachment with the OS default application."""
+    cleaned = str(file_path or "").strip()
+    if not cleaned:
+        raise WorkbenchError(400, "INVALID_FILE_PATH", "文件路径不能为空")
+    owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    with _HISTORY_LOCK:
+        session_dir, _binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
+    allowed_roots = _allowed_asset_roots(session_dir)
+    if not _is_existing_allowed_file(cleaned, allowed_roots):
+        raise WorkbenchError(404, "FILE_NOT_FOUND", "文件不存在或已被移动")
+    target = Path(cleaned).expanduser().resolve(strict=True)
+    if is_forbidden_download_suffix(target):
+        raise WorkbenchError(403, "FORBIDDEN_FILE_TYPE", "不支持直接打开可执行或脚本文件")
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+    except Exception as exc:  # noqa: BLE001
+        raise WorkbenchError(500, "OPEN_LOCAL_FILE_FAILED", f"调用系统默认程序打开文件失败：{exc}") from exc
+    return {"ok": True, "path": str(target)}
+
+
 _GENERIC_STEP_RESULTS = frozenset({"浏览器工具执行成功", "执行成功"})
 _MAX_HISTORY_CONTENT_CHARS = 1600
 _MAX_HISTORY_STEP_SUMMARY_CHARS = 320
+_UNKNOWN_WRITE_STATUSES = frozenset({"unknown", "pending_reconcile", "unverified", "ambiguous"})
+
+
+def _collect_verified_pending_unknown_writes(session_dir: Path) -> list[str]:
+    """Read host-persisted automation run/ledger state under session_dir for unresolved writes (G3-07, G3-08)."""
+    notes: list[str] = []
+    if not session_dir.is_dir():
+        return notes
+    candidate_dirs = (
+        session_dir / "automation_runs",
+        session_dir / "runs",
+        session_dir / "batches",
+    )
+    for root in candidate_dirs:
+        if not root.is_dir():
+            continue
+        try:
+            files = sorted(root.rglob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            continue
+        for fp in files[:16]:
+            try:
+                if fp.resolve(strict=True) != fp:
+                    continue
+                payload = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            run_id = str(payload.get("run_id") or fp.stem)[:32]
+            unknown_count = 0
+            raw_counts = payload.get("counts")
+            if isinstance(raw_counts, dict):
+                for key in ("unknown", "pending_reconcile", "unverified", "unknown_rows"):
+                    val = raw_counts.get(key)
+                    if type(val) is int and val > 0:
+                        unknown_count += val
+            if unknown_count == 0 and isinstance(payload.get("unknown_rows"), list):
+                unknown_count = len(payload["unknown_rows"])
+            if unknown_count == 0 and isinstance(payload.get("rows"), list):
+                unknown_count = sum(
+                    1
+                    for row in payload["rows"]
+                    if isinstance(row, dict) and str(row.get("status") or "").lower() in _UNKNOWN_WRITE_STATUSES
+                )
+            run_status = str(payload.get("status") or "").lower()
+            if unknown_count > 0:
+                notes.append(f"待核对写入:{run_id}({unknown_count}条未知，不可重提)")
+            elif run_status in _UNKNOWN_WRITE_STATUSES:
+                notes.append(f"未核验执行:{run_id}({run_status})")
+            if len(notes) >= 3:
+                return notes
+    return notes
+
+
+def _collect_active_waiting_state(session_dir: Path) -> str:
+    """Return a concise host-verified waiting-choice notice when an active pending clarification exists."""
+    from jiuwenswarm.genesis_workbench.field_clarification import PendingClarificationStore
+
+    store = PendingClarificationStore(session_dir)
+    rec = store.load()
+    if not isinstance(rec, dict) or rec.get("status") != "pending" or store.is_expired(rec):
+        return ""
+    labels = [
+        str(o.get("label") or "").strip()
+        for o in (rec.get("options") or [])[:4]
+        if isinstance(o, dict) and str(o.get("label") or "").strip()
+    ]
+    if labels:
+        return f"待用户选择字段:{'/'.join(labels)}"
+    q = re.sub(r"\s+", " ", str(rec.get("question") or "").strip())[:60]
+    return f"待用户确认:{q}" if q else ""
+
+
+def _trim_segment(text: str, limit: int) -> str:
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if limit <= 0 or not clean:
+        return ""
+    if len(clean) <= limit:
+        return clean
+    if limit <= 1:
+        return clean[:limit]
+    return clean[: limit - 1].rstrip() + "…"
+
+
+def build_priority_history_summary(
+    raw_trace: Any = None,
+    *,
+    pending_unknown_writes: list[str] | None = None,
+    waiting_choice: str | None = None,
+    pause_reason: str | None = None,
+    goal_summary: str | None = None,
+    max_chars: int = _MAX_HISTORY_STEP_SUMMARY_CHARS,
+) -> str:
+    """Build a bounded <=320-char factual summary preserving key facts by strict 4-tier priority (G3-07, G3-08).
+
+    Priority tiers:
+      1. Verified pending unknown writes / unverified batches (never displaced by step logs)
+      2. Active waiting user choice or explicit pause reason
+      3. Recent executed steps (tail-first so latest progress survives truncation, deduped)
+      4. Goal / background summary (filled only if budget remains)
+    """
+    budget = max(32, int(max_chars))
+    segments: list[str] = []
+    remaining = budget
+
+    def _append_seg(seg: str) -> None:
+        nonlocal remaining
+        clean = re.sub(r"\s+", " ", str(seg or "")).strip()
+        if not clean or remaining <= 0:
+            return
+        sep = " | " if segments else ""
+        if len(sep) >= remaining:
+            return
+        avail = remaining - len(sep)
+        fitted = _trim_segment(clean, avail)
+        if fitted:
+            segments.append(fitted)
+            remaining -= len(sep) + len(fitted)
+
+    # Tier 1: Host-verified unresolved/unknown writes (highest priority)
+    unknown_items = [
+        re.sub(r"\s+", " ", str(item or "")).strip()
+        for item in (pending_unknown_writes or [])
+        if str(item or "").strip()
+    ]
+    if unknown_items:
+        _append_seg("; ".join(unknown_items[:3]))
+
+    # Tier 2: Active waiting choice / pause reason
+    wait_parts: list[str] = []
+    if waiting_choice and str(waiting_choice).strip():
+        wait_parts.append(str(waiting_choice).strip())
+    if pause_reason and str(pause_reason).strip():
+        wait_parts.append(f"暂停:{str(pause_reason).strip()}")
+    if wait_parts:
+        _append_seg("; ".join(wait_parts))
+
+    # Tier 3: Recent executed steps (tail-first, consecutive duplicates collapsed)
+    step_entries: list[str] = []
+    if isinstance(raw_trace, list):
+        for item in raw_trace:
+            if not isinstance(item, dict):
+                continue
+            label = re.sub(r"\s+", " ", str(item.get("label") or item.get("type") or "").strip())[:52]
+            if not label:
+                continue
+            status = str(item.get("status") or "").strip().lower()
+            raw_result = re.sub(r"\s+", " ", str(item.get("result") or "").strip())[:64]
+            detail = ""
+            if raw_result and raw_result not in _GENERIC_STEP_RESULTS and raw_result != label:
+                detail = raw_result
+            elif status == "error":
+                detail = "失败"
+            elif status == "skipped":
+                detail = "已中止"
+            elif status == "waiting_approval":
+                detail = "待确认"
+            entry = f"{label}({detail})" if detail else label
+            if step_entries and step_entries[-1] == entry:
+                continue
+            step_entries.append(entry)
+
+    if step_entries and remaining > 8:
+        sep_len = 3 if segments else 0
+        step_budget = remaining - sep_len
+        if step_budget > 6:
+            # Select tail-first (newest steps first), then restore chronological order
+            chosen_rev: list[str] = []
+            used = 0
+            for entry in reversed(step_entries):
+                arrow_len = 3 if chosen_rev else 0
+                if used + arrow_len + len(entry) <= step_budget:
+                    chosen_rev.append(entry)
+                    used += arrow_len + len(entry)
+                elif not chosen_rev:
+                    chosen_rev.append(_trim_segment(entry, step_budget))
+                    break
+                else:
+                    omitted_count = len(step_entries) - len(chosen_rev)
+                    prefix = f"…前{omitted_count}步→"
+                    if used + len(prefix) <= step_budget:
+                        chosen_rev.append(prefix[:-1])
+                    break
+            step_text = " → ".join(reversed(chosen_rev))
+            _append_seg(step_text)
+
+    # Tier 4: Goal / background (lowest priority, only if budget remains)
+    if goal_summary and str(goal_summary).strip() and remaining > 12:
+        _append_seg(f"目标:{str(goal_summary).strip()}")
+
+    result = " | ".join(segments)
+    if len(result) > budget:
+        result = _trim_segment(result, budget)
+    return result
 
 
 def _summarize_step_trace(raw_trace: Any, *, max_steps: int = 6) -> str:
     """Build a compact, bounded summary of executed steps for cold-start context recovery."""
-    if not isinstance(raw_trace, list) or not raw_trace:
-        return ""
-    entries: list[str] = []
-    for item in raw_trace:
-        if not isinstance(item, dict):
-            continue
-        label = re.sub(r"\s+", " ", str(item.get("label") or item.get("type") or "").strip())[:60]
-        if not label:
-            continue
-        status = str(item.get("status") or "").strip().lower()
-        raw_result = re.sub(r"\s+", " ", str(item.get("result") or "").strip())[:80]
-        detail = ""
-        if raw_result and raw_result not in _GENERIC_STEP_RESULTS and raw_result != label:
-            detail = raw_result
-        elif status == "error":
-            detail = "失败"
-        elif status == "skipped":
-            detail = "已中止"
-        entry = f"{label}({detail})" if detail else label
-        if entries and entries[-1] == entry:
-            continue
-        entries.append(entry)
-    if not entries:
-        return ""
-    if len(entries) > max_steps:
-        omitted = len(entries) - max_steps
-        entries = [*entries[: max_steps - 2], f"…略去{omitted}步…", *entries[-2:]]
-    summary = " → ".join(entries)
-    if len(summary) > _MAX_HISTORY_STEP_SUMMARY_CHARS:
-        summary = summary[: _MAX_HISTORY_STEP_SUMMARY_CHARS - 1].rstrip() + "…"
-    return summary
+    del max_steps  # Tail-first priority packing handles variable trace lengths within 320 chars.
+    return build_priority_history_summary(raw_trace, max_chars=_MAX_HISTORY_STEP_SUMMARY_CHARS)
+
+
+def _is_existing_session_file(session_dir: Path, raw_path: str) -> bool:
+    """Verify a persisted artifact file still exists within session_dir (prevents expired/foreign paths, G3-08)."""
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return False
+    try:
+        resolved_root = session_dir.resolve(strict=True)
+        candidate = Path(clean).resolve(strict=True)
+        return candidate.is_file() and candidate.is_relative_to(resolved_root)
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def load_recent_history_turns(
@@ -1507,8 +2027,17 @@ def load_recent_history_turns(
         return []
     if not isinstance(raw, list):
         return []
+
+    verified_unknown_writes = _collect_verified_pending_unknown_writes(session_dir)
+    active_waiting = _collect_active_waiting_state(session_dir)
     turns: list[dict[str, Any]] = []
-    for msg in raw[-max(1, limit):]:
+    sliced = raw[-max(1, limit):]
+    last_assistant_idx = max(
+        (idx for idx, m in enumerate(sliced) if isinstance(m, dict) and str(m.get("role") or "") == "assistant"),
+        default=-1,
+    )
+
+    for idx, msg in enumerate(sliced):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "")
@@ -1523,13 +2052,28 @@ def load_recent_history_turns(
                 files.append(f"附件:{att['filename']}")
         for art in msg.get("artifacts") or []:
             if isinstance(art, dict) and art.get("filename"):
-                fp = str(art.get("file_path") or "") if emit_paths else ""
+                raw_fp = str(art.get("file_path") or "")
+                fp = raw_fp if (emit_paths and _is_existing_session_file(session_dir, raw_fp)) else ""
                 files.append(f"产物:{art['filename']}({fp})" if fp else f"产物:{art['filename']}")
         excel_art = msg.get("excelArtifact")
         if isinstance(excel_art, dict) and excel_art.get("filename"):
-            fp = str(excel_art.get("file_path") or "") if emit_paths else ""
+            raw_fp = str(excel_art.get("file_path") or "")
+            fp = raw_fp if (emit_paths and _is_existing_session_file(session_dir, raw_fp)) else ""
             files.append(f"Excel:{excel_art['filename']}({fp})" if fp else f"Excel:{excel_art['filename']}")
-        steps = _summarize_step_trace(msg.get("stepTrace")) if role == "assistant" else ""
+        steps = ""
+        if role == "assistant":
+            pause_reason = str(msg.get("errorCode") or msg.get("errorDetailKey") or "").strip() or None
+            is_latest_assistant = idx == last_assistant_idx
+            steps = build_priority_history_summary(
+                msg.get("stepTrace"),
+                pending_unknown_writes=verified_unknown_writes if is_latest_assistant else None,
+                waiting_choice=active_waiting if is_latest_assistant else None,
+                pause_reason=pause_reason,
+                max_chars=_MAX_HISTORY_STEP_SUMMARY_CHARS,
+            )
+            # G3-08: Never allow unverified model completion claims to mask host-verified pending unknown writes!
+            if is_latest_assistant and verified_unknown_writes and content:
+                content = f"[宿主事实提示：以下记录含待核对写入，历史文本不可当作最终业务生效依据] {content}"[:_MAX_HISTORY_CONTENT_CHARS]
         if content or files or steps:
             turn: dict[str, Any] = {"role": role, "content": content, "files": files}
             if steps:
@@ -1537,6 +2081,18 @@ def load_recent_history_turns(
             if is_continued:
                 turn["continued"] = True
             turns.append(turn)
+
+    # If the session has host-verified pending unknown writes or waiting choice but no assistant turn in the slice,
+    # append a synthetic host-fact assistant turn so cold-start & fallback paths never drop Tier 1/2 facts.
+    if (verified_unknown_writes or active_waiting) and last_assistant_idx == -1:
+        host_summary = build_priority_history_summary(
+            None,
+            pending_unknown_writes=verified_unknown_writes,
+            waiting_choice=active_waiting,
+            max_chars=_MAX_HISTORY_STEP_SUMMARY_CHARS,
+        )
+        if host_summary:
+            turns.append({"role": "assistant", "content": "[宿主事实摘要]", "files": [], "steps": host_summary})
     return turns
 
 

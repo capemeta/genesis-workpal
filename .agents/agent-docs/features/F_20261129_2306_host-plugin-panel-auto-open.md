@@ -55,13 +55,13 @@ design_note: 对话内经全链路源码走读后确认的小范围协议信封�
 ## 关联依据
 
 - 设计：无独立 `D` 文档（在既有右侧面板发现与导航架构上直接演进）。
-- spec / 模块特性依据：[S_17 WebUI 组件 Props 权威规约 §2.5](../../jiuwenswarm/extensions_v2/docs/specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件)、[F_03 右侧工作区插件页签与空白页](../../jiuwenswarm/channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md)、[F_06 渲染服务](../../jiuwenswarm/extensions_v2/docs/features/F_06_render-service.md)、[F_08 前端渲染](../../jiuwenswarm/extensions_v2/docs/features/F_08_frontend-render.md)。
+- spec / 模块特性依据：S_17 WebUI 组件 Props 权威规约 §2.5（历史引用 `../../jiuwenswarm/extensions_v2/docs/specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件`，原文当前不可用）、F_03 右侧工作区插件页签与空白页（历史引用 `../../jiuwenswarm/channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md`，原文当前不可用）、F_06 渲染服务（历史引用 `../../jiuwenswarm/extensions_v2/docs/features/F_06_render-service.md`，原文当前不可用）、F_08 前端渲染（历史引用 `../../jiuwenswarm/extensions_v2/docs/features/F_08_frontend-render.md`，原文当前不可用）。
 - 日期：2026-11-29。
 - 实际实施范围：打通前端宿主主动打开 `conversation.panel.right` 插件页签的公共入口（`requestHostPanelOpen`、`useWebUIPanels().openPanel`），支持 `UiRenderInput` / `RenderFrame` 信封级 `open_when` 阶段声明、前端实时 WebSocket 信号采集、单会话自动唤起去重、多插件 FIFO 队列及 `tool.done` / `file` 定向单包刷新。
 
 ## 决策归属与关系
 
-续写 [F_03](../../jiuwenswarm/channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md) 与 [F_08](../../jiuwenswarm/extensions_v2/docs/features/F_08_frontend-render.md)：
+续写 F_03（历史引用 `../../jiuwenswarm/channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md`，原文当前不可用） 与 F_08（历史引用 `../../jiuwenswarm/extensions_v2/docs/features/F_08_frontend-render.md`，原文当前不可用）：
 - 原“初次 `ui.ready` 发现仅收集目录、不自动挂出页签”及“同包 `Button.openPanel` 显式打开”结论继续有效；
 - 新增宿主级可编程打开接口与 `open_when` 实时阶段信号匹配能力，解除右侧插件只能由用户点击 `+` 或同包按钮触发的限制。
 

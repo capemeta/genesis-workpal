@@ -29,6 +29,7 @@ from jiuwenswarm.genesis_workbench.history_store import (
     get_session_detail,
     list_app_deliverables,
     list_app_sessions_page,
+    open_session_local_file,
     resolve_session_file,
     save_session_snapshot,
     save_session_upload,
@@ -427,6 +428,13 @@ def dispatch_genesis_workbench_request(
                 _write_json(handler, 200, session_storage_for_owner(
                     parts[0], cleanup=method == "POST", preview=body.get("preview"),
                 ))
+                return True
+            if len(parts) == 2 and parts[1] == "open-file" and method == "POST":
+                if not is_loopback_client(handler):
+                    raise WorkbenchError(403, "LOOPBACK_REQUIRED", "仅支持在本机打开本地文件")
+                body = _read_json_body(handler)
+                result = open_session_local_file(parts[0], str(body.get("file_path") or ""))
+                _write_json(handler, 200, result)
                 return True
             if len(parts) == 4 and parts[1] == "files" and method in {"GET", "HEAD"}:
                 session_id, _files_kw, category, filename = parts

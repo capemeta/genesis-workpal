@@ -2,6 +2,12 @@ import { useState } from 'react';
 import { FileSpreadsheet, GitBranch, Hand, Layers, ShieldAlert, Table2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { AutomationDatasetMeta, AutomationPreflightResult } from './workbenchApi';
+import {
+  buildDatasetColumnOptions,
+  shortKeyFingerprint,
+  suggestDatasetColumnMapping,
+  validateDatasetMappingBeforeSubmit,
+} from './automationAdmission';
 
 interface UpgradeBatchModalProps {
   open: boolean;
@@ -206,17 +212,45 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
 interface ExecuteConfirmModalProps {
   preflight: AutomationPreflightResult | null;
   tabTitle?: string;
+  isResume?: boolean;
   busy: boolean;
   onClose: () => void;
   onConfirm: (preflight: AutomationPreflightResult) => Promise<void>;
 }
 
-export function ExecuteConfirmModal({ preflight, tabTitle, busy, onClose, onConfirm }: ExecuteConfirmModalProps) {
+export function ExecuteConfirmModal({
+  preflight,
+  tabTitle,
+  isResume = false,
+  busy,
+  onClose,
+  onConfirm,
+}: ExecuteConfirmModalProps) {
   const { t } = useTranslation();
   if (!preflight) return null;
 
   const dryCount = preflight.trial_evidence?.dry_run_count ?? 0;
   const trialCount = preflight.trial_evidence?.sample_trial_count ?? 0;
+  const isTrial = preflight.execution_mode === 'sample_trial';
+  const approvedKeys = preflight.approved_keys ?? [];
+  const totalCount = preflight.total ?? approvedKeys.length;
+  const priorConfirmed = preflight.prior_confirmed ?? 0;
+  const hasApproved = approvedKeys.length > 0;
+  const titleKey = isResume
+    ? 'workbenchFlow.studio.resumeConfirmTitle'
+    : isTrial
+      ? 'workbenchFlow.studio.trialConfirmTitle'
+      : 'workbenchFlow.studio.executeConfirmTitle';
+  const descKey = isResume
+    ? 'workbenchFlow.studio.resumeConfirmDesc'
+    : isTrial
+      ? 'workbenchFlow.studio.trialConfirmDesc'
+      : 'workbenchFlow.studio.executeConfirmDesc';
+  const submitKey = isResume
+    ? 'workbenchFlow.studio.resumeConfirmSubmitBtn'
+    : isTrial
+      ? 'workbenchFlow.studio.trialConfirmSubmitBtn'
+      : 'workbenchFlow.studio.executeConfirmSubmitBtn';
 
   return (
     <div
@@ -231,9 +265,9 @@ export function ExecuteConfirmModal({ preflight, tabTitle, busy, onClose, onConf
           <div>
             <h2 id="wfs-exec-confirm-title">
               <ShieldAlert size={16} aria-hidden style={{ marginRight: '6px', verticalAlign: '-2px' }} />
-              {t('workbenchFlow.studio.executeConfirmTitle')}
+              {t(titleKey)}
             </h2>
-            <p className="aw-muted">{t('workbenchFlow.studio.executeConfirmDesc')}</p>
+            <p className="aw-muted">{t(descKey)}</p>
           </div>
           <button type="button" className="aw-icon-btn" aria-label={t('common.close')} onClick={onClose}>
             <X size={16} aria-hidden />
@@ -254,9 +288,31 @@ export function ExecuteConfirmModal({ preflight, tabTitle, busy, onClose, onConf
             </span>
           </div>
           <div className="wfs-kv">
+            <span className="wfs-kv__k">{t('workbenchFlow.studio.executeScopeLabel')}</span>
+            <span className="wfs-kv__v aw-tabular" data-testid="workbench-preflight-scope-summary">
+              {t('workbenchFlow.studio.executeScopeSummary', {
+                total: totalCount,
+                prior: priorConfirmed,
+                approved: approvedKeys.length,
+              })}
+            </span>
+          </div>
+          <div className="wfs-kv">
+            <span className="wfs-kv__k">{t('workbenchFlow.studio.approvedKeysLabel')}</span>
+            <span className="wfs-kv__v aw-mono" data-testid="workbench-preflight-approved-keys">
+              {hasApproved
+                ? `${approvedKeys.slice(0, 6).map(shortKeyFingerprint).join(', ')}${
+                    approvedKeys.length > 6
+                      ? ` ${t('workbenchFlow.studio.approvedKeysMore', { count: approvedKeys.length - 6 })}`
+                      : ''
+                  }`
+                : t('workbenchFlow.studio.approvedKeysEmpty')}
+            </span>
+          </div>
+          <div className="wfs-kv">
             <span className="wfs-kv__k">{t('workbenchFlow.studio.executeLimitsLabel')}</span>
             <span className="wfs-kv__v aw-tabular">
-              ≤ {preflight.max_pages} 页 / {preflight.max_rows} 条
+              ≤ {preflight.max_pages} / {preflight.max_rows}
             </span>
           </div>
           <div className="wfs-kv">
@@ -267,7 +323,7 @@ export function ExecuteConfirmModal({ preflight, tabTitle, busy, onClose, onConf
           </div>
 
           <div className="aw-banner aw-banner--warn" role="status">
-            <span>{t('workbenchFlow.studio.executeMaskNotice')}</span>
+            <span>{t(isTrial ? 'workbenchFlow.studio.trialMaskNotice' : 'workbenchFlow.studio.executeMaskNotice')}</span>
           </div>
 
           <footer className="aw-modal__footer">
@@ -277,11 +333,11 @@ export function ExecuteConfirmModal({ preflight, tabTitle, busy, onClose, onConf
             <button
               type="button"
               className="aw-btn aw-btn--primary"
-              disabled={busy}
+              disabled={busy || !hasApproved}
               data-testid="workbench-execute-confirm-submit"
               onClick={() => void onConfirm(preflight)}
             >
-              {busy ? t('workbenchFlow.studio.runningBatchBtn') : t('workbenchFlow.studio.executeConfirmSubmitBtn')}
+              {busy ? t('workbenchFlow.studio.runningBatchBtn') : t(submitKey)}
             </button>
           </footer>
         </div>
@@ -506,12 +562,13 @@ export function InsertIfModal({ open, busy, parentLoopId, onClose, onConfirm }: 
 }
 
 interface UpgradeDatasetModalProps {
+  runtime?: boolean;
   open: boolean;
   busy: boolean;
   formFields: Array<{ stepId: string; label: string }>;
   onClose: () => void;
   onUpload: (file: { filename: string; content_base64: string; max_rows: number }) => Promise<AutomationDatasetMeta>;
-  onConfirm: (payload: Record<string, unknown>) => Promise<void>;
+  onConfirm: (payload: Record<string, unknown>, meta: AutomationDatasetMeta) => Promise<void>;
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -525,6 +582,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export function UpgradeDatasetModal({
+  runtime = false,
   open,
   busy,
   formFields,
@@ -534,6 +592,7 @@ export function UpgradeDatasetModal({
 }: UpgradeDatasetModalProps) {
   const { t } = useTranslation();
   const [dataset, setDataset] = useState<AutomationDatasetMeta | null>(null);
+  const [dynamic, setDynamic] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [keyHeader, setKeyHeader] = useState('');
@@ -545,6 +604,7 @@ export function UpgradeDatasetModal({
   const handleFileChange = async (file: File | null) => {
     if (!file) return;
     setError(null);
+    setDataset(null);
     setUploading(true);
     try {
       const buf = await file.arrayBuffer();
@@ -554,13 +614,9 @@ export function UpgradeDatasetModal({
         max_rows: Math.max(1, Math.min(20000, maxRows)),
       });
       setDataset(meta);
-      const autoMap: Record<string, string> = {};
-      formFields.forEach((f, idx) => {
-        const hit = meta.headers.find((h) => f.label.includes(h) || h.includes(f.label));
-        autoMap[f.stepId] = hit || meta.headers[idx] || '';
-      });
-      setMapping(autoMap);
-      if (meta.headers.length > 0 && !keyHeader) setKeyHeader(meta.headers[0]);
+      // G5-07: Only pre-select unique exact-name matches; never auto-map substring/positional or default first key column.
+      setMapping(suggestDatasetColumnMapping(formFields, meta));
+      setKeyHeader('');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
     } finally {
@@ -568,20 +624,32 @@ export function UpgradeDatasetModal({
     }
   };
 
+  const columnOptions = dataset
+    ? buildDatasetColumnOptions(dataset, (letter) => t('workbenchFlow.studio.datasetColLetterSuffix', { col: letter }))
+    : [];
+
   const submit = async () => {
-    if (!dataset) {
-      setError(t('workbenchFlow.studio.datasetUploadRequired'));
+    const check = validateDatasetMappingBeforeSubmit(formFields, mapping, keyHeader, dataset);
+    if (!check.ok) {
+      if (check.code === 'DATASET_REQUIRED') {
+        setError(t('workbenchFlow.studio.datasetUploadRequired'));
+      } else if (check.code === 'KEY_COLUMN_REQUIRED') {
+        setError(t('workbenchFlow.studio.datasetKeyRequired'));
+      } else {
+        setError(t('workbenchFlow.studio.datasetMappingInvalid'));
+      }
       return;
     }
+    if (!dataset) return;
     setError(null);
     try {
       await onConfirm({
-        dataset_id: dataset.dataset_id,
+        ...(!dynamic ? { dataset_id: dataset.dataset_id } : {}),
         dataset_filename: dataset.filename,
         field_mapping: mapping,
         key_header: keyHeader.trim(),
         max_rows: Math.max(1, Math.min(20000, Number(maxRows) || 5000)),
-      });
+      }, dataset);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
@@ -601,7 +669,7 @@ export function UpgradeDatasetModal({
           <div>
             <h2 id="wfs-dataset-modal-title">
               <FileSpreadsheet size={16} aria-hidden style={{ marginRight: '6px', verticalAlign: '-2px' }} />
-              {t('workbenchFlow.studio.upgradeDatasetTitle')}
+              {t(runtime ? 'workbenchFlow.studio.bindUpload' : 'workbenchFlow.studio.upgradeDatasetTitle')}
             </h2>
             <p className="aw-muted">{t('workbenchFlow.studio.upgradeDatasetDesc')}</p>
           </div>
@@ -627,6 +695,12 @@ export function UpgradeDatasetModal({
             />
           </div>
 
+          {!runtime && (
+            <label className="wfs-field-row">
+              <input type="checkbox" checked={dynamic} onChange={event => setDynamic(event.target.checked)} />
+              {t('workbenchFlow.studio.runtimeUpload')}
+            </label>
+          )}
           {dataset && (
             <>
               <div className="aw-banner aw-banner--info" role="status">
@@ -652,9 +726,9 @@ export function UpgradeDatasetModal({
                           onChange={(e) => setMapping((prev) => ({ ...prev, [f.stepId]: e.target.value }))}
                         >
                           <option value="">{t('workbenchFlow.studio.datasetSkipCol')}</option>
-                          {dataset.headers.map((h) => (
-                            <option key={h} value={h}>
-                              {h}
+                          {columnOptions.map((opt) => (
+                            <option key={opt.storage_key} value={opt.storage_key}>
+                              {opt.display_label}
                             </option>
                           ))}
                         </select>
@@ -668,10 +742,10 @@ export function UpgradeDatasetModal({
                 <div className="wfs-field">
                   <label>{t('workbenchFlow.studio.keyColumnLabel')}</label>
                   <select value={keyHeader} onChange={(e) => setKeyHeader(e.target.value)}>
-                    <option value="">{t('workbenchFlow.studio.datasetAutoKey')}</option>
-                    {dataset.headers.map((h) => (
-                      <option key={h} value={h}>
-                        {h}
+                    <option value="">{t('workbenchFlow.studio.datasetKeySelectPlaceholder')}</option>
+                    {columnOptions.map((opt) => (
+                      <option key={opt.storage_key} value={opt.storage_key}>
+                        {opt.display_label}
                       </option>
                     ))}
                   </select>
@@ -701,7 +775,7 @@ export function UpgradeDatasetModal({
               data-testid="workbench-upgrade-dataset-submit"
               onClick={() => void submit()}
             >
-              {t('workbenchFlow.studio.upgradeDatasetConfirmBtn')}
+              {t(runtime ? 'workbenchFlow.studio.bindUpload' : 'workbenchFlow.studio.upgradeDatasetConfirmBtn')}
             </button>
           </footer>
         </div>
@@ -723,6 +797,7 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
   const [label, setLabel] = useState('受理编号');
   const [selector, setSelector] = useState('.detail-value');
   const [extractMode, setExtractMode] = useState<'text' | 'value'>('text');
+  const [required, setRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
@@ -738,6 +813,7 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
             label: label.trim(),
             selector: selector.trim(),
             extract: extractMode,
+            required,
           },
         ],
       });
@@ -797,6 +873,19 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
                 <option value="value">{t('workbenchFlow.studio.extractModeValue')}</option>
               </select>
             </div>
+          </div>
+
+          <div className="wfs-field">
+            <label className="wfs-checkbox-label">
+              <input
+                type="checkbox"
+                checked={required}
+                data-testid="workbench-extract-required-checkbox"
+                onChange={(e) => setRequired(e.target.checked)}
+              />
+              <span>{t('workbenchFlow.studio.extractRequiredLabel')}</span>
+            </label>
+            <p className="aw-muted">{t('workbenchFlow.studio.extractRequiredHint')}</p>
           </div>
 
           <footer className="aw-modal__footer">

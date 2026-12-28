@@ -16,6 +16,7 @@ const { inspectPager, inspectTargets, validTarget, validLayout } = require('./wo
 const {
   induceSimilarLocator,
   collectSimilarCandidatesDom,
+  automationScript,
   scanTablePageDom,
   execAutomationStepDom,
   observeCandidatesDom,
@@ -1292,6 +1293,7 @@ function createWorkbenchViews({
       throw new Error('Open this address in a new temporary tab');
     }
     const view = ensureViewAttached(id, entry);
+    closeControlledDownloadAttempt(entry, 'tab_navigated');
     entry.lastUrl = parsed.href;
     const navOutcome = await loadUrlSafely(id, entry, view, parsed.href);
     if (navOutcome.loadError) {
@@ -1368,6 +1370,11 @@ function createWorkbenchViews({
       void entry.recording.stop();
       entry.recording = false;
     }
+    if (entry.automation) {
+      entry.automation.closing = true;
+      clearTimeout(entry.automation.timer);
+    }
+    closeControlledDownloadAttempt(entry, 'tab_closed');
     entry.leases?.clear?.();
     entry.leaseMeta?.clear?.();
     entries.delete(id);
@@ -1465,6 +1472,7 @@ function createWorkbenchViews({
     if (entry.recording) {
       return { ok: false, reason: 'TAB_RECORDING_IN_PROGRESS' };
     }
+    if (entry.automation) return { ok: false, reason: 'TAB_LEASE_CONFLICT' };
     if (!entry.leases || entry.leases.size === 0) return { ok: true };
     if (mode === 'exclusive') {
       return { ok: false, reason: 'TAB_LEASE_CONFLICT' };
@@ -1505,6 +1513,7 @@ function createWorkbenchViews({
     if (!cleanLease) return { ok: false, reason: 'INVALID_LEASE_ID', tabId: id };
     if (!entry.leases) entry.leases = new Map();
     if (!entry.leaseMeta) entry.leaseMeta = new Map();
+    if (entry.automation) return { ok: false, reason: 'TAB_LEASE_CONFLICT', tabId: id };
     if (entry.leases.has(cleanLease) && entry.leases.get(cleanLease) === pidNum) {
       syncBackgroundThrottling(entry);
       return { ok: true, tabId: id, leaseId: cleanLease, mode };
@@ -1528,6 +1537,7 @@ function createWorkbenchViews({
     const entry = entries.get(id);
     if (!entry) return false;
     const cleanLease = String(leaseId || '').trim();
+    if (entry.automation?.id === cleanLease) return false;
     const removed = Boolean(entry.leases?.delete(cleanLease));
     entry.leaseMeta?.delete(cleanLease);
     syncBackgroundThrottling(entry);
@@ -1564,6 +1574,7 @@ function createWorkbenchViews({
     get(target, prop) {
       if (prop === 'delete') {
         return key => {
+          if (entry.automation?.id === key) return false;
           const removed = target.delete(key);
           entry.leaseMeta?.delete(key);
           syncBackgroundThrottling(entry);
@@ -1654,6 +1665,7 @@ function createWorkbenchViews({
       candidate => candidate.appId === id && candidate.leases?.has(leaseId),
     ));
     if (!entry) return null;
+    if (entry.automation) return null;
     if (!entry.leases) entry.leases = new Map();
     return { leases: createLeaseMapProxy(entry) };
   };
@@ -1662,7 +1674,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活或已休眠，请先打开对应页面');
     }
@@ -1805,6 +1817,9 @@ function createWorkbenchViews({
           required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
           disabled: Boolean(el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true'),
           currentValue,
+          previewLossy: isEditableRich
+            ? currentValue !== String(el.innerText ?? el.textContent ?? '')
+            : !['checkbox', 'radio'].includes(inputType) && currentValue !== String(el.value ?? ''),
           options,
         });
       }
@@ -2111,6 +2126,7 @@ function createWorkbenchViews({
             name: field.name,
             inputType: field.inputType,
             value: field.currentValue,
+            previewLossy: field.previewLossy,
           };
         }
       }
@@ -2142,7 +2158,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行自动填表');
     }
@@ -2174,10 +2190,10 @@ function createWorkbenchViews({
       entry.fillGuards.delete(guardId);
     }
 
-    const script = `((items, guardedFields) => {
+    const buildFillScript = preflight => `(async (items, guardedFields, preflight) => {
       const SECRET_FIELD_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
       const STYLE_ID = '__genesis_workbench_ai_style__';
-      if (!document.getElementById(STYLE_ID)) {
+      if (!preflight && !document.getElementById(STYLE_ID)) {
         const style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = [
@@ -2215,8 +2231,11 @@ function createWorkbenchViews({
       const skipped = [];
       const matchedIds = [];
       let appliedCount = 0;
+      const applied = [];
+      const valuesMatch = () => applied.every(check => check());
 
       for (const item of items) {
+        if (!valuesMatch()) break;
         const selector = '[data-genesis-field-id="' + CSS.escape(item.fieldId) + '"]';
         const el = document.querySelector(selector);
         if (!el) continue;
@@ -2228,13 +2247,22 @@ function createWorkbenchViews({
           ? 'richtext'
           : (tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : tag);
         const nameText = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
-        if (guardedFields) {
+        if (!guardedFields) {
+          // Older manual clients have no reviewed snapshot. Never overwrite an existing value.
+          const occupied = isEditableRich ? el.textContent : ['checkbox','radio'].includes(inputType)
+            ? el.checked || el.indeterminate : el.value;
+          if (occupied || document.querySelectorAll(selector).length !== 1) {
+            skipped.push({ fieldId: item.fieldId, reason: navigator.language.startsWith('zh')
+              ? '请先检查当前值并重新生成建议' : 'Review the current value and generate a new suggestion.' });
+            continue;
+          }
+        } else {
           const expected = guardedFields[item.fieldId];
           const name = (el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
           const current = isEditableRich
-            ? String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 300)
-            : (inputType === 'checkbox' || inputType === 'radio' ? String(Boolean(el.checked)) : String(el.value ?? '').slice(0, 300));
-          if (!expected || expected.frameUrl !== window.location.href || expected.name !== name || expected.inputType !== inputType
+            ? String(el.innerText ?? el.textContent ?? '')
+            : (inputType === 'checkbox' || inputType === 'radio' ? String(Boolean(el.checked)) : String(el.value ?? ''));
+          if (!expected || expected.previewLossy || expected.frameUrl !== window.location.href || expected.name !== name || expected.inputType !== inputType
               || (Number.isFinite(expected.documentTimeOrigin) && expected.documentTimeOrigin !== window.performance?.timeOrigin)
               || expected.value !== current || document.querySelectorAll(selector).length !== 1) {
             skipped.push({ fieldId: item.fieldId, reason: '字段、页面或原始值已变化，请重新复核' });
@@ -2253,6 +2281,21 @@ function createWorkbenchViews({
         const unverified = () => skipped.push({fieldId:item.fieldId, reason:navigator.language.startsWith('zh')
           ? '未能核实字段或填写结果，请在页面中检查' : 'Field or value could not be verified. Check it on the page.'});
         if (document.querySelectorAll(selector).length !== 1) { unverified(); continue; }
+        if (el.closest('[data-autosave]:not([data-autosave="false"]),[data-auto-save]:not([data-auto-save="false"])')) {
+          unverified();
+          continue;
+        }
+        if (tag === 'select') {
+          const choices = Array.from(el.options).filter(opt =>
+            opt.value === item.value || opt.textContent.trim() === item.value.trim());
+          const [choice] = choices;
+          if (choices.length !== 1 || el.multiple || choice.matches(':disabled') ||
+              Array.from(el.options).filter(opt => opt.value === choice.value).length !== 1) {
+            unverified();
+            continue;
+          }
+        }
+        if (preflight) continue;
         let expectedValue = item.value;
         const prevTitle = el.getAttribute('title');
         if (isEditableRich) {
@@ -2296,17 +2339,33 @@ function createWorkbenchViews({
           el.dispatchEvent(new Event('blur', { bubbles: true }));
         }
 
-        const actual = isEditableRich ? el.innerText :
-          ['checkbox','radio'].includes(inputType) ? el.checked : el.value;
-        if (!el.isConnected || document.querySelector(selector) !== el || actual !== expectedValue) {
+        await new Promise(resolve => setTimeout(resolve, 160));
+        const check = () => {
+          const actual = isEditableRich ? el.innerText :
+            ['checkbox','radio'].includes(inputType) ? el.checked : el.value;
+          return el.isConnected && document.querySelector(selector) === el && actual === expectedValue &&
+            el.validity?.valid !== false && el.getAttribute('aria-invalid') !== 'true';
+        };
+        if (!check() || !valuesMatch()) {
           unverified();
-          continue;
+          break;
         }
+        applied.push(check);
         el.classList.add('genesis-ai-filled');
         el.setAttribute('title', '✨ AI 自动填报 · 来源: ' + item.sourceReason);
         appliedCount += 1;
       }
 
+      if (preflight) return { matchedIds, skipped };
+      if (!valuesMatch()) {
+        appliedCount = 0;
+        for (const fieldId of matchedIds) {
+          if (!skipped.some(item => item.fieldId === fieldId)) skipped.push({
+            fieldId, reason: navigator.language.startsWith('zh')
+              ? '关联字段已变化，请重新检查表单' : 'A dependent field changed. Review the form again.',
+          });
+        }
+      }
       // Highlight high-risk submit buttons in amber so human confirms manually (never auto-clicked).
       let submitGuardHighlighted = 0;
       document.querySelectorAll('[data-genesis-submit-id]').forEach(btn => {
@@ -2316,9 +2375,24 @@ function createWorkbenchViews({
       });
 
       return { appliedCount, skipped, snapshot, matchedIds, submitGuardHighlighted };
-    })(${safeJsonArg(items)}, ${safeJsonArg(guard?.fields || null)})`;
+    })(${safeJsonArg(items)}, ${safeJsonArg(guard?.fields || null)}, ${preflight})`;
 
     const frames = listTargetFrames(entry.view.webContents);
+    // Validate every referenced frame before dispatching the first input.
+    {
+      const checked = new Set();
+      const preview = buildFillScript(true);
+      for (const frame of frames) {
+        const result = await frame.executeJavaScript(preview, false).catch(() => null);
+        if (!result || result.skipped?.length || !isGuardCurrent()) throw Error('FILL_PLAN_STALE');
+        for (const fieldId of result.matchedIds || []) {
+          if (checked.has(fieldId)) throw Error('FILL_PLAN_STALE');
+          checked.add(fieldId);
+        }
+      }
+      if (items.some(item => !checked.has(item.fieldId))) throw Error('FILL_PLAN_STALE');
+    }
+    const script = buildFillScript(false);
     const mergedSnapshot = [];
     const mergedSkipped = [];
     const matchedIds = new Set();
@@ -2370,7 +2444,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       return { restoredCount: 0, undoAvailable: false };
     }
@@ -2978,8 +3052,31 @@ function createWorkbenchViews({
         delete best.exactColumns;
         return best;
       };
+      const curHref = (typeof window !== 'undefined' && window && window.location && window.location.href) || '';
+      const routeKeyOf = (rawUrl) => {
+        if (!rawUrl || typeof rawUrl !== 'string') return '';
+        try {
+          const u = curHref ? new URL(rawUrl, curHref) : new URL(rawUrl);
+          const p = '/' + String(u.pathname || '').replace(/^\/+|\/+$/g, '');
+          const h = String(u.hash || '');
+          if (h.startsWith('#/') || h.startsWith('#!/')) {
+            const hRoute = h.replace(/^#!?/, '').split('?')[0].replace(/^\/+|\/+$/g, '');
+            return u.origin + p + '#/' + hRoute;
+          }
+          return u.origin + p;
+        } catch {
+          return '';
+        }
+      };
+      const curRouteKey = routeKeyOf(curHref);
       return ring
-        .filter(r => !kw || String(r.urlPath || '').toLowerCase().includes(kw) || (r.sampleKeys || []).some(k => k.toLowerCase().includes(kw)))
+        .filter(r => {
+          if (r && r.documentUrl && curRouteKey) {
+            const recRouteKey = routeKeyOf(r.documentUrl);
+            if (recRouteKey && recRouteKey !== curRouteKey) return false;
+          }
+          return !kw || String(r.urlPath || '').toLowerCase().includes(kw) || (r.sampleKeys || []).some(k => k.toLowerCase().includes(kw));
+        })
         .slice(-20)
         .reverse()
         .map(r => {
@@ -2999,6 +3096,8 @@ function createWorkbenchViews({
             ...(r.schemaTruncated ? { schemaTruncated: true } : {}),
             ...(Array.isArray(r.nonScalarKeys) && r.nonScalarKeys.length ? { nonScalarKeys: r.nonScalarKeys } : {}),
             ...(tableAlignment ? { tableAlignment } : {}),
+            ...(r.documentUrl ? { documentUrl: r.documentUrl } : {}),
+            source: 'page_tap',
             capturedAt: r.capturedAt,
           };
         });
@@ -3016,7 +3115,7 @@ function createWorkbenchViews({
     const cleanReqId = String(reqId || '').trim().slice(0, 40);
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed() || !cleanReqId) {
       return null;
     }
@@ -3046,7 +3145,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行接口分页抓取');
     }
@@ -3307,6 +3406,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (!entry) return false;
+    if (active && entry.automation) return false;
     entry.aiActive = Boolean(active);
     syncBackgroundThrottling(entry);
     return injectAiActiveFrameStyle(entry, entry.aiActive);
@@ -3319,7 +3419,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行浏览器操作');
     }
@@ -3379,6 +3479,7 @@ function createWorkbenchViews({
       const fillItems = Array.isArray(action.fillItems || action.fill_items)
         ? (action.fillItems || action.fill_items)
         : [];
+      if (!action.fillGuard) throw Error('FILL_PLAN_STALE');
       const fillResult = await applyFillPlan(id, fillItems, cleanPolicy, action.fillGuard);
       const verified = fillItems.length > 0 && fillItems.length === fillResult.appliedCount && !fillResult.skipped.length;
       return {
@@ -3418,14 +3519,17 @@ function createWorkbenchViews({
       const hrefHint = String(action.href || '').trim().slice(0, 200);
       const containerTextHint = String(action.containerText || action.container_text || '').trim().slice(0, 80);
       const humanApproved = Boolean(action.humanApproved || action.human_approved);
-      const guarded = action.requireApprovalGuard === true;
+      const guarded = cleanPolicy === 'guided_auto' || action.requireApprovalGuard === true;
+      if (guarded && humanApproved && !action.approvalGuard) {
+        return { ok: false, status: 'approval_stale', actionType, url: contents.getURL() };
+      }
       const approvalId = guarded && humanApproved ? action.approvalGuard : null;
       const approval = approvalId ? entry.clickApproval?.get(approvalId) : null;
       const navigationRevision = entry.fillNavigationRevision || 0;
       const actionUrl = contents.getURL();
       if (approvalId) {
         entry.clickApproval?.delete(approvalId);
-        if (!approval || approval.contents !== contents || approval.url !== actionUrl
+        if (!approval || Date.now() - approval.created > 120000 || approval.contents !== contents || approval.url !== actionUrl
             || approval.navigationRevision !== navigationRevision) {
           return { ok: false, status: 'approval_stale', actionType, url: actionUrl };
         }
@@ -3449,7 +3553,7 @@ function createWorkbenchViews({
         hrefHint,
         containerTextHint,
         humanApproved: !guarded && humanApproved,
-        forceReview: guarded && humanApproved && !approval,
+        forceReview: false,
         approvalId: approval ? approvalId : null,
         reviewId: guarded ? randomUUID() : null,
       };
@@ -3593,13 +3697,24 @@ function createWorkbenchViews({
           || HIGH_RISK_RE.test(ownText + ' ' + ownAria);
 
         const reviewFingerprint = () => {
-          const form = target.closest('form');
-          const fields = form ? Array.from(form.elements, control => [
-            control.name, control.value, control.checked, control.disabled,
+          const form = target.form || target.closest('form');
+          const reviewScope = form || target.closest('[role=dialog],dialog,[role=form],[data-form-id]') || document;
+          const object = ['data-record-id','data-business-id','data-version','data-form-id','data-tenant-id','data-org-id'];
+          const context = Array.from(document.querySelectorAll(object.map(attr => '[' + attr + ']').join(',')),
+            node => [node.id, ...object.map(attr => node.getAttribute(attr))]);
+          const custom = Array.from(reviewScope.querySelectorAll?.(
+            '[data-value],[data-record-id],[data-business-id],[data-selected-id],[data-code],[role=combobox],[aria-checked],[aria-valuenow],[contenteditable=true]'
+          ) || [], node => [node.id, node.getAttribute('name'), node.value, node.getAttribute('data-value'),
+            node.getAttribute('data-record-id'), node.getAttribute('data-business-id'), node.getAttribute('data-selected-id'),
+            node.getAttribute('data-code'), node.getAttribute('aria-expanded'),
+            node.getAttribute('aria-checked'), node.getAttribute('aria-activedescendant'),
+            node.getAttribute('aria-valuenow'), node.getAttribute('aria-valuetext'), node.textContent]);
+          const fields = Array.from(form ? form.elements : reviewScope.querySelectorAll?.('input,textarea,select') || [], control => [
+            control.id, control.name, control.type, control.value, control.checked, control.disabled, control.indeterminate,
             control.selectedOptions ? Array.from(control.selectedOptions, option => option.value) : null,
             control.files ? Array.from(control.files, file => [file.name, file.size, file.lastModified]) : null,
-          ]) : [];
-          return JSON.stringify([window.location.href, window.performance?.timeOrigin, targetTag, explicitType,
+          ]);
+          return JSON.stringify([context, custom, window.location.href, window.performance?.timeOrigin, targetTag, explicitType,
             getOwnText(target), target.getAttribute('aria-label'), target.getAttribute('href'),
             target.getAttribute('formaction'), target.getAttribute('formmethod'), form?.action, form?.method, fields]);
         };
@@ -3607,7 +3722,8 @@ function createWorkbenchViews({
         let approvedFingerprint;
         if (approvalId) {
           const mark = target[reviewCache];
-          if (!mark || mark.id !== approvalId || mark.fingerprint !== reviewFingerprint()) {
+          if (!mark || mark.id !== approvalId || mark.fingerprint !== reviewFingerprint() ||
+              mark.root !== (target.form || target.closest('form,[role=form],[role=dialog],dialog,[data-form-id]'))) {
             return { found: true, approvalStale: true };
           }
           approvedFingerprint = mark.fingerprint;
@@ -3627,7 +3743,9 @@ function createWorkbenchViews({
 
         target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
         if ((isHighRisk || forceReview) && !humanApproved && !approvalId) {
-          if (reviewId) target[reviewCache] = { id: reviewId, fingerprint: reviewFingerprint() };
+          if (reviewId) target[reviewCache] = {
+            id: reviewId, fingerprint: reviewFingerprint(), root: target.form || target.closest('form,[role=form],[role=dialog],dialog,[data-form-id]'),
+          };
           target.classList.add('genesis-ai-submit-guard');
           target.setAttribute('title', '高危操作已由 WorkPal AI 暂停拦截，请人工确认');
           return {
@@ -3687,7 +3805,9 @@ function createWorkbenchViews({
         const frames = approval ? [approval.frame] : listTargetFrames(contents).slice(0, 1);
         for (const frame of frames) {
           try {
-            const res = await frame.executeJavaScript(clickScript, true);
+            const res = guarded && frame.executeJavaScriptInIsolatedWorld
+              ? await frame.executeJavaScriptInIsolatedWorld(1007, [{ code: clickScript }], true)
+              : await frame.executeJavaScript(clickScript, true);
             if (res && res.found) {
               clickRes = res;
               matchedFrame = frame;
@@ -3724,7 +3844,7 @@ function createWorkbenchViews({
       if (clickRes.highRiskBlocked) {
         if (guarded) {
           if (!entry.clickApproval) entry.clickApproval = new Map();
-          entry.clickApproval.set(clickParams.reviewId, { contents, url: actionUrl, navigationRevision, frame: matchedFrame });
+          entry.clickApproval.set(clickParams.reviewId, { contents, url: actionUrl, navigationRevision, frame: matchedFrame, created: Date.now() });
           if (entry.clickApproval.size > MAX_UNDO_SNAPSHOTS) entry.clickApproval.delete(entry.clickApproval.keys().next().value);
         }
         return {
@@ -3982,7 +4102,238 @@ function createWorkbenchViews({
     }
   };
 
-  const setExecutionMask = async (tabId, payload = {}) => {
+  // One isolated-world guard per execution. Keep identity values inside that world.
+  function installAutomationGuard(generation) {
+    const snapshot = () => {
+      const attrs = ['data-tenant-id', 'data-org-id', 'data-company-id', 'data-account-id',
+        'data-fiscal-year', 'data-book-id', 'data-department-id', 'data-user-id'];
+      const identity = [location.href];
+      for (const control of document.querySelectorAll('select[name],input[type="hidden"][name],[data-workpal-identity]')) {
+        if (control.hasAttribute('data-workpal-identity') ||
+            /^(tenant|company|org|department|account|fiscalYear|book|user)([_-]?id)?$/i.test(control.name)) {
+          identity.push([control.name, control.value ?? control.textContent]);
+        }
+      }
+      for (const node of document.querySelectorAll(attrs.map(name => '[' + name + ']').join(','))) {
+        identity.push(attrs.map(name => node.getAttribute(name)));
+      }
+      for (const storage of [localStorage, sessionStorage]) {
+        const keys = Object.keys(storage).filter(key =>
+          /tenant|company|organi[sz]ation|org[_-]?id|department|fiscalyear|account|user(info|name|id)|bookid|principal/i.test(key));
+        identity.push(keys.sort().map(key => [key, storage.getItem(key)]));
+      }
+      return JSON.stringify(identity);
+    };
+    globalThis.__workpalAutomationGuard?.stop();
+    const baseline = snapshot();
+    const root = document.documentElement;
+    const tables = new WeakMap();
+    const edits = new WeakSet();
+    const trackEdit = event => {
+      if (!event.isTrusted || event.target === globalThis.__workpalAutomationGuard?.activating) return;
+      if (globalThis.__workpalAutomationGuard?.fields.size) invalid = true;
+      const row = event.target?.closest?.('tr,[role="row"]');
+      if (row) edits.add(row);
+    };
+    document.addEventListener('input', trackEdit, true);
+    let tableSequence = 0;
+    let invalid = false;
+    globalThis.__workpalAutomationGuard = {
+      generation,
+      fields: new Map(),
+      edited(node) { return edits.has(node); },
+      tableId(node) {
+        if (!tables.has(node)) tables.set(node, ++tableSequence);
+        return tables.get(node);
+      },
+      valid() {
+        if (invalid) return false;
+        try {
+          if (root !== document.documentElement || baseline !== snapshot()) invalid = true;
+        } catch {
+          invalid = true;
+        }
+        return !invalid;
+      },
+      stop() {
+        invalid = true;
+        this.fields.clear();
+        document.removeEventListener('input', trackEdit, true);
+      },
+    };
+    return { ok: true };
+  }
+
+  const busy = { ok: false, status: 'tab_busy' };
+  const lost = { ok: false, status: 'ownership_lost' };
+  const ownsTab = (entry, owner) => entry?.automation === owner &&
+    entry.leases.size === 1 && entry.leaseMeta.get(owner.id)?.mode === 'exclusive' &&
+    entry.leaseMeta.get(owner.id)?.ownerType === 'automation' && !entry.aiActive &&
+    !entry.picker && !entry.recording && entry.view?.webContents === owner.contents &&
+    !owner.contents.isDestroyed() && owner.revision === (entry.fillNavigationRevision || 0) &&
+    owner.url === owner.contents.getURL() && !owner.closing;
+
+  const releaseAutomation = async (tabId, entry, owner) => {
+    if (entry.automation !== owner || owner.releasing) return;
+    // Fence an isolated-world wait immediately. Keep the exclusive lease until the in-flight call settles.
+    const draining = owner.pending;
+    if (!draining) {
+      owner.releasing = true;
+      clearTimeout(owner.timer);
+    }
+    try {
+      if (!owner.contents.isDestroyed() && owner.revision === (entry.fillNavigationRevision || 0)) {
+        await owner.contents.executeJavaScriptInIsolatedWorld(1007, [{
+          code: 'if (globalThis.__workpalAutomationGuard?.generation === ' +
+            JSON.stringify(owner.generation) + ') globalThis.__workpalAutomationGuard.stop()',
+        }], false);
+      }
+    } catch {
+      // The isolated world may already have been destroyed. Never free a pending lease here.
+    } finally {
+      if (!draining && entry.automation === owner) {
+        try { owner.stopDialogs?.(); } catch {}
+        delete entry.automation;
+        closeControlledDownloadAttempt(entry, 'lease_released');
+        delete entry.controlledDownload;
+        if (entries.get(tabId) === entry) releaseLease(tabId, owner.id);
+      }
+    }
+  };
+
+  const renewAutomation = (tabId, entry, owner) => {
+    clearTimeout(owner.timer);
+    owner.timer = setTimeout(() => {
+      owner.closing = true;
+      void releaseAutomation(tabId, entry, owner).catch(() => {});
+    }, 60000);
+    owner.timer.unref?.();
+  };
+
+  const ensureAutomationDocumentKey = (entry, contents, url) => {
+    const revision = entry.fillNavigationRevision || 0;
+    if (
+      entry.automationDocument?.revision !== revision ||
+      entry.automationDocument?.contents !== contents ||
+      entry.automationDocument?.url !== url
+    ) {
+      entry.automationDocument = { revision, contents, url, key: randomUUID() };
+    }
+    return entry.automationDocument.key;
+  };
+
+  const beginAutomation = async (tabId, request) => {
+    const entry = entries.get(tabId);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed() || entry.sandbox || entry.aiActive || entry.automation ||
+        typeof request.runId !== 'string' || !/^run_[A-Za-z0-9_-]{4,60}$/.test(request.runId) ||
+        !Number.isSafeInteger(request.ownerPid) || request.ownerPid <= 0 ||
+        (request.appId && request.appId !== entry.appId)) return busy;
+    const url = contents.getURL();
+    let origin;
+    try { origin = new URL(url).origin; } catch { return lost; }
+    if (origin === 'null' || (request.expectedOrigin && request.expectedOrigin !== origin)) return lost;
+    const id = 'automation_' + randomUUID();
+    if (!acquireLease(tabId, { leaseId: id, ownerType: 'automation' }).ok) return busy;
+    const owner = {
+      id, runId: request.runId, credential: randomUUID(), generation: randomUUID(),
+      contents, url, revision: entry.fillNavigationRevision || 0, pending: true, closing: false,
+    };
+    entry.automation = owner;
+    renewAutomation(tabId, entry, owner);
+    try {
+      // Observe only. The native UI retains both branches of a dialog.
+      const protocol = contents.debugger;
+      const interrupt = () => {
+        if (owner.dialog) return;
+        owner.dialog = true;
+        // Invalidate pending asynchronous work even if the human later dismisses the dialog.
+        if (!contents.isDestroyed()) {
+          const code = 'if (globalThis.__workpalAutomationGuard?.generation === ' +
+            JSON.stringify(owner.generation) + ') globalThis.__workpalAutomationGuard.stop()';
+          void contents.executeJavaScriptInIsolatedWorld(1007, [{ code }], false).catch(() => {});
+        }
+      };
+      const onMessage = (_event, method) => {
+        if (method === 'Page.javascriptDialogOpening') interrupt();
+      };
+      let attached = false;
+      const detached = () => {
+        attached = false;
+        interrupt();
+      };
+      contents.on('will-prevent-unload', interrupt);
+      owner.stopDialogs = () => {
+        contents.removeListener?.('will-prevent-unload', interrupt);
+        protocol?.removeListener?.('message', onMessage);
+        protocol?.removeListener?.('detach', detached);
+        if (attached && protocol.isAttached()) protocol.detach();
+      };
+      if (protocol?.isAttached) {
+        if (protocol.isAttached()) throw Error('dialog_monitor_busy');
+        protocol.attach('1.3');
+        attached = true;
+        protocol.on('message', onMessage);
+        protocol.on('detach', detached);
+        await protocol.sendCommand('Page.enable');
+      }
+      const result = await contents.executeJavaScriptInIsolatedWorld(1007, [{
+        code: '(' + installAutomationGuard.toString() + ')(' + JSON.stringify(owner.generation) + ')',
+      }], false);
+      if (!result?.ok || !ownsTab(entry, owner)) throw Error('stale');
+      owner.documentKey = ensureAutomationDocumentKey(entry, contents, url);
+      owner.pending = false;
+      renewAutomation(tabId, entry, owner);
+      return { ok: true, credential: owner.credential, fieldProtocol: 1, documentKey: owner.documentKey };
+    } catch {
+      owner.pending = false;
+      await releaseAutomation(tabId, entry, owner);
+      return lost;
+    }
+  };
+
+  const authenticated = (owner, payload) => owner && payload?.runId === owner.runId &&
+    payload?.credential === owner.credential;
+
+  const endAutomation = async (tabId, payload) => {
+    const entry = entries.get(tabId);
+    const owner = entry?.automation;
+    if (!authenticated(owner, payload)) return lost;
+    owner.closing = true;
+    await releaseAutomation(tabId, entry, owner);
+    return { ok: true };
+  };
+
+  const owned = fn => async (tabId, payload = {}) => {
+    const entry = entries.get(tabId);
+    const owner = entry?.automation;
+    if (owner?.dialog && authenticated(owner, payload)) return { ok: false, status: 'dialog_outcome_unknown' };
+    if (!authenticated(owner, payload) || owner.pending || !ownsTab(entry, owner)) return lost;
+    const { credential, runId, ...request } = payload;
+    owner.pending = true;
+    renewAutomation(tabId, entry, owner);
+    try {
+      const result = await fn(tabId, { ...request, guardRequired: true }, owner);
+      if (owner.dialog) {
+        owner.closing = true;
+        return { ok: false, status: 'dialog_outcome_unknown' };
+      }
+      if (!ownsTab(entry, owner)) return lost;
+      if (result?.status === 'precondition_changed') owner.closing = true;
+      return result;
+    } finally {
+      owner.pending = false;
+      if (owner.closing) await releaseAutomation(tabId, entry, owner);
+    }
+  };
+
+  // Recheck in world 1007 after the last host await, including document replacement races.
+  const guardedScript = (owner, code) =>
+    '(() => { const guard = globalThis.__workpalAutomationGuard; ' +
+    'if (guard?.generation !== ' + JSON.stringify(owner.generation) +
+    ' || !guard.valid()) return {ok:false,status:"precondition_changed"}; return ' + code + '; })()';
+
+  const setExecutionMask = async (tabId, payload, owner) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     const contents = entry?.view?.webContents;
@@ -3991,117 +4342,69 @@ function createWorkbenchViews({
     }
     try {
       const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-        code: '(' + setExecutionMaskDom.toString() + ')(' + JSON.stringify(payload) + ')',
+        code: guardedScript(owner, automationScript(setExecutionMaskDom, { ...payload, generation: owner.generation })),
       }], false);
       return res && typeof res === 'object' ? res : { ok: false, status: 'mask_failed', maskControl: 'none' };
-    } catch (err) {
-      return { ok: false, status: 'mask_failed', detail: String(err?.message || err).slice(0, 160), maskControl: 'none' };
+    } catch {
+      return { ok: false, status: 'mask_failed', maskControl: 'none' };
     }
   };
 
-  const scanTablePage = async (tabId, payload = {}) => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    const contents = entry?.view?.webContents;
-    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
-      return { ok: false, status: 'tab_unavailable' };
-    }
-    if (entry.aiActive || pruneDeadLeases(entry)) {
-      return { ok: false, status: 'tab_busy' };
-    }
-    const currentUrl = contents.getURL();
-    if (payload.expectedOrigin) {
-      try {
-        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
-          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
-        }
-      } catch {
-        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
-      }
+  const runAutomationDom = async (tabId, payload, owner, fn) => {
+    const entry = entries.get(tabId);
+    if (!ownsTab(entry, owner)) return lost;
+    const contents = owner.contents;
+    if (payload.expectedOrigin && new URL(owner.url).origin !== payload.expectedOrigin) {
+      return { ok: false, status: 'origin_mismatch' };
     }
     const maskControl = await contents.executeJavaScriptInIsolatedWorld(1007, [{
       code: '(' + readMaskControlDom.toString() + ')()',
-    }], false).catch(() => 'none');
+    }], false).catch(() => 'pause_requested');
+    if (!ownsTab(entry, owner)) return lost;
     if (maskControl && maskControl !== 'none') {
       return { ok: false, status: 'mask_interrupted', maskControl };
     }
     try {
       const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-        code: '(' + scanTablePageDom.toString() + ')(' + JSON.stringify(payload) + ')',
+        code: guardedScript(owner, automationScript(fn, payload)),
       }], false);
-      return res && typeof res === 'object' ? { ...res, maskControl: 'none' } : { ok: false, status: 'scan_failed' };
-    } catch (err) {
-      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160) };
+      if (!res || typeof res !== 'object') return { ok: false, status: 'invalid_response' };
+      if (fn === observeCandidatesDom) {
+        if (!res.ok) return { ok: false, status: res.status || 'observe_failed', candidates: [] };
+        const ticket = 'heal_' + randomUUID().replace(/-/g, '').slice(0, 16);
+        const docKey = ensureAutomationDocumentKey(entry, contents, owner.url);
+        return {
+          ok: true,
+          ticket,
+          documentKey: docKey,
+          candidates: Array.isArray(res.candidates) ? res.candidates : [],
+        };
+      }
+      const docKey = ensureAutomationDocumentKey(entry, contents, owner.url);
+      return { maskControl: 'none', documentKey: docKey, ...res };
+    } catch {
+      return { ok: false, status: 'dom_exception' };
     }
   };
 
-  const execAutomationStep = async (tabId, payload = {}) => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    const contents = entry?.view?.webContents;
-    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
-      return { ok: false, status: 'tab_unavailable' };
-    }
-    if (entry.aiActive || pruneDeadLeases(entry)) {
-      return { ok: false, status: 'tab_busy' };
-    }
-    const currentUrl = contents.getURL();
-    if (payload.expectedOrigin) {
+  const closeControlledDownloadAttempt = (entry, reason = 'closed') => {
+    const cd = entry?.controlledDownload;
+    if (!cd || cd.closed) return;
+    // Electron has no attempt ID on will-download. Never reuse an ambiguous WebContents.
+    if (!cd.downloadCaptured) entry.unattributedDownloadSource = entry.view?.webContents;
+    cd.closed = true;
+    cd.closedReason = String(reason || 'closed');
+    if (cd.activeItem) {
       try {
-        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
-          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
-        }
-      } catch {
-        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl };
-      }
+        if (typeof cd.activeItem.cancel === 'function') cd.activeItem.cancel();
+      } catch {}
+      cd.activeItem = null;
     }
-    const maskControl = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-      code: '(' + readMaskControlDom.toString() + ')()',
-    }], false).catch(() => 'none');
-    if (maskControl && maskControl !== 'none') {
-      return { ok: false, status: 'mask_interrupted', maskControl };
-    }
-    try {
-      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-        code: '(' + execAutomationStepDom.toString() + ')(' + JSON.stringify(payload) + ')',
-      }], false);
-      return res && typeof res === 'object' ? { ...res, maskControl: 'none' } : { ok: false, status: 'exec_failed' };
-    } catch (err) {
-      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160) };
-    }
-  };
-
-  const observeAutomationCandidates = async (tabId, payload = {}) => {
-    const id = String(tabId || '').trim();
-    const entry = entries.get(id);
-    const contents = entry?.view?.webContents;
-    if (!contents || contents.isDestroyed() || entry.recording || entry.picker) {
-      return { ok: false, status: 'tab_unavailable', candidates: [] };
-    }
-    if (entry.aiActive || pruneDeadLeases(entry)) {
-      return { ok: false, status: 'tab_busy', candidates: [] };
-    }
-    const currentUrl = contents.getURL();
-    if (payload.expectedOrigin) {
-      try {
-        if (new URL(currentUrl).origin !== String(payload.expectedOrigin)) {
-          return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl, candidates: [] };
-        }
-      } catch {
-        return { ok: false, status: 'origin_mismatch', pageUrl: currentUrl, candidates: [] };
-      }
-    }
-    try {
-      const res = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-        code: '(' + observeCandidatesDom.toString() + ')(' + JSON.stringify(payload) + ')',
-      }], false);
-      const ticket = 'heal_' + randomUUID().replace(/-/g, '').slice(0, 16);
-      if (res && typeof res === 'object' && res.ok) {
-        return { ok: true, ticket, pageUrl: currentUrl, candidates: Array.isArray(res.candidates) ? res.candidates : [] };
-      }
-      return { ok: false, status: 'observe_failed', candidates: [] };
-    } catch (err) {
-      return { ok: false, status: 'dom_exception', detail: String(err?.message || err).slice(0, 160), candidates: [] };
+    if (!entry.closedDownloadBindings) entry.closedDownloadBindings = new Map();
+    entry.closedDownloadBindings.set(cd.bindingId, cd.closedReason);
+    if (entry.closedDownloadBindings.size > 64) {
+      const oldest = entry.closedDownloadBindings.keys().next().value;
+      if (oldest !== undefined) entry.closedDownloadBindings.delete(oldest);
     }
   };
 
@@ -4132,6 +4435,8 @@ function createWorkbenchViews({
     getCdpTargetId,
     acquireMcpTarget,
     getMcpTarget,
+    beginAutomation,
+    endAutomation,
     acquireLease,
     releaseLease,
     acquireMultiLease,
@@ -4144,21 +4449,224 @@ function createWorkbenchViews({
     fetchPaginatedApi,
     undoLastFill,
     clearHighlights,
-    recordDownload(contents) {
+    recordDownload(contents, item = null) {
+      const forbiddenExt = /\.(?:exe|bat|cmd|ps1|vbs|vbe|js|jse|msi|msp|sh|scr|com|pif|hta|dll)$/i;
       for (const entry of entries.values()) {
-        if (entry.recording && entry.view?.webContents === contents) entry.recording.gap('download');
+        if (entry.view?.webContents !== contents) continue;
+        if (entry.recording) entry.recording.gap('download');
+        const cd = entry.controlledDownload;
+        if (!cd || cd.closed || cd.consumed || !item) {
+          // Late or unattributed download after attempt closed/consumed must NOT attach to any binding.
+          if (cd && (cd.closed || cd.consumed) && item && typeof item.cancel === 'function') {
+            try { item.cancel(); } catch {}
+          }
+          continue;
+        }
+        if (cd.downloadCaptured) {
+          cd.duplicateCount = (cd.duplicateCount || 0) + 1;
+          if (typeof item.cancel === 'function') item.cancel();
+          continue;
+        }
+        const rawUrl = typeof contents?.getURL === 'function' ? String(contents.getURL() || '') : '';
+        let liveOrigin = '';
+        try { liveOrigin = rawUrl ? new URL(rawUrl).origin.toLowerCase() : ''; } catch { liveOrigin = ''; }
+        const expectedOrigin = String(cd.origin || '').trim().replace(/\/+$/, '').toLowerCase();
+        const chain = item.getURLChain?.() || (item.getURL?.() ? [item.getURL()] : []);
+        const outside = chain.some((url) => {
+          try { return new URL(url).origin.toLowerCase() !== expectedOrigin; } catch { return true; }
+        });
+        if (!expectedOrigin || liveOrigin !== expectedOrigin || outside) {
+          if (typeof item.cancel === 'function') item.cancel();
+          cd.receipt = {
+            binding_id: cd.bindingId,
+            download_id: `dl_${cd.bindingId}_${Date.now()}`,
+            tab_id: cd.tabId,
+            origin: liveOrigin,
+            ...(cd.queryDigest ? { query_digest: cd.queryDigest } : {}),
+            ...(cd.queryGeneration != null ? { query_generation: cd.queryGeneration } : {}),
+            state: 'rejected',
+            error: 'EXPORT_ORIGIN_MISMATCH',
+          };
+          cd.downloadCaptured = true;
+          cd.phase = 'terminal';
+          continue;
+        }
+        const rawName = typeof item.getFilename === 'function' ? String(item.getFilename() || 'export.csv') : 'export.csv';
+        const safeName = path.basename(rawName).replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]/g, '_') || 'export.csv';
+        if (forbiddenExt.test(safeName)) {
+          if (typeof item.cancel === 'function') item.cancel();
+          cd.receipt = {
+            binding_id: cd.bindingId,
+            download_id: `dl_${cd.bindingId}_${Date.now()}`,
+            tab_id: cd.tabId,
+            origin: liveOrigin || expectedOrigin,
+            ...(cd.queryDigest ? { query_digest: cd.queryDigest } : {}),
+            ...(cd.queryGeneration != null ? { query_generation: cd.queryGeneration } : {}),
+            state: 'rejected',
+            error: 'FORBIDDEN_FILE_TYPE',
+          };
+          cd.downloadCaptured = true;
+          cd.phase = 'terminal';
+          continue;
+        }
+        if (cd.allowedDir && typeof item.setSavePath === 'function') {
+          const resolvedRoot = path.resolve(cd.allowedDir);
+          const stagingDir = path.resolve(resolvedRoot, '.staging');
+          const safeBindingPrefix = String(cd.bindingId || '').replace(/[^A-Za-z0-9_-]/g, '_');
+          const targetPath = path.resolve(stagingDir, `${safeBindingPrefix}_${safeName}`);
+          const rel = path.relative(resolvedRoot, targetPath);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            if (typeof item.cancel === 'function') item.cancel();
+            cd.receipt = {
+              binding_id: cd.bindingId,
+              download_id: `dl_${cd.bindingId}_${Date.now()}`,
+              tab_id: cd.tabId,
+              origin: liveOrigin || expectedOrigin,
+              ...(cd.queryDigest ? { query_digest: cd.queryDigest } : {}),
+              ...(cd.queryGeneration != null ? { query_generation: cd.queryGeneration } : {}),
+              state: 'rejected',
+              error: 'EXPORT_PATH_OUTSIDE_ROOT',
+            };
+            cd.downloadCaptured = true;
+            cd.phase = 'terminal';
+            continue;
+          }
+          try { fs.mkdirSync(stagingDir, { recursive: true }); } catch {}
+          item.setSavePath(targetPath);
+        }
+        cd.downloadCaptured = true;
+        cd.phase = 'downloading';
+        cd.activeItem = item;
+        const downloadId = `dl_${cd.bindingId}_${Date.now()}`;
+        const finalize = (state) => {
+          // G2-21: Late done callback after attempt close/timeout/tab-switch MUST NOT mutate receipt!
+          if (cd.closed || cd.consumed) return;
+          cd.activeItem = null;
+          cd.phase = 'terminal';
+          const savePath = typeof item.getSavePath === 'function' ? String(item.getSavePath() || '') : '';
+          cd.receipt = {
+            binding_id: cd.bindingId,
+            download_id: downloadId,
+            tab_id: cd.tabId,
+            origin: liveOrigin || expectedOrigin,
+            ...(cd.queryDigest ? { query_digest: cd.queryDigest } : {}),
+            ...(cd.queryGeneration != null ? { query_generation: cd.queryGeneration } : {}),
+            state: String(state || 'failed'),
+            file_path: savePath,
+            filename: safeName,
+            total_bytes: typeof item.getTotalBytes === 'function' ? Number(item.getTotalBytes() || 0) : 0,
+            received_bytes: typeof item.getReceivedBytes === 'function' ? Number(item.getReceivedBytes() || 0) : 0,
+            mtime_ms: Date.now(),
+            export_scope: cd.exportScope || 'all',
+            ...(cd.expectedTotalRows != null ? { expected_total_rows: cd.expectedTotalRows } : {}),
+          };
+        };
+        if (typeof item.once === 'function') {
+          item.once('done', (_doneEvent, state) => finalize(state));
+        } else {
+          finalize('completed');
+        }
       }
     },
+    beginControlledDownload: owned((tabId, payload) => {
+      const entry = entries.get(tabId);
+      if (!entry) return { ok: false, error: 'TAB_NOT_FOUND' };
+      if (payload?.exportAuthorized !== true) return { ok: false, error: 'EXPORT_NOT_AUTHORIZED' };
+      // A caller-supplied digest is not independent evidence of the active browser query.
+      if (payload.requireVerifiedQueryScope || payload.exportScope === 'current_filter' ||
+          payload.queryGeneration != null) {
+        return { ok: false, error: 'EXPORT_QUERY_UNVERIFIED' };
+      }
+      const bindingId = String(payload?.bindingId || '').trim();
+      if (!bindingId) return { ok: false, error: 'EXPORT_BINDING_REQUIRED' };
+      const allowedDir = payload?.allowedDir ? String(payload.allowedDir).trim() : '';
+      if (allowedDir && !path.isAbsolute(allowedDir)) {
+        return { ok: false, error: 'EXPORT_PATH_OUTSIDE_ROOT' };
+      }
+      // Close any previous open attempt so late callbacks can never bleed into the new binding!
+      closeControlledDownloadAttempt(entry, 'superseded');
+      if (entry.unattributedDownloadSource === entry.view?.webContents ||
+          entry.closedDownloadBindings?.has(bindingId)) {
+        return { ok: false, error: 'EXPORT_ATTEMPT_CLOSED' };
+      }
+      entry.controlledDownload = {
+        bindingId,
+        tabId,
+        origin: String(payload?.origin || '').trim(),
+        queryDigest: '',
+        queryGeneration: null,
+        startedAtMs: Number(payload?.startedAtMs || Date.now()),
+        allowedDir,
+        exportScope: String(payload?.exportScope || 'all').trim(),
+        expectedTotalRows: Number.isInteger(payload?.expectedTotalRows) ? payload.expectedTotalRows : null,
+        downloadCaptured: false,
+        phase: 'awaiting_event',
+        activeItem: null,
+        closed: false,
+        closedReason: null,
+        consumed: false,
+        duplicateCount: 0,
+        receipt: null,
+      };
+      return { ok: true, bindingId };
+    }),
+    consumeControlledDownload: owned((tabId, payload) => {
+      const entry = entries.get(tabId);
+      if (!entry) return { ok: false, error: 'TAB_NOT_FOUND' };
+      const cd = entry.controlledDownload;
+      const bindingId = String(payload?.bindingId || '').trim();
+      if (!cd || cd.bindingId !== bindingId) {
+        const closedReason = entry.closedDownloadBindings?.get(bindingId);
+        if (closedReason) {
+          return {
+            ok: false,
+            error: closedReason === 'cancelled' ? 'EXPORT_CANCELLED' : 'EXPORT_ATTEMPT_CLOSED',
+            closedReason,
+          };
+        }
+        return { ok: false, error: 'EXPORT_ORIGIN_MISMATCH' };
+      }
+      if (cd.consumed) return { ok: false, error: 'EXPORT_DUPLICATE_ARRIVAL' };
+      if (cd.closed) {
+        return {
+          ok: false,
+          error: cd.closedReason === 'cancelled' ? 'EXPORT_CANCELLED' : 'EXPORT_ATTEMPT_CLOSED',
+          closedReason: cd.closedReason,
+        };
+      }
+      if (!cd.receipt) {
+        return {
+          ok: false,
+          error: 'EXPORT_PENDING',
+          phase: cd.downloadCaptured ? 'downloading' : 'awaiting_event',
+          downloadCaptured: Boolean(cd.downloadCaptured),
+        };
+      }
+      cd.consumed = true;
+      cd.closed = true;
+      cd.closedReason = 'consumed';
+      return { ok: true, receipt: cd.receipt, duplicateCount: cd.duplicateCount || 0 };
+    }),
+    closeControlledDownload: owned((tabId, payload) => {
+      const entry = entries.get(tabId);
+      if (!entry) return { ok: false, error: 'TAB_NOT_FOUND' };
+      const cd = entry.controlledDownload;
+      const bindingId = String(payload?.bindingId || '').trim();
+      if (cd && (!bindingId || cd.bindingId === bindingId)) {
+        closeControlledDownloadAttempt(entry, String(payload?.reason || 'closed'));
+      }
+      return { ok: true };
+    }),
     startRecording,
     pauseRecording,
     stopRecording,
     getRecordingStatus,
     pickTargetElement,
     cancelPickTarget,
-    scanTablePage,
-    execAutomationStep,
-    observeAutomationCandidates,
-    setExecutionMask,
+    scanTablePage: owned((tabId, payload, owner) => runAutomationDom(tabId, payload, owner, scanTablePageDom)),
+    execAutomationStep: owned((tabId, payload, owner) => runAutomationDom(tabId, payload, owner, execAutomationStepDom)),
+    observeAutomationCandidates: owned((tabId, payload, owner) => runAutomationDom(tabId, payload, owner, observeCandidatesDom)),
+    setExecutionMask: owned(setExecutionMask),
   };
 }
 

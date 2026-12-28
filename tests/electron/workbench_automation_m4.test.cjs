@@ -101,8 +101,15 @@ test('setExecutionMaskDom mounts blocking mask, captures pause/human/abort click
   assert.match(maskRoot.style.cssText, /pointer-events:none/);
   assert.equal(btns[0].style.display, 'none');
 
-  // 4. Turn off -> removes DOM and clears control flag
-  const rOff = runMask({ mode: 'off' });
+  // 4. Stale generation cannot remove a newer generation's mask (A24)
+  runMask({ mode: 'active', generation: 'gen-2', statusText: '新运行' });
+  const staleOff = runMask({ mode: 'off', generation: 'gen-1' });
+  assert.equal(staleOff.ok, false);
+  assert.equal(staleOff.status, 'ownership_lost');
+  assert.ok(nodesById.get('__workpalExecutionMaskRoot'));
+
+  // 5. Matching generation turns off cleanly -> removes DOM and clears control flag
+  const rOff = runMask({ mode: 'off', generation: 'gen-2' });
   assert.equal(rOff.ok, true);
   assert.equal(nodesById.get('__workpalExecutionMaskRoot'), undefined);
   assert.equal(readCtrl(), 'none');

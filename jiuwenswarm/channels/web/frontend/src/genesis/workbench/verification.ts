@@ -1,4 +1,13 @@
 ﻿import i18n from '../../i18n';
+import {
+  DEFAULT_PERCENT_DECIMALS,
+  compareExactDecimal,
+  computeRowShares,
+  isPercentDecimals,
+  parseExactDecimal,
+  scalarCodepointOrder,
+  type ExactDecimal,
+} from './percentMath';
 import type { DraftTrial, FlowRef, TaskDraft, VerifiedInput } from './workbenchApi';
 
 type Binding = {
@@ -11,10 +20,12 @@ type Binding = {
   key_path: string;
 };
 
+export type MetricDefinition = Record<string, string | number>;
+
 export type TaskContract = {
   version: 2;
   sources: Binding[];
-  metrics: Array<Record<string, string>>;
+  metrics: Array<MetricDefinition>;
   comparisons: Array<Record<string, string>>;
   formats: string[];
   charts: boolean;
@@ -37,6 +48,9 @@ const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const strings = (value: unknown): value is Record<string, string> =>
   record(value) && Object.values(value).every((v) => typeof v === 'string');
+const metricRecord = (value: unknown): value is MetricDefinition =>
+  record(value) && Object.entries(value).every(([k, v]) =>
+    k === 'percent_decimals' ? isPercentDecimals(v) : typeof v === 'string');
 export type TaskPlan = {
   version: 3;
   intent_digest: string;
@@ -51,7 +65,7 @@ export type TaskPlan = {
   original: string;
   intent: {
     context?: string[];
-    goals: Array<{ kind?: string; quote: string; metric?: Record<string, string> }>;
+    goals: Array<{ kind?: string; quote: string; metric?: MetricDefinition }>;
     exclusions: string[];
     sources: Array<{ kind: string; tab_id?: string; server?: string; tool?: string; arguments?: Record<string, unknown>; path?: string[] }>;
   };
@@ -74,7 +88,7 @@ export function parseTaskPlan(raw: unknown, original: string): TaskPlan | undefi
   const { goals, exclusions, sources } = raw.intent;
   if (!Array.isArray(goals) || !goals.length || goals.length > 16 ||
     !goals.every((g) => record(g) && typeof g.quote === 'string' && g.quote && original.includes(g.quote) &&
-      (g.metric === undefined || strings(g.metric))) ||
+      (g.metric === undefined || metricRecord(g.metric))) ||
     !Array.isArray(exclusions) || !exclusions.every((x) => typeof x === 'string' && original.includes(x)) ||
     !Array.isArray(sources) || !sources.length || sources.length > 2 ||
     !sources.every((s) => record(s) && (s.kind === 'mcp'
@@ -196,21 +210,10 @@ export function matchesDraftTrial(plan: TaskPlan | undefined, trial?: DraftTrial
 
 const validDigest = (value: unknown) => typeof value === 'string' && digest.test(value);
 
-// Compare typed data independently of property insertion order (including integer-like query keys).
-function scalarOrder(a: string, b: string) {
-  const left = Array.from(a);
-  const right = Array.from(b);
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
-    const difference = left[i].codePointAt(0)! - right[i].codePointAt(0)!;
-    if (difference) return difference;
-  }
-  return left.length - right.length;
-}
-
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   if (!record(value)) return JSON.stringify(value);
-  return '{' + Object.keys(value).sort(scalarOrder).map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+  return '{' + Object.keys(value).sort(scalarCodepointOrder).map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
 }
 
 export function sameReadDefinition(base: TaskDraft, saved: TaskDraft) {
@@ -231,7 +234,7 @@ function validPlan(plan: unknown): plan is TaskContract {
     Array.isArray(plan.sources) && plan.sources.length > 0 && plan.sources.length <= 2 &&
     plan.sources.every((s) => record(s) && strings(s.scope_values) && validDigest(s.scope_digest) &&
       [s.app_id, s.tab_id, s.url, s.grain, s.key_path].every((v) => typeof v === 'string' && v.length > 0)) &&
-    Array.isArray(plan.metrics) && plan.metrics.every(strings) && Array.isArray(plan.comparisons) &&
+    Array.isArray(plan.metrics) && plan.metrics.every(metricRecord) && Array.isArray(plan.comparisons) &&
     plan.comparisons.every(strings) && Array.isArray(plan.formats) &&
     plan.formats.every((v) => ['docx', 'xlsx', 'pptx'].includes(v));
 }
@@ -258,7 +261,7 @@ function matches(
           canonical(fact.comparisons) !== canonical(plan.comparisons.map((v) => v.left))) return false;
     } else {
       const def = fact.definition;
-      if (!strings(def) || def.metric !== fact.metric || def.value_column !== (fact.field ?? undefined) ||
+      if (!metricRecord(def) || def.metric !== fact.metric || def.value_column !== (fact.field ?? undefined) ||
           def.group_column !== (fact.group ?? undefined) || def.measure_unit !== (fact.unit ?? undefined) ||
           typeof fact.total !== 'string' || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(fact.total)) return false;
     }
@@ -330,6 +333,9 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
   if (verified !== !!requested || (!verified && raw.status !== 'observed')) return invalid;
   const rawSqlSummaries = Array.isArray(raw.sql_summaries) ? raw.sql_summaries : [];
   if (!verified && !raw.sources.length && !raw.facts.length && !rawSqlSummaries.length) {
+    if (raw.verified_empty === true && raw.item_count === 0 && raw.total_count === 0 && !ctx.artifactCount) {
+      return { outcome: 'observed', text: i18n.t('workbenchVerification.emptyScope') };
+    }
     const hostSummary = typeof raw.host_summary === 'string' ? raw.host_summary.trim() : '';
     return {
       outcome: 'observed',
@@ -387,8 +393,21 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
     const totalBadge = valueText ? `（${valueText}${ratioDetail}）` : ratioDetail;
     const tableLines: string[] = [`#### ${headerMeta}${totalBadge}`];
 
-    const parsedRows: Array<{ period: string; group: string; value: string; numeric: number | null }> = [];
-    for (const row of breakdown.items) {
+    const rawShares = Array.isArray(fact.shares)
+      && fact.shares.length === breakdown.items.length
+      && fact.shares.every((s: unknown) => typeof s === 'string' && /^-?\d+(?:\.\d+)?%$/.test(s))
+      ? (fact.shares as string[])
+      : null;
+    const defDecimals = record(fact.definition) && isPercentDecimals(fact.definition.percent_decimals)
+      ? fact.definition.percent_decimals
+      : undefined;
+    const pctDecimals = isPercentDecimals(fact.percent_decimals)
+      ? fact.percent_decimals
+      : (defDecimals ?? DEFAULT_PERCENT_DECIMALS);
+
+    const parsedRows: Array<{ period: string; group: string; value: string; exact: ExactDecimal | null; numeric: number | null; share: string | null }> = [];
+    for (let idx = 0; idx < breakdown.items.length; idx++) {
+      const row = breakdown.items[idx];
       if (!record(row) || typeof row.period !== 'string' || !(row.label === null || typeof row.label === 'string') ||
           typeof row.value !== 'string' || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(row.value)) return invalid;
       const group = fact.group ? row.label ?? i18n.t('workbenchVerification.blank') : '';
@@ -396,21 +415,35 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
         period: row.period,
         group,
         value: row.value,
+        exact: parseExactDecimal(row.value),
         numeric: parseFiniteNumber(row.value),
+        share: rawShares ? rawShares[idx] : null,
       });
     }
 
     if (parsedRows.length) {
-      // Sort categorical breakdowns descending by value when all rows are shown; keep chronological order for time series.
+      // Sort categorical breakdowns descending by exact value when all rows are shown; keep chronological order for time series.
       const rows = !hasTimeBucket && breakdown.count <= 100
-        ? [...parsedRows].sort((a, b) => (b.numeric ?? Number.NEGATIVE_INFINITY) - (a.numeric ?? Number.NEGATIVE_INFINITY))
+        ? [...parsedRows].sort((a, b) => {
+            if (a.exact && b.exact) return compareExactDecimal(b.exact, a.exact);
+            return (b.numeric ?? Number.NEGATIVE_INFINITY) - (a.numeric ?? Number.NEGATIVE_INFINITY);
+          })
         : parsedRows;
+      const totalExact = typeof fact.total === 'string' ? parseExactDecimal(fact.total) : null;
       const totalNumeric = parseFiniteNumber(fact.total);
       const showShare =
         (fact.metric === 'count' || fact.metric === 'sum') &&
-        totalNumeric !== null &&
-        totalNumeric > 0 &&
-        rows.every((r) => r.numeric !== null && r.numeric >= 0);
+        ((totalExact !== null && totalExact.num > 0n && rows.every((r) => r.exact !== null && r.exact.num >= 0n)) ||
+          (totalNumeric !== null && totalNumeric > 0 && rows.every((r) => r.numeric !== null && r.numeric >= 0)));
+      const fallbackShares = showShare && !rawShares && typeof fact.total === 'string'
+        ? computeRowShares(
+            rows.map((r) => r.value),
+            fact.total,
+            pctDecimals,
+            breakdown.count <= 100,
+            rows.map((r) => r.group || r.period),
+          )
+        : null;
       const showPeriod = hasTimeBucket || rows.some((r) => Boolean(r.period));
       const showGroup = Boolean(fact.group);
       const valueColLabel = unitLabel ? `${metricLabel} (${unitLabel})` : metricLabel;
@@ -435,13 +468,19 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
       tableLines.push('');
       tableLines.push(`| ${headers.join(' | ')} |`);
       tableLines.push(`| ${aligns.join(' | ')} |`);
-      for (const row of rows) {
+      for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+        const row = rows[rowIdx];
         const cells: string[] = [];
         if (showPeriod) cells.push(escapeMarkdownCell(row.period));
         if (showGroup) cells.push(escapeMarkdownCell(row.group));
         cells.push(escapeMarkdownCell(row.value));
-        if (showShare && totalNumeric !== null && row.numeric !== null) {
-          cells.push(`${((row.numeric / totalNumeric) * 100).toFixed(1)}%`);
+        if (showShare) {
+          const shareText = row.share
+            ?? fallbackShares?.[rowIdx]
+            ?? (totalNumeric !== null && row.numeric !== null
+              ? `${((row.numeric / totalNumeric) * 100).toFixed(pctDecimals)}%`
+              : '—');
+          cells.push(shareText);
         }
         tableLines.push(`| ${cells.join(' | ')} |`);
       }
@@ -480,23 +519,25 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
       const singlePageCapNames: string[] = [];
       for (const note of sourceNotes) {
         const appLabel = typeof note.app_name === 'string' && note.app_name.trim() ? note.app_name.trim() : '-';
-        const noteRows = typeof note.rows === 'number' ? note.rows : 0;
+        const hasExplicitRows = typeof note.rows === 'number' && Number.isSafeInteger(note.rows) && note.rows >= 0;
+        const rowDisplay = hasExplicitRows ? String(note.rows) : i18n.t('workbenchVerification.unknownCount');
         const capturedAt = typeof note.captured_at === 'string' ? note.captured_at.slice(0, 19).replace('T', ' ') : '';
         const covStatus = typeof note.coverage_status === 'string' ? note.coverage_status : 'unknown';
+        const covReason = typeof note.coverage_reason === 'string' && note.coverage_reason.trim() ? note.coverage_reason.trim() : '';
         const menuParts = Array.isArray(note.menu_path)
           ? note.menu_path.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
           : [];
         const menuSuffix = menuParts.length ? `（${menuParts.join(' › ')}）` : '';
         if (covStatus !== 'complete') {
-          partialNames.push(appLabel);
+          partialNames.push(covReason ? `${appLabel} (${covReason})` : appLabel);
         }
         if (note.suspected_single_page_cap === true) {
-          singlePageCapNames.push(`${appLabel}（${noteRows} 条）`);
+          singlePageCapNames.push(hasExplicitRows ? `${appLabel}（${note.rows} 条）` : `${appLabel}（${rowDisplay}）`);
         }
         sqlLines.push(
           `- ${i18n.t('workbenchVerification.sqlSummarySourceLine', {
             app: `${escapeMarkdownCell(appLabel)}${menuSuffix}`,
-            count: noteRows,
+            count: rowDisplay,
             time: capturedAt || '-',
           })}`,
         );

@@ -231,6 +231,37 @@ def _read_json(path: Path, max_bytes: int) -> Any:
     return json.loads(content)
 
 
+def _sanitize_resume_checkpoint(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    cp_pages = raw.get("captured_pages")
+    cp_rows = raw.get("captured_rows")
+    if type(cp_pages) is not int or cp_pages < 1 or type(cp_rows) is not int or cp_rows < 1:
+        return None
+    clean_cp: dict[str, Any] = {
+        "captured_pages": cp_pages,
+        "captured_rows": cp_rows,
+    }
+    cp_exp = raw.get("expected_rows")
+    if type(cp_exp) is int and cp_exp >= cp_rows:
+        clean_cp["expected_rows"] = cp_exp
+    cp_url = raw.get("canonical_url")
+    if isinstance(cp_url, str) and cp_url.strip() and len(cp_url) <= 512:
+        clean_cp["canonical_url"] = cp_url.strip()
+    cp_last = raw.get("last_page_fingerprint")
+    if isinstance(cp_last, str) and re.fullmatch(r"[0-9a-f]{64}", cp_last):
+        clean_cp["last_page_fingerprint"] = cp_last
+    cp_fps = raw.get("seen_fingerprints")
+    if isinstance(cp_fps, list):
+        valid_fps = [
+            fp for fp in cp_fps[:200]
+            if isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{64}", fp)
+        ]
+        if valid_fps:
+            clean_cp["seen_fingerprints"] = valid_fps
+    return clean_cp
+
+
 def _read_metadata(directory: Path, *, expected_id: str | None = None) -> dict[str, Any]:
     metadata = _read_json(directory / "metadata.json", _MAX_METADATA_BYTES)
     if not isinstance(metadata, dict) or metadata.get("dataset_id") != (expected_id or directory.name):
@@ -294,6 +325,9 @@ def _read_metadata(directory: Path, *, expected_id: str | None = None) -> dict[s
     fingerprint = metadata.get("page_fingerprint")
     if source_kind == "visible_table" and isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint):
         summary["page_fingerprint"] = fingerprint
+    resume_cp = _sanitize_resume_checkpoint(metadata.get("resume_checkpoint"))
+    if source_kind == "visible_table" and resume_cp is not None:
+        summary["resume_checkpoint"] = resume_cp
     source_tab_id = metadata.get("source_tab_id")
     if source_kind in {"visible_table", "api_capture", "vision_extract", "mcp_snapshot"} and isinstance(source_tab_id, str) and re.fullmatch(r"tab_[a-f0-9]{32}", source_tab_id):
         summary["source_tab_id"] = source_tab_id
@@ -734,6 +768,7 @@ def save_dataset(
     coverage: dict[str, Any] | None = None,
     collection: dict[str, Any] | None = None,
     derivation: dict[str, Any] | None = None,
+    resume_checkpoint: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
     """Publish the records and their metadata together within one session."""
     if source_kind == "mcp_snapshot":
@@ -788,6 +823,9 @@ def save_dataset(
         metadata["query_meta"] = query_meta
     if source_kind == "visible_table" and page_fingerprint and re.fullmatch(r"[0-9a-f]{64}", page_fingerprint):
         metadata["page_fingerprint"] = page_fingerprint
+    clean_cp = _sanitize_resume_checkpoint(resume_checkpoint)
+    if source_kind == "visible_table" and clean_cp is not None:
+        metadata["resume_checkpoint"] = clean_cp
     if source_kind in {"visible_table", "api_capture", "vision_extract"} and source_tab_id and re.fullmatch(r"tab_[a-f0-9]{32}", source_tab_id):
         metadata["source_tab_id"] = source_tab_id
     if isinstance(source_app_name, str):

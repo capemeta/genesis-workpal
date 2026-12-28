@@ -900,14 +900,14 @@ async def test_staged_navigation_blocked_logs_sanitized_subreason_without_leakin
             assert resp.status_code == 200
             frames = _parse_sse_frames(resp.text)
             inc = next(data for ev, data in frames if ev == "turn.incomplete")
-            assert inc["detail_key"] == "workbenchPlan.navigationBlocked"
+            assert inc["detail_key"] == "workbenchPlan.identityChanged"
             # Raw key names must stay in server logs only, never leak over SSE.
             assert "vuex_state" not in resp.text
 
     diag_lines = [r.getMessage() for r in caplog.records if "[workbench.diag]" in r.getMessage()]
     assert any(
         "stage=navigating" in line
-        and "reason=workbenchPlan.navigationBlocked" in line
+        and "reason=workbenchPlan.identityChanged" in line
         and "nav_failed=WORKBENCH_IDENTITY_CHANGED(localStorage_changed:vuex_state)" in line
         for line in diag_lines
     )
@@ -2437,12 +2437,12 @@ async def test_bind_field_conflict_alignment_tiebreaker_arbitration_clarify_and_
         )
 
 
-def test_platform_client_timeout_is_10s_and_logs_observability_fields(tmp_path, monkeypatch, caplog):
+def test_platform_client_timeout_is_12s_and_logs_observability_fields(tmp_path, monkeypatch, caplog):
     import logging
 
     from jiuwenswarm.genesis_workbench import platform_client
 
-    assert platform_client._REQUEST_TIMEOUT_SECONDS == 10.0
+    assert platform_client._REQUEST_TIMEOUT_SECONDS == 12.0
     monkeypatch.setattr(platform_client, "get_genesis_auth_dir", lambda: tmp_path)
     platform_client.clear_workbench_org_cache()
     monkeypatch.setattr(
@@ -2456,7 +2456,7 @@ def test_platform_client_timeout_is_10s_and_logs_observability_fields(tmp_path, 
             return {"authenticated": True, "session": {"org_id": "org-1", "org_name": "测试组织", "sub": "user-1"}}
 
         def request_with_auth_retry(self, *args, **kwargs):
-            assert kwargs.get("timeout_seconds") == 10.0
+            assert kwargs.get("timeout_seconds") == 12.0
             raise TimeoutError("timed out")
 
     client = platform_client.WorkbenchPlatformClient(auth_service=_TimeoutAuth())
@@ -2465,7 +2465,7 @@ def test_platform_client_timeout_is_10s_and_logs_observability_fields(tmp_path, 
     assert res["error"]["code"] == "PLATFORM_UNREACHABLE"
     assert any(
         "Failed to fetch Genesis workbench org apps:" in rec.message
-        and "timeout=10.0s" in rec.message
+        and "timeout=12.0s" in rec.message
         and "force_refresh=True" in rec.message
         and "cache_age_s=" in rec.message
         and "ms=" in rec.message

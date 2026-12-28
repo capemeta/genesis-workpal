@@ -85,7 +85,8 @@ test('workbench space modes, full history, and lightbox contracts are wired clea
 
   const embeddedSrc = readFileSync(path.join(ROOT, 'src', 'genesis', 'workbench', 'WorkbenchEmbeddedView.tsx'), 'utf8');
   assert.match(embeddedSrc, /aiDrawerSpaceMode === 'focus'/);
-  assert.match(embeddedSrc, /wb\.hideAll\(\)/);
+  assert.match(embeddedSrc, /releaseLiveViewport\('workbench'\)/);
+  assert.match(storeSrc, /releaseLiveViewport: async[\s\S]*?\.hideAll\(\)/);
   assert.match(embeddedSrc, /exitFocusModeIfActive\(\)/);
 
   const drawerSrc = readFileSync(path.join(ROOT, 'src', 'genesis', 'workbench', 'WorkbenchAiDrawer.tsx'), 'utf8');
@@ -105,7 +106,8 @@ test('workbench space modes, full history, and lightbox contracts are wired clea
   assert.match(drawerSrc, /guardrail-composer/);
   assert.doesNotMatch(drawerSrc, /workbench-history-readonly-bar/);
   assert.match(drawerSrc, /workbench-history-continuation-divider/);
-  assert.match(drawerSrc, /workbench-welcome-recent/);
+  assert.match(drawerSrc, /gwb-ai-welcome-clean/);
+  assert.match(drawerSrc, /sessions=\{sessionHistory\}/);
   assert.match(storeSrc, /prepareContinuedHistoryMessages/);
   assert.match(storeSrc, /continue_from_session_id/);
   assert.match(drawerSrc, /shouldSnapToSplit/);
@@ -117,4 +119,8 @@ test('workbench space modes, full history, and lightbox contracts are wired clea
   assert.match(historySrc, /<WorkbenchStorage\b/);
   assert.match(historySrc, /workbench-history-search/);
   assert.match(historySrc, /workbench-history-load-more/);
+  assert.match(historySrc, /workbench-deliverable-preview/);
+  assert.match(historySrc, /workbench-deliverable-open/);
+  assert.match(drawerSrc, /onPreviewDeliverable=\{handlePreviewDeliverable\}/);
+  assert.match(drawerSrc, /onOpenDeliverableLocal=\{handleOpenDeliverableLocal\}/);
 });

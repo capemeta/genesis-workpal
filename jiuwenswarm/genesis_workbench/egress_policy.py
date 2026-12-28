@@ -372,6 +372,61 @@ def collect_runtime_model_candidates(cfg: dict[str, Any] | None = None) -> list[
         for item in backups:
             _add(item)
 
+    if len(candidates) > 1:
+        preferred_idx: int | None = None
+
+        def _match_candidate_index(target: Any) -> int | None:
+            if not isinstance(target, dict) or not _is_valid_model_entry(target):
+                return None
+            target_id = str(target.get("model_id") or "").strip()
+            target_mcc = target["model_client_config"]
+            target_key = (
+                str(target_mcc.get("model_name") or "").strip(),
+                str(target_mcc.get("api_base") or target.get("api_base") or "").strip(),
+                str(target.get("source") or "").strip(),
+            )
+            for idx, entry in enumerate(candidates):
+                if target_id and str(entry.get("model_id") or "").strip() == target_id:
+                    return idx
+                emcc = entry["model_client_config"]
+                ekey = (
+                    str(emcc.get("model_name") or "").strip(),
+                    str(emcc.get("api_base") or entry.get("api_base") or "").strip(),
+                    str(entry.get("source") or "").strip(),
+                )
+                if ekey == target_key:
+                    return idx
+            return None
+
+        has_explicit_selection = isinstance(models_section.get("default_selection"), dict) or any(
+            isinstance(g, dict) and g.get("enabled", True) and g.get("is_default")
+            for g in (models_section.get("groups") or [])
+        )
+        if has_explicit_selection:
+            try:
+                from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+                preferred_idx = _match_candidate_index(resolve_global_default_model_entry(raw_cfg))
+            except Exception:
+                preferred_idx = None
+
+        if preferred_idx is None:
+            preferred_idx = next(
+                (idx for idx, entry in enumerate(candidates) if entry.get("is_default") is True),
+                None,
+            )
+
+        if preferred_idx is None and not has_explicit_selection:
+            try:
+                from jiuwenswarm.common.config import resolve_global_default_model_entry
+
+                preferred_idx = _match_candidate_index(resolve_global_default_model_entry(raw_cfg))
+            except Exception:
+                preferred_idx = None
+
+        if preferred_idx is not None and preferred_idx > 0:
+            candidates.insert(0, candidates.pop(preferred_idx))
+
     return candidates
 
 

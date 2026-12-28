@@ -13,6 +13,7 @@ import httpx
 import openpyxl
 import pytest
 
+from automation_interpreter_fixture import run_interpreter
 from jiuwenswarm.genesis_auth import dev_server
 from jiuwenswarm.genesis_automation.run_state import RunStateStore
 from jiuwenswarm.genesis_workbench import runtime_bridge
@@ -68,6 +69,13 @@ def _make_batch_doc(ns: str = "b" * 64, *, with_human_pause: bool = False) -> di
         ),
         ns,
     )
+    doc["revision"]["definition"]["steps"][0]["post_assert"] = {
+        "op": "cell_compare", "column_ref": "col_filter", "comparator": "neq",
+        "value": {"source": "constant", "value": "待提交"},
+    }
+    from jiuwenswarm.genesis_workbench.automation_flow import _seal_automation_revision
+    ref = doc["revision"]["flow_ref"]
+    doc = _seal_automation_revision(doc, namespace=ns, task_id=ref["task_id"], next_revision=ref["revision"])
     if with_human_pause:
         doc = apply_automation_revision(
             doc,
@@ -121,10 +129,11 @@ class MaskAwareDriver:
                     cells[col_ref] = rec["id"]
                 elif col_spec.get("header") == "状态":
                     cells[col_ref] = rec["status"]
-            rows.append({"domIndex": i, "rawKey": rec["id"], "cells": cells, "cellMissing": []})
+            rows.append({"domIndex": i, "rawKey": rec["id"], "cells": cells, "cellMissing": [],
+                         "tableInstance": "cert", "recordVersion": rec["status"]})
         return {
             "ok": True,
-            "pageUrl": "https://cert.local/list",
+            "pageUrl": "https://cert.local/list", "tableInstance": "cert",
             "rowCount": len(rows),
             "rows": rows,
             "duplicateKeysDetected": False,
@@ -151,9 +160,9 @@ def test_execution_mask_lifecycle_abort_and_human_pause_resume(tmp_path: Path):
     doc = _make_batch_doc(ns, with_human_pause=False)
     drv_abort = MaskAwareDriver(
         [{"id": "A-1", "status": "待提交"}, {"id": "A-2", "status": "待提交"}],
-        abort_on_scan_n=2,
+        abort_on_scan_n=3,
     )
-    res_abort = UnifiedAutomationRunner(driver=drv_abort, run_store=run_store, sleep_fn=lambda _: None).execute(
+    res_abort = run_interpreter(UnifiedAutomationRunner(driver=drv_abort, run_store=run_store, sleep_fn=lambda _: None),
         document=doc, namespace=ns, tab_id="tab_1", execution_mode="execute",
     )
     assert res_abort["status"] == "aborted"
@@ -166,13 +175,13 @@ def test_execution_mask_lifecycle_abort_and_human_pause_resume(tmp_path: Path):
     drv_hp = MaskAwareDriver([{"id": "H-1", "status": "待提交"}, {"id": "H-2", "status": "待提交"}])
     runner_hp = UnifiedAutomationRunner(driver=drv_hp, run_store=run_store, sleep_fn=lambda _: None)
 
-    paused = runner_hp.execute(document=doc_hp, namespace=ns, tab_id="tab_1", execution_mode="execute")
+    paused = run_interpreter(runner_hp, document=doc_hp, namespace=ns, tab_id="tab_1", execution_mode="execute")
     assert paused["status"] == "waiting_human"
     assert "UKey" in (paused["human_instruction"] or "")
     assert drv_hp.mask_events[-1] == "paused_human"
     assert drv_hp.submitted == []
 
-    resumed = runner_hp.execute(
+    resumed = run_interpreter(runner_hp,
         document=doc_hp,
         namespace=ns,
         tab_id="tab_1",
@@ -272,13 +281,27 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                         "filter_comparator": "eq",
                         "filter_value": "待提交",
                         "key_header": "申请编号",
-                        "pagination_mode": "next_button",
+                        "pagination_mode": "current_page",
                         "handle_confirm_dialog": False,
                     },
                 },
             )
         ).json()
         draft_id = batch_draft["draft_id"]
+        from jiuwenswarm.genesis_workbench.automation_runner import WriteContract
+        from jiuwenswarm.genesis_workbench.task_drafts import DraftStore
+
+        store = DraftStore(tmp_path, fake_execution.draft_binding(**ctx))
+        _, ref, _ = store.load_automation_document(draft_id)
+
+        def verify(request):
+            phase = request["phase"]
+            status = {"before": "ready", "after": "confirmed", "prior": "confirmed", "resolve": "rejected"}[phase]
+            return {**request, "status": status, "proof": "receipt", "version": "v1"}
+
+        fake_execution.automation_write_contracts = {
+            ("operator-a", "app_cert", "https://cert.local", ref["definition_digest"]): WriteContract("submit", verify)
+        }
 
         # 1. Preflight WITHOUT prior dry_run/sample_trial MUST be blocked with 403 WORKBENCH_TRIAL_EVIDENCE_REQUIRED
         pre_denied = await client.post(
@@ -333,7 +356,7 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                 "tab_id": "tab_cert",
                 "expected_origin": "https://other.local",
                 "execution_mode": "execute",
-                "confirmation_token": token,
+                "confirm_write_batch": True, "confirmation_token": token,
                 "request_id": "req_wrong_origin_01",
             },
         )
@@ -349,7 +372,7 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                 "tab_id": "tab_cert",
                 "expected_origin": "https://cert.local",
                 "execution_mode": "execute",
-                "confirmation_token": token,
+                "confirm_write_batch": True, "confirmation_token": token,
                 "request_id": "req_exec_once_001",
             },
         )
@@ -369,7 +392,7 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                 "tab_id": "tab_cert",
                 "expected_origin": "https://cert.local",
                 "execution_mode": "execute",
-                "confirmation_token": token,
+                "confirm_write_batch": True, "confirmation_token": token,
                 "request_id": "req_exec_once_001",
             },
         )
@@ -386,7 +409,7 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                 "tab_id": "tab_cert",
                 "expected_origin": "https://cert.local",
                 "execution_mode": "execute",
-                "confirmation_token": token,
+                "confirm_write_batch": True, "confirmation_token": token,
                 "request_id": "req_exec_diff_002",
             },
         )
@@ -396,13 +419,14 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
         # 8. Resolve unknown_outcome row -> cross-owner blocked (403), owner retry_once succeeds
         unknown_row = next(r for r in run_data["ledger_preview"] if r["outcome"] == "unknown_outcome")
         row_key_hash = unknown_row["row_key_hash"]
+        row_seq = unknown_row["seq"]
 
         owner_state["owner"] = "operator-b"
         assert (
             await client.post(
                 f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run_id}/resolve-row",
                 headers=headers,
-                json={**ctx, "row_key_hash": row_key_hash, "resolution": "retry_once"},
+                json={**ctx, "row_key_hash": row_key_hash, "expected_seq": row_seq, "resolution": "retry_once", "evidence_ref": "ref-001"},
             )
         ).status_code == 403
         assert (
@@ -416,12 +440,18 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
         resolved = await client.post(
             f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run_id}/resolve-row",
             headers=headers,
-            json={**ctx, "row_key_hash": row_key_hash, "resolution": "retry_once"},
+            json={**ctx, "row_key_hash": row_key_hash, "expected_seq": row_seq, "resolution": "retry_once", "evidence_ref": "ref-001"},
         )
         assert resolved.status_code == 200 and resolved.json()["outcome"] == "failed"
 
         # 9. Resume now retries ONLY the 2nd row (1st row skipped idempotently)
         driver_box["driver"] = MaskAwareDriver(copy.deepcopy(shared_records))
+        driver_box["driver"].submitted.clear()
+        retry = await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/preflight", headers=headers,
+            json={**ctx, "tab_id": "tab_cert", "expected_origin": "https://cert.local", "resume_run_id": run_id},
+        )
+        assert retry.status_code == 200, retry.text
         resumed = await client.post(
             f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/run",
             headers=headers,
@@ -430,7 +460,8 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                 "tab_id": "tab_cert",
                 "expected_origin": "https://cert.local",
                 "execution_mode": "execute",
-                "resume_run_id": run_id,
+                "resume_run_id": run_id, "confirm_write_batch": True,
+                "confirmation_token": retry.json()["confirmation_token"], "request_id": "req_retry_001",
             },
         )
         assert resumed.status_code == 200
@@ -524,7 +555,7 @@ def test_review_regressions_excel_formula_escape_readonly_ledger_and_predispatch
             return super().exec_step(_tab_id, payload)
 
     drv = PreDispatchHumanDriver([{"id": "M-1", "status": "待提交"}])
-    res = UnifiedAutomationRunner(driver=drv, run_store=run_store, sleep_fn=lambda _: None).execute(
+    res = run_interpreter(UnifiedAutomationRunner(driver=drv, run_store=run_store, sleep_fn=lambda _: None),
         document=doc, namespace=ns, tab_id="tab_1", execution_mode="execute",
     )
     assert res["status"] == "waiting_human"

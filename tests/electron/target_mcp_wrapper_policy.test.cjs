@@ -88,7 +88,7 @@ test('a cached response from before a same-address reload cannot verify the new 
     evaluate: async () => null };
   const ring = createNetworkRingCollector(new Set([origin]));
   ring.attachPage(page, 'tab');
-  const request = { method: () => 'GET' };
+  const request = { method: () => 'GET', url: () => origin + '/api/orders', frame: () => frame };
   hooks.get('request')(request);
   const response = {
     request: () => request, url: () => origin + '/api/orders', status: () => 200,
@@ -289,7 +289,15 @@ test('blockedToolResponse enforces read_only hard block and guided_auto high-ris
   assert.equal(isHighRiskActionArgs('browser_press_key', { key: 'Tab', element: '确认删除' }), false);
   assert.equal(isHighRiskActionArgs('browser_type', { submit: true }), true);
   assert.equal(isHighRiskActionArgs('browser_handle_dialog', { accept: true }), true);
-  assert.equal(isHighRiskActionArgs('browser_handle_dialog', { accept: false }), false);
+  for (const args of [{ accept: true }, { accept: false }, { promptText: 'x' }, {}]) {
+    assert.equal(isHighRiskActionArgs('browser_handle_dialog', args), true);
+    for (const policy of ['read_only', 'guided_auto']) {
+      const denied = blockedToolResponse({
+        jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'browser_handle_dialog', arguments: args },
+      }, policy);
+      assert.equal(denied?.result?.isError, true);
+    }
+  }
 
   // guided_auto blocks typing or filling password/credential fields.
   const typePwd = {
@@ -809,6 +817,11 @@ test('createIdentityGuard ignores SPA UI/navigation storage drift while catching
     ['firstLogin', '0'],
     ['tags-view', '["/index","/cert/apply"]'],
     ['active-menu', '/cert/apply'],
+    // Arbitrary business/peripheral/app localStorage keys written on route mount must NOT false-trigger identity drift.
+    ['GPY_PhotoPath_KEY', 'C:/temp/capture'],
+    ['printer_preset_v2', '{"tray":1}'],
+    ['dict_cache_2026', '[{"k":1}]'],
+    ['lastLoginTime', '1798444270000'],
   ];
   sessionEntries = [
     ['Admin-Token', 'jwt-user-a'],
@@ -833,7 +846,7 @@ test('createIdentityGuard ignores SPA UI/navigation storage drift while catching
   assert.deepEqual(failure.changed_keys, ['Admin-Token']);
   assert.ok(!JSON.stringify(failure).includes('SECRET-VALUE'));
 
-  // 4. Real custom localStorage key ('current') change still invalidates as required by P5.0 contract.
+  // 4. Real identity localStorage key ('current') change still invalidates as required by P5.0 contract.
   const localGuard = createIdentityGuard([page]);
   assert.equal(await localGuard(), true);
   localEntries = [
@@ -844,6 +857,31 @@ test('createIdentityGuard ignores SPA UI/navigation storage drift while catching
   assert.equal(localGuard.getLastFailure().reason, 'localStorage_changed');
   assert.deepEqual(localGuard.getLastFailure().changed_keys, ['current']);
   assert.ok(!JSON.stringify(localGuard.getLastFailure()).includes('SECRET'));
+
+  // 5. Even an arbitrarily named localStorage key holding a JWT value MUST invalidate on change without leaking JWT.
+  const jwtHeader = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+  const jwtPayloadA = 'eyJzdWIiOiJ1c2VyX2EiLCJuYW1lIjoiQWxpY2UifQ';
+  const jwtPayloadB = 'eyJzdWIiOiJ1c2VyX2IiLCJuYW1lIjoiQm9iIn0';
+  localEntries = [
+    ['opaque_box', `${jwtHeader}.${jwtPayloadA}.sigA`],
+    ['random_ui_widget', 'open'],
+  ];
+  const jwtGuard = createIdentityGuard([page]);
+  assert.equal(await jwtGuard(), true);
+  localEntries = [
+    ['opaque_box', `${jwtHeader}.${jwtPayloadA}.sigA`],
+    ['random_ui_widget', 'closed'],
+    ['another_page_cache', '123'],
+  ];
+  assert.equal(await jwtGuard(), true);
+  localEntries = [
+    ['opaque_box', `${jwtHeader}.${jwtPayloadB}.sigB`],
+    ['random_ui_widget', 'closed'],
+  ];
+  assert.equal(await jwtGuard(), false);
+  assert.equal(jwtGuard.getLastFailure().reason, 'localStorage_changed');
+  assert.deepEqual(jwtGuard.getLastFailure().changed_keys, ['opaque_box']);
+  assert.ok(!JSON.stringify(jwtGuard.getLastFailure()).includes(jwtPayloadB));
 });
 
 test('extractSampleKeys and inferApiMeta flatten nested objects to scalar dot-paths and omit bare containers', () => {
@@ -1442,4 +1480,178 @@ test('listMergedApis strictly honors sinceSeq > 0 without leaking stale pre-navi
   assert.equal(baselineApis.length, 2);
   assert.ok(baselineApis.some(a => a.urlPath === '/cloudcertify/home/pendingTasks'));
 });
+
+test('listMergedApis drops cross-route page_tap entries from window.__genesisApiRing when SPA route changed', async () => {
+  const vm = require('node:vm');
+  const { listMergedApis } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const origin = 'https://cloudcertify.example.test:8443';
+  const makePageAt = (href, ring) => ({
+    evaluate: async (fn, arg) => {
+      const sandbox = { window: { location: { href }, __genesisApiRing: ring }, URL };
+      return JSON.parse(JSON.stringify(vm.runInNewContext(`(${fn.toString()})(${JSON.stringify(arg)})`, sandbox)));
+    },
+  });
+  const emptyRing = { listApis: () => [] };
+  const ring = [
+    {
+      reqId: 'api-9',
+      method: 'GET',
+      url: `${origin}/prod-api/cert/proofApply/list?pageNum=1`,
+      urlPath: '/prod-api/cert/proofApply/list?pageNum=1',
+      documentUrl: `${origin}/staging/proofApply?pageNum=1`,
+      status: 200,
+      itemsPath: 'rows',
+      itemCount: 10,
+      totalCount: 399,
+      sampleKeys: ['id', 'status'],
+    },
+    {
+      reqId: 'api-10',
+      method: 'GET',
+      url: `${origin}/prod-api/home/overview`,
+      urlPath: '/prod-api/home/overview',
+      documentUrl: `${origin}/index?firstLogin=1`,
+      status: 200,
+      itemsPath: 'rows',
+      itemCount: 3,
+      sampleKeys: ['id'],
+    },
+    {
+      reqId: 'api-11',
+      method: 'GET',
+      url: `${origin}/prod-api/hash/orders`,
+      urlPath: '/prod-api/hash/orders',
+      documentUrl: `${origin}/app#/orders?status=open`,
+      status: 200,
+      itemsPath: 'rows',
+      itemCount: 5,
+      sampleKeys: ['orderId'],
+    },
+  ];
+
+  // On /index: api-9 from previously visited /staging/proofApply MUST NOT leak!
+  const onIndex = await listMergedApis(makePageAt(`${origin}/index`, ring), emptyRing, 't1', '', new Set([origin]), 0);
+  assert.deepEqual(onIndex.map(a => a.reqId), ['api-10']);
+
+  // On /staging/proofApply (different query & anchor): api-9 stays visible.
+  const onProof = await listMergedApis(
+    makePageAt(`${origin}/staging/proofApply?pageNum=2#top`, ring),
+    emptyRing,
+    't1',
+    '',
+    new Set([origin]),
+    0,
+  );
+  assert.deepEqual(onProof.map(a => a.reqId), ['api-9']);
+  assert.equal(onProof[0].source, 'page_tap');
+
+  // Hash SPA route isolation: #/orders matches #/orders?page=2, NOT #/invoices.
+  const onOrders = await listMergedApis(makePageAt(`${origin}/app#/orders?page=2`, ring), emptyRing, 't1', '', new Set([origin]), 0);
+  assert.deepEqual(onOrders.map(a => a.reqId), ['api-11']);
+  const onInvoices = await listMergedApis(makePageAt(`${origin}/app#/invoices`, ring), emptyRing, 't1', '', new Set([origin]), 0);
+  assert.deepEqual(onInvoices, []);
+});
+
+test('temporary sandbox session relaxes generic search submit while keeping enterprise and high-risk guards', async () => {
+  const {
+    isTemporarySandboxSession,
+    isHighRiskActionArgs,
+    isHighRiskElementMetadata,
+    blockedToolResponse,
+    verifyLiveDomHighRisk,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  // Session detection: ONLY workbench:* with explicit empty WORKBENCH_EXPECTED_APP_ID.
+  assert.equal(
+    isTemporarySandboxSession({ PLAYWRIGHT_MCP_SESSION_ID: 'workbench:tab_1', WORKBENCH_EXPECTED_APP_ID: '' }),
+    true,
+  );
+  assert.equal(
+    isTemporarySandboxSession({ PLAYWRIGHT_MCP_SESSION_ID: 'workbench:tab_1', WORKBENCH_EXPECTED_APP_ID: 'app_gov' }),
+    false,
+  );
+  assert.equal(
+    isTemporarySandboxSession({ PLAYWRIGHT_MCP_SESSION_ID: 'workbench:tab_1' }),
+    false,
+  );
+  assert.equal(
+    isTemporarySandboxSession({ PLAYWRIGHT_MCP_SESSION_ID: 'sideview:tab_1', WORKBENCH_EXPECTED_APP_ID: '' }),
+    false,
+  );
+
+  // Args policy: enterprise default still blocks browser_type(submit=true); sandbox allows search submit.
+  assert.equal(isHighRiskActionArgs('browser_type', { element: '搜索框', text: 'openclaw', submit: true }), true);
+  assert.equal(
+    isHighRiskActionArgs('browser_type', { element: '搜索框', text: 'openclaw', submit: true }, { temporarySandbox: true }),
+    false,
+  );
+  assert.equal(
+    isHighRiskActionArgs('browser_type', { element: '确认支付', text: '100', submit: true }, { temporarySandbox: true }),
+    true,
+  );
+  const searchTypeMsg = {
+    jsonrpc: '2.0',
+    id: 41,
+    method: 'tools/call',
+    params: { name: 'browser_type', arguments: { element: '百度搜索框', text: 'openclaw', submit: true } },
+  };
+  assert.equal(blockedToolResponse(searchTypeMsg, 'guided_auto', { temporarySandbox: true }), null);
+  assert.match(
+    blockedToolResponse(searchTypeMsg, 'guided_auto', { temporarySandbox: false }).result.content[0].text,
+    /REQUIRES_HUMAN_CONFIRMATION/,
+  );
+
+  // Element metadata: sandbox allows <input type="submit" value="百度一下">, still blocks high-risk & guarded submit.
+  const baiduBtn = { tag: 'input', type: 'submit', value: '百度一下', inForm: true, hasSubmitGuard: false };
+  assert.equal(isHighRiskElementMetadata(baiduBtn), true);
+  assert.equal(isHighRiskElementMetadata(baiduBtn, { temporarySandbox: true }), false);
+  assert.equal(
+    isHighRiskElementMetadata({ ...baiduBtn, hasSubmitGuard: true }, { temporarySandbox: true }),
+    true,
+  );
+  assert.equal(
+    isHighRiskElementMetadata({ tag: 'button', type: 'submit', innerText: '确认删除', inForm: true }, { temporarySandbox: true }),
+    true,
+  );
+
+  // Live DOM gate: sandbox allows Enter in search input and clicking "百度一下", still blocks password & payment.
+  const makeFakePage = meta => ({
+    url: () => 'https://www.baidu.com/',
+    locator: () => ({
+      evaluate: async () => ({ origin: 'https://www.baidu.com', ...meta }),
+    }),
+  });
+  const searchInputPage = makeFakePage({
+    tag: 'input', type: 'text', inForm: true, implicitSubmit: true, hasSubmitGuard: false,
+    fieldName: 'wd', ariaLabel: '搜索', innerText: '', value: '', title: '', autocomplete: 'off',
+  });
+  assert.equal(
+    (await verifyLiveDomHighRisk(searchInputPage, 'browser_press_key', { key: 'Enter' }))?.code,
+    'REQUIRES_HUMAN_CONFIRMATION',
+  );
+  assert.equal(
+    await verifyLiveDomHighRisk(searchInputPage, 'browser_press_key', { key: 'Enter' }, { temporarySandbox: true }),
+    null,
+  );
+
+  const pwdPage = makeFakePage({
+    tag: 'input', type: 'password', inForm: true, implicitSubmit: false, hasSubmitGuard: false,
+    fieldName: 'password', ariaLabel: '密码', innerText: '', value: '', title: '', autocomplete: 'current-password',
+  });
+  assert.equal(
+    (await verifyLiveDomHighRisk(pwdPage, 'browser_type', { target: 'e1', text: 'abc' }, { temporarySandbox: true }))?.code,
+    'SECRET_FIELD_BLOCKED',
+  );
+
+  const payBtnPage = makeFakePage({
+    tag: 'button', type: 'submit', inForm: true, implicitSubmit: false, hasSubmitGuard: false,
+    fieldName: '', ariaLabel: '', innerText: '确认支付', value: '', title: '', autocomplete: '',
+  });
+  assert.equal(
+    (await verifyLiveDomHighRisk(payBtnPage, 'browser_click', { target: 'e2' }, { temporarySandbox: true }))?.code,
+    'REQUIRES_HUMAN_CONFIRMATION',
+  );
+});
+
+
 

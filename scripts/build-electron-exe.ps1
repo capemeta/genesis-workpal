@@ -783,6 +783,8 @@ Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDi
 Copy-Item -Path (Join-Path $DesktopDir "workbench_views.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_recording.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_targets.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_automation_dom.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_element_evidence.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_session_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_windows.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "app_market_resources.cjs") -Destination $AppDir -Force

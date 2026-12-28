@@ -309,6 +309,10 @@ import {
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment } from './utils/enabledExtensions';
+import {
+  syncGlobalDefaultMcps,
+  syncSessionWithGlobalDefaultMcps,
+} from './genesis/connectors/globalMcpDefaults';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -2722,6 +2726,8 @@ function AppContent({
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
         restoreSessionEquipment(targetSessionId, session.session_equipment);
+      } else {
+        syncSessionWithGlobalDefaultMcps(targetSessionId, { force: true });
       }
       if (sessionIdRef.current === targetSessionId) {
         setMissingSessionId((current) => (current === targetSessionId ? null : current));
@@ -2996,6 +3002,7 @@ function AppContent({
         useSessionStore.getState().setSwarmflowActive(NEW_CONVERSATION_ID, true);
       }
       setServerConfig(config);
+      void syncGlobalDefaultMcps();
       setConfigError(null);
       setConfigReady(true);
       if (!modelSetupGuideEvaluatedRef.current) {
@@ -4550,7 +4557,14 @@ function AppContent({
       (pendingRuntime?.selectedSkills ?? []).forEach((skill) => sessionStore.addSelectedSkill(newSid, skill));
       (pendingRuntime?.enabledPlugins ?? []).forEach((id) => sessionStore.addEnabledPlugin(newSid, id));
       (pendingRuntime?.draftDisabledPlugins ?? []).forEach((id) => sessionStore.removeEnabledPlugin(newSid, id));
-      (pendingRuntime?.enabledMcps ?? []).forEach((name) => sessionStore.addEnabledMcp(newSid, name));
+      if (pendingRuntime?.extensionsHydrated) {
+        sessionStore.setEnabledMcps(newSid, pendingRuntime.enabledMcps ?? [], { hydrate: true });
+      } else {
+        (pendingRuntime?.enabledMcps ?? []).forEach((name) => sessionStore.addEnabledMcp(newSid, name));
+        if (!pendingRuntime?.enabledMcps?.length) {
+          syncSessionWithGlobalDefaultMcps(newSid);
+        }
+      }
       (pendingRuntime?.appliedPresetMcps ?? []).forEach((name) => sessionStore.markPresetMcpApplied(newSid, name));
       if (pendingRuntime?.metadata) sessionStore.setSessionMetadata(newSid, pendingRuntime.metadata);
       if (pendingRuntime?.teamGroupIdentity) {
@@ -4812,12 +4826,22 @@ function AppContent({
         // 开关（或者是"使用"按钮带过来的 initialEnabledPlugins/initialEnabledMcps），真实
         // session_id 创建后要跟着过去，否则下面 removeRuntime('new') 会把这些选择直接冲掉。
         if (created.session_equipment) restoreSessionEquipment(newSid, created.session_equipment);
+        const pendingHadHydratedExtensions = Boolean(
+          useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.extensionsHydrated,
+        );
         const pendingEnabledPlugins = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledPlugins ?? [];
         pendingEnabledPlugins.forEach((id) => useSessionStore.getState().addEnabledPlugin(newSid, id));
         (newRuntime?.draftDisabledPlugins ?? []).forEach((id) => useSessionStore.getState().removeEnabledPlugin(newSid, id));
         useSessionStore.getState().clearEnabledPlugins(NEW_CONVERSATION_ID);
         const pendingEnabledMcps = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledMcps ?? [];
-        pendingEnabledMcps.forEach((name) => useSessionStore.getState().addEnabledMcp(newSid, name));
+        if (pendingHadHydratedExtensions) {
+          useSessionStore.getState().setEnabledMcps(newSid, pendingEnabledMcps, { hydrate: true });
+        } else {
+          pendingEnabledMcps.forEach((name) => useSessionStore.getState().addEnabledMcp(newSid, name));
+          if (!pendingEnabledMcps.length) {
+            syncSessionWithGlobalDefaultMcps(newSid);
+          }
+        }
         (newRuntime?.appliedPresetMcps ?? []).forEach((name) => useSessionStore.getState().markPresetMcpApplied(newSid, name));
         useSessionStore.getState().clearEnabledMcps(NEW_CONVERSATION_ID);
         const pendingAgentSelection = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.agentSelectionIntent ?? { kind: 'keep' as const };

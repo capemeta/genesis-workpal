@@ -65,7 +65,7 @@ function createElectronMocks() {
       this.url = '';
       this.listeners = new Map();
       this.executedScripts = [];
-      this.executeResult = { appliedCount: 1, skipped: [], snapshot: [{ fieldId: 'gf-1', isChecked: false, prevValue: '' }], submitGuardHighlighted: 1 };
+      this.executeResult = { appliedCount: 1, matchedIds: ['gf-1'], skipped: [], snapshot: [{ fieldId: 'gf-1', isChecked: false, prevValue: '' }], submitGuardHighlighted: 1 };
       this.webContents = {
         isDestroyed: () => this.closed,
         getURL: () => this.url,
@@ -212,6 +212,7 @@ test('explicit prefill uses one snapshot, rejects a changed document and refuses
       };
     }
     if (script.includes('guardedFields')) {
+      if (script.endsWith(', true)')) return { matchedIds: ['gf-1'], skipped: [] };
       applied += 1;
       return { appliedCount: 1, matchedIds: ['gf-1'], skipped: [], snapshot: [], submitGuardHighlighted: 1 };
     }
@@ -491,10 +492,10 @@ test('workbench views protect leased tabs from LRU eviction, enforce multi-tab l
       const origExec = this.webContents.executeJavaScript.bind(this.webContents);
       this.webContents.executeJavaScript = async script => {
         if (script.includes('genesis-ai-click-aim')) {
-          if (script.includes('"ga-f0-submit"') && script.includes('"humanApproved":false')) {
+          if (script.includes('"ga-f0-submit"') && script.includes('"approvalId":null')) {
             return { found: true, highRiskBlocked: true, targetText: '提交审批', elementId: 'ga-f0-submit' };
           }
-          if (script.includes('"ga-f0-submit"') && script.includes('"humanApproved":true')) {
+          if (script.includes('"ga-f0-submit"') && script.includes('"approvalId":"')) {
             return { found: true, clicked: true, targetText: '提交审批', elementId: 'ga-f0-submit' };
           }
           if (script.includes('"ga-f0-agents"')) {
@@ -569,9 +570,14 @@ test('workbench views protect leased tabs from LRU eviction, enforce multi-tab l
   assert.equal(blockedHighRisk.ok, false);
   assert.equal(blockedHighRisk.status, 'requires_human_confirmation');
 
+  assert.ok(blockedHighRisk.approvalGuard);
+  const unbound = await wb.executePageAction(
+    'app-0', { type: 'click', elementId: 'ga-f0-submit', humanApproved: true }, 'guided_auto',
+  );
+  assert.equal(unbound.status, 'approval_stale');
   const approvedHighRisk = await wb.executePageAction(
     'app-0',
-    { type: 'click', elementId: 'ga-f0-submit', humanApproved: true },
+    { type: 'click', elementId: 'ga-f0-submit', humanApproved: true, approvalGuard: blockedHighRisk.approvalGuard },
     'guided_auto',
   );
   assert.equal(approvedHighRisk.ok, true);
@@ -1537,7 +1543,7 @@ test('P5.3 real DOM recording preserves repeated actions, redacts at source and 
       await page.locator('button').nth(1).click();
       const live = await wb.getRecordingStatus('test');
       assert.equal(live.stepCount, 4);
-      assert.deepEqual(live.latest, { kind: 'click', frame: 1, control: 3 });
+      assert.deepEqual(live.latest, { kind: 'click', frame: 1, control: 3, controlRef: 'c_1_3', hintLabel: 'Find' });
       assert.equal((await wb.getRecordingStatus('test')).stepCount, 4);
       await wb.pauseRecording('test', recordingId, true);
       await page.locator('#query').fill('paused-value');
@@ -1851,3 +1857,143 @@ test('popout resizes view to full standalone content bounds, supports alwaysOnTo
   assert.equal(win2.alwaysOnTopState, false);
   wbDual.close('gov2');
 });
+
+test('A30 automation ownership fences stale releases, competing leases and in-flight actions', async () => {
+  const mocks = createElectronMocks();
+  let view;
+  class TestView extends mocks.FakeWebContentsView {
+    constructor(opts) { super(opts); view = this; }
+  }
+  const wb = createWorkbenchViews({
+    BaseWindow: mocks.FakeBaseWindow, WebContentsView: TestView, session: mocks.session,
+    shell: mocks.shell, getOwner: () => mocks.owner, getIcon: () => undefined,
+  });
+  const { tabId } = await wb.open('orders', 'https://corp.example/a', 'Orders');
+  const spec = { runId: 'run_test1', expectedOrigin: 'https://corp.example', ownerPid: process.pid };
+  view.executeResult = { ok: true };
+  assert.equal((await wb.beginAutomation(tabId, { ...spec, appId: 'inventory' })).ok, false);
+  assert.equal((await wb.beginAutomation(tabId, { ...spec, expectedOrigin: 'https://other.example' })).ok, false);
+  const owner = await wb.beginAutomation(tabId, spec);
+  assert.ok(owner.credential);
+  const auth = { credential: owner.credential, runId: spec.runId };
+  assert.equal((await wb.beginAutomation(tabId, spec)).ok, false);
+  assert.equal(wb.acquireLease(tabId, { leaseId: 'reader', mode: 'shared_read' }).ok, false);
+  await assert.rejects(wb.executePageAction(tabId, { type: 'click' }, 'guided_auto'), /TAB_BUSY_WITH_AI/);
+  await assert.rejects(wb.applyFillPlan(tabId, [], 'guided_auto'), /TAB_BUSY_WITH_AI/);
+  await assert.rejects(wb.undoLastFill(tabId), /TAB_BUSY_WITH_AI/);
+  assert.equal(wb.getMcpTarget(tabId, 'other'), null);
+  assert.equal(await wb.setAiActiveVisual(tabId, true), false);
+  assert.equal((await wb.execAutomationStep(tabId, {})).ok, false);
+  assert.equal((await wb.execAutomationStep(tabId, { ...auth, credential: 'expired' })).ok, false);
+  assert.equal((await wb.endAutomation(tabId, { ...auth, credential: 'expired' })).ok, false);
+  assert.equal((await wb.setExecutionMask(tabId, { mode: 'off' })).ok, false);
+  assert.equal((await wb.scanTablePage(tabId, { ...auth, runId: 'other' })).ok, false);
+  view.executeResult = code => {
+    assert.ok(!code.includes(owner.credential));
+    if (code.includes('readMaskControlDom')) return 'none';
+    return { ok: true, candidates: [] };
+  };
+  for (const fn of [wb.scanTablePage, wb.execAutomationStep, wb.observeAutomationCandidates, wb.setExecutionMask]) {
+    assert.equal((await fn(tabId, auth)).ok, true);
+  }
+  // A24: in-flight mask interruption returned by execAutomationStepDom must preserve maskControl
+  view.executeResult = code => {
+    if (code.includes('readMaskControlDom')) return 'none';
+    return { ok: false, status: 'mask_interrupted', maskControl: 'abort_requested', observed: { dispatch: 'not_dispatched' } };
+  };
+  const abortedStep = await wb.execAutomationStep(tabId, auth);
+  assert.equal(abortedStep.ok, false);
+  assert.equal(abortedStep.status, 'mask_interrupted');
+  assert.equal(abortedStep.maskControl, 'abort_requested');
+  let finish;
+  view.executeResult = code => code.includes('readMaskControlDom')
+    ? new Promise(resolve => { finish = resolve; }) : { ok: true };
+  const pending = wb.scanTablePage(tabId, auth);
+  assert.equal((await wb.endAutomation(tabId, auth)).ok, true);
+  assert.equal((await wb.beginAutomation(tabId, spec)).ok, false);
+  view.executeResult = { ok: true };
+  finish('none');
+  assert.equal((await pending).ok, false);
+  view.executeResult = { ok: true };
+  const next = await wb.beginAutomation(tabId, spec);
+  assert.equal((await wb.beginAutomation(tabId, { ...spec, runId: 'run_second' })).ok, false);
+  assert.equal((await wb.execAutomationStep(tabId, auth)).ok, false);
+  assert.equal((await wb.endAutomation(tabId, { ...auth, runId: 'run_second' })).ok, false);
+  assert.ok(next.credential && next.credential !== owner.credential);
+  assert.equal((await wb.endAutomation(tabId, auth)).ok, false);
+  view.listeners.get('did-start-navigation')();
+  assert.equal((await wb.execAutomationStep(tabId, { ...auth, credential: next.credential })).ok, false);
+  assert.ok((await wb.endAutomation(tabId, { ...auth, credential: next.credential })).ok);
+  assert.ok(wb.acquireLease(tabId, { leaseId: 'reader', mode: 'shared_read' }).ok);
+  assert.equal((await wb.beginAutomation(tabId, spec)).ok, false);
+});
+
+test('X01 X02 A30 host binding rechecks organization, version, live edit and document in Chromium',
+  { skip: !require('./workbench_nav/fixtures.cjs').loadPlaywright() }, async t => {
+    const { loadPlaywright, launchBrowser } = require('./workbench_nav/fixtures.cjs');
+    const browser = await launchBrowser(loadPlaywright());
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.route('https://corp.example/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<main data-org-id="A"><table><tbody><tr data-version="1"><td>001</td><td><button>Save</button></td></tr></tbody></table></main>',
+    }));
+    await page.goto('https://corp.example/orders');
+    const mocks = createElectronMocks();
+    let view;
+    class TestView extends mocks.FakeWebContentsView {
+      constructor(opts) { super(opts); view = this; }
+    }
+    const wb = createWorkbenchViews({
+      BaseWindow: mocks.FakeBaseWindow, WebContentsView: TestView, session: mocks.session,
+      shell: mocks.shell, getOwner: () => mocks.owner, getIcon: () => undefined,
+    });
+    const { tabId } = await wb.open('orders', page.url(), 'Orders');
+    view.executeResult = code => page.evaluate(code);
+    await page.evaluate(() => {
+      window.saved = [];
+      document.onclick = e => window.saved.push(e.target.closest('tr').cells[0].textContent);
+    });
+    const css = selector => [{ by: 'css_safe', selector }];
+    const spec = { runId: 'run_live1', expectedOrigin: 'https://corp.example', ownerPid: process.pid };
+    const table = {
+      tableStrategies: css('table'), rowStrategies: css('tbody > tr'),
+      columns: { id: { by: 'col_index', index: 0 } }, keyColumnRefs: ['id'],
+    };
+    for (const [name, change] of [
+      ['stable', () => {}],
+      ['organization', () => document.querySelector('main').dataset.orgId = 'B'],
+      ['version', () => document.querySelector('tr').dataset.version = '2'],
+      ['table replaced', () => document.querySelector('table').outerHTML = document.querySelector('table').outerHTML],
+      ['edit', () => {
+        document.querySelector('tr').insertAdjacentHTML('beforeend', '<td><input></td>');
+        const input = document.querySelector('input');
+        input.value = 'manual';
+        input.focus();
+      }],
+    ]) {
+      await t.test(name, async () => {
+        await page.evaluate(() => { window.saved = []; });
+        const owner = await wb.beginAutomation(tabId, spec);
+        assert.ok(owner.ok);
+        const auth = { credential: owner.credential, runId: spec.runId };
+        try {
+          const scan = await wb.scanTablePage(tabId, { ...auth, ...table });
+          assert.ok(scan.ok, scan.status);
+          const record = scan.rows[0];
+          await page.evaluate(change);
+          const res = await wb.execAutomationStep(tabId, {
+            ...auth, op: 'browser.click', strategies: css('button'),
+            withinRow: {
+              ...table, expectedKeyParts: ['001'], expectedCells: record.cells,
+              tableInstance: record.tableInstance, recordVersion: record.recordVersion,
+            },
+          });
+          assert.deepEqual(await page.evaluate(() => window.saved), name === 'stable' ? ['001'] : []);
+          assert.equal(res.ok, name === 'stable');
+        } finally {
+          await wb.endAutomation(tabId, auth);
+        }
+      });
+    }
+  });

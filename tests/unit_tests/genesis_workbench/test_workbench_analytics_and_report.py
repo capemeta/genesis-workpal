@@ -730,4 +730,96 @@ async def test_execute_data_excel_with_charts_skips_scalar_total_and_delivers_na
     assert verdict["status"] in {"observed", "verified"}
 
 
+def test_word_ppt_excel_reports_honor_percent_decimals_and_sum_to_100(tmp_path: Path) -> None:
+    """Word, PPT, and Excel reports default to 2dp summing to 100.00% and honor explicit percent_decimals=4."""
+    from decimal import Decimal
+    from docx import Document as DocxDocument
+    from openpyxl import load_workbook
+    from pptx import Presentation
+    from jiuwenswarm.genesis_workbench.report_generators import (
+        generate_multi_sheet_excel_report,
+        generate_ppt_report,
+    )
+    from jiuwenswarm.genesis_workbench.word_report import _extract_table_for_dataset, generate_word_report
+
+    counts = [("已回执(2)", 165), ("已重新申请(5)", 154), ("已驳回(3)", 61), ("已超时(4)", 15), ("待提交(0)", 3), ("申请待审核(7)", 1)]
+    rows = []
+    idx = 0
+    for label, n in counts:
+        for _ in range(n):
+            idx += 1
+            rows.append({"id": idx, "status": label})
+
+    raw_meta, _, _ = datasets.save_dataset(
+        tmp_path,
+        json.dumps(rows, ensure_ascii=False),
+        name="证明申请明细",
+        source_app_id="cloudcertify",
+        source_url="https://cloudcertify.example.test/api/list",
+        pages_fetched=1,
+        coverage={"status": "complete", "channel": "api_capture", "captured_pages": 1, "captured_rows": 399, "expected_rows": 399, "traversal": "exhausted"},
+    )
+    raw_id = raw_meta["dataset_id"]
+
+    # Default 2 decimals
+    res_2 = analysis.analyze_dataset(tmp_path, raw_id, "按状态统计(默认)", metric="count", group_column="status")
+    meta_2, data_2 = datasets.load_dataset(tmp_path, res_2["dataset_id"])
+    _, tbl_2, _, has_total_2, _ = _extract_table_for_dataset(meta_2, data_2, field_labels={"status": "状态"})
+    assert has_total_2 is True
+    assert [row[-1] for row in tbl_2[:-1]] == ["41.35%", "38.60%", "15.29%", "3.76%", "0.75%", "0.25%"]
+    assert tbl_2[-1][-1] == "100.00%"
+
+    # Explicit 4 decimals
+    res_4 = analysis.analyze_dataset(
+        tmp_path, raw_id, "按状态统计(四位小数)", metric="count", group_column="status", percent_decimals=4,
+    )
+    meta_4, data_4 = datasets.load_dataset(tmp_path, res_4["dataset_id"])
+    _, tbl_4, _, has_total_4, _ = _extract_table_for_dataset(meta_4, data_4, field_labels={"status": "状态"})
+    assert has_total_4 is True
+    assert tbl_4[-1][-1] == "100.0000%"
+    assert all(len(row[-1].split(".")[1]) == 5 for row in tbl_4[:-1])
+    assert sum(Decimal(row[-1][:-1]) for row in tbl_4[:-1]) == Decimal("100.0000")
+
+    # Word report carries exact 4-decimal table cells and 100.0000% total
+    word_info = generate_word_report(
+        tmp_path,
+        title="四位小数统计报告",
+        sections=[{"dataset_id": res_4["dataset_id"], "heading": "按状态分布", "include_chart": True}],
+        overview_dataset_id=raw_id,
+        field_labels={"status": "状态"},
+    )
+    doc = DocxDocument(word_info["file_path"])
+    all_cells = [cell.text.strip() for tbl in doc.tables for row in tbl.rows for cell in row.cells]
+    assert "100.0000%" in all_cells
+    assert "41.3534%" in all_cells
+
+    # PPT report Slide 2 KPI & highlights use 4 decimals (not .1f%)
+    ppt_info = generate_ppt_report(
+        tmp_path,
+        title="四位小数演示报告",
+        sections=[{"dataset_id": res_4["dataset_id"], "heading": "按状态分布", "include_chart": True}],
+        overview_dataset_id=raw_id,
+        field_labels={"status": "状态"},
+    )
+    prs = Presentation(ppt_info["file_path"])
+    slide2_text = "\n".join(shape.text for shape in prs.slides[1].shapes if getattr(shape, "has_text_frame", False))
+    assert "41.3534%" in slide2_text
+    assert "41.4%" not in slide2_text
+
+    # Excel report preserves exact 4-decimal percent strings and 100.0000% total
+    xlsx_info = generate_multi_sheet_excel_report(
+        tmp_path,
+        title="四位小数报表",
+        dataset_ids=[res_4["dataset_id"]],
+        overview_dataset_id=raw_id,
+        field_labels={"status": "状态"},
+        embed_charts=False,
+    )
+    wb = load_workbook(xlsx_info["file_path"])
+    ws = wb[wb.sheetnames[1]]
+    col_vals = [ws.cell(row=r, column=3).value for r in range(5, 12)]
+    assert col_vals[-1] == "100.0000%"
+    assert col_vals[0] == "41.3534%"
+
+
 

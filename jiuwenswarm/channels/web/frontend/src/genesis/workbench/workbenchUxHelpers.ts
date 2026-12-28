@@ -182,6 +182,22 @@ const STAGE_ID_TO_RAIL_INDEX: Record<string, number> = {
   delivering: 3,
 };
 
+const DATA_PIPELINE_STAGE_IDS = new Set(['binding', 'collecting', 'analyzing', 'delivering']);
+
+/**
+ * Show the 4-segment data-pipeline macro rail ONLY when a turn has genuinely entered
+ * structured data binding, collection, analysis, or delivery — never for initial thinking,
+ * external web browsing, or free interactive actions.
+ */
+export function shouldShowLiveStageRail(
+  spans: ReadonlyArray<{ kind: string; stageId?: string; status?: string }> | undefined,
+): boolean {
+  if (!spans || spans.length === 0) return false;
+  return spans.some(
+    (span) => span.kind === 'stage' && Boolean(span.stageId) && DATA_PIPELINE_STAGE_IDS.has(span.stageId!),
+  );
+}
+
 /**
  * Map observed chronological execution spans to a 4-segment macro progress rail
  * (prepare -> plan -> execute -> deliver) so users always see where a long turn stands.
@@ -394,6 +410,7 @@ export function resolveWorkbenchReviewNotice(
 
 const VALID_RECOVERY_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
   'continue_on_current_page',
+  'resume_collection',
   'switch_guided_mode',
   'edit_prompt',
   'retry',
@@ -404,9 +421,14 @@ const VALID_RECOVERY_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
 
 const EXTRA_HINT_DETAIL_KEYS = new Set([
   'workbenchPlan.clarify',
+  'workbenchPlan.clarifyCancelled',
+  'workbenchPlan.clarifyInvalidated',
+  'workbenchPlan.clarifyConsumed',
+  'workbenchPlan.clarifySourceChanged',
   'workbenchPlan.policyBlocked',
   'workbenchPlan.navigationRequired',
   'workbenchPlan.navigationBlocked',
+  'workbenchPlan.identityChanged',
   'workbenchPlan.chooseMenu',
   'workbenchPlan.confirmMenu',
   'workbenchPlan.ambiguousTab',
@@ -418,6 +440,7 @@ const EXTRA_HINT_DETAIL_KEYS = new Set([
 ]);
 
 const RESUME_TICKET_ID_RE = /^ctrt_[a-f0-9]{24}$/;
+const RESUME_DATASET_ID_RE = /^ds_[a-f0-9]{32}$/;
 const RESUME_TICKET_ALLOWED_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
   'choose_menu',
   'confirm_menu',
@@ -488,6 +511,36 @@ export function parseWorkbenchTurnRecovery(rawRec: unknown): WorkbenchTurnRecove
     RESUME_TICKET_ID_RE.test(rec.resume_ticket_id)
       ? rec.resume_ticket_id
       : undefined;
+  const rawResumeDataset =
+    action === 'resume_collection' &&
+    typeof rec.resume_dataset_id === 'string' &&
+    RESUME_DATASET_ID_RE.test(rec.resume_dataset_id)
+      ? rec.resume_dataset_id
+      : undefined;
+  const capturedPages =
+    typeof rec.captured_pages === 'number' && Number.isInteger(rec.captured_pages) && rec.captured_pages >= 1
+      ? rec.captured_pages
+      : undefined;
+  const capturedRows =
+    typeof rec.captured_rows === 'number' && Number.isInteger(rec.captured_rows) && rec.captured_rows >= 1
+      ? rec.captured_rows
+      : undefined;
+  const expectedRows =
+    typeof rec.expected_rows === 'number' && Number.isInteger(rec.expected_rows) && rec.expected_rows >= 1
+      ? rec.expected_rows
+      : undefined;
+
+  const rawQuickOptions = Array.isArray(rec.quick_options) ? rec.quick_options : [];
+  const quickOptions: string[] = [];
+  const seenQuick = new Set<string>();
+  for (const rawOpt of rawQuickOptions) {
+    if (typeof rawOpt !== 'string') continue;
+    const cleaned = rawOpt.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!cleaned || seenQuick.has(cleaned)) continue;
+    seenQuick.add(cleaned);
+    quickOptions.push(cleaned);
+    if (quickOptions.length >= 4) break;
+  }
 
   return {
     action,
@@ -505,10 +558,83 @@ export function parseWorkbenchTurnRecovery(rawRec: unknown): WorkbenchTurnRecove
     ...(typeof rec.target_app_name === 'string' && rec.target_app_name ? { target_app_name: rec.target_app_name } : {}),
     ...(typeof rec.tab_token === 'string' && rec.tab_token ? { tab_token: rec.tab_token } : {}),
     ...(parsedTabOptions.length > 0 ? { tab_options: parsedTabOptions } : {}),
+    ...(quickOptions.length > 0 ? { quick_options: quickOptions } : {}),
     ...(rawResumeTicket ? { resume_ticket_id: rawResumeTicket } : {}),
+    ...(rawResumeDataset ? { resume_dataset_id: rawResumeDataset } : {}),
+    ...(capturedPages !== undefined ? { captured_pages: capturedPages } : {}),
+    ...(capturedRows !== undefined ? { captured_rows: capturedRows } : {}),
+    ...(expectedRows !== undefined ? { expected_rows: expectedRows } : {}),
+  };
+}
+
+const CLARIFICATION_QID_RE = /^q_[0-9a-f]{16,32}$/;
+const CLARIFICATION_OID_RE = /^o_[0-9a-f]{12,32}$/;
+
+/**
+ * Parse a ``turn.incomplete`` SSE ``clarification`` object into a validated ``WorkbenchFieldClarification``.
+ */
+export function parseWorkbenchFieldClarification(
+  raw: unknown,
+): import('./types').WorkbenchFieldClarification | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const qid = typeof obj.question_id === 'string' ? obj.question_id.trim() : '';
+  if (!CLARIFICATION_QID_RE.test(qid)) return undefined;
+  const rawOptions = Array.isArray(obj.options) ? obj.options : [];
+  const options = rawOptions
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as Record<string, unknown>).option_id === 'string' &&
+            CLARIFICATION_OID_RE.test(String((item as Record<string, unknown>).option_id)) &&
+            typeof (item as Record<string, unknown>).label === 'string' &&
+            String((item as Record<string, unknown>).label).trim().length > 0,
+        ),
+    )
+    .slice(0, 6)
+    .map((item) => ({
+      option_id: String(item.option_id),
+      label: String(item.label).trim(),
+    }));
+  if (options.length < 2) return undefined;
+  return {
+    question_id: qid,
+    kind: typeof obj.kind === 'string' && obj.kind ? obj.kind : 'metric_field',
+    ...(typeof obj.question === 'string' && obj.question.trim() ? { question: obj.question.trim() } : {}),
+    ...(typeof obj.expires_at === 'string' && obj.expires_at.trim() ? { expires_at: obj.expires_at.trim() } : {}),
+    options,
   };
 }
 
 export function shouldAppendRecoveryExtraHint(detailKey: unknown): boolean {
   return typeof detailKey === 'string' && EXTRA_HINT_DETAIL_KEYS.has(detailKey);
+}
+
+/**
+ * Match Electron ``isCompatiblePinnedOrigin`` semantics for temporary sandbox tabs:
+ * same host ignoring optional ``www.`` prefix, same effective port (or http:80 -> https:443 upgrade),
+ * and no https -> http downgrade.
+ */
+export function isCompatibleTabOrigin(targetUrl: string, pinnedOrCurrentUrl: string): boolean {
+  if (!targetUrl || !pinnedOrCurrentUrl) return false;
+  try {
+    const target = new URL(targetUrl);
+    const pinned = new URL(pinnedOrCurrentUrl);
+    if (!['http:', 'https:'].includes(target.protocol) || !['http:', 'https:'].includes(pinned.protocol)) {
+      return false;
+    }
+    if (target.origin === pinned.origin) return true;
+    if (target.protocol === 'http:' && pinned.protocol === 'https:') return false;
+    const targetPort = target.port || (target.protocol === 'https:' ? '443' : '80');
+    const pinnedPort = pinned.port || (pinned.protocol === 'https:' ? '443' : '80');
+    const defaultPortUpgrade =
+      target.protocol === 'https:' && pinned.protocol === 'http:' && targetPort === '443' && pinnedPort === '80';
+    if (targetPort !== pinnedPort && !defaultPortUpgrade) return false;
+    const stripWww = (host: string) => (host.startsWith('www.') ? host.slice(4) : host);
+    return stripWww(target.hostname.toLowerCase()) === stripWww(pinned.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }

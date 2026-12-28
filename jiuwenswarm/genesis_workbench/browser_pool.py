@@ -177,6 +177,85 @@ def _default_client_factory(config: Any) -> Any:
     return BrowserMoveStdioClient(config)
 
 
+class LazyPrimaryBrowserClient:
+    """Defer primary-tab BrowserMoveStdioClient connection until a tool actually targets the primary tab."""
+
+    def __init__(
+        self,
+        config: Any,
+        *,
+        client_factory: Callable[[Any], Any] | None = None,
+        connect_timeout_s: float = 30.0,
+        on_connect_progress: Callable[[str], None] | None = None,
+    ) -> None:
+        self._config = config
+        self._client_factory = client_factory or _default_client_factory
+        self._connect_timeout_s = float(connect_timeout_s)
+        self._on_connect_progress = on_connect_progress
+        self._client: Any = None
+        self._connected: bool = False
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected and self._client is not None
+
+    async def ensure_connected(self) -> Any:
+        if self._connected and self._client is not None:
+            return self._client
+        if callable(self._on_connect_progress):
+            try:
+                self._on_connect_progress("正在连接当前应用页签")
+            except Exception:
+                pass
+        client = self._client_factory(self._config)
+        connected = False
+        try:
+            connected = bool(await client.connect(timeout=self._connect_timeout_s))
+        except Exception as exc:
+            raise WorkbenchError(
+                503,
+                "WORKBENCH_BROWSER_START_FAILED",
+                "工作台浏览器连接未能就绪。请确认目标页仍打开后重试。",
+            ) from exc
+        finally:
+            if not connected:
+                with CancelScope(shield=True):
+                    try:
+                        await client.disconnect(timeout=_DISCONNECT_TIMEOUT_S)
+                    except Exception:
+                        pass
+        if not connected:
+            raise WorkbenchError(
+                503,
+                "WORKBENCH_BROWSER_START_FAILED",
+                "工作台浏览器连接未能就绪。请确认目标页仍打开后重试。",
+            )
+        self._client = client
+        self._connected = True
+        return client
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        timeout: float = NO_TIMEOUT,
+    ) -> Any:
+        client = await self.ensure_connected()
+        return await client.call_tool(tool_name, arguments, timeout=timeout)
+
+    async def disconnect(self, *, timeout: float = _DISCONNECT_TIMEOUT_S) -> None:
+        client = self._client
+        self._client = None
+        self._connected = False
+        if client is not None:
+            with CancelScope(shield=True):
+                try:
+                    await client.disconnect(timeout=timeout)
+                except Exception:
+                    logger.warning("[workbench_pool] Lazy primary browser disconnect failed", exc_info=True)
+
+
 class WorkbenchBrowserPool:
     """Route primary and secondary browser tools with bounded intra-turn LRU reuse.
 
@@ -221,6 +300,8 @@ class WorkbenchBrowserPool:
         self._clock = clock
         self._diag_context = diag_context
         self._slots: OrderedDict[str, BrowserPoolSlot] = OrderedDict()
+        self._last_tool_result_digest: dict[tuple[str, str, str], str] = {}
+        self._blocked_loop_reason: dict[str, str] = {}
 
     @property
     def active_secondary_tab_ids(self) -> tuple[str, ...]:
@@ -399,13 +480,23 @@ class WorkbenchBrowserPool:
                 return False, _error_json(exc.code, exc.message)
 
         if not tab_id or tab_id == self.collector.context_tab_id:
-            return await self._invoke_read_unlocked(self.primary, tool_name, args)
+            if self.primary is None:
+                return False, _error_json("WORKBENCH_BROWSER_UNAVAILABLE", "当前起始页签未绑定浏览器连接，请先打开目标网页或应用标签。")
+            primary_client = (
+                await self.primary.ensure_connected()
+                if isinstance(self.primary, LazyPrimaryBrowserClient)
+                else self.primary
+            )
+            return await self._invoke_read_unlocked(primary_client, tool_name, args)
 
         app_id = self.collector.read_target_tabs.get(tab_id, "")
         origins = self.collector.origins_for_tab(app_id, tab_id)
         if not origins:
             await self.evict_tab_unlocked(tab_id, reason="not_authorized")
             return False, _error_json("TARGET_NOT_AUTHORIZED", "请使用本轮已授权的工作台 tab_id。")
+
+        if not app_id and hasattr(self.collector, "untrusted_content_read"):
+            self.collector.untrusted_content_read = True
 
         try:
             slot = await self._acquire_slot_unlocked(tab_id, app_id, origins)
@@ -451,37 +542,106 @@ class WorkbenchBrowserPool:
                 if permission and permission not in self.collector.runtime_permissions:
                     return self._error("WORKBENCH_REPLAY_NOT_ALLOWED", "助理无权执行此页面操作")
 
+            guard = getattr(self.collector, "loop_guard", None)
+            business_object = str(tab_id or getattr(self.collector, "context_tab_id", "") or "primary")
+            stable_args = {
+                k: v for k, v in args.items()
+                if k not in {"ref", "element_ref", "element", "timestamp", "ts"}
+            }
+            query_digest = str(stable_args.get("query_digest") or "")
+            page_pos = (
+                args.get("page")
+                or args.get("page_num")
+                or args.get("url")
+                or args.get("page_pos")
+                or stable_args.get("selector")
+                or ""
+            )
+            intent_sig = json.dumps(stable_args, ensure_ascii=False, sort_keys=True, default=str)
+            stagnation_key = f"{business_object}:{query_digest}:{tool_name}:{intent_sig}"
+            osc_key = f"{business_object}:{query_digest}:{tool_name}"
+            if guard is not None:
+                blocked_reason = (
+                    self._blocked_loop_reason.get(stagnation_key)
+                    or self._blocked_loop_reason.get(osc_key)
+                )
+                if blocked_reason:
+                    return self._error(
+                        blocked_reason,
+                        "检测到重复无进展操作或页面状态振荡，已停止继续重试。",
+                    )
+
             if tab_id is None or tab_id == self.collector.context_tab_id:
-                return await self.primary.call_tool(tool_name, args, timeout=timeout)
+                if self.primary is None:
+                    return self._error("TARGET_NOT_AUTHORIZED", "当前起始页签未绑定应用页面，请传入已打开标签的 tab_id。")
+                result = await self.primary.call_tool(tool_name, args, timeout=timeout)
+            else:
+                app_id = self.collector.read_target_tabs.get(tab_id, "")
+                origins = self.collector.origins_for_tab(app_id, tab_id)
+                if not origins:
+                    await self.evict_tab_unlocked(tab_id, reason="not_authorized")
+                    return self._error("TARGET_NOT_AUTHORIZED", "请使用本轮已授权的工作台 tab_id。")
 
-            app_id = self.collector.read_target_tabs.get(tab_id, "")
-            origins = self.collector.origins_for_tab(app_id, tab_id)
-            if not origins:
-                await self.evict_tab_unlocked(tab_id, reason="not_authorized")
-                return self._error("TARGET_NOT_AUTHORIZED", "请使用本轮已授权的工作台 tab_id。")
+                # Reading or interacting with a temporary external tab taints turn context against indirect injection.
+                if not app_id and hasattr(self.collector, "untrusted_content_read"):
+                    self.collector.untrusted_content_read = True
 
-            try:
-                slot = await self._acquire_slot_unlocked(tab_id, app_id, origins)
-            except _PoolAcquireError as exc:
-                return self._error(exc.code, exc.message)
+                try:
+                    slot = await self._acquire_slot_unlocked(tab_id, app_id, origins)
+                except _PoolAcquireError as exc:
+                    return self._error(exc.code, exc.message)
 
-            try:
-                result = await slot.client.call_tool(tool_name, args, timeout=timeout)
-            except Exception as exc:
-                code = classify_slot_error(exc=exc)
-                if code is not None:
-                    await self.evict_tab_unlocked(tab_id, reason=code)
-                    return self._error(code, _human_slot_error(code))
-                raise
+                try:
+                    result = await slot.client.call_tool(tool_name, args, timeout=timeout)
+                except Exception as exc:
+                    code = classify_slot_error(exc=exc)
+                    if code is not None:
+                        await self.evict_tab_unlocked(tab_id, reason=code)
+                        return self._error(code, _human_slot_error(code))
+                    raise
 
-            err_code = classify_slot_error(result)
-            if err_code is not None:
-                await self.evict_tab_unlocked(tab_id, reason=err_code)
-                return self._error(err_code, _human_slot_error(err_code))
+                err_code = classify_slot_error(result)
+                if err_code is not None:
+                    await self.evict_tab_unlocked(tab_id, reason=err_code)
+                    return self._error(err_code, _human_slot_error(err_code))
 
-            slot.calls += 1
-            slot.last_used_at = self._clock()
-            self._slots.move_to_end(tab_id)
+                slot.calls += 1
+                slot.last_used_at = self._clock()
+                self._slots.move_to_end(tab_id)
+
+            if guard is not None:
+                res_ok = bool(getattr(result, "success", True))
+                raw_text = _extract_error_text(result)
+                res_hash = sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                digest_key = (business_object, tool_name, intent_sig)
+                prev_hash = self._last_tool_result_digest.get(digest_key)
+                self._last_tool_result_digest[digest_key] = res_hash
+                # Distinct logical arguments that succeed always count as progress;
+                # only failures or identical (tab, tool, args) yielding an unchanged result count as stagnant.
+                progressed = bool(res_ok and (prev_hash is None or res_hash != prev_hash))
+                verdict = guard.check_and_record(
+                    action=tool_name,
+                    business_object=business_object,
+                    query_digest=query_digest,
+                    page_pos=page_pos,
+                    intent=intent_sig,
+                    progressed=progressed,
+                    ref=str(args.get("ref") or args.get("element_ref") or ""),
+                )
+                if verdict.get("action") == "block":
+                    reason = str(verdict.get("reason") or "STAGNATION_LIMIT_REACHED")
+                    if reason in {"OSCILLATION_DETECTED", "CYCLE_DETECTED_3"}:
+                        self._blocked_loop_reason[osc_key] = reason
+                    else:
+                        self._blocked_loop_reason[stagnation_key] = reason
+                    return self._error(
+                        reason,
+                        "检测到重复无进展操作或页面状态振荡，已停止继续重试。",
+                    )
+                if progressed:
+                    self._blocked_loop_reason.pop(stagnation_key, None)
+                    self._blocked_loop_reason.pop(osc_key, None)
+
             return result
 
 

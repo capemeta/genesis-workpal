@@ -136,6 +136,9 @@ test('scanTablePageDom extracts header-matched columns, detects duplicate keys, 
   assert.equal(res.rowCount, 2);
   assert.equal(res.duplicateKeysDetected, false);
   assert.equal(res.nextButtonState, 'enabled');
+  assert.equal(res.pager.nextState, 'enabled');
+  assert.equal(res.pager.candidateCount, 1);
+  assert.equal(res.pager.busy, false);
   assert.equal(res.rows[0].cells.col_key, 'APP-001');
   assert.equal(res.rows[0].cells.col_status, '待提交');
   assert.equal(appended.length, 1);
@@ -151,7 +154,7 @@ test('scanTablePageDom extracts header-matched columns, detects duplicate keys, 
   assert.equal(dupRes.duplicateKeysDetected, true);
 });
 
-test('execAutomationStepDom enforces strict unique match on mutating click and dispatches React/Vue input events', async () => {
+test('execAutomationStepDom enforces strict unique clicks and forbids field events without a verified plan', async () => {
   let clickCount = 0;
   const firedEvents = [];
   class FakeEl {
@@ -201,15 +204,16 @@ test('execAutomationStepDom enforces strict unique match on mutating click and d
   assert.equal(ambig.status, 'ambiguous');
   assert.equal(clickCount, 0);
 
-  // Controlled input fill triggers input + change
+  // Unguarded legacy requests must not dispatch any field events.
   const filled = await runExec({
     op: 'browser.fill',
     strategies: [{ by: 'id', value: 'title-input' }],
     value: '政务证明',
   });
-  assert.equal(filled.ok, true);
-  assert.equal(inputA.value, '政务证明');
-  assert.deepEqual(firedEvents, ['input', 'change']);
+  assert.equal(filled.ok, false);
+  assert.equal(filled.observed.reason, 'FIELD_EFFECT_UNKNOWN');
+  assert.equal(inputA.value, '');
+  assert.deepEqual(firedEvents, []);
 });
 
 test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and targets .el-submenu__title for ElementUI submenus', async () => {
@@ -225,7 +229,10 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
       this.classList = { contains: (c) => this._classes.includes(c) };
     }
     getAttribute() { return null; }
-    getBoundingClientRect() { return { left: 10, top: 10, width: 20, height: 20 }; }
+    getBoundingClientRect() {
+      const left = this.tagName === 'SVG' ? 10 : 50;
+      return { left, right: left + 20, top: 10, width: 20, height: 20, bottom: 30 };
+    }
     scrollIntoView() {}
   }
 
@@ -251,12 +258,14 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
   submenuLi._children[':scope > .el-submenu__title, :scope > .ant-menu-submenu-title'] = submenuTitle;
 
   const sandbox = {
+    window: { innerWidth: 900, innerHeight: 600 },
     Element: FakeBase,
     Event: class { constructor(type, opts = {}) { this.type = type; this.bubbles = Boolean(opts.bubbles); } },
     MouseEvent: class { constructor(type, opts = {}) { this.type = type; this.bubbles = Boolean(opts.bubbles); } },
     CSS: { escape: (v) => String(v) },
     setTimeout,
     document: {
+      elementsFromPoint: x => [x < 40 ? svgHamburger : submenuTitle],
       querySelectorAll(sel) {
         if (sel === 'svg.hamburger') return [svgHamburger];
         if (sel === 'li.el-submenu') return [submenuLi];
@@ -284,7 +293,7 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
   assert.equal(subRes.ok, true);
   assert.equal(submenuTitleClicked, 1);
 
-  // 3. Custom dropdown browser.select matches ElementUI .el-form-item__label and polls for async li option
+  // Legacy page-wide popups without an owner cannot be selected safely.
   let triggerOpened = false;
   let optionPicked = 0;
   const formItemLabel = { innerText: '事项名称 *', contains: () => false };
@@ -304,9 +313,10 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
     strategies: [{ by: 'label', value: '事项名称' }],
     value: '公共场所卫生许可',
   });
-  assert.equal(selRes.ok, true);
-  assert.equal(triggerOpened, true);
-  assert.equal(optionPicked, 1);
+  assert.equal(selRes.ok, false);
+  assert.equal(selRes.observed.reason, 'FIELD_EFFECT_UNKNOWN');
+  assert.equal(triggerOpened, false);
+  assert.equal(optionPicked, 0);
 
   // 4. Disambiguation fallback: if strategy #1 (label) matches 2 inputs (search bar + modal),
   // strategy #2 (attr placeholder) uniquely selects the modal dropdown instead of failing ambiguous!
@@ -330,9 +340,10 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
     ],
     value: '公共场所卫生许可',
   });
-  assert.equal(disambigRes.ok, true);
-  assert.equal(triggerOpened, true);
-  assert.equal(optionPicked, 1);
+  assert.equal(disambigRes.ok, false);
+  assert.equal(disambigRes.observed.reason, 'FIELD_EFFECT_UNKNOWN');
+  assert.equal(triggerOpened, false);
+  assert.equal(optionPicked, 0);
 });
 
 test('createTargetHandler local HTTP bridge authenticates /automation/* and rejects browser-origin CSRF', async () => {

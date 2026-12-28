@@ -6,6 +6,7 @@ import type { RecordedControlHint, TeachingCapture } from '../../types/electron'
 import { clearTaskDirectoryCache, readDirectory } from './TaskDraftCards';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
 import {
+  automationStopReason,
   compileTeachingNote,
   runAutomationDraft,
   saveTeaching,
@@ -199,9 +200,19 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
       setDebugResult(null);
       setDebugError(null);
       change({ ...e, savedNoteId: noteId, saved: true, compiledDraft: compiled, busy: false, error: undefined });
-    } catch {
+    } catch (err) {
       if (!mountedRef.current) return;
-      change({ ...e, ...(noteId ? { savedNoteId: noteId } : {}), busy: false, error: 'invalid' });
+      const errCode = (err as { code?: string; message?: string } | null)?.code || '';
+      const errMsg = err instanceof Error ? err.message : '';
+      const isConflict =
+        errCode === 'WORKBENCH_COMPILE_NAME_CONFLICT'
+        || errMsg.includes('WORKBENCH_COMPILE_NAME_CONFLICT');
+      change({
+        ...e,
+        ...(noteId ? { savedNoteId: noteId } : {}),
+        busy: false,
+        error: isConflict ? 'compileNameConflict' : 'invalid',
+      });
     }
   }
 
@@ -259,7 +270,7 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
         )}
         {debugStopped && (
           <div className="gwb-automation-row__status is-warn" role="alert" data-testid="teaching-debug-stopped">
-            <span>{tr('debugStopped', { reason: debugResult?.stop_reason || debugResult?.status || 'FAILED' })}</span>
+            <span>{tr('debugStopped', { reason: automationStopReason(debugResult?.stop_reason || debugResult?.status || 'FAILED') })}</span>
           </div>
         )}
         {debugError && (

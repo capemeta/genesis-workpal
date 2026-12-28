@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
+from copy import deepcopy
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from itertools import islice
 import sqlite3
@@ -583,3 +586,477 @@ def generate_report(session_dir: Path, dataset_id: str, file_format: str) -> Pat
         before_publish()
         staged.replace(destination)
     return destination
+
+
+# ---------------------------------------------------------------------------
+# E-1: Purchase Order Payable vs. Paid Difference Reconciliation (purchase.payment_difference)
+# ---------------------------------------------------------------------------
+
+_UNIT_MULTIPLIERS_TO_YUAN: dict[str, Decimal] = {
+    "yuan": Decimal("1"),
+    "fen": Decimal("0.01"),
+    "wan_yuan": Decimal("10000"),
+}
+
+
+def convert_amount_exact(
+    value: Any,
+    *,
+    unit: str,
+    target_unit: str = "yuan",
+    max_scale: int = 2,
+) -> Decimal:
+    """Convert monetary values using exact Decimal arithmetic without silent rounding (E05, X08)."""
+    if unit not in _UNIT_MULTIPLIERS_TO_YUAN or target_unit not in _UNIT_MULTIPLIERS_TO_YUAN:
+        raise WorkbenchError(400, "UNSUPPORTED_AMOUNT_UNIT", f"不支持的金额单位换算: {unit} -> {target_unit}")
+    dec = as_decimal(value)
+    if dec is None:
+        raise WorkbenchError(400, "INVALID_AMOUNT_VALUE", "金额数值无效或包含未声明格式")
+    if unit == "fen" and dec != dec.to_integral_value():
+        raise WorkbenchError(400, "PRECISION_EXCEEDED", "以分为单位的金额包含小数位，超出声明精度")
+    in_yuan = dec * _UNIT_MULTIPLIERS_TO_YUAN[unit]
+    converted = in_yuan / _UNIT_MULTIPLIERS_TO_YUAN[target_unit]
+    normalized = converted.normalize()
+    frac_digits = -normalized.as_tuple().exponent if normalized.as_tuple().exponent < 0 else 0
+    if frac_digits > max_scale:
+        raise WorkbenchError(400, "PRECISION_EXCEEDED", f"金额小数位超过声明精度 ({max_scale})，禁止静默四舍五入")
+    quant = Decimal("1").scaleb(-max_scale)
+    try:
+        return converted.quantize(quant)
+    except InvalidOperation as exc:
+        raise WorkbenchError(400, "PRECISION_EXCEEDED", "金额精度无法无损表示为目标单位") from exc
+
+
+def normalize_join_keys(
+    raw_keys: list[Any],
+    *,
+    strip_whitespace: bool = True,
+    strip_prefix: str = "",
+    require_prefix: bool = False,
+) -> dict[str, Any]:
+    """Apply explicit allowlisted key normalization while preserving leading zeros and catching collisions (E11)."""
+    normalized: list[str | None] = []
+    invalid_indices: list[int] = []
+    raw_by_norm: dict[str, set[str]] = {}
+
+    for idx, raw in enumerate(raw_keys):
+        if not isinstance(raw, str) or is_masked(raw):
+            normalized.append(None)
+            invalid_indices.append(idx)
+            continue
+        val = raw.strip() if strip_whitespace else raw
+        if not val or len(val) > 512:
+            normalized.append(None)
+            invalid_indices.append(idx)
+            continue
+        if strip_prefix:
+            if val.startswith(strip_prefix):
+                out = val[len(strip_prefix):]
+            elif require_prefix:
+                normalized.append(None)
+                invalid_indices.append(idx)
+                continue
+            else:
+                out = val
+        else:
+            out = val
+        if not out:
+            normalized.append(None)
+            invalid_indices.append(idx)
+            continue
+        normalized.append(out)
+        raw_by_norm.setdefault(out, set()).add(val)
+
+    collisions = [
+        {"normalized_key": norm, "raw_keys": sorted(raws)}
+        for norm, raws in sorted(raw_by_norm.items())
+        if len(raws) > 1
+    ]
+    return {
+        "normalized": normalized,
+        "invalid_indices": invalid_indices,
+        "collisions": collisions,
+    }
+
+
+def resolve_purchase_diff_slots(
+    *,
+    period: dict[str, str] | None = None,
+    date_candidates: list[dict[str, str]] | None = None,
+    amount_candidates: list[dict[str, str]] | None = None,
+    currency: str | None = None,
+    order_unit: str | None = None,
+    payment_unit: str | None = None,
+    frozen_spec: dict[str, Any] | None = None,
+    current_wall_month: str | None = None,
+    user_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bind or clarify semantic slots for `purchase.payment_difference` without reinterpreting frozen months (E01/E02/E10)."""
+    _ = current_wall_month  # Frozen period never reinterprets when wall clock crosses into next month.
+    if frozen_spec is not None:
+        spec = deepcopy(frozen_spec)
+        rev = int(spec.get("revision") or 1)
+        slots = deepcopy(spec.get("slots") or {})
+        invalidated = False
+        if isinstance(user_override, dict) and user_override:
+            for key, val in user_override.items():
+                if val == "__NONE_OF_ABOVE__":
+                    slots[key] = {"slot": key, "status": "missing", "selected_ref": None, "alternatives": []}
+                    spec[key] = None
+                    invalidated = True
+                elif spec.get(key) != val:
+                    slots[key] = {"slot": key, "status": "exact", "selected_ref": val, "alternatives": []}
+                    spec[key] = val
+                    invalidated = True
+            if invalidated:
+                rev += 1
+                spec["revision"] = rev
+        spec["slots"] = slots
+        questions: list[dict[str, Any]] = []
+        for slot_name, slot_info in slots.items():
+            if slot_info.get("status") in {"missing", "ambiguous"}:
+                opts = [a.get("label") or a.get("ref") for a in (slot_info.get("alternatives") or [])][:4]
+                opts.append("都不是，手动指定")
+                questions.append({"slot": slot_name, "options": opts})
+        return {
+            "spec": spec,
+            "slots": slots,
+            "spec_revision": rev,
+            "needs_clarification": bool(questions),
+            "questions": questions,
+            "invalidated_downstream": invalidated,
+        }
+
+    slots: dict[str, dict[str, Any]] = {}
+    questions = []
+    spec: dict[str, Any] = {
+        "metric_id": "purchase.payment_difference",
+        "revision": 1,
+        "grain": "purchase_order",
+        "purpose": "reconcile",
+        "period": deepcopy(period) if period else None,
+        "currency": currency,
+        "order_unit": order_unit,
+        "payment_unit": payment_unit,
+    }
+    slots["period"] = {
+        "slot": "period",
+        "status": "exact" if period else "missing",
+        "selected_ref": period,
+        "alternatives": [],
+    }
+    for slot_name, cands in (("date_field", date_candidates or []), ("amount_field", amount_candidates or [])):
+        if len(cands) == 1:
+            slots[slot_name] = {
+                "slot": slot_name,
+                "status": "exact",
+                "selected_ref": cands[0]["ref"],
+                "alternatives": cands,
+            }
+            spec[slot_name] = cands[0]["ref"]
+        elif len(cands) > 1:
+            slots[slot_name] = {
+                "slot": slot_name,
+                "status": "ambiguous",
+                "selected_ref": None,
+                "alternatives": cands,
+            }
+            opts = [c.get("label") or c["ref"] for c in cands[:4]] + ["都不是，手动指定"]
+            questions.append({"slot": slot_name, "options": opts})
+        else:
+            slots[slot_name] = {"slot": slot_name, "status": "missing", "selected_ref": None, "alternatives": []}
+            questions.append({"slot": slot_name, "options": ["都不是，手动指定"]})
+    spec["slots"] = slots
+    return {
+        "spec": spec,
+        "slots": slots,
+        "spec_revision": 1,
+        "needs_clarification": bool(questions),
+        "questions": questions,
+        "invalidated_downstream": False,
+    }
+
+
+def verify_user_constraints(required: dict[str, Any], actual: dict[str, Any]) -> dict[str, Any]:
+    """Audit that none of the user's explicit sources, exclusions, scope, action cap, or deliverables were dropped (E13)."""
+    missing_or_violated: list[str] = []
+    req_sources = set(required.get("sources") or [])
+    act_sources = set(actual.get("sources") or [])
+    if not req_sources.issubset(act_sources):
+        missing_or_violated.append("sources")
+
+    req_excl = set(required.get("exclusions") or [])
+    act_excl = set(actual.get("exclusions") or [])
+    if not req_excl.issubset(act_excl):
+        missing_or_violated.append("exclusions")
+
+    if required.get("full_scope") is True and actual.get("full_scope") is not True:
+        missing_or_violated.append("full_scope")
+
+    if required.get("action_cap") == "draft_only" and actual.get("action_cap") != "draft_only":
+        missing_or_violated.append("action_cap")
+
+    req_deliv = set(required.get("deliverables") or [])
+    act_deliv = set(actual.get("deliverables") or [])
+    if not req_deliv.issubset(act_deliv):
+        missing_or_violated.append("deliverables")
+
+    return {"ok": not missing_or_violated, "missing_or_violated": missing_or_violated}
+
+
+def _parse_iso_ts(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def reconcile_purchase_payment_difference(
+    *,
+    orders: list[dict[str, Any]],
+    payments: list[dict[str, Any]],
+    orders_meta: dict[str, Any],
+    payments_meta: dict[str, Any],
+    currency: str = "CNY",
+    order_key_field: str = "order_no",
+    order_amount_field: str = "payable_yuan",
+    order_unit: str = "yuan",
+    order_status_field: str = "acceptance_status",
+    accepted_order_statuses: frozenset[str] = frozenset({"ACCEPTED"}),
+    excluded_order_statuses: frozenset[str] = frozenset({"VOIDED", "CANCELLED"}),
+    payment_id_field: str = "payment_id",
+    payment_join_field: str = "source_order_no",
+    payment_amount_field: str = "net_paid_fen",
+    payment_unit: str = "fen",
+    payment_status_field: str = "posting_status",
+    accepted_payment_statuses: frozenset[str] = frozenset({"POSTED"}),
+    excluded_payment_statuses: frozenset[str] = frozenset({"VOIDED", "REVERSED"}),
+    order_key_rule: dict[str, Any] | None = None,
+    payment_key_rule: dict[str, Any] | None = None,
+    max_time_drift_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Deterministic reconciliation for `purchase.payment_difference` with exact Decimal conservation (E03-E06, E11, §13.1)."""
+    orders_cov = (orders_meta.get("coverage") or {}).get("status")
+    payments_cov = (payments_meta.get("coverage") or {}).get("status")
+    blocking_reason: str | None = None
+    can_certify_full = True
+    if orders_cov != "complete" or payments_cov != "complete":
+        can_certify_full = False
+        blocking_reason = "PARTIAL_OR_UNVERIFIED_SOURCE"
+    t_ord = _parse_iso_ts(orders_meta.get("captured_at"))
+    t_pay = _parse_iso_ts(payments_meta.get("captured_at"))
+    if t_ord is None or t_pay is None:
+        can_certify_full = False
+        blocking_reason = blocking_reason or "CAPTURE_TIME_MISSING"
+    elif abs(t_ord - t_pay) > max_time_drift_seconds:
+        can_certify_full = False
+        blocking_reason = "CAPTURE_TIME_DRIFT"
+
+    unknown_status_rows: list[dict[str, Any]] = []
+    valid_orders: list[dict[str, Any]] = []
+    for idx, row in enumerate(orders):
+        st = str(row.get(order_status_field) or "").strip()
+        if st in excluded_order_statuses:
+            continue
+        if st not in accepted_order_statuses:
+            unknown_status_rows.append({"side": "orders", "row_ref": row.get("_row_id", f"orders:{idx}"), order_key_field: row.get(order_key_field), "status": st})
+            continue
+        valid_orders.append(row)
+
+    valid_payments: list[dict[str, Any]] = []
+    for idx, row in enumerate(payments):
+        st = str(row.get(payment_status_field) or "").strip()
+        if st in excluded_payment_statuses:
+            continue
+        if st not in accepted_payment_statuses:
+            unknown_status_rows.append({"side": "payments", "row_ref": row.get("_row_id", f"payments:{idx}"), payment_id_field: row.get(payment_id_field), "status": st})
+            continue
+        valid_payments.append(row)
+
+    ord_rule = order_key_rule or {}
+    pay_rule = payment_key_rule or {}
+    ord_norm = normalize_join_keys(
+        [r.get(order_key_field) for r in valid_orders],
+        strip_prefix=str(ord_rule.get("strip_prefix") or ""),
+        require_prefix=bool(ord_rule.get("require_prefix", False)),
+    )
+    pay_norm = normalize_join_keys(
+        [r.get(payment_join_field) for r in valid_payments],
+        strip_prefix=str(pay_rule.get("strip_prefix") or ""),
+        require_prefix=bool(pay_rule.get("require_prefix", False)),
+    )
+
+    collisions = [
+        *[{"side": "orders", **c} for c in ord_norm["collisions"]],
+        *[{"side": "payments", **c} for c in pay_norm["collisions"]],
+    ]
+    collision_keys = {c["normalized_key"] for c in collisions}
+    invalid_keys: list[dict[str, Any]] = []
+    invalid_amounts: list[dict[str, Any]] = []
+    currency_conflicts: list[dict[str, Any]] = []
+    duplicate_rows: list[dict[str, Any]] = []
+
+    orders_by_key: dict[str, list[tuple[dict[str, Any], Decimal]]] = {}
+    order_payable_total = Decimal("0.00")
+    for idx, row in enumerate(valid_orders):
+        norm_key = ord_norm["normalized"][idx]
+        if norm_key is None:
+            invalid_keys.append({"side": "orders", "row_ref": row.get("_row_id", f"orders:{idx}")})
+            continue
+        raw_cur = row.get("currency") if "currency" in row else currency
+        row_cur = str(raw_cur or "").strip().upper()
+        if not row_cur or row_cur != currency:
+            currency_conflicts.append({"side": "orders", "order_no": norm_key, "currency": row_cur or "MISSING"})
+            continue
+        try:
+            amt = convert_amount_exact(row.get(order_amount_field), unit=order_unit, target_unit="yuan")
+        except WorkbenchError as exc:
+            invalid_amounts.append({"side": "orders", "order_no": norm_key, "code": exc.code, "row_ref": row.get("_row_id", f"orders:{idx}")})
+            continue
+        orders_by_key.setdefault(norm_key, []).append((row, amt))
+        order_payable_total += amt
+
+    seen_payment_ids: set[str] = set()
+    payments_by_key: dict[str, list[tuple[dict[str, Any], Decimal]]] = {}
+    payment_paid_total = Decimal("0.00")
+    for idx, row in enumerate(valid_payments):
+        pid = str(row.get(payment_id_field) or "").strip()
+        if not pid or pid in seen_payment_ids:
+            duplicate_rows.append({"side": "payments", "payment_id": pid, "row_ref": row.get("_row_id", f"payments:{idx}")})
+            continue
+        seen_payment_ids.add(pid)
+        norm_key = pay_norm["normalized"][idx]
+        if norm_key is None:
+            invalid_keys.append({"side": "payments", "row_ref": row.get("_row_id", f"payments:{idx}")})
+            continue
+        raw_cur = row.get("currency") if "currency" in row else currency
+        row_cur = str(raw_cur or "").strip().upper()
+        if not row_cur or row_cur != currency:
+            currency_conflicts.append({"side": "payments", "order_no": norm_key, "currency": row_cur or "MISSING"})
+            continue
+        try:
+            amt = convert_amount_exact(row.get(payment_amount_field), unit=payment_unit, target_unit="yuan")
+        except WorkbenchError as exc:
+            invalid_amounts.append({"side": "payments", "order_no": norm_key, "payment_id": pid, "code": exc.code, "row_ref": row.get("_row_id", f"payments:{idx}")})
+            continue
+        payments_by_key.setdefault(norm_key, []).append((row, amt))
+        payment_paid_total += amt
+
+    all_keys = sorted(set(orders_by_key.keys()) | set(payments_by_key.keys()))
+    rows_out: list[dict[str, Any]] = []
+    prefill_eligible_rows: list[dict[str, Any]] = []
+    left_only_rows: list[dict[str, Any]] = []
+    right_only_rows: list[dict[str, Any]] = []
+
+    matched_count = 0
+    matched_payable_total = Decimal("0.00")
+    matched_paid_total = Decimal("0.00")
+    verified_difference_total = Decimal("0.00")
+
+    for key in all_keys:
+        ord_items = orders_by_key.get(key, [])
+        pay_items = payments_by_key.get(key, [])
+        if key in collision_keys:
+            continue
+        if len(ord_items) > 1:
+            duplicate_rows.append({"side": "orders", "order_no": key, "count": len(ord_items)})
+            rows_out.append({"order_no": key, "status": "duplicate_order"})
+            continue
+        if ord_items and pay_items:
+            ord_row, ord_amt = ord_items[0]
+            paid_sum = sum((amt for _, amt in pay_items), Decimal("0.00"))
+            diff = ord_amt - paid_sum
+            matched_count += 1
+            matched_payable_total += ord_amt
+            matched_paid_total += paid_sum
+            verified_difference_total += diff
+            entry = {
+                "order_no": key,
+                "status": "difference" if diff != Decimal("0.00") else "matched",
+                "payable_yuan": f"{ord_amt:.2f}",
+                "paid_yuan": f"{paid_sum:.2f}",
+                "difference_yuan": f"{diff:.2f}",
+                "currency": currency,
+                "source_row_refs": {
+                    "order_rows": [ord_row.get("_row_id", key)],
+                    "payment_rows": [p.get("_row_id", p.get(payment_id_field)) for p, _ in pay_items],
+                },
+            }
+            rows_out.append(entry)
+            if diff != Decimal("0.00"):
+                prefill_eligible_rows.append(entry)
+        elif ord_items:
+            ord_row, ord_amt = ord_items[0]
+            entry = {
+                "order_no": key,
+                "status": "left_only_review_required",
+                "payable_yuan": f"{ord_amt:.2f}",
+                "paid_yuan": None,
+                "difference_yuan": None,
+                "currency": currency,
+                "source_row_refs": {"order_rows": [ord_row.get("_row_id", key)], "payment_rows": []},
+            }
+            rows_out.append(entry)
+            left_only_rows.append(entry)
+        else:
+            paid_sum = sum((amt for _, amt in pay_items), Decimal("0.00"))
+            entry = {
+                "order_no": key,
+                "status": "right_only_orphan",
+                "payable_yuan": None,
+                "paid_yuan": f"{paid_sum:.2f}",
+                "difference_yuan": None,
+                "currency": currency,
+                "source_row_refs": {
+                    "order_rows": [],
+                    "payment_rows": [p.get("_row_id", p.get(payment_id_field)) for p, _ in pay_items],
+                },
+            }
+            rows_out.append(entry)
+            right_only_rows.append(entry)
+
+    # Hard safety gate: if full certification failed OR any duplicate/collision/invalid/currency conflict exists, block automatic prefill!
+    if invalid_keys or invalid_amounts or unknown_status_rows or duplicate_rows or collisions or currency_conflicts:
+        can_certify_full = False
+        blocking_reason = blocking_reason or "RECONCILIATION_EXCEPTIONS_PRESENT"
+    if not can_certify_full or duplicate_rows or collisions or currency_conflicts or invalid_amounts or invalid_keys:
+        prefill_eligible_rows = []
+
+    return {
+        "metric_id": "purchase.payment_difference",
+        "currency": currency,
+        "can_certify_full": can_certify_full,
+        "blocking_reason": blocking_reason,
+        "summary": {
+            "order_count": len(valid_orders),
+            "order_payable_total": f"{order_payable_total:.2f}",
+            "payment_count": len(valid_payments),
+            "payment_paid_total": f"{payment_paid_total:.2f}",
+            "matched_count": matched_count,
+            "matched_payable_total": f"{matched_payable_total:.2f}",
+            "matched_paid_total": f"{matched_paid_total:.2f}",
+            "verified_difference_total": f"{verified_difference_total:.2f}",
+            "left_only_count": len(left_only_rows),
+            "right_only_count": len(right_only_rows),
+            "duplicate_count": len(duplicate_rows),
+            "collision_count": len(collisions),
+            "invalid_key_count": len(invalid_keys),
+            "invalid_amount_count": len(invalid_amounts),
+            "unknown_status_count": len(unknown_status_rows),
+            "currency_conflict_count": len(currency_conflicts),
+        },
+        "rows": rows_out,
+        "prefill_eligible_rows": prefill_eligible_rows,
+        "exceptions": {
+            "left_only_rows": left_only_rows,
+            "right_only_rows": right_only_rows,
+            "duplicate_rows": duplicate_rows,
+            "collisions": collisions,
+            "invalid_keys": invalid_keys,
+            "invalid_amounts": invalid_amounts,
+            "unknown_status_rows": unknown_status_rows,
+            "currency_conflicts": currency_conflicts,
+        },
+    }

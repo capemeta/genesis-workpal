@@ -330,6 +330,19 @@ export async function fetchWorkbenchDeliverablesApi(
   );
 }
 
+export async function openWorkbenchSessionLocalFileApi(
+  wbSessionId: string,
+  filePath: string,
+): Promise<{ ok: boolean; path?: string }> {
+  return requestJson<{ ok: boolean; path?: string }>(
+    `/sessions/${encodeURIComponent(wbSessionId)}/open-file`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ file_path: filePath }),
+    },
+  );
+}
+
 export async function updateWorkbenchSessionMetaApi(
   wbSessionId: string,
   payload: { title?: string; pinned?: boolean },
@@ -854,7 +867,16 @@ export type AutomationColumnSpec = {
   is_key?: boolean;
 };
 
+export type AutomationDatasetBinding = {
+  dataset_id: string;
+  draft_id: string;
+  columns_digest: string;
+  column_indices: Record<string, number>;
+  key_column_index: number;
+};
+
 export type AutomationCatalog = {
+  dataset_columns?: Record<string, { header: string }>;
   entry_page?: { path_prefix?: string };
   targets: Record<string, AutomationTargetSpec>;
   columns?: Record<string, AutomationColumnSpec>;
@@ -888,6 +910,10 @@ export type AutomationPreflightResult = {
   expected_origin?: string | null;
   confirmation_token: string;
   expires_in_seconds: number;
+  execution_mode?: 'sample_trial' | 'execute';
+  approved_keys?: string[];
+  total?: number;
+  prior_confirmed?: number;
   trial_evidence?: {
     dry_run_count: number;
     sample_trial_count: number;
@@ -896,40 +922,93 @@ export type AutomationPreflightResult = {
   } | null;
 };
 
+export type AutomationTraversalEntry = {
+  scope: 'current_page' | 'sample' | 'all_pages' | string;
+  state: 'pending' | 'exhausted' | 'blocked' | 'limited' | string;
+  confirmed_pages: number;
+  last_page: number | null;
+  expected_rows: number | null;
+  distinct_keys: number | null;
+  reason: string | null;
+};
+
+export type AutomationOutcomeSummary = {
+  prior_confirmed: number;
+  succeeded: number;
+  failed: number;
+  skipped_condition: number;
+  uncertain: number;
+  unknown_outcome: number;
+  not_started: number | null;
+};
+
 export type AutomationHealCandidate = {
   index: number;
+  candidate_id?: string;
   tag: string;
   role: string;
+  label?: string;
   maskedText: string;
   stableClasses: string[];
   score: number;
 };
 
 export type AutomationActiveHeal = {
-  step_id: string;
+  step_id?: string;
   target_ref: string;
   target_label: string;
   ticket?: string;
+  failure_batch_id?: string;
+  expires_at?: string;
   candidates: AutomationHealCandidate[];
+};
+
+export type AutomationDatasetColumn = {
+  source_index: number;
+  col_letter: string;
+  raw_header: string;
+  normalized_header: string;
+  storage_key: string;
+  duplicate_header: boolean;
+  truncated_header?: boolean;
+  empty_header?: boolean;
 };
 
 export type AutomationDatasetMeta = {
   dataset_id: string;
   filename: string;
   headers: string[];
+  columns?: AutomationDatasetColumn[];
+  columns_digest?: string;
+  rows_sha256?: string;
   row_count: number;
   truncated: boolean;
   preview_rows?: Record<string, string>[];
 };
 
+/** Translate known safety stops. Preserve existing diagnostic codes for other operations. */
+export function automationStopReason(reason: string): string {
+  const key = `workbenchSkills.fieldStops.${reason}`;
+  return /^[A-Z_]+$/.test(reason) && i18n.exists(key) ? i18n.t(key) : reason;
+}
+
 export type AutomationRunResult = {
+  exports?: Record<string, { row_count: number; coverage_status: string; coverage_reason: string }>;
   run_id: string;
   status: string;
+  outcome_summary?: AutomationOutcomeSummary | null;
+  traversal?: Record<string, AutomationTraversalEntry> | null;
   execution_mode: 'dry_run' | 'sample_trial' | 'execute';
   single_step_id?: string | null;
   stop_reason: string | null;
   human_instruction?: string | null;
   active_heal?: AutomationActiveHeal | null;
+  has_active_heal?: boolean;
+  heal_expired?: boolean;
+  failure_batch_id?: string | null;
+  revision?: number;
+  draft_id?: string;
+  definition_digest?: string;
   replayed?: boolean;
   llm_calls: number;
   counters: {
@@ -937,6 +1016,8 @@ export type AutomationRunResult = {
     rows_seen: number;
     matched: number;
     succeeded: number;
+    prior_confirmed?: number;
+    not_started?: number;
     skipped_condition: number;
     skipped_already_done: number;
     failed: number;
@@ -992,7 +1073,17 @@ export function deleteAutomationDraft(scope: CatalogScope, draftId: string) {
   );
 }
 
-export function reviseAutomationDraft(
+export type AutomationPreview = {
+  current_step_ids?: string[];
+  restored_step_ids?: string[];
+  removed_inputs?: Array<{ ref: string; label: string }>;
+  still_required_inputs?: Array<{ ref: string; label: string }>;
+  warnings?: Array<{ code: string }>;
+  blocking_reasons?: Array<{ code: string }>;
+  step_labels?: Record<string, string>;
+};
+
+export function reviseAutomationDraft<T extends boolean = false>(
   scope: CatalogScope,
   draftId: string,
   expectedEditVersion: string,
@@ -1008,10 +1099,12 @@ export function reviseAutomationDraft(
     | 'insert_picked_click'
     | 'delete_step'
     | 'update_step'
-    | 'set_ai_callable',
+    | 'set_ai_callable'
+    | 'restore_revision',
   payload: Record<string, unknown>,
+  options?: { preview_only?: T },
 ) {
-  return requestJson<TaskDraft>(
+  return requestJson<T extends true ? AutomationPreview : TaskDraft>(
     `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/revise`,
     {
       method: 'POST',
@@ -1020,6 +1113,7 @@ export function reviseAutomationDraft(
         expected_edit_version: expectedEditVersion,
         action,
         payload,
+        ...(options?.preview_only ? { preview_only: true } : {}),
       }),
     },
   );
@@ -1028,9 +1122,19 @@ export function reviseAutomationDraft(
 export function preflightAutomationDraft(
   scope: CatalogScope,
   draftId: string,
-  options: { tab_id: string; expected_origin?: string; inputs?: Record<string, unknown> },
+  options: {
+    tab_id: string;
+    expected_origin?: string;
+    inputs?: Record<string, unknown>;
+    execution_mode?: 'sample_trial' | 'execute';
+    sample_limit?: number;
+    dataset_id?: string;
+    dataset_binding?: AutomationDatasetBinding;
+    resume_run_id?: string;
+    resume_from_human?: boolean;
+  },
 ) {
-  return requestJson<AutomationPreflightResult>(
+  return requestJson<AutomationPreflightResult | { admission_category: 'strict_readonly' | 'controlled_export' }>(
     `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/preflight`,
     {
       method: 'POST',
@@ -1047,10 +1151,12 @@ export function runAutomationDraft(
     expected_origin?: string;
     execution_mode: 'dry_run' | 'sample_trial' | 'execute';
     sample_limit?: number;
+    confirm_write_batch?: boolean;
     confirmation_token?: string;
     request_id?: string;
     resume_from_human?: boolean;
     dataset_id?: string;
+    dataset_binding?: AutomationDatasetBinding;
     single_step_id?: string;
     inputs?: Record<string, unknown>;
     resume_run_id?: string;
@@ -1065,24 +1171,144 @@ export function runAutomationDraft(
   );
 }
 
+export type AutomationLedgerItem = {
+  seq: number;
+  step_id?: string | null;
+  failed_step_id?: string | null;
+  step_path?: string[] | null;
+  stage?: string | null;
+  error_category?: string | null;
+  error_code?: string | null;
+  dispatch?: string | null;
+  recovery?: string | null;
+  page_index?: number | null;
+  row_key_hash?: string | null;
+  display_label?: string | null;
+  phase?: string | null;
+  outcome?: string | null;
+  post_assert?: string | null;
+  source_row_number?: number | null;
+  can_resolve?: boolean;
+};
+
+export type AutomationLedgerQueryResult = {
+  run_id: string;
+  view: 'all' | 'issues' | 'pending';
+  error_category: string | null;
+  counting_unit: 'row' | 'event';
+  snapshot_seq: number;
+  ledger_leads_state: boolean;
+  revision?: number | null;
+  draft_id?: string | null;
+  definition_digest?: string | null;
+  total: number;
+  counts: {
+    all: number;
+    issues: number;
+    pending: number;
+    by_category: Record<string, number>;
+  };
+  items: AutomationLedgerItem[];
+  next_cursor: string | null;
+};
+
+export type AutomationHistoryEntry = {
+  draft_id: string;
+  revision: number;
+  definition_digest: string;
+  name?: string | null;
+  is_current: boolean;
+  action?: string | null;
+  parent_draft_id?: string | null;
+  restored_from_draft_id?: string | null;
+  step_count: number;
+  step_ids: string[];
+  step_labels: Record<string, string>;
+  dataset_ids: string[];
+  risk_tier?: string | null;
+  inputs: string[];
+};
+
+export type AutomationHistoryResult = {
+  current_draft_id: string;
+  total_verified: number;
+  chain_complete: boolean;
+  items: AutomationHistoryEntry[];
+  next_cursor: string | null;
+};
+
 export function resolveAutomationUnknownRow(
   scope: CatalogScope,
   runId: string,
   rowKeyHash: string,
+  expectedSeq: number,
   resolution: 'mark_succeeded' | 'retry_once',
+  evidenceRef: string,
 ) {
   return requestJson<{
     run_id: string;
     row_key_hash: string;
     resolution: string;
     outcome: string;
+    retry_grant_id?: string | null;
+    outcome_summary?: AutomationOutcomeSummary | null;
     counters: AutomationRunResult['counters'];
   }>(
     `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/resolve-row`,
     {
       method: 'POST',
-      body: JSON.stringify({ ...scope, row_key_hash: rowKeyHash, resolution }),
+      body: JSON.stringify({
+        ...scope,
+        row_key_hash: rowKeyHash,
+        expected_seq: expectedSeq,
+        resolution,
+        evidence_ref: evidenceRef,
+      }),
     },
+  );
+}
+
+export function getAutomationRunLedger(
+  scope: CatalogScope,
+  runId: string,
+  params?: {
+    view?: 'all' | 'issues' | 'pending';
+    error_category?: string;
+    cursor?: string;
+    limit?: number;
+  },
+) {
+  const query = new URLSearchParams(scope);
+  if (params?.view) query.set('view', params.view);
+  if (params?.error_category) query.set('error_category', params.error_category);
+  if (params?.cursor) query.set('cursor', params.cursor);
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  return requestJson<AutomationLedgerQueryResult>(
+    `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/ledger?${query}`,
+  );
+}
+
+export function getAutomationDraftHistory(
+  scope: CatalogScope,
+  draftId: string,
+  params?: { cursor?: string; limit?: number },
+) {
+  const query = new URLSearchParams(scope);
+  if (params?.cursor) query.set('cursor', params.cursor);
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  return requestJson<AutomationHistoryResult>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/history?${query}`,
+  );
+}
+
+export function getAutomationHistoricalRevision(
+  scope: CatalogScope,
+  draftId: string,
+  targetDraftId: string,
+) {
+  const query = new URLSearchParams(scope);
+  return requestJson<AutomationHistoryEntry & { read_only: true; runnable: false; definition: unknown; catalog: unknown }>(
+    `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/revisions/${encodeURIComponent(targetDraftId)}?${query}`,
   );
 }
 
@@ -1106,11 +1332,21 @@ export function uploadAutomationDataset(
   });
 }
 
+export function getAutomationRunDetail(scope: CatalogScope, runId: string) {
+  const query = new URLSearchParams(scope);
+  return requestJson<AutomationRunResult>(
+    `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}?${query}`,
+  );
+}
+
 export function confirmAutomationHeal(
   scope: CatalogScope,
   runId: string,
   payload: {
-    action: 'confirm_heal' | 'reject_heal';
+    action: 'confirm_heal' | 'reject_heal' | 'reobserve';
+    ticket?: string;
+    candidate_id?: string;
+    failure_batch_id?: string;
     candidate_index?: number;
     save_patch_as_draft?: boolean;
     draft_id?: string;
@@ -1122,7 +1358,12 @@ export function confirmAutomationHeal(
     action: string;
     target_ref: string;
     status: string;
+    stop_reason?: string | null;
     heal_count?: number;
+    failure_batch_id?: string | null;
+    active_heal?: AutomationActiveHeal | null;
+    draft_save?: 'not_requested' | 'saved' | 'conflict' | 'failed';
+    draft_save_reason?: string | null;
     saved_draft?: TaskDraft | null;
   }>(
     `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/heal`,
@@ -1191,7 +1432,7 @@ export type TaskDraft = {
       label?: string; period?: RelativePeriod; choices?: (string | number | boolean)[]; value?: string | number | boolean }[];
     time_zone?: string;
     timeout_ms?: number;
-    goals: { kind: string; metric?: Record<string, string>; comparisons?: Record<string, string>[] }[];
+    goals: { kind: string; metric?: Record<string, string | number>; comparisons?: Record<string, string>[] }[];
     context: string[];
     exclusions: string[];
     sources: { kind: string; app_id: string; server?: string; tool?: string; grain: string; key_path: string }[];
@@ -1297,12 +1538,16 @@ export interface CallableFlowProposalExecResult {
   ok: boolean;
   proposal_id: string;
   mode: 'single' | 'batch_from_dataset';
-  execution_mode?: 'sample_trial' | 'execute';
+  execution_mode?: 'dry_run' | 'sample_trial' | 'execute';
   status: string;
   total_rows: number;
   processed_rows: number;
   succeeded_rows: number;
   failed_rows: number;
+  scope_rows?: number;
+  not_started?: number;
+  mapping_failed_rows?: number;
+  outcome_summary?: AutomationOutcomeSummary | null;
   waiting_human?: boolean;
   stop_reason?: string | null;
   human_instruction?: string | null;
@@ -1489,8 +1734,10 @@ export async function streamWorkbenchRuntimeTurnApi(
     user_prompt: string;
     resume_on_current_page?: boolean;
     resume_ticket_id?: string;
+    resume_dataset_id?: string;
     nav_choice?: { token: string; option_id: string };
     tab_choice?: { token: string; option_id: string };
+    clarification_reply?: { question_id: string; option_id?: string };
     observed_recipe_id?: string;
     explicit_skill_slug?: string;
     method_revision?: string;
@@ -1499,6 +1746,7 @@ export async function streamWorkbenchRuntimeTurnApi(
     referenced_tabs?: Array<{ app_id: string; tab_id?: string; title: string; snapshot?: ElectronWorkbenchPageSnapshot; apis?: ElectronWorkbenchCapturedApiSummary[] }>;
     mentioned_apps?: Array<{ app_id: string; title: string }>;
     open_tabs?: Array<{ tab_id: string; app_id: string; title: string; url?: string }>;
+    open_sandbox_tabs?: Array<{ tab_id: string; title: string; url?: string }>;
     attachments?: WorkbenchParsedAttachment[];
   },
   onFrame: (frame: WorkbenchRuntimeSseFrame) => void,

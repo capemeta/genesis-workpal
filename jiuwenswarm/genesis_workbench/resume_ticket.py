@@ -375,3 +375,298 @@ def check_cross_app_write_boundary(
                 "出于数据安全隔离策略，禁止将企业应用数据自动填报至个人自建应用。",
             )
 
+
+# ---------------------------------------------------------------------------
+# E-2: Cross-System OA Draft Prefill, Readback, and Human Review (§11.4, §13.1)
+# ---------------------------------------------------------------------------
+
+_AMBIGUOUS_SLASH_DATE_RE = re.compile(r"^(0?[1-9]|1[0-2])/(0?[1-9]|1[0-2])/\d{4}$")
+_NON_READBACK_KINDS = frozenset({"canvas", "remote_desktop", "image_grid"})
+
+
+def build_oa_draft_prefill_plan(
+    *,
+    reconciliation: dict[str, Any],
+    target_form: InspectedTargetForm,
+    source_app_ids: Iterable[str],
+    allowed_source_app_ids: set[str] | frozenset[str],
+    doc_generation: int,
+    user_action_cap: Literal["draft_only", "authorized_submit"] = "draft_only",
+    submit_authorized: bool = False,
+    allow_org_to_local: bool = False,
+    egress_envelope: Any = None,
+    extra_fields: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a traceable, bounded OA draft prefill plan solely from verified E-1 reconciliation rows (E07-E09, §13.1)."""
+    clean_sources = [str(s).strip() for s in source_app_ids if str(s).strip()]
+    if not clean_sources or any(s not in allowed_source_app_ids for s in clean_sources):
+        raise WorkbenchError(
+            403,
+            "WORKBENCH_SOURCE_NOT_AUTHORIZED",
+            "存在未获授权的数据来源，已阻止生成跨系统预填计划。",
+        )
+    check_cross_app_write_boundary(
+        source_app_ids=clean_sources,
+        target_app_id=target_form.app_id,
+        allow_org_to_local=allow_org_to_local,
+        egress_envelope=egress_envelope,
+    )
+    if not reconciliation.get("can_certify_full"):
+        raise WorkbenchError(
+            409,
+            "RECONCILIATION_NOT_CERTIFIED",
+            "上游核对未满足全量完整条件，禁止进入跨系统预填阶段。",
+        )
+
+    eligible = list(reconciliation.get("prefill_eligible_rows") or [])
+    exceptions = reconciliation.get("exceptions") or {}
+    excluded_review_count = (
+        len(exceptions.get("left_only_rows") or [])
+        + len(exceptions.get("right_only_rows") or [])
+        + len(exceptions.get("unknown_status_rows") or [])
+        + len(exceptions.get("duplicate_rows") or [])
+        + len(exceptions.get("collisions") or [])
+        + len(exceptions.get("invalid_keys") or [])
+        + len(exceptions.get("invalid_amounts") or [])
+        + len(exceptions.get("currency_conflicts") or [])
+    )
+
+    form_map = {str(f.get("field_id")): f for f in target_form.forms_for_prompt if isinstance(f, dict)}
+    drafts: list[dict[str, Any]] = []
+    for row in eligible:
+        base_fields = [
+            {
+                "field_id": "f_order_no",
+                "label": str((form_map.get("f_order_no") or {}).get("label") or "订单编号"),
+                "kind": "text",
+                "source_dataset_ref": reconciliation.get("metric_id", "purchase.payment_difference"),
+                "source_row_refs": row.get("source_row_refs") or {},
+                "transform": "preserve_leading_zero",
+                "target_app_id": target_form.app_id,
+                "target_tab_id": target_form.tab_id,
+                "target_doc_generation": doc_generation,
+                "original_value": str((form_map.get("f_order_no") or {}).get("current_value") or ""),
+                "proposed_value": str(row.get("order_no") or ""),
+                "review_status": "pending_review",
+            },
+            {
+                "field_id": "f_diff_yuan",
+                "label": str((form_map.get("f_diff_yuan") or {}).get("label") or "差额(元)"),
+                "kind": "decimal",
+                "source_dataset_ref": reconciliation.get("metric_id", "purchase.payment_difference"),
+                "source_row_refs": row.get("source_row_refs") or {},
+                "transform": "exact_decimal_yuan",
+                "target_app_id": target_form.app_id,
+                "target_tab_id": target_form.tab_id,
+                "target_doc_generation": doc_generation,
+                "original_value": str((form_map.get("f_diff_yuan") or {}).get("current_value") or ""),
+                "proposed_value": str(row.get("difference_yuan") or ""),
+                "review_status": "pending_review",
+            },
+        ]
+        for extra in (extra_fields or []):
+            fid = str(extra.get("field_id") or "").strip()
+            if not fid:
+                continue
+            merged = {
+                "field_id": fid,
+                "label": str(extra.get("label") or (form_map.get(fid) or {}).get("label") or fid),
+                "kind": str(extra.get("kind") or (form_map.get(fid) or {}).get("input_type") or "text"),
+                "source_dataset_ref": reconciliation.get("metric_id", "purchase.payment_difference"),
+                "source_row_refs": row.get("source_row_refs") or {},
+                "transform": str(extra.get("transform") or "verbatim"),
+                "target_app_id": target_form.app_id,
+                "target_tab_id": target_form.tab_id,
+                "target_doc_generation": doc_generation,
+                "original_value": str(extra.get("original_value", (form_map.get(fid) or {}).get("current_value") or "")),
+                "proposed_value": str(extra.get("proposed_value") or ""),
+                "review_status": "pending_review",
+            }
+            for opt_key in (
+                "entity_id",
+                "depends_on_field",
+                "expected_dept_code",
+                "expected_query_gen",
+                "date_format",
+                "expected_row_key",
+                "is_multi_select",
+            ):
+                if opt_key in extra:
+                    merged[opt_key] = extra[opt_key]
+            base_fields.append(merged)
+        drafts.append({
+            "order_no": str(row.get("order_no") or ""),
+            "difference_yuan": str(row.get("difference_yuan") or ""),
+            "fields": base_fields,
+        })
+
+    allow_submit = bool(submit_authorized and user_action_cap == "authorized_submit")
+    return {
+        "target_app_id": target_form.app_id,
+        "target_tab_id": target_form.tab_id,
+        "fill_guard": target_form.fill_guard,
+        "doc_generation": doc_generation,
+        "allow_submit": allow_submit,
+        "excluded_review_count": excluded_review_count,
+        "drafts": drafts,
+    }
+
+
+def execute_oa_draft_prefill(
+    *,
+    plan: dict[str, Any],
+    live_form_snapshot: dict[str, Any],
+    apply_field: Callable[[str, str], dict[str, Any]],
+    submit_fn: Callable[[], Any] | None = None,
+    expected_viewport: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute bounded OA draft prefill with readback, cascade, special-control, and focus/DPI guards (E08, E09, E12, E14, X16)."""
+    # 1. X16: Window focus / zoom / DPI / viewport invalidation blocks any cached-coordinate interaction
+    if live_form_snapshot.get("window_focused") is False:
+        return {"status": "blocked", "reason": "COORDINATE_CONTEXT_INVALIDATED", "field_results": [], "submit_dispatched": 0}
+    if expected_viewport is not None:
+        live_vp = live_form_snapshot.get("viewport")
+        if live_vp != expected_viewport:
+            return {"status": "blocked", "reason": "COORDINATE_CONTEXT_INVALIDATED", "field_results": [], "submit_dispatched": 0}
+
+    # 2. E08: Form rebuild / guard mismatch blocks immediately with 0 writes
+    if (
+        live_form_snapshot.get("fill_guard") != plan.get("fill_guard")
+        or live_form_snapshot.get("doc_generation") != plan.get("doc_generation")
+    ):
+        return {"status": "blocked", "reason": "FORM_CONTEXT_REBUILT", "field_results": [], "submit_dispatched": 0}
+
+    live_fields = live_form_snapshot.get("fields") or {}
+    drafts = plan.get("drafts") or []
+    field_results: list[dict[str, Any]] = []
+    confirmed_entities: dict[str, str] = {}
+    any_field_failed = False
+
+    for draft in drafts:
+        for fld in draft.get("fields") or []:
+            fid = fld["field_id"]
+            kind = str(fld.get("kind") or "text")
+            proposed = str(fld.get("proposed_value") or "")
+            original = str(fld.get("original_value") or "")
+            live = live_fields.get(fid) if isinstance(live_fields, dict) else None
+            if live is None:
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "blocked", "reason": "FIELD_NOT_FOUND"})
+                continue
+
+            # E08: Ambiguous duplicate label control without unique handle
+            if int(live.get("match_count") or 1) > 1:
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "blocked", "reason": "AMBIGUOUS_FORM_FIELD"})
+                continue
+
+            # X16: Non-readback controls (canvas / remote desktop / image grid) -> manual region hint only, 0 writes
+            if kind in _NON_READBACK_KINDS or live.get("readback_capable") is False:
+                field_results.append({**fld, "review_status": "manual_region_hint", "reason": "CONTROL_NOT_READBACK_CAPABLE"})
+                continue
+
+            # E08: Resume reads live current value first; NEVER overwrite manual user edits!
+            live_cur = str(live.get("current_value") or "")
+            if live_cur != original and live_cur != proposed:
+                field_results.append({**fld, "review_status": "skipped_user_modified", "actual_value": live_cur, "reason": "USER_MODIFIED_PRESERVED"})
+                continue
+
+            # E14: Inline table cell editing row-shift guard (0 writes, no blind Tab/Enter/Esc)
+            if fld.get("expected_row_key") is not None and live.get("live_row_key") != fld.get("expected_row_key"):
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "blocked", "reason": "INLINE_EDIT_ROW_CHANGED"})
+                continue
+
+            # E14: Multi-select empty search box must never emit redundant clear
+            if fld.get("is_multi_select") is True and live.get("search_text") == "" and live.get("selected_items"):
+                field_results.append({**fld, "review_status": "confirmed", "clear_dispatched": 0, "actual_value": live_cur})
+                continue
+
+            # E14: Date DD/MM vs MM/DD ambiguity without explicit format declaration
+            if kind == "date" and not fld.get("date_format") and _AMBIGUOUS_SLASH_DATE_RE.fullmatch(proposed):
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "blocked", "reason": "DATE_FORMAT_AMBIGUOUS"})
+                continue
+
+            # E12: Cascade dependency + stale query generation + homonym disambiguation
+            parent_fid = fld.get("depends_on_field")
+            if parent_fid:
+                exp_dept = fld.get("expected_dept_code")
+                if exp_dept and confirmed_entities.get(parent_fid) != exp_dept:
+                    any_field_failed = True
+                    field_results.append({**fld, "review_status": "blocked", "reason": "CASCADE_PARENT_UNCONFIRMED"})
+                    continue
+                if fld.get("expected_query_gen") is not None and live.get("query_gen") != fld.get("expected_query_gen"):
+                    any_field_failed = True
+                    field_results.append({**fld, "review_status": "blocked", "reason": "STALE_CASCADE_RESULT"})
+                    continue
+                if exp_dept and live.get("dept_code") is not None and live.get("dept_code") != exp_dept:
+                    any_field_failed = True
+                    field_results.append({**fld, "review_status": "blocked", "reason": "STALE_CASCADE_RESULT"})
+                    continue
+
+            # E14 & E12: Remote / virtual dropdown completeness and homonym employee ID checks
+            options = live.get("options") if isinstance(live.get("options"), list) else None
+            if options is not None:
+                if live.get("list_truncated") is True and not fld.get("entity_id"):
+                    any_field_failed = True
+                    field_results.append({**fld, "review_status": "blocked", "reason": "REMOTE_DROPDOWN_INCOMPLETE"})
+                    continue
+                matched_opts = [o for o in options if isinstance(o, dict) and str(o.get("label") or "") == proposed]
+                if len(matched_opts) > 1 and not fld.get("entity_id"):
+                    any_field_failed = True
+                    field_results.append({**fld, "review_status": "blocked", "reason": "AMBIGUOUS_PERSON_ID"})
+                    continue
+
+            # Dispatch single field write and verify readback
+            receipt = apply_field(fid, proposed) or {}
+            actual = str(receipt.get("actual") or "")
+            actual_entity = receipt.get("entity_id")
+
+            if kind == "date" and actual != proposed:
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "contradicted", "actual_value": actual, "reason": "DATE_AUTO_CORRECTED"})
+                continue
+            if fld.get("entity_id") is not None and str(actual_entity or "") != str(fld["entity_id"]):
+                any_field_failed = True
+                field_results.append({**fld, "review_status": "contradicted", "actual_value": actual, "reason": "CASCADE_VALUE_ROLLBACK"})
+                continue
+            if actual != proposed:
+                any_field_failed = True
+                reason = "CASCADE_VALUE_ROLLBACK" if parent_fid else "FIELD_READBACK_MISMATCH"
+                field_results.append({**fld, "review_status": "contradicted", "actual_value": actual, "reason": reason})
+                continue
+
+            if actual_entity:
+                confirmed_entities[fid] = str(actual_entity)
+            field_results.append({**fld, "review_status": "confirmed", "actual_value": actual})
+
+    excluded_count = int(plan.get("excluded_review_count") or 0)
+    prefilled_count = len(drafts) if not any_field_failed else 0
+
+    # E09: Default draft_only -> 0 submits; authorized submit executes AT MOST ONCE and timeout -> unknown_outcome!
+    if plan.get("allow_submit") is True and not any_field_failed and callable(submit_fn):
+        sub_res = submit_fn()
+        if isinstance(sub_res, dict) and sub_res.get("status") in {"timeout", "unknown"}:
+            return {
+                "status": "unknown_outcome",
+                "next_action": "verify_readonly",
+                "submit_dispatched": 1,
+                "field_results": field_results,
+                "summary_text": f"已派发提交，响应超时待只读回查。另有 {excluded_count} 条记录需要核对。",
+            }
+        return {
+            "status": "submitted_pending_verify",
+            "next_action": "verify_readonly",
+            "submit_dispatched": 1,
+            "field_results": field_results,
+            "summary_text": f"已提交 {len(drafts)} 条，待业务回查确认。另有 {excluded_count} 条记录需要核对。",
+        }
+
+    return {
+        "status": "prefilled_for_review" if not any_field_failed else "partial_review_required",
+        "submit_dispatched": 0,
+        "field_results": field_results,
+        "summary_text": f"已预填 {prefilled_count} 条，未提交。另有 {excluded_count} 条记录需要核对。",
+    }
+

@@ -118,6 +118,8 @@ def resolve_workbench_browser_launch(
     if tab_id is not None:
         env["WORKBENCH_EXPECTED_APP_ID"] = app_id
     env["WORKBENCH_ACTION_POLICY"] = exec_mode
+    if exec_mode == "guided_auto":
+        env["WORKBENCH_SAFE_INTERACTIVE_PAGER"] = "1"
     env["PLAYWRIGHT_MCP_AUTO_OPEN"] = "1" if auto_open and tab_id is None else "0"
     if allowed_origins:
         env["WORKBENCH_ALLOWED_ORIGINS"] = ",".join(allowed_origins)
@@ -384,18 +386,41 @@ class McpStdioStepExecutor:
         ]
         joined = "\n".join(text_parts).strip()
         if is_error:
-            if joined.startswith("REQUIRES_HUMAN_CONFIRMATION:"):
-                return {"ok": False, "status": "requires_human_confirmation", "error": joined}
-            if joined.startswith(("GUIDED_AUTO_POLICY_BLOCKED:", "READ_ONLY_POLICY_BLOCKED:",
-                                  "SECRET_FIELD_BLOCKED:", "WORKBENCH_FILENAME_REQUIRED:")):
-                return {"ok": False, "status": "policy_blocked", "error": joined}
-            confirmation = joined.removeprefix("### Error\n").removeprefix("Error: ")
-            if confirmation == f'"{target}" does not match any elements.' or confirmation.startswith("WORKBENCH_TARGET_UNVERIFIED:"):
-                return {"ok": False, "status": "locator_not_found", "error": joined}
-            if "401" in joined or "403" in joined or "login" in joined.lower():
-                return {"ok": False, "status": "auth_expired", "error": joined}
-            return {"ok": False, "status": "error", "error": joined or "MCP 工具返回错误"}
+            return self._classify_mcp_error(joined, target=target)
         return {"ok": True, "status": "ok", "output": joined[:800]}
+
+    @staticmethod
+    def _classify_mcp_error(joined: str, *, target: str = "") -> dict[str, Any]:
+        """Classify MCP error using structured prefixes/HTTP status rather than naive '401'/'login' substrings (D11)."""
+        if joined.startswith("REQUIRES_HUMAN_CONFIRMATION:"):
+            return {"ok": False, "status": "requires_human_confirmation", "error": joined}
+        if joined.startswith(("GUIDED_AUTO_POLICY_BLOCKED:", "READ_ONLY_POLICY_BLOCKED:",
+                              "SECRET_FIELD_BLOCKED:", "WORKBENCH_FILENAME_REQUIRED:")):
+            return {"ok": False, "status": "policy_blocked", "error": joined}
+        confirmation = joined.removeprefix("### Error\n").removeprefix("Error: ")
+        if target and confirmation == f'"{target}" does not match any elements.':
+            return {"ok": False, "status": "locator_not_found", "error": joined}
+        if confirmation.startswith("WORKBENCH_TARGET_UNVERIFIED:"):
+            return {"ok": False, "status": "locator_not_found", "error": joined}
+        if re.search(
+            r"(?:^|[\s:(])(?:http\s*401|status\s*[:=]\s*401|401\s+unauthorized|collection_auth_expired|auth_expired|session\s+expired)\b",
+            joined,
+            re.I,
+        ):
+            return {"ok": False, "status": "auth_expired", "error": joined}
+        if re.search(
+            r"(?:^|[\s:(])(?:http\s*403|status\s*[:=]\s*403|403\s+forbidden|permission_denied|access_denied)\b",
+            joined,
+            re.I,
+        ):
+            return {"ok": False, "status": "permission_denied", "error": joined}
+        if re.search(
+            r"\b(?:connectionreseterror|econnrefused|econnreset|target\s+closed|disconnected|network_disconnected)\b",
+            joined,
+            re.I,
+        ):
+            return {"ok": False, "status": "transport_disconnected", "error": joined}
+        return {"ok": False, "status": "error", "error": joined or "MCP 工具返回错误"}
 
 
     def _resolve_response(self, path: str, expected: str | None) -> str | None:

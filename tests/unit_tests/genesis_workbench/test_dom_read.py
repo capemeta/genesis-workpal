@@ -124,3 +124,351 @@ def test_counts_without_empty_state_evidence_cannot_report_zero_or_hide_duplicat
         with pytest.raises(WorkbenchError) as error:
             _count_observation(None, reply, "count", "orders", limits)
         assert error.value.code == "CAPTURE_METADATA_CONFLICT"
+
+
+def test_collection_scope_mismatch_is_surfaced_and_safe_pager_env_is_guided_auto_only(monkeypatch):
+    from dataclasses import dataclass
+
+    from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
+    from jiuwenswarm.genesis_automation.mcp_executor import resolve_workbench_browser_launch
+    from jiuwenswarm.genesis_workbench.runtime_bridge import _SURFACED_COLLECTION_REASON_KEYS
+
+    assert "COLLECTION_SCOPE_MISMATCH" in _SURFACED_COLLECTION_REASON_KEYS
+
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://127.0.0.1:43210")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://127.0.0.1:9222")
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_COMMAND", "node")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ARGS", "[]")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+
+    class _DummyMcpCfg:
+        def __init__(self, params):
+            self.params = params
+
+        def model_copy(self, *, update):
+            return _DummyMcpCfg(update["params"])
+
+    @dataclass
+    class _DummySettings:
+        mcp_cfg: _DummyMcpCfg
+
+    guided_settings = apply_session_sideview_target(
+        _DummySettings(mcp_cfg=_DummyMcpCfg({"env": {}})),
+        session_id="wb_sess_1",
+        action_policy="guided_auto",
+    )
+    assert guided_settings.mcp_cfg.params["env"]["WORKBENCH_ACTION_POLICY"] == "guided_auto"
+    assert guided_settings.mcp_cfg.params["env"]["WORKBENCH_SAFE_INTERACTIVE_PAGER"] == "1"
+
+    readonly_settings = apply_session_sideview_target(
+        _DummySettings(mcp_cfg=_DummyMcpCfg({"env": {"WORKBENCH_SAFE_INTERACTIVE_PAGER": "1"}})),
+        session_id="wb_sess_1",
+        action_policy="read_only",
+    )
+    assert readonly_settings.mcp_cfg.params["env"]["WORKBENCH_ACTION_POLICY"] == "read_only"
+    assert "WORKBENCH_SAFE_INTERACTIVE_PAGER" not in readonly_settings.mcp_cfg.params["env"]
+
+    guided_launch = resolve_workbench_browser_launch(app_id="app1", exec_mode="guided_auto")
+    assert guided_launch is not None
+    assert guided_launch[1]["WORKBENCH_ACTION_POLICY"] == "guided_auto"
+    assert guided_launch[1]["WORKBENCH_SAFE_INTERACTIVE_PAGER"] == "1"
+
+    readonly_launch = resolve_workbench_browser_launch(app_id="app1", exec_mode="read_only")
+    assert readonly_launch is not None
+    assert readonly_launch[1]["WORKBENCH_ACTION_POLICY"] == "read_only"
+    assert "WORKBENCH_SAFE_INTERACTIVE_PAGER" not in readonly_launch[1]
+
+
+def test_prompt_authorizes_notice_dialog_dismiss_strict_matching():
+    from jiuwenswarm.genesis_workbench.dom_read import prompt_authorizes_notice_dialog_dismiss
+
+    for positive in (
+        "打开待审核列表，如果遇到弹窗，直接点确定，然后统计各区县数量",
+        "出现提示框直接点关闭",
+        "弹窗自动点我知道了",
+        "统计全部数据，auto dismiss any popup dialog if shown",
+    ):
+        assert prompt_authorizes_notice_dialog_dismiss(positive) is True, positive
+
+    for negative in (
+        "",
+        "打开云视频预约待审核菜单，统计每个区县的数量并做成图表",
+        "如果遇到弹窗不要自动点确定，先停下来问我",
+        "遇到弹窗别点，让我人工处理",
+        "do not auto dismiss any popup dialog",
+    ):
+        assert prompt_authorizes_notice_dialog_dismiss(negative) is False, negative
+
+
+async def test_l2_dialog_flag_and_l3_resume_merge_and_recovery_payload(tmp_path):
+    import json
+
+    from jiuwenswarm.genesis_workbench.datasets import load_dataset
+    from jiuwenswarm.genesis_workbench.runtime_bridge import _build_collection_resume_recovery
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
+
+    origin = "https://poc.example.test"
+    seen_calls: list[dict] = []
+    phase = {"step": 1}
+
+    async def browser(name, args):
+        seen_calls.append({"name": name, "args": dict(args)})
+        if phase["step"] == 1:
+            return True, json.dumps({
+                "ok": True,
+                "mode": "detail",
+                "source_url": origin + "/list",
+                "frame_id": "main",
+                "pages_fetched": 1,
+                "columns": ["单号", "区县"],
+                "records": [{"单号": "A-1", "区县": "章贡区"}, {"单号": "A-2", "区县": "上犹县"}],
+                "resume_checkpoint": {
+                    "captured_pages": 1,
+                    "captured_rows": 2,
+                    "expected_rows": 4,
+                    "canonical_url": origin + "/list",
+                    "last_page_fingerprint": "a" * 64,
+                    "seen_fingerprints": ["a" * 64],
+                },
+                "coverage": {
+                    "status": "partial",
+                    "reason": "WORKBENCH_TARGET_UNVERIFIED",
+                    "channel": "ui_pagination",
+                    "captured_pages": 1,
+                    "captured_rows": 2,
+                    "expected_rows": 4,
+                },
+            })
+        return True, json.dumps({
+            "ok": True,
+            "mode": "detail",
+            "source_url": origin + "/list?page=2",
+            "frame_id": "main",
+            "pages_fetched": 2,
+            "resumed_from_pages": 1,
+            "columns": ["单号", "区县"],
+            "records": [{"单号": "A-3", "区县": "章贡区"}, {"单号": "A-4", "区县": "龙南市"}],
+            "coverage": {
+                "status": "complete",
+                "channel": "ui_pagination",
+                "captured_pages": 2,
+                "captured_rows": 4,
+                "expected_rows": 4,
+            },
+        })
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path,
+        app_id="cloudvideo",
+        app_name="视频办",
+        exec_mode="guided_auto",
+        allowed_origins=[origin],
+        browser_snapshot_available=True,
+        read_registered_browser=browser,
+        read_targets={"cloudvideo": [origin]},
+        context_tab_id="tab_" + "b" * 32,
+        allow_notice_dialog_dismiss=True,
+    )
+    tool = next(x for x in build_workbench_host_tools(collector) if x.card.name == "workbench_capture_visible_table")
+
+    # Step 1: Partial pause persists resume_checkpoint and builds resume_collection recovery payload
+    r1 = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    assert r1["ok"] is True
+    assert seen_calls[0]["args"].get("allow_notice_dialog_dismiss") is True
+    partial_ds_id = r1["dataset_id"]
+    p_meta, p_rows = load_dataset(tmp_path, partial_ds_id)
+    assert p_meta["resume_checkpoint"]["captured_pages"] == 1
+    assert len(p_rows) == 2
+
+    recovery = _build_collection_resume_recovery(
+        collector,
+        reason="WORKBENCH_TARGET_UNVERIFIED",
+        original_prompt="统计各区县数量",
+        context_tab_id=collector.context_tab_id,
+    )
+    assert recovery is not None
+    assert recovery["action"] == "resume_collection"
+    assert recovery["resume_dataset_id"] == partial_ds_id
+    assert recovery["captured_pages"] == 1
+    assert recovery["captured_rows"] == 2
+    assert recovery["expected_rows"] == 4
+    assert _build_collection_resume_recovery(
+        collector,
+        reason="COLLECTION_DUPLICATE_KEY",
+        original_prompt="统计各区县数量",
+        context_tab_id=collector.context_tab_id,
+    ) is None
+
+    # Step 2: Resume merges prev_rows + tail rows cleanly and passes host key/receipt checks
+    phase["step"] = 2
+    collector.resume_dom_dataset_id = partial_ds_id
+    r2 = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    assert r2["ok"] is True
+    assert "resume_state" in seen_calls[1]["args"]
+    assert seen_calls[1]["args"]["resume_state"]["captured_pages"] == 1
+    assert len(seen_calls[1]["args"]["resume_state"]["seen_keys"]) == 2
+    merged_meta, merged_rows = load_dataset(tmp_path, r2["dataset_id"])
+    assert merged_meta["total_records"] == 4
+    assert merged_meta["pages_fetched"] == 2
+    assert [row["单号"] for row in merged_rows] == ["A-1", "A-2", "A-3", "A-4"]
+    assert merged_meta["coverage"]["status"] != "partial"
+    assert merged_meta["coverage"]["captured_rows"] == 4
+    assert merged_meta["coverage"]["captured_pages"] == 2
+
+
+async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_access_flag(tmp_path):
+    import json
+
+    from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
+
+    origin = "https://poc.example.test"
+    scenario = {"mode": "partial"}
+
+    async def browser(name, args):
+        if scenario["mode"] == "partial":
+            return True, json.dumps({
+                "ok": True,
+                "mode": "detail",
+                "source_url": origin + "/list-a",
+                "frame_id": "main",
+                "pages_fetched": 1,
+                "columns": ["单号", "区县"],
+                "records": [{"单号": "A-1", "区县": "章贡区"}],
+                "resume_checkpoint": {
+                    "captured_pages": 1,
+                    "captured_rows": 1,
+                    "expected_rows": 2,
+                    "canonical_url": origin + "/list-a",
+                    "last_page_fingerprint": "b" * 64,
+                },
+                "coverage": {
+                    "status": "partial",
+                    "reason": "WORKBENCH_TARGET_UNVERIFIED",
+                    "channel": "ui_pagination",
+                    "captured_pages": 1,
+                    "captured_rows": 1,
+                    "expected_rows": 2,
+                },
+            })
+        if scenario["mode"] == "cross_path":
+            return True, json.dumps({
+                "ok": True,
+                "mode": "detail",
+                "source_url": origin + "/list-other?page=2",
+                "frame_id": "main",
+                "pages_fetched": 2,
+                "resumed_from_pages": 1,
+                "columns": ["单号", "区县"],
+                "records": [{"单号": "A-2", "区县": "上犹县"}],
+                "coverage": {
+                    "status": "unknown",
+                    "channel": "ui_pagination",
+                    "captured_pages": 2,
+                    "captured_rows": 2,
+                },
+            })
+        if scenario["mode"] == "bad_resumed_count":
+            return True, json.dumps({
+                "ok": True,
+                "mode": "detail",
+                "source_url": origin + "/list-a?page=2",
+                "frame_id": "main",
+                "pages_fetched": 3,
+                "resumed_from_pages": 2,
+                "columns": ["单号", "区县"],
+                "records": [{"单号": "A-2", "区县": "上犹县"}],
+                "coverage": {
+                    "status": "unknown",
+                    "channel": "ui_pagination",
+                    "captured_pages": 3,
+                    "captured_rows": 2,
+                },
+            })
+        return True, json.dumps({
+            "ok": True,
+            "mode": "detail",
+            "source_url": origin + "/list-a",
+            "frame_id": "main",
+            "pages_fetched": 1,
+            "columns": ["单号", "区县"],
+            "records": [{"单号": "A-1", "区县": "章贡区"}, {"单号": "A-2", "区县": "上犹县"}],
+            "coverage": {
+                "status": "unknown",
+                "channel": "ui_pagination",
+                "captured_pages": 1,
+                "captured_rows": 2,
+            },
+        })
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path,
+        app_id="cloudvideo",
+        app_name="视频办",
+        exec_mode="guided_auto",
+        allowed_origins=[origin],
+        browser_snapshot_available=True,
+        read_registered_browser=browser,
+        read_targets={"cloudvideo": [origin]},
+        context_tab_id="tab_" + "d" * 32,
+    )
+    tool = next(x for x in build_workbench_host_tools(collector) if x.card.name == "workbench_capture_visible_table")
+
+    r_part = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    partial_id = r_part["dataset_id"]
+
+    # 1. Cross-path same-origin resume rejected as COLLECTION_SCOPE_MISMATCH
+    scenario["mode"] = "cross_path"
+    collector.resume_dom_dataset_id = partial_id
+    r_cross = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    assert r_cross["ok"] is False
+    assert r_cross["code"] == "COLLECTION_SCOPE_MISMATCH"
+
+    # 2. Unexpected resumed_from_pages count rejected as COLLECTION_SCOPE_MISMATCH
+    scenario["mode"] = "bad_resumed_count"
+    collector.resume_dom_dataset_id = partial_id
+    r_bad = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    assert r_bad["ok"] is False
+    assert r_bad["code"] == "COLLECTION_SCOPE_MISMATCH"
+
+    # 3. Revoked old partial dataset falls back cleanly without poisoning collector.dataset_access_denied
+    async def deny_old_ds(ids):
+        raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "denied")
+
+    collector.authorize_dataset_sources = deny_old_ds
+    scenario["mode"] = "fresh"
+    collector.resume_dom_dataset_id = partial_id
+    r_fresh = json.loads(await tool.invoke({
+        "dataset_name": "DOM",
+        "required_headers": ["单号", "区县"],
+        "record_key": "单号",
+        "collect_all_pages": True,
+    }))
+    assert r_fresh["ok"] is True
+    assert collector.dataset_access_denied is False

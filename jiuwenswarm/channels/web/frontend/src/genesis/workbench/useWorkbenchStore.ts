@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import i18n from '../../i18n';
+import { parseOaDraftPrefillReview, reviewOaReadback } from './automationAdmission';
 import { notifyGenesisAuthStale } from '../auth/genesisAuthEvents';
 import { contractDigest, matchesDraftTrial, parseTaskPlan, verificationSummary, type TaskContract, type TaskPlan } from './verification';
 import { toast } from '../../components/ui/Toast/toastStore';
@@ -15,8 +16,10 @@ import { extractMentionedOpenTabs } from './mentionUtils';
 import { collectAuthOrigins, isSsoUnsupportedReason } from './ssoBadge';
 import {
   extractFilenameFromPath,
+  isCompatibleTabOrigin,
   isImageFilename,
   isPdfFilename,
+  parseWorkbenchFieldClarification,
   parseWorkbenchTurnRecovery,
   shouldAppendRecoveryExtraHint,
 } from './workbenchUxHelpers';
@@ -665,8 +668,10 @@ interface WorkbenchStoreState {
       mentionAppIds?: string[];
       resumeOnCurrentPage?: boolean;
       resumeTicketId?: string;
+      resumeDatasetId?: string;
       navChoice?: { token: string; option_id: string };
       tabChoice?: { token: string; option_id: string };
+      clarificationReply?: { question_id: string; option_id?: string };
       observedRecipeId?: string;
       observedRecipeMeta?: {
         name: string;
@@ -869,6 +874,25 @@ function bindElectronListener(
   electronListenerBound = true;
 }
 
+export function reconcileLoadedSessionClarification(
+  messages: WorkbenchAssistantMessage[],
+  pendingClarification: unknown,
+  options: { isHistoryPreview: boolean },
+): WorkbenchAssistantMessage[] {
+  const stripped = messages.map(({ clarification: _stale, ...rest }) => rest);
+  if (options.isHistoryPreview) return stripped;
+  const parsed = parseWorkbenchFieldClarification(pendingClarification);
+  if (!parsed) return stripped;
+  if (parsed.expires_at && Date.parse(parsed.expires_at) <= Date.now()) return stripped;
+  for (let i = stripped.length - 1; i >= 0; i -= 1) {
+    if (stripped[i].role === 'assistant' && !stripped[i].continuedFromSessionId) {
+      stripped[i] = { ...stripped[i], clarification: parsed };
+      break;
+    }
+  }
+  return stripped;
+}
+
 export function prepareContinuedHistoryMessages(
   sourceSessionId: string,
   sourceTitle: string,
@@ -881,6 +905,7 @@ export function prepareContinuedHistoryMessages(
       verificationCandidate: _candidate,
       recipeCandidate: _recipe,
       recovery: _recovery,
+      clarification: _clarification,
       runtimeRun: _run,
       ...rest
     } = msg;
@@ -2023,9 +2048,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         currentOrigin = '';
       }
     }
-    const targetId = (tab.appId || tab.pinnedOrigin) && currentOrigin && currentOrigin !== url.origin
-      ? get().openBlankTab()
-      : tabId;
+    const originMismatch = tab.appId
+      ? Boolean(currentOrigin && currentOrigin !== url.origin)
+      : Boolean(tab.pinnedOrigin && !isCompatibleTabOrigin(url.href, tab.pinnedOrigin));
+    const targetId = originMismatch ? get().openBlankTab() : tabId;
     try {
       const target = get().openTabs.find((item) => item.tabId === targetId);
       if (!target) return false;
@@ -2081,10 +2107,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       // Ignore desktop close error.
     }
     set((state) => {
+      const closingTab = state.openTabs.find((t) => t.tabId === tabId);
       const nextTabs = state.openTabs.filter((t) => t.tabId !== tabId);
+      const preferredOwner =
+        closingTab?.ownerDrawerTabId && nextTabs.some((t) => t.tabId === closingTab.ownerDrawerTabId)
+          ? closingTab.ownerDrawerTabId
+          : null;
       const nextActive =
         state.activeTabId === tabId
-          ? (nextTabs.length > 0 ? nextTabs[nextTabs.length - 1].tabId : null)
+          ? (preferredOwner ?? (nextTabs.length > 0 ? nextTabs[nextTabs.length - 1].tabId : null))
           : state.activeTabId;
       const nextThumbs = { ...state.thumbnailByTabId };
       delete nextThumbs[tabId];
@@ -2999,8 +3030,27 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           failedSessionDetailIdByTab: { ...state.failedSessionDetailIdByTab, [tabId]: null },
           previewHistorySessionByTab: {
             ...state.previewHistorySessionByTab,
-            [tabId]: { session: detail.session, messages: detail.messages || [] },
+            [tabId]: {
+              session: detail.session,
+              messages: reconcileLoadedSessionClarification(
+                detail.messages || [],
+                detail.pending_clarification,
+                { isHistoryPreview: true },
+              ),
+            },
           },
+          ...(state.activeSessionIdByTab[tabId] === detail.session.wb_session_id
+            ? {
+                messagesByTab: {
+                  ...state.messagesByTab,
+                  [tabId]: reconcileLoadedSessionClarification(
+                    state.messagesByTab[tabId] || detail.messages || [],
+                    detail.pending_clarification,
+                    { isHistoryPreview: false },
+                  ),
+                },
+              }
+            : {}),
           ...(forkSessionId
             ? {
                 pendingForkSessionIdByTab: { ...state.pendingForkSessionIdByTab, [tabId]: null },
@@ -3223,6 +3273,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           verifiedInput: _input,
           verificationCandidate: _candidate,
           fillPlanGuard: _fillGuard,
+          clarification: _clarification,
           ...message
         }) => message),
         session_instance_id: sessionInstanceId,
@@ -3256,8 +3307,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                   ...prev.messagesByTab,
                   [tabId]: saved.messages.map((message) => {
                     const original = messages.find((item) => item.id === message.id);
-                    return { ...message, taskPlan: original?.taskPlan, verifiedInput: original?.verifiedInput,
-                      verificationCandidate: original?.verificationCandidate };
+                    return {
+                      ...message,
+                      taskPlan: original?.taskPlan,
+                      verifiedInput: original?.verifiedInput,
+                      verificationCandidate: original?.verificationCandidate,
+                      recipeCandidate: message.recipeCandidate ?? original?.recipeCandidate,
+                    };
                   }),
                 },
               }
@@ -3540,6 +3596,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let incompleteNotice = '';
     let preflightBlocked = false;
     let turnRecovery: WorkbenchAssistantMessage['recovery'];
+    let turnClarification: WorkbenchAssistantMessage['clarification'];
     let verifiedInput: WorkbenchAssistantMessage['verifiedInput'];
     let dataRunId: string | undefined;
     let taskPlan: TaskPlan | undefined;
@@ -3550,8 +3607,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let recipeCandidate: import('./types').WorkbenchObservedRecipeCandidate | undefined;
     let pendingActivateTabId: string | null = null;
     let pendingActivateLabel = '';
+    const openedTabsInTurn: Array<{ tabId: string; title: string; url?: string; sandbox: boolean }> = [];
     let resolvedAgentName = get().agents.find((a) => a.agent_id === agentId)?.name || '通用 AI 助手 · WorkPal';
     const streamTrace: WorkbenchStepTraceItem[] = [];
+    let oaReview: ReturnType<typeof parseOaDraftPrefillReview> = null;
     let streamFillPlan: WorkbenchFillPlanItem[] = [];
     let streamFillPlanTargetTabId: string | null = null;
     let streamFillPlanTargetAppId: string | null = null;
@@ -3626,6 +3685,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           title: (t.title || t.appId).slice(0, 120),
           ...(t.url ? { url: t.url } : {}),
         }));
+      const openSandboxTabsPayload = get()
+        .openTabs
+        .filter((t) => t.authStatus === 'sandbox' && Boolean(t.tabId))
+        .slice(0, 8)
+        .map((t) => ({
+          tab_id: t.tabId,
+          title: (t.title || t.url || t.tabId).slice(0, 120),
+          ...(t.url ? { url: t.url } : {}),
+        }));
       await streamWorkbenchRuntimeTurnApi(
         {
           ...context,
@@ -3640,8 +3708,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           user_prompt: effectivePrompt,
           ...(options?.resumeOnCurrentPage ? { resume_on_current_page: true } : {}),
           ...(options?.resumeTicketId ? { resume_ticket_id: options.resumeTicketId } : {}),
+          ...(options?.resumeDatasetId ? { resume_dataset_id: options.resumeDatasetId } : {}),
           ...(options?.navChoice ? { nav_choice: options.navChoice } : {}),
           ...(options?.tabChoice ? { tab_choice: options.tabChoice } : {}),
+          ...(options?.clarificationReply ? { clarification_reply: options.clarificationReply } : {}),
           ...(options?.observedRecipeId ? { observed_recipe_id: options.observedRecipeId } : {}),
           ...(explicitSkill?.slug ? { explicit_skill_slug: explicitSkill.slug, method_revision: explicitSkill.revision } : {}),
           page_snapshot: pageSnapshot,
@@ -3649,6 +3719,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           referenced_tabs: referencedTabs,
           mentioned_apps: mentionedApps,
           ...(openTabsPayload.length > 0 ? { open_tabs: openTabsPayload } : {}),
+          ...(openSandboxTabsPayload.length > 0 ? { open_sandbox_tabs: openSandboxTabsPayload } : {}),
           attachments,
         },
         (frame) => {
@@ -4030,6 +4101,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               };
             });
           } else if (frame.event === 'ui.fill_plan') {
+            oaReview = parseOaDraftPrefillReview(frame.data.oa_draft_review);
             streamStarted = true;
             if (Array.isArray(frame.data.fill_plan)) {
               streamFillPlan = frame.data.fill_plan as WorkbenchFillPlanItem[];
@@ -4295,6 +4367,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             void (async () => {
               let openedId: string | undefined;
               let displayLabel = '';
+              let reusedSandbox = false;
               let error: 'TAB_OPEN_FAILED' | 'AMBIGUOUS_TAB' | 'DESKTOP_REQUIRED' = 'TAB_OPEN_FAILED';
               try {
                 try {
@@ -4320,10 +4393,53 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                       && !parsedTargetUrl.password
                       && parsedTargetUrl.origin === target.origin
                     ) {
-                      const newTabId = get().openBlankTab(true);
-                      if (await get().navigateTab(newTabId, parsedTargetUrl.href, true, signal)) {
-                        openedId = newTabId;
-                        displayLabel = parsedTargetUrl.hostname;
+                      const requestedReuseId = typeof frame.data.reuse_tab_id === 'string'
+                        ? frame.data.reuse_tab_id.trim()
+                        : '';
+                      const allowReuse = frame.data.new_tab !== true;
+                      const currentTabs = get().openTabs;
+                      const existingSandbox = allowReuse
+                        ? (
+                            (requestedReuseId
+                              ? currentTabs.find(
+                                  (item) =>
+                                    item.tabId === requestedReuseId
+                                    && item.authStatus === 'sandbox'
+                                    && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || item.url || ''),
+                                )
+                              : undefined)
+                            || [...currentTabs].reverse().find(
+                              (item) =>
+                                item.authStatus === 'sandbox'
+                                && (!item.ownerDrawerTabId || item.ownerDrawerTabId === tabId)
+                                && Boolean(item.pinnedOrigin || item.url)
+                                && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || item.url || ''),
+                            )
+                          )
+                        : undefined;
+                      if (existingSandbox) {
+                        const reuseId = existingSandbox.tabId;
+                        set((state) => ({
+                          openTabs: state.openTabs.map((item) =>
+                            item.tabId === reuseId ? { ...item, ownerDrawerTabId: tabId } : item,
+                          ),
+                        }));
+                        if (await get().navigateTab(reuseId, parsedTargetUrl.href, false, signal)) {
+                          openedId = reuseId;
+                          displayLabel = parsedTargetUrl.hostname;
+                          reusedSandbox = true;
+                        }
+                      } else {
+                        const newTabId = get().openBlankTab(true);
+                        set((state) => ({
+                          openTabs: state.openTabs.map((item) =>
+                            item.tabId === newTabId ? { ...item, ownerDrawerTabId: tabId } : item,
+                          ),
+                        }));
+                        if (await get().navigateTab(newTabId, parsedTargetUrl.href, true, signal)) {
+                          openedId = newTabId;
+                          displayLabel = parsedTargetUrl.hostname;
+                        }
                       }
                     }
                   }
@@ -4331,11 +4447,48 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                   // Report a bounded action failure to the active Workbench turn.
                 }
                 if (openedId && !signal.aborted) {
-                  const tabTitle = get().openTabs.find((item) => item.tabId === openedId)?.title || displayLabel;
+                  const resolvedOpenedId = openedId;
+                  const openedTabObj = get().openTabs.find((item) => item.tabId === resolvedOpenedId);
+                  const tabTitle = openedTabObj?.title || displayLabel;
+                  const isSandboxTab = openedTabObj?.authStatus === 'sandbox' || target?.kind === 'url';
+                  if (!openedTabsInTurn.some((item) => item.tabId === resolvedOpenedId)) {
+                    openedTabsInTurn.push({
+                      tabId: resolvedOpenedId,
+                      title: tabTitle || displayLabel || resolvedOpenedId,
+                      ...(target?.kind === 'url' && typeof target.url === 'string' ? { url: target.url } : {}),
+                      sandbox: isSandboxTab,
+                    });
+                  }
+                  set((state) => {
+                    const cur = state.automationRunByTab[tabId];
+                    if (!cur) return state;
+                    return {
+                      automationRunByTab: {
+                        ...state.automationRunByTab,
+                        [tabId]: { ...cur, activeTargetTabId: resolvedOpenedId },
+                      },
+                    };
+                  });
                   if (frame.data.activate === true) {
-                    pendingActivateTabId = openedId;
-                    pendingActivateLabel = tabTitle;
-                  } else if (tabTitle) {
+                    const currentActiveId = get().activeTabId;
+                    const currentActiveObj = get().openTabs.find((item) => item.tabId === currentActiveId);
+                    const watchingThisConversation =
+                      currentActiveId === tabId || currentActiveObj?.ownerDrawerTabId === tabId;
+                    if (watchingThisConversation && get().openTabs.some((item) => item.tabId === resolvedOpenedId)) {
+                      if (currentActiveId !== resolvedOpenedId) {
+                        get().setActiveTabId(resolvedOpenedId);
+                        if (tabTitle) {
+                          toast.open({
+                            content: i18n.t('workbenchTabs.switchedToOpenedTab', { title: tabTitle }),
+                            variant: 'info',
+                          });
+                        }
+                      }
+                    } else {
+                      pendingActivateTabId = resolvedOpenedId;
+                      pendingActivateLabel = tabTitle;
+                    }
+                  } else if (tabTitle && !reusedSandbox) {
                     toast.open({ content: i18n.t('workbenchTabs.openedInBackground', { title: tabTitle }), variant: 'info' });
                   }
                 }
@@ -4356,9 +4509,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             const label = String(frame.data.label || '高危操作');
             const reason = String(frame.data.reason || '命中高危提交护栏，请人工确认');
             const actionType = (String(frame.data.action_type || 'click') as WorkbenchStepAction['type']);
+            const targetTabForApproval =
+              typeof frame.data.tab_id === 'string' && frame.data.tab_id.trim()
+                ? frame.data.tab_id.trim()
+                : tabId;
+            const targetTabObj = get().openTabs.find((item) => item.tabId === targetTabForApproval);
+            const approvalPageUrl =
+              typeof frame.data.page_url === 'string' && frame.data.page_url.trim()
+                ? frame.data.page_url.trim()
+                : (targetTabObj?.url || pageSnapshot?.url || '');
+            if (
+              actionType === 'human_handoff'
+              && targetTabForApproval !== get().activeTabId
+              && get().openTabs.some((item) => item.tabId === targetTabForApproval)
+            ) {
+              get().setActiveTabId(targetTabForApproval);
+            }
             set((state) => {
               const cur = state.automationRunByTab[tabId];
-            if (!cur || cur.status === 'stopping') return state;
+              if (!cur || cur.status === 'stopping') return state;
               return {
                 automationRunByTab: {
                   ...state.automationRunByTab,
@@ -4367,13 +4536,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                     status: 'waiting_approval',
                     phase: 'waiting_approval',
                     hasPageActivity: true,
-                    currentLabel: `等待人工确认：${label}`,
+                    activeTargetTabId: targetTabForApproval,
+                    currentLabel:
+                      actionType === 'human_handoff'
+                        ? `等待人工协助：${label}`
+                        : `等待人工确认：${label}`,
                     pendingApproval: {
                       tabId,
-                      targetTabId: tabId,
-                      action: { type: actionType, label, high_risk: true, reason },
+                      targetTabId: targetTabForApproval,
+                      action: { type: actionType, label, high_risk: actionType !== 'human_handoff', reason },
                       targetText: label,
-                      pageUrl: pageSnapshot?.url || '',
+                      pageUrl: approvalPageUrl,
                       reason,
                       runtimeApprovalId: approvalId,
                       runtimeTurnId: String(frame.data.turn_id || streamEntry.turnId || ''),
@@ -4439,6 +4612,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               const parsedRec = parseWorkbenchTurnRecovery(frame.data.recovery);
               if (parsedRec) {
                 turnRecovery = parsedRec;
+              }
+            }
+            if (frame.data.clarification && typeof frame.data.clarification === 'object') {
+              const parsedClar = parseWorkbenchFieldClarification(frame.data.clarification);
+              if (parsedClar) {
+                turnClarification = parsedClar;
               }
             }
             pendingReview = Boolean(taskPlan?.draft_id && taskPlan.read_contract &&
@@ -4549,11 +4728,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       errorDetailKey: streamDetailKey || undefined,
       turnOutcome,
       ...(turnRecovery ? { recovery: turnRecovery } : {}),
+      ...(turnClarification ? { clarification: turnClarification } : {}),
       createdAt: Date.now(),
       mode,
       agentName: resolvedAgentName,
       riskFindings: streamRisks,
       fillPlan: streamFillPlan,
+      ...(oaReview ? { oaReview } : {}),
       fillPlanGuard:
         streamFillPlanTargetTabId && streamFillPlanTargetTabId !== tabId
           ? streamFillPlanTargetGuard
@@ -4572,11 +4753,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           : step)
         : streamTrace,
       timeline: finalizedTimeline.length > 0 ? finalizedTimeline : undefined,
+      ...(openedTabsInTurn.length > 0 ? { openedTabs: openedTabsInTurn } : {}),
       canCompileSkill: terminalNotice ? false : canCompileSkill,
       ...streamEntry.getDelivery(),
     };
     const { aiDrawerOpen, aiDrawerPeek, aiDrawerYieldedForRun, activeTabId } = get();
-    const resultHidden = !aiDrawerOpen || aiDrawerPeek || aiDrawerYieldedForRun || activeTabId !== tabId;
+    const activeTabObj = get().openTabs.find((item) => item.tabId === activeTabId);
+    const viewingLinkedChild = activeTabObj?.ownerDrawerTabId === tabId;
+    const resultHidden = !aiDrawerOpen || aiDrawerPeek || aiDrawerYieldedForRun || (activeTabId !== tabId && !viewingLinkedChild);
     set((state) => {
       const nextRuns = { ...state.automationRunByTab };
       delete nextRuns[tabId];
@@ -4811,7 +4995,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         messagesByTab: {
           ...state.messagesByTab,
           [tabId]: (state.messagesByTab[tabId] || []).map((msg) =>
-            msg.id === messageId ? { ...msg, fillAppliedCount: result.appliedCount } : msg,
+            msg.id === messageId ? {
+              ...msg,
+              fillAppliedCount: result.appliedCount,
+              ...(msg.oaReview ? { oaReview: reviewOaReadback(msg.oaReview, plan, result) } : {}),
+            } : msg,
           ),
         },
       }));
@@ -4833,6 +5021,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           ...(isCrossTab ? { cross_tab: true, source_tab_id: tabId, target_tab_id: targetTabId } : {}),
         },
       }).catch(() => {});
+      if (message.oaReview) {
+        const complete = result.appliedCount === plan.length && !result.skipped.length;
+        toast.open({
+          content: i18n.t(complete ? 'workbenchPrefill.readbackComplete' : 'workbenchPrefill.readbackIncomplete'),
+          variant: complete ? 'success' : 'warning',
+        });
+        return;
+      }
       toast.open({
         content:
           result.appliedCount > 0

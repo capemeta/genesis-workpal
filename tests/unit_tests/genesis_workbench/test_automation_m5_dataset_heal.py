@@ -121,24 +121,33 @@ class FormAndHealDriver:
         dry_run = bool(payload.get("dryRun"))
 
         if op == "browser.fill":
+            if payload.get("preflight"):
+                return {"ok": True, "status": "field_ready", "observed": {"dispatch": "not_dispatched"}}
             if dry_run:
                 return {"ok": True, "status": "dry_run_matched", "observed": {"matchCount": 1}}
             key = strats[0].get("value", "field") if strats else "field"
-            self.current_form[key] = str(payload.get("value") or "")
-            return {"ok": True, "status": "applied", "observed": {"matchCount": 1}}
+            value = str(payload.get("value") or "")
+            if payload.get("verifyOnly"):
+                if self.current_form.get(key) != value:
+                    return {"ok": False, "status": "field_unverified"}
+                dispatch = "not_dispatched"
+            else:
+                self.current_form[key] = value
+                dispatch = "dispatched"
+            return {"ok": True, "status": "applied", "observed": {"verification": "confirmed", "dispatch": dispatch}}
 
         if op == "browser.click":
             has_old_locator = any(s.get("value") == "btn-submit-v1" for s in strats)
             has_new_locator = any(s.get("value") == "btn-submit-v2" for s in strats)
             if self.drift_submit_locator and has_old_locator and not has_new_locator:
-                return {"ok": False, "status": "not_found", "observed": {"matchCount": 0}}
+                return {"ok": False, "status": "not_found", "observed": {"matchCount": 0, "dispatch": "not_dispatched"}}
             if dry_run:
                 return {"ok": True, "status": "dry_run_matched", "observed": {"matchCount": 1}}
             if self.crash_on_submit_n is not None and len(self.submitted_forms) >= self.crash_on_submit_n:
                 raise RuntimeError("network disconnect during form submit")
             self.submitted_forms.append(dict(self.current_form))
             self.current_form = {}
-            return {"ok": True, "status": "applied", "observed": {"matchCount": 1}}
+            return {"ok": True, "status": "applied", "observed": {"matchCount": 1, "fieldsVerified": True}}
 
         if op == "data.extract_fields":
             rec_no = len(self.submitted_forms)
@@ -177,12 +186,17 @@ async def test_m5_http_dataset_batch_extract_download_and_localized_heal_e2e(
     monkeypatch.setattr(runtime_bridge, "get_workbench_runtime_bridge", lambda: fake_bridge)
 
     run_store = RunStateStore(tmp_path / "runs")
+    class LocalFormRules(dict):
+        def get(self, key, default=None):
+            return {"effect": "local"} if key[1] == "https://cert.local" else default
+
     driver_box: dict[str, Any] = {"driver": FormAndHealDriver()}
     monkeypatch.setattr(
         runtime_bridge,
         "UnifiedAutomationRunner",
         lambda: UnifiedAutomationRunner(
             driver=driver_box["driver"],
+            field_rules=LocalFormRules(),
             run_store=run_store,
             sleep_fn=lambda _: None,
         ),
@@ -320,134 +334,22 @@ async def test_m5_http_dataset_batch_extract_download_and_localized_heal_e2e(
         assert dry.json()["counters"]["matched"] == 4
         assert driver_box["driver"].submitted_forms == []
 
-        # 5. Preflight issues token; execute crashes on row 3 -> 2 succeeded + 1 unknown_outcome
-        pre = (
-            await client.post(
-                f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/preflight",
-                headers=headers,
-                json={**ctx, "tab_id": "tab_cert", "expected_origin": "https://cert.local"},
-            )
-        ).json()
-        driver_box["driver"] = FormAndHealDriver(crash_on_submit_n=2)
-        run1 = (
-            await client.post(
+        # Extract/download plus submission cannot be approved as one effect.
+        pre = await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/preflight",
+            headers=headers,
+            json={**ctx, "tab_id": "tab_cert", "expected_origin": "https://cert.local"},
+        )
+        assert pre.status_code == 403
+        for execution_mode in ("sample_trial", "execute"):
+            blocked = await client.post(
                 f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/run",
                 headers=headers,
-                json={
-                    **ctx,
-                    "tab_id": "tab_cert",
-                    "expected_origin": "https://cert.local",
-                    "execution_mode": "execute",
-                    "confirmation_token": pre["confirmation_token"],
-                    "request_id": "req_m5_batch_001",
-                },
+                json={**ctx, "tab_id": "tab_cert", "expected_origin": "https://cert.local",
+                      "execution_mode": execution_mode, "confirm_write_batch": True},
             )
-        ).json()
-        assert run1["status"] == "paused"
-        assert run1["counters"]["succeeded"] == 2
-        assert run1["counters"]["unknown_outcome"] == 1
-        assert run1["counters"]["extracted"] == 2
-        assert run1["counters"]["downloaded"] == 2
-
-        # 6. Resolve row 3 for retry, then simulate UI locator drift on row 3 -> triggers waiting_heal!
-        unk = next(r for r in run1["ledger_preview"] if r["outcome"] == "unknown_outcome")
-        res_row = await client.post(
-            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run1['run_id']}/resolve-row",
-            headers=headers,
-            json={**ctx, "row_key_hash": unk["row_key_hash"], "resolution": "retry_once"},
-        )
-        assert res_row.status_code == 200
-
-        heal_drv = FormAndHealDriver(drift_submit_locator=True)
-        driver_box["driver"] = heal_drv
-        paused_heal_resp = await client.post(
-            f"/api/v1/genesis/workbench/task-drafts/automation/{draft_id}/run",
-            headers=headers,
-            json={
-                **ctx,
-                "tab_id": "tab_cert",
-                "expected_origin": "https://cert.local",
-                "execution_mode": "execute",
-                "resume_run_id": run1["run_id"],
-            },
-        )
-        assert paused_heal_resp.status_code == 200, paused_heal_resp.text
-        paused_heal = paused_heal_resp.json()
-        assert paused_heal["status"] == "waiting_heal"
-        assert paused_heal["stop_reason"] == "HEAL_SUGGESTED"
-        assert paused_heal["active_heal"]["target_label"] == "提交申请"
-        assert len(paused_heal["active_heal"]["candidates"]) == 1
-        # NEVER clicked automatically before user confirmation, and mask released to paused_human
-        assert heal_drv.submitted_forms == []
-        assert heal_drv.mask_events[-1] == "paused_human"
-
-        # 7a. Attempting to save heal patch onto a mismatched/stale draft MUST be rejected with 409 without clearing active_heal
-        bad_heal = await client.post(
-            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run1['run_id']}/heal",
-            headers=headers,
-            json={
-                **ctx,
-                "action": "confirm_heal",
-                "candidate_index": 0,
-                "save_patch_as_draft": True,
-                "draft_id": draft["draft_id"],
-                "expected_edit_version": draft["edit_version"],
-            },
-        )
-        assert bad_heal.status_code == 409
-        assert bad_heal.json()["error"]["code"] in {"WORKBENCH_RESUME_MISMATCH", "WORKBENCH_DRAFT_INVALID"}
-
-        # 7b. User confirms candidate #0 AND saves patched locator back to matching draft (r+1)
-        heal_confirm = await client.post(
-            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run1['run_id']}/heal",
-            headers=headers,
-            json={
-                **ctx,
-                "action": "confirm_heal",
-                "candidate_index": 0,
-                "save_patch_as_draft": True,
-                "draft_id": draft_id,
-                "expected_edit_version": full_draft["edit_version"],
-            },
-        )
-        assert heal_confirm.status_code == 200, heal_confirm.text
-        heal_body = heal_confirm.json()
-        assert heal_body["saved_draft"] is not None
-        new_draft_id = heal_body["saved_draft"]["draft_id"]
-        assert heal_body["saved_draft"]["catalog"]["targets"][heal_body["target_ref"]]["strategies"][0]["value"] == "btn-submit-v2"
-
-        # 8. Resume with healed draft completes ONLY rows 3 & 4 (rows 1 & 2 skipped idempotently)
-        resumed = await client.post(
-            f"/api/v1/genesis/workbench/task-drafts/automation/{new_draft_id}/run",
-            headers=headers,
-            json={
-                **ctx,
-                "tab_id": "tab_cert",
-                "expected_origin": "https://cert.local",
-                "execution_mode": "execute",
-                "resume_run_id": run1["run_id"],
-            },
-        )
-        assert resumed.status_code == 200, resumed.text
-        final_run = resumed.json()
-        assert final_run["status"] == "completed"
-        assert final_run["counters"]["skipped_already_done"] == 2
-        assert final_run["counters"]["succeeded"] == 2
-        assert final_run["counters"]["extracted"] == 4
-        assert [f["input-name"] for f in heal_drv.submitted_forms] == ["王五", "赵六"]
-        assert heal_drv.mask_events[-1] == "off"
-
-        # 9. Export extracted detail fields Excel & verify all 4 extracted records exist
-        exp = await client.get(
-            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run1['run_id']}/extracted/export",
-            params=ctx,
-        )
-        assert exp.status_code == 200
-        assert "spreadsheetml" in exp.headers["content-type"]
-        wb = openpyxl.load_workbook(BytesIO(exp.content))
-        ws = wb["详情抽取结果"]
-        assert ws.max_row == 5  # 1 header + 4 extracted rows
-        assert ws["E1"].value == "回执编号"
+            assert blocked.status_code == 403
+        assert driver_box["driver"].submitted_forms == []
 
 
 def test_dev_server_proxy_allows_m5_dataset_heal_and_extracted_export():
@@ -518,10 +420,10 @@ def test_convert_pause_to_click_and_single_step_execution(tmp_path: Path):
         step_id="step_1",
         expected_origin="https://cert.local",
     )
-    assert step_res["status"] == "completed"
+    assert step_res["status"] == "failed"
     assert step_res["single_step_id"] == "step_1"
-    assert step_res["counters"]["succeeded"] == 1
-    assert len(drv.submitted_forms) == 1
+    assert step_res["counters"]["succeeded"] == 0
+    assert len(drv.submitted_forms) == 0
 
     # Single-step MUST reject $current_row targets instead of clicking an ambiguous whole-page button
     batched = apply_automation_revision(
@@ -673,7 +575,7 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         )
     assert "cannot_delete_last_step" in str(last_exc.value)
 
-    # Single-step execution clears stale execution mask (mode: "off") before executing
+    # A field step cannot bypass the run's local-effect check and dependency context.
     drv = FormAndHealDriver()
     runner = UnifiedAutomationRunner(driver=drv, run_store=RunStateStore(tmp_path / "runs_mask"), sleep_fn=lambda _: None)
     step_res = runner.execute_single_step(
@@ -683,5 +585,201 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         step_id=after_del2["revision"]["definition"]["steps"][0]["id"],
         expected_origin="https://cert.local",
     )
-    assert step_res["status"] == "completed"
-    assert "off" in drv.mask_events
+    assert step_res["status"] == "failed"
+    assert step_res["stop_reason"] == "FIELD_CONTEXT_MISSING"
+    assert drv.mask_events == []
+
+
+async def test_m5_http_independent_readonly_extract_export_and_localized_heal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """Independent coverage for M5 extracted Excel export, localized heal + draft revision, and ledger export."""
+    from automation_interpreter_fixture import run_interpreter
+
+    monkeypatch.setattr(runtime_bridge, "get_workspace_root_dir", lambda: tmp_path)
+    fake_execution = SimpleNamespace(
+        owner=lambda: "operator-m5-ind",
+        draft_binding=lambda app_id, agent_id, mode, allow_cached_catalog=False: {
+            "owner": "operator-m5-ind", "app_id": app_id, "agent_id": agent_id,
+            "mode": mode, "policy_digest": "d" * 64,
+        },
+        task_access=lambda _owner: {"design": True, "favorite": True},
+        origins_for=lambda _app_id, _agent: ["https://cert.local"],
+        agent_for=lambda _agent_id: SimpleNamespace(skills=[], tool_allowlist=[]),
+        flow_entries={},
+        skills_dir=tmp_path / "skills",
+    )
+    fake_bridge = SimpleNamespace(execution=fake_execution, _resolve_skills_dir=lambda: tmp_path / "skills")
+    monkeypatch.setattr(runtime_bridge, "get_workbench_runtime_bridge", lambda: fake_bridge)
+
+    run_store = RunStateStore(tmp_path / "runs_ind")
+    drv = FormAndHealDriver(drift_submit_locator=True)
+    monkeypatch.setattr(
+        runtime_bridge,
+        "UnifiedAutomationRunner",
+        lambda: UnifiedAutomationRunner(driver=drv, run_store=run_store, sleep_fn=lambda _: None),
+    )
+
+    app = FastAPI()
+    runtime_bridge.register_workbench_http_routes(app)
+    ctx = {"app_id": "app_cert", "agent_id": "default-general", "mode": "guided_auto"}
+    headers = {"Origin": "http://127.0.0.1:5173", "Host": "127.0.0.1:5173"}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5173") as client:
+        scope_hash = (await client.get("/api/v1/genesis/workbench/task-drafts", params=ctx)).json()["scope"]
+
+        # 1. Independent read-only extraction -> HTTP run -> extracted/export Excel
+        note = (await client.post(
+            "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
+            json={
+                **ctx, "scope": scope_hash, "name": "独立详情抽取", "read_only": False, "version": 2,
+                "controls": {"c_1_1": {"tag": "span", "accessibleName": "回执号", "testId": "rcpt"}},
+                "steps": [{"kind": "manual", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                "gaps": [],
+            },
+        )).json()
+        compiled = (await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/teaching/{note['draft_id']}/compile", headers=headers,
+            json={**ctx, "compile_mode": "direct"},
+        )).json()
+        with_ext = (await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/{compiled['draft_id']}/revise", headers=headers,
+            json={
+                **ctx, "expected_edit_version": compiled["edit_version"], "action": "insert_extract_fields",
+                "payload": {"fields": [{"label": "回执编号", "selector": ".receipt-no", "extract": "text"}]},
+            },
+        )).json()
+        ro_draft = (await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/{with_ext['draft_id']}/revise", headers=headers,
+            json={
+                **ctx, "expected_edit_version": with_ext["edit_version"], "action": "delete_step",
+                "payload": {"step_id": "step_1"},
+            },
+        )).json()
+
+        run_ext = await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/{ro_draft['draft_id']}/run", headers=headers,
+            json={**ctx, "tab_id": "tab_cert", "expected_origin": "https://cert.local", "execution_mode": "execute"},
+        )
+        assert run_ext.status_code == 200 and run_ext.json()["status"] == "completed"
+        assert run_ext.json()["counters"]["extracted"] == 1
+
+        exp = await client.get(
+            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run_ext.json()['run_id']}/extracted/export",
+            params=ctx,
+        )
+        assert exp.status_code == 200
+        assert "spreadsheetml" in exp.headers["content-type"]
+        wb = openpyxl.load_workbook(BytesIO(exp.content))
+        ws = wb["详情抽取结果"]
+        assert ws.max_row == 2 and ws["E1"].value == "回执编号"
+
+        # 2. Independent localized heal confirmation + save new draft revision (no auto-resume)
+        heal_note = (await client.post(
+            "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
+            json={
+                **ctx, "scope": scope_hash, "name": "自愈定位流程", "read_only": False, "version": 2,
+                "controls": {"c_1_1": {"tag": "button", "role": "button", "accessibleName": "提交申请", "testId": "btn-submit-v1"}},
+                "steps": [{"kind": "click", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                "gaps": [],
+            },
+        )).json()
+        heal_draft = (await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/teaching/{heal_note['draft_id']}/compile", headers=headers,
+            json={**ctx, "compile_mode": "direct"},
+        )).json()
+        # Trigger waiting_heal via interpreter fixture to test HTTP /heal endpoint independently
+        from jiuwenswarm.genesis_workbench.task_drafts import DraftStore
+        doc_heal, _, _ = DraftStore(tmp_path, fake_execution.draft_binding(**ctx)).load_automation_document(heal_draft["draft_id"])
+        healed_run = run_interpreter(
+            UnifiedAutomationRunner(driver=drv, run_store=run_store, sleep_fn=lambda _: None),
+            document=doc_heal, namespace=scope_hash, tab_id="tab_cert",
+            expected_origin="https://cert.local", execution_mode="execute",
+        )
+        assert healed_run["status"] == "waiting_heal"
+        assert "strategies" not in healed_run["active_heal"]["candidates"][0]
+        private_card = run_store.get_state(healed_run["run_id"])["active_heal"]
+        assert private_card["candidates"][0]["strategies"] == [{"by": "test_id", "value": "btn-submit-v2"}]
+        heal_ticket = healed_run["active_heal"]["ticket"]
+        heal_cand_id = healed_run["active_heal"]["candidates"][0]["candidate_id"]
+        assert heal_ticket and heal_cand_id
+
+        heal_resp = await client.post(
+            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{healed_run['run_id']}/heal", headers=headers,
+            json={
+                **ctx,
+                "action": "confirm_heal",
+                "ticket": heal_ticket,
+                "candidate_id": heal_cand_id,
+                "save_patch_as_draft": True,
+                "draft_id": heal_draft["draft_id"],
+                "expected_edit_version": heal_draft["edit_version"],
+            },
+        )
+        assert heal_resp.status_code == 200, heal_resp.text
+        heal_json = heal_resp.json()
+        assert heal_json["status"] == "paused"
+        assert heal_json["draft_save"] == "saved"
+        assert "strategies" not in heal_json and "_strategies" not in heal_json
+        assert heal_json["saved_draft"]["draft_id"] != heal_draft["draft_id"]
+        assert drv.submitted_forms == []  # Confirming heal never auto-dispatches!
+
+        # 3. Independent ledger/export Excel download
+        ledger_exp = await client.get(
+            f"/api/v1/genesis/workbench/task-drafts/automation/runs/{healed_run['run_id']}/ledger/export",
+            params=ctx,
+        )
+        assert ledger_exp.status_code == 200
+        assert "spreadsheetml" in ledger_exp.headers["content-type"]
+
+    # 4. Independent download step coverage via interpreter fixture
+    dl_drv = FormAndHealDriver()
+    from jiuwenswarm.genesis_workbench.automation_flow import (
+        AutomationRevisionRequest,
+        apply_automation_revision,
+        compile_teaching_note,
+    )
+    from jiuwenswarm.genesis_workbench.skills_recorder import RecordedControlHint, Teaching, TeachingStep
+    ns_dl = "f" * 64
+    _, base_dl = compile_teaching_note(
+        name="独立下载测试",
+        teaching=Teaching(
+            version=2, page_path="/dl",
+            controls={"c_1_1": RecordedControlHint(tag="span", accessibleName="占位", testId="p")},
+            steps=[TeachingStep(kind="manual", frame=1, control=1, control_ref="c_1_1")],
+            gaps=[],
+        ),
+        source_draft_id="wbd_" + "9" * 64, namespace=ns_dl, app_id="app_cert",
+    )
+    with_dl = apply_automation_revision(
+        base_dl,
+        AutomationRevisionRequest(
+            app_id="app_cert", agent_id="default-general", mode="guided_auto",
+            expected_edit_version="0" * 64, action="insert_download",
+            payload={"label": "下载回执"},
+        ),
+        ns_dl,
+    )
+    only_dl = apply_automation_revision(
+        with_dl,
+        AutomationRevisionRequest(
+            app_id="app_cert", agent_id="default-general", mode="guided_auto",
+            expected_edit_version="0" * 64, action="delete_step",
+            payload={"step_id": "step_1"},
+        ),
+        ns_dl,
+    )
+    dl_res = run_interpreter(
+        UnifiedAutomationRunner(driver=dl_drv, run_store=RunStateStore(tmp_path / "runs_dl"), sleep_fn=lambda _: None),
+        document=only_dl, namespace=ns_dl, tab_id="tab_cert",
+        expected_origin="https://cert.local", execution_mode="execute",
+    )
+    assert dl_res["stop_reason"] == "EXPORT_NOT_AUTHORIZED"
+    assert dl_drv.downloads == 0
+
+
+def test_dataset_unicode_separators_preserve_one_business_row(tmp_path: Path):
+    store = AutomationDatasetStore(tmp_path, "a" * 64)
+    value = "A\u2028B\u2029C"
+    meta = store.save_bytes(filename="batch.csv", raw_bytes=f"key,text\n01,{value}\n".encode())
+    assert list(store.iter_rows(meta["dataset_id"])) == [(1, {"key": "01", "text": value})]

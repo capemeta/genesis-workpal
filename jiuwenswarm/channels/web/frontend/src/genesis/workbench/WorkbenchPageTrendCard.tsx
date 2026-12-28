@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkbenchChartCategory, WorkbenchChartView, WorkbenchPageTrend } from './pageTrend';
+import { DEFAULT_PERCENT_DECIMALS, allocateExactPercents, isPercentDecimals } from './percentMath';
 
 const SERIES_COLORS = [
   '#3d4ec8', '#167377', '#a74c14', '#a13970', '#487228', '#793fb3',
@@ -10,6 +11,16 @@ const SERIES_COLORS = [
 function formatChartNumber(value: number): string {
   if (!Number.isFinite(value)) return '—';
   return value.toLocaleString(undefined, { maximumSignificantDigits: 15 });
+}
+
+function resolvePercentDecimals(chart: WorkbenchPageTrend): number {
+  return isPercentDecimals(chart.percentDecimals) ? chart.percentDecimals : DEFAULT_PERCENT_DECIMALS;
+}
+
+function formatChartPercent(value: number, decimals: number): string {
+  if (!Number.isFinite(value)) return '—';
+  const normalized = Object.is(value, -0) || Math.abs(value) < (0.5 * (10 ** -decimals)) && value < 0 ? 0 : value;
+  return `${normalized.toFixed(decimals)}%`;
 }
 
 function truncateLabel(text: string, maxLen: number): string {
@@ -57,6 +68,7 @@ export function WorkbenchPageTrendCard({
   );
   const [selectedView, setSelectedView] = useState<WorkbenchChartView | null>(null);
   const effectiveView = selectedView && supportedViews.includes(selectedView) ? selectedView : defaultView;
+  const percentDecimals = resolvePercentDecimals(chart);
 
   const title = chart.title || t('workbenchPageTrend.title');
   const groupLabel = (value: string | null) => value ?? t('workbenchPageTrend.emptyGroup');
@@ -108,6 +120,13 @@ export function WorkbenchPageTrendCard({
   const renderDonut = () => {
     const total = categories.reduce((acc, item) => acc + Math.max(0, item.value), 0);
     if (total <= 0) return null;
+    const fallbackPercents = categories.some((item) => item.percent == null)
+      ? allocateExactPercents(
+          categories.map((item) => Math.max(0, item.value)),
+          percentDecimals,
+          categories.map((item) => item.label ?? ''),
+        )
+      : null;
     const cx = 74;
     const cy = 74;
     const radius = 50;
@@ -132,7 +151,9 @@ export function WorkbenchPageTrendCard({
             const dash = ratio * circumference;
             const currentOffset = offset;
             offset += dash;
-            const pct = item.percent != null ? `${item.percent}%` : `${(ratio * 100).toFixed(1)}%`;
+            const pct = item.percent != null
+              ? formatChartPercent(item.percent, percentDecimals)
+              : (fallbackPercents?.[idx] ?? formatChartPercent(ratio * 100, percentDecimals));
             return (
               <circle
                 key={`${item.label ?? '__empty__'}-${idx}`}
@@ -146,9 +167,7 @@ export function WorkbenchPageTrendCard({
                 strokeDashoffset={-currentOffset}
                 transform={`rotate(-90 ${cx} ${cy})`}
               >
-                <title>
-                  {groupLabel(item.label)}: {formatChartNumber(item.value)} ({pct})
-                </title>
+                <title>{`${groupLabel(item.label)}: ${formatChartNumber(item.value)} (${pct})`}</title>
               </circle>
             );
           })}
@@ -161,7 +180,9 @@ export function WorkbenchPageTrendCard({
         </svg>
         <ul className="gwb-chart-donut__legend" aria-label={chart.groupColumn || title}>
           {categories.map((item, idx) => {
-            const pct = item.percent != null ? `${item.percent}%` : `${((Math.max(0, item.value) / total) * 100).toFixed(1)}%`;
+            const pct = item.percent != null
+              ? formatChartPercent(item.percent, percentDecimals)
+              : (fallbackPercents?.[idx] ?? formatChartPercent((Math.max(0, item.value) / total) * 100, percentDecimals));
             return (
               <li key={`${item.label ?? '__empty__'}-${idx}`}>
                 <span
@@ -192,7 +213,7 @@ export function WorkbenchPageTrendCard({
         {categories.map((item, idx) => {
           const widthPct = (Math.abs(item.value) / range) * 100;
           const offset = ((Math.min(0, item.value) - minVal) / range) * 100;
-          const pctText = item.percent != null ? ` (${item.percent}%)` : '';
+          const pctText = item.percent != null ? ` (${formatChartPercent(item.percent, percentDecimals)})` : '';
           return (
             <div key={`${item.label ?? '__empty__'}-${idx}`} className="gwb-chart-hbar__row">
               <div className="gwb-chart-hbar__meta">
@@ -253,7 +274,7 @@ export function WorkbenchPageTrendCard({
           return (
             <g key={`${item.label}-${idx}`}>
               <rect x={x} y={y} width={barW} height={barH} rx={2} fill={color}>
-                <title>{`${item.label}: ${formatChartNumber(item.value)}${item.percent != null ? ` (${item.percent}%)` : ''}`}</title>
+                <title>{`${item.label}: ${formatChartNumber(item.value)}${item.percent != null ? ` (${formatChartPercent(item.percent, percentDecimals)})` : ''}`}</title>
               </rect>
               {items.length <= 10 ? (
                 <text x={x + barW / 2} y={Math.max(11, y - 3)} textAnchor="middle">
@@ -418,7 +439,7 @@ export function WorkbenchPageTrendCard({
               <tr key={`${item.label ?? '__empty__'}-${idx}`}>
                 <td>{groupLabel(item.label)}</td>
                 <td>{formatChartNumber(item.value)}</td>
-                {hasPercent ? <td>{item.percent != null ? `${item.percent}%` : '-'}</td> : null}
+                {hasPercent ? <td>{item.percent != null ? formatChartPercent(item.percent, percentDecimals) : '-'}</td> : null}
               </tr>
             ))}
           </tbody>

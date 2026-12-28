@@ -9,6 +9,7 @@ import {
 } from '../../stores';
 import type { AgentMode, ModelSelection, Session } from '../../types';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
+import { syncSessionWithGlobalDefaultMcps } from '../../genesis/connectors/globalMcpDefaults';
 
 export const NEW_CONVERSATION_ID = 'new';
 
@@ -105,6 +106,7 @@ export function resetNewConversationRuntime(settings: ConversationRuntimeSetting
   for (const skill of preservedSelectedSkills) {
     useSessionStore.getState().addSelectedSkill(NEW_CONVERSATION_ID, skill);
   }
+  syncSessionWithGlobalDefaultMcps(NEW_CONVERSATION_ID);
   useChatStore.getState().setInputValue(NEW_CONVERSATION_ID, preservedDraft, preservedSkillPositions);
   useChatStore.getState().setActiveSessionId(NEW_CONVERSATION_ID);
 }

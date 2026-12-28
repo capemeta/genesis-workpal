@@ -586,12 +586,16 @@ class NavMemoryStore:
         origin: str,
         menu_path: list[str],
         *,
+        failure_kind: str = "drift",
         now: datetime | None = None,
     ) -> bool:
-        """Increment failure counter; delete entry after 2 consecutive landing failures.
+        """Increment failure counter on confirmed drift; delete entry after 2 consecutive drift failures.
 
+        Transient loading or permission failures NEVER evict valid persisted mappings (F05).
         Returns True when the entry was deleted.
         """
+        if str(failure_kind or "drift").strip().lower() in {"transient_loading", "permission_denied", "timeout", "auth_expired"}:
+            return False
         norm_orig = normalize_origin(origin)
         phrase_key = normalize_phrase_key(menu_path)
         if not norm_orig or not phrase_key:

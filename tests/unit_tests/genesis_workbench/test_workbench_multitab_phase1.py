@@ -1038,6 +1038,25 @@ async def test_mt_v_04_08_09_sse_choose_tab_and_three_system_multi_source(
                     })
                 if tool_name == "workbench_list_apis":
                     return True, json.dumps({"ok": True, "apis": []})
+                if tool_name == "workbench_collect_paginated_table":
+                    return True, json.dumps({
+                        "ok": True,
+                        "source_url": "https://c.example.com/jsp/settlement.jsp",
+                        "headers": ["order_no", "settled"],
+                        "pages_fetched": 1,
+                        "records": [
+                            {"order_no": "O1", "settled": "已结算"},
+                            {"order_no": "O2", "settled": "待结算"},
+                        ],
+                        "coverage": {
+                            "status": "partial",
+                            "channel": "ui_pagination",
+                            "captured_pages": 1,
+                            "captured_rows": 2,
+                            "expected_rows": 20,
+                            "reason": "VISIBLE_VIEW_ONLY",
+                        },
+                    })
                 if tool_name == "workbench_read_visible_table":
                     return True, json.dumps({
                         "ok": True,
@@ -1735,6 +1754,7 @@ async def test_final_pass_chained_sql_provenance_and_same_tab_single_nav_consume
         context_tab_id=TAB_A,
         read_target_tabs={TAB_A: "app_a"},
         read_targets={"app_a": ["https://a.example.com"]},
+        runtime_permissions=frozenset({"read_api_data", "inspect_page", "fetch_paginated", "navigate"}),
     )
     nav_calls: list[tuple[list[str], bool]] = []
 
@@ -1969,6 +1989,269 @@ def test_multi_source_sql_empty_join_diagnostic_hint_and_superseded_zero_row_fil
     rec_zero_only = ev_zero_only.evaluate(session_dir, prompt, has_answer=True)
     assert [s["dataset_id"] for s in rec_zero_only["sql_summaries"]] == [sql_zero["dataset_id"]]
     assert rec_zero_only["sql_summaries"][0]["total_records"] == 0
+
+
+# ---------------------------------------------------------------------------
+# A11 (A-5): Multi-source full-scope intent across JSP DOM, LLM DOM, recipe,
+# permission denied, and current-page reverse controls (0 cross-page calls).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case_name",
+    [
+        "jsp_single_table_full_scope",
+        "model_select_dom_full_scope",
+        "recipe_hit_full_scope",
+        "permission_denied_read_only",
+        "permission_denied_no_fetch_paginated",
+        "current_page_wide_recipe_zero_cross_page",
+        "current_page_model_widening_zero_cross_page",
+    ],
+)
+async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_controls(
+    tmp_path: Path,
+    case_name: str,
+) -> None:
+    from types import SimpleNamespace
+    from jiuwenswarm.genesis_workbench.multi_source import MultiSourceContext, run_multi_source_collection
+    from jiuwenswarm.genesis_workbench.observed_recipes import ObservedRecipeStore, SaveObservedRecipeRequest
+    from jiuwenswarm.genesis_workbench.tab_opening import TabChoiceTokenStore
+    from jiuwenswarm.genesis_workbench.task_planning import TaskIntent
+    from jiuwenswarm.genesis_workbench.verification import Metric
+
+    is_full_req = case_name in {
+        "jsp_single_table_full_scope",
+        "model_select_dom_full_scope",
+        "recipe_hit_full_scope",
+        "permission_denied_read_only",
+        "permission_denied_no_fetch_paginated",
+    }
+    exec_mode = "read_only" if case_name == "permission_denied_read_only" else "guided_auto"
+    perms = frozenset({"inspect_page", "read_api_data", "navigate", "switch_tab"})
+    if case_name != "permission_denied_no_fetch_paginated":
+        perms = perms | {"fetch_paginated"}
+
+    session_dir = tmp_path / f"sess_{case_name}"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    collector = _make_collector(session_dir)
+    collector.exec_mode = exec_mode
+    collector.runtime_permissions = perms
+    collector.requested_full_scope = is_full_req
+
+    # Save a wide ObservedRecipe (full_scope=True) on app_a for recipe cases
+    if case_name in {"recipe_hit_full_scope", "current_page_wide_recipe_zero_cross_page"}:
+        store = ObservedRecipeStore(tmp_path, owner_key="owner_a11", app_id="app_a")
+        store.save(
+            SaveObservedRecipeRequest(
+                name="订单全量配方",
+                app_id="app_a",
+                app_name="订单系统",
+                original_prompt="统计所有订单",
+                menu_path=[],
+                api_url_path="/api/orders/list",
+                items_path="rows",
+                full_scope=True,
+                metrics=[Metric(metric="count")],
+            ),
+        )
+
+    bridge_calls: list[tuple[str, str, dict[str, Any]]] = []
+    stops: list[tuple[str, str]] = []
+
+    async def handle_browser(tab_id: str, tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        bridge_calls.append((tab_id, tool_name, dict(args)))
+        if tool_name == "workbench_page_profile":
+            if tab_id == TAB_A:
+                if case_name == "jsp_single_table_full_scope":
+                    return True, json.dumps({
+                        "ok": True,
+                        "url": "https://a.example.com/jsp/orders.jsp",
+                        "tables": [{"tableIndex": 1, "headers": ["订单号", "金额"]}],
+                    })
+                if case_name in {"model_select_dom_full_scope", "current_page_model_widening_zero_cross_page"}:
+                    return True, json.dumps({
+                        "ok": True,
+                        "url": "https://a.example.com/jsp/multi.jsp",
+                        "tables": [
+                            {"tableIndex": 1, "headers": ["汇总项", "值"]},
+                            {"tableIndex": 2, "headers": ["订单号", "金额"]},
+                        ],
+                    })
+            return True, json.dumps({"ok": True, "url": f"https://{'a' if tab_id == TAB_A else 'b'}.example.com/list", "tables": []})
+        if tool_name == "workbench_list_apis":
+            if tab_id == TAB_A and case_name in {
+                "jsp_single_table_full_scope",
+                "model_select_dom_full_scope",
+                "current_page_model_widening_zero_cross_page",
+            }:
+                return True, json.dumps({"ok": True, "apis": []})
+            return True, json.dumps({
+                "ok": True,
+                "apis": [{
+                    "reqId": f"req_{'a' if tab_id == TAB_A else 'b'}",
+                    "method": "GET",
+                    "urlPath": "/api/orders/list" if tab_id == TAB_A else "/api/shipping/list",
+                    "itemsPath": "rows",
+                    "totalCount": 2,
+                    "itemCount": 2,
+                    "sampleKeys": ["order_no", "val"],
+                }],
+            })
+        if tool_name == "workbench_capture_api":
+            return True, json.dumps({
+                "ok": True,
+                "source_url": f"https://{'a' if tab_id == TAB_A else 'b'}.example.com/api/orders/list",
+                "pages_fetched": 2 if args.get("fetch_all_pages") else 1,
+                "records": [{"order_no": "ORD-1", "val": 100}, {"order_no": "ORD-2", "val": 200}],
+                "coverage": {
+                    "status": "complete",
+                    "channel": "api_capture",
+                    "captured_pages": 2 if args.get("fetch_all_pages") else 1,
+                    "captured_rows": 2,
+                    "expected_rows": 2,
+                    "traversal": "exhausted",
+                },
+            })
+        if tool_name == "workbench_collect_paginated_table":
+            return True, json.dumps({
+                "ok": True,
+                "source_url": "https://a.example.com/jsp/orders.jsp",
+                "pages_fetched": 2,
+                "records": [{"订单号": "ORD-1", "金额": "100"}, {"订单号": "ORD-2", "金额": "200"}],
+                "coverage": {
+                    "status": "unknown",
+                    "channel": "ui_pagination",
+                    "captured_pages": 2,
+                    "captured_rows": 2,
+                    "traversal": "exhausted",
+                    "reason": "FULL_SCOPE_UNVERIFIED",
+                },
+            })
+        if tool_name == "workbench_read_visible_table":
+            return True, json.dumps({
+                "ok": True,
+                "source_url": "https://a.example.com/jsp/multi.jsp",
+                "records": [{"订单号": "ORD-1", "金额": "100"}],
+                "coverage": {
+                    "status": "partial",
+                    "channel": "visible_table",
+                    "captured_pages": 1,
+                    "captured_rows": 1,
+                    "reason": "VISIBLE_VIEW_ONLY",
+                },
+            })
+        return False, "{}"
+
+    collector.read_registered_browser = lambda tool_name, args: handle_browser(TAB_A, tool_name, args)
+    collector.read_secondary_browser = lambda tab_id, tool_name, args: handle_browser(tab_id, tool_name, args)
+
+    class _FakeModel:
+        async def invoke(self, messages, **_kwargs):
+            # Model deliberately returns wrong all_pages to test server-side enforcement!
+            wrong_all_pages = False if is_full_req else True
+            return SimpleNamespace(content=json.dumps({
+                "action": "select",
+                "source": {
+                    "kind": "dom",
+                    "tab_id": TAB_A,
+                    "all_pages": wrong_all_pages,
+                    "required_headers": ["订单号", "金额"],
+                    "table_index": 2,
+                },
+            }, ensure_ascii=False))
+
+    class _DummyTracker:
+        def start(self, *args, **kwargs): ...
+        def finish(self, *args, **kwargs): ...
+
+    prompt = "从订单系统和发货系统采集全部数据汇总" if is_full_req else "仅查看当前页订单系统和发货系统汇总"
+    # Note: deliberately omit tab_plans[0].full_scope (defaults to False) to prove inheritance from ms_intent.full_scope!
+    ms_intent = TaskIntent.parse(prompt, {
+        "route": "multi_source",
+        "full_scope": is_full_req,
+        "tab_plans": [
+            {"alias": "orders", "app_hint": "订单系统", "tab_id": TAB_A, "menu_path": [], "goal_hint": "订单"},
+            {"alias": "shipping", "app_hint": "发货系统", "tab_id": TAB_B, "menu_path": [], "goal_hint": "发货"},
+        ],
+        "goals": [{"kind": "multi_source", "quote": "汇总"}],
+    })
+    collector.evidence.intent = ms_intent
+
+    ctx = MultiSourceContext(
+        wb_session_id=f"wb_{case_name}",
+        turn_id=f"wbt_{case_name}",
+        owner_key="owner_a11",
+        app_id="app_a",
+        app_name="订单系统",
+        context_tab_id=TAB_A,
+        exec_mode=exec_mode,
+        user_prompt=prompt,
+        page_snapshot={"url": "https://a.example.com/list", "title": "订单系统"},
+        authorized_open_tabs=[
+            {"tab_id": TAB_A, "app_id": "app_a", "title": "订单系统", "url": "https://a.example.com/list"},
+            {"tab_id": TAB_B, "app_id": "app_b", "title": "发货系统", "url": "https://b.example.com/list"},
+        ],
+        authorized_open_origins={"app_a": ["https://a.example.com"], "app_b": ["https://b.example.com"]},
+        read_targets={"app_a": ["https://a.example.com"], "app_b": ["https://b.example.com"]},
+        open_app_targets={},
+        catalog_titles={"app_a": "订单系统", "app_b": "发货系统"},
+        collector=collector,
+        tab_tokens=TabChoiceTokenStore(),
+        planner_model=_FakeModel(),
+        diag_ctx={},
+        stage_tracker=_DummyTracker(),
+        chosen_nav_choice=None,
+        stop_plan=lambda key, msg, **_kw: stops.append((key, msg)),
+        execute_guided_nav_stage=lambda *_a, **_k: asyncio.sleep(0, result=(True, {"nav_start_seq": 0}, "")),
+        open_tab=None,
+        parse_browser_json=lambda raw: json.loads(raw) if raw else {},
+        merge_profile_api_alignments=lambda a, b: a,
+        workspace_root=tmp_path,
+        settle_max_retries=0,
+        settle_interval_s=0.0,
+    )
+
+    ok, catalog = await run_multi_source_collection(ctx, ms_intent)
+
+    capture_calls = [
+        (tid, name, args)
+        for tid, name, args in bridge_calls
+        if name in {"workbench_capture_api", "workbench_collect_paginated_table", "workbench_read_visible_table"}
+    ]
+    cross_page_calls = [
+        c for c in capture_calls
+        if c[1] == "workbench_collect_paginated_table" or (c[1] == "workbench_capture_api" and c[2].get("fetch_all_pages") is True)
+    ]
+
+    if case_name in {"permission_denied_read_only", "permission_denied_no_fetch_paginated"}:
+        assert ok is False
+        assert stops and stops[0][0] == "policyBlocked"
+        assert capture_calls == []  # Zero bridge collection calls when full scope permission is missing!
+        assert collector.hard_collection_failure is True
+        assert collector.can_deliver_multi_source_observed is False
+    elif case_name in {"jsp_single_table_full_scope", "model_select_dom_full_scope"}:
+        assert ok is True
+        assert len(catalog) == 2
+        dom_calls = [c for c in capture_calls if c[0] == TAB_A]
+        assert len(dom_calls) == 1 and dom_calls[0][1] == "workbench_collect_paginated_table"
+        assert len(cross_page_calls) == 2  # Both TAB_A (DOM) and TAB_B (API) used cross-page!
+    elif case_name == "recipe_hit_full_scope":
+        assert ok is True
+        assert len(catalog) == 2
+        assert len(cross_page_calls) == 2
+        assert all(c[1] == "workbench_capture_api" and c[2].get("fetch_all_pages") is True for c in capture_calls)
+    else:
+        # Current-page reverse controls: ZERO cross-page requests even with wide recipe or model widening!
+        assert ok is True
+        assert len(catalog) == 2
+        assert cross_page_calls == []
+        if case_name == "current_page_model_widening_zero_cross_page":
+            assert any(c[0] == TAB_A and c[1] == "workbench_read_visible_table" for c in capture_calls)
+        else:
+            assert all(c[1] == "workbench_capture_api" and c[2].get("fetch_all_pages") is False for c in capture_calls)
+
 
 
 

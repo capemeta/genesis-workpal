@@ -61,9 +61,11 @@ const WORKBENCH_SCOPED_ONLY_TOOLS = new Set([
 
 const PAGE_SIZE_PARAM_KEYS = new Set([
   'pagesize', 'page_size', 'limit', 'size', 'rows', 'per_page', 'perpage', 'count',
+  'numperpage', 'maxresults', 'ps',
 ]);
 
 const WORKBENCH_GUIDED_BLOCKED_TOOLS = new Set([
+  'browser_handle_dialog',
   'browser_evaluate',
   'browser_run_code',
   'browser_run_code_unsafe',
@@ -77,9 +79,19 @@ const NAV_WRITE_HTTP_METHODS = new Set(['DELETE', 'PUT', 'PATCH']);
 const SECRET_FIELD_RE = /(password|passwd|pwd|secret|token|pin|cvv|passcode|密码|口令)/i;
 const SECRET_JSON_KEY_RE = /(password|passwd|pwd|secret|token|cookie|authorization|apikey|api_key|private_key|cvv|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|passcode|credentials?|access[_-]?key|口令|密码)/i;
 const ALLOWED_PAGE_PARAM_KEYS = new Set([
-  'page', 'pagenum', 'page_num', 'pageno', 'page_no',
-  'current', 'currentpage', 'current_page', 'pageindex', 'page_index', 'offset', 'cursor', 'skip', 'after', 'page[number]',
+  'p', 'pn', 'pg', 'cp', 'pno',
+  'page', 'pagenum', 'page_num', 'pageno', 'page_no', 'pagenumber', 'page_number',
+  'current', 'currentpage', 'current_page', 'curpage', 'cur_page', 'currpage', 'curr_page',
+  'nowpage', 'now_page', 'gotopage', 'goto_page', 'topage', 'to_page',
+  'pageindex', 'page_index', 'pageidx', 'page_idx',
+  'offset', 'pager.offset', 'start', 'startrow', 'start_row',
+  'cursor', 'skip', 'after', 'page[number]',
 ]);
+const OFFSET_PARAM_KEYS = new Set([
+  'offset', 'pager.offset', 'start', 'startrow', 'start_row', 'skip',
+]);
+const HIGH_RISK_QUERY_KEY_RE = /^(?:del|delete|remove|drop|destroy|purge|approve|reject|audit_?pass|pay|payment|transfer|submit|commit|save|update|insert|create|modify|edit|cancel|void|revoke|reset|logout|signout|login|auth|token|csrf|nonce|sig|signature|op|act|action|cmd|command|do|method|func|function|exec|run|redirect|return_?url|callback|next_?url|goto_?url|download|export)$/i;
+const HIGH_RISK_SCRIPT_RE = /(?:delete|remove|drop|destroy|purge|approve|reject|pay|checkout|transfer|cancel|void|revoke|logout|signout|commit|save|update|insert|create|submit(?:order|pay|approve|delete|form)|删除|彻底删除|审批通过|批准|驳回|支付|付款|打款|转账|作废|注销|归档并关闭|确认报送)/i;
 const MAX_RING_ENTRIES = 30;
 const MAX_RING_SINGLE_BYTES = 2 * 1024 * 1024;
 const MAX_RING_TOTAL_BYTES = 16 * 1024 * 1024;
@@ -644,8 +656,51 @@ function createNetworkRingCollector(allowedOrigins = null) {
   // request starts in this document, never to the count of successful responses.
   const startsByTarget = new Map();
   const writeRequestsByTarget = new Map();
+  const queryStateByTarget = new Map();
+  const docGenByTarget = new Map();
   const requestKey = url => createHash('sha256').update(url).digest('hex');
+  const NONCE_KEYS = new Set(['_', '_t', 't', 'ts', 'timestamp', 'nocache', 'cachebust', '_csrf', 'csrf', 'nonce', 'rnd', 'rand']);
+  const PAGE_KEYS = new Set(['page', 'pagenum', 'pageno', 'pageindex', 'current', 'currentpage', 'p', 'pagesize', 'limit', 'per_page', 'perpage', 'size', 'rows', 'offset', 'skip', 'cursor', 'after', 'next_cursor', 'nextcursor']);
+  const SORT_KEYS = new Set(['sort', 'sortby', 'sort_by', 'orderby', 'order_by', 'order', 'dir', 'direction', 'asc', 'desc']);
+  const computeQueryMeta = (rawUrl) => {
+    try {
+      const u = new URL(rawUrl);
+      const q = (u.search || '').replace(/^\?/, '');
+      const scopeTriples = [];
+      const sortPairs = [];
+      let pagePos = '';
+      for (const seg of q.split('&')) {
+        if (!seg) continue;
+        const eq = seg.indexOf('=');
+        const k = eq >= 0 ? seg.slice(0, eq) : seg;
+        const v = eq >= 0 ? seg.slice(eq + 1) : '';
+        const hasEq = eq >= 0;
+        const kl = k.toLowerCase();
+        if (PAGE_KEYS.has(kl)) {
+          pagePos += `${kl}=${v};`;
+          continue;
+        }
+        if (NONCE_KEYS.has(kl)) {
+          scopeTriples.push([k, v ? '__NONCE__' : '', hasEq]);
+          continue;
+        }
+        if (SORT_KEYS.has(kl)) sortPairs.push([kl, v]);
+        scopeTriples.push([k, v, hasEq]);
+      }
+      scopeTriples.sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
+      const scopeDigest = createHash('sha256').update(JSON.stringify(scopeTriples)).digest('hex').slice(0, 32);
+      const sortSig = sortPairs.length ? createHash('sha256').update(JSON.stringify(sortPairs)).digest('hex').slice(0, 16) : '';
+      const fixed = Array.from(u.searchParams).filter(([key]) =>
+        !PAGE_KEYS.has(key.toLowerCase()) && !NONCE_KEYS.has(key.toLowerCase()));
+      fixed.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+      const fixedFiltersDigest = createHash('sha256').update(JSON.stringify(fixed)).digest('hex');
+      return { apiPath: u.pathname || '/', scopeDigest, sortSig, pagePos, fixedFiltersDigest };
+    } catch {
+      return { apiPath: '', scopeDigest: '', sortSig: '', pagePos: '' };
+    }
+  };
   let seq = 1;
+  let startSeqCounter = 1;
   let writeSeq = 1;
 
   const pushEntry = (targetKey, record) => {
@@ -670,14 +725,22 @@ function createNetworkRingCollector(allowedOrigins = null) {
     const requestPages = new WeakMap();
     const starts = new Map();
     startsByTarget.set(targetKey, starts);
+    docGenByTarget.set(targetKey, generation);
+    queryStateByTarget.set(targetKey, { queryGeneration: 1, byPath: new Map() });
     page.on('framenavigated', frame => {
       if (page.mainFrame?.() !== frame) return;
       generation += 1;
+      docGenByTarget.set(targetKey, generation);
+      const prevQ = queryStateByTarget.get(targetKey);
+      queryStateByTarget.set(targetKey, { queryGeneration: (prevQ?.queryGeneration || 1) + 1, byPath: new Map() });
       ringsByTarget.delete(targetKey);
       starts.clear();
     });
     page.on('request', request => {
       let root = false;
+      const myStartSeq = startSeqCounter++;
+      let qMeta = { apiPath: '', scopeDigest: '', sortSig: '', pagePos: '' };
+      let reqQueryGen = queryStateByTarget.get(targetKey)?.queryGeneration || 1;
       try {
         const method = String(request.method?.() || 'GET').toUpperCase();
         const reqUrl = String(request.url?.() || '');
@@ -693,8 +756,34 @@ function createNetworkRingCollector(allowedOrigins = null) {
           if (starts.has(key)) starts.set(key, 2);
           else if (starts.size < 4096) starts.set(key, 1);
         }
+        if (reqUrl && (!allowedOrigins || isWorkbenchUrlAllowed(reqUrl, allowedOrigins))) {
+          qMeta = computeQueryMeta(reqUrl);
+          const qs = queryStateByTarget.get(targetKey);
+          if (qs && qMeta.apiPath) {
+            const pathSig = `${method}:${new URL(reqUrl).origin}${qMeta.apiPath}`;
+            const prevScope = qs.byPath.get(pathSig)?.scope;
+            const curScope = `${qMeta.scopeDigest}|${qMeta.sortSig}`;
+            if (prevScope && prevScope !== curScope) {
+              // Filter or sort changed for this endpoint -> advance queryGeneration (page-turn alone keeps same gen!)
+              qs.queryGeneration += 1;
+            }
+            if (qs.byPath.size > 256 && !qs.byPath.has(pathSig)) qs.byPath.clear();
+            reqQueryGen = prevScope === curScope ? qs.byPath.get(pathSig).generation : qs.queryGeneration;
+            qs.byPath.set(pathSig, { scope: curScope, startSeq: myStartSeq, generation: reqQueryGen });
+          }
+        }
       } catch { /* Unattributed requests cannot prove a workflow condition. */ }
-      requestPages.set(request, { generation, url: page.url?.(), root });
+      requestPages.set(request, {
+        generation,
+        queryGeneration: reqQueryGen,
+        startSeq: myStartSeq,
+        url: page.url?.(),
+        root,
+        fixedFiltersDigest: qMeta.fixedFiltersDigest,
+        queryScopeDigest: qMeta.scopeDigest,
+        sortSignature: qMeta.sortSig,
+        pagePosition: qMeta.pagePos,
+      });
     });
     page.on('response', async response => {
       try {
@@ -710,6 +799,8 @@ function createNetworkRingCollector(allowedOrigins = null) {
         const ct = String(headers['content-type'] || '').toLowerCase();
         if (!ct.includes('json') || Number(headers['content-length']) > MAX_RING_SINGLE_BYTES ||
             pendingReads >= MAX_RING_TOTAL_BYTES / MAX_RING_SINGLE_BYTES) return;
+        // Validate declared charset before accepting the response (reject conflicting/unsupported charsets).
+        extractDeclaredCharset(ct);
         let text;
         pendingReads++;
         try {
@@ -719,7 +810,8 @@ function createNetworkRingCollector(allowedOrigins = null) {
         }
         if (generation !== responseGeneration) return;
         if (!text || Buffer.byteLength(text, 'utf8') > MAX_RING_SINGLE_BYTES) return;
-        const parsed = parseSnapshotJson(text);
+        // Chromium CDP already decodes declared charset (including GBK/GB18030) to UTF-8 and inserts U+FFFD on corruption.
+        const parsed = parseSnapshotJson(text, { contentType: 'application/json; charset=utf-8' });
         const limits = {};
         const safeData = redactJsonValue(parsed, 0, limits);
         const method = String(req?.method?.() || 'GET').toUpperCase();
@@ -752,6 +844,10 @@ function createNetworkRingCollector(allowedOrigins = null) {
           }
         } catch {}
         const pageParams = detectApiPaginationParams(fullUrl, reqBodyJson, reqBodyForm);
+        const inferredMeta = inferApiMeta(safeData);
+        const verifiedEmpty = Boolean(
+          inferredMeta.itemsPath && inferredMeta.itemCount === 0 && inferredMeta.totalCount === 0 && !limits.truncated
+        );
         pushEntry(targetKey, {
           seq,
           reqId: `cdp-api-${seq++}`,
@@ -760,9 +856,18 @@ function createNetworkRingCollector(allowedOrigins = null) {
           url: fullUrl,
           urlPath,
           status,
-          ...inferApiMeta(safeData),
+          ...inferredMeta,
           truncated: Boolean(limits.truncated),
           documentUrl: document?.url,
+          documentGeneration: document ? document.generation : null,
+          queryGeneration: document ? document.queryGeneration : null,
+          startSeq: document ? document.startSeq : 0,
+          fixedFiltersDigest: document?.fixedFiltersDigest,
+          queryScopeDigest: document ? document.queryScopeDigest : null,
+          sortSignature: document ? document.sortSignature : '',
+          pagePosition: document ? document.pagePosition : null,
+          initiationVerified: Boolean(document),
+          verifiedEmpty,
           rootRequest: document?.root === true,
           snapshotProtocol: headers['x-workpal-collection'] === '1',
           reqBodyJson,
@@ -779,6 +884,16 @@ function createNetworkRingCollector(allowedOrigins = null) {
         // Never disrupt target page lifecycle.
       }
     });
+  };
+
+  // A newer start fences cached rows even when it fails or its body is still being read.
+  const isCurrentQuery = (targetKey, record) => {
+    const state = queryStateByTarget.get(targetKey);
+    if (!state) return !docGenByTarget.has(targetKey);
+    if (!record.initiationVerified || record.documentGeneration !== docGenByTarget.get(targetKey)) return false;
+    const url = new URL(record.url);
+    const latest = state.byPath.get(`${record.method}:${url.origin}${url.pathname}`);
+    return latest?.generation === record.queryGeneration && latest?.startSeq === record.startSeq;
   };
 
   // Check the entire retained ring before projecting the limited discovery list.
@@ -800,6 +915,7 @@ function createNetworkRingCollector(allowedOrigins = null) {
       .reverse()
       .map(r => ({
         reqId: r.reqId,
+        currentQuery: isCurrentQuery(targetKey, r),
         method: r.method,
         urlPath: r.urlPath,
         status: r.status,
@@ -812,6 +928,14 @@ function createNetworkRingCollector(allowedOrigins = null) {
         ...(r.schemaTruncated ? { schemaTruncated: true } : {}),
         ...(Array.isArray(r.nonScalarKeys) && r.nonScalarKeys.length ? { nonScalarKeys: r.nonScalarKeys } : {}),
         seq: Number(r.seq || 0),
+        ...(typeof r.startSeq === 'number' && r.startSeq > 0 ? { startSeq: r.startSeq } : {}),
+        ...(typeof r.documentGeneration === 'number' ? { documentGeneration: r.documentGeneration } : {}),
+        ...(typeof r.queryGeneration === 'number' ? { queryGeneration: r.queryGeneration } : {}),
+        ...(r.fixedFiltersDigest ? { fixedFiltersDigest: r.fixedFiltersDigest } : {}),
+        ...(r.queryScopeDigest ? { queryScopeDigest: r.queryScopeDigest } : {}),
+        ...(r.sortSignature ? { sortSignature: r.sortSignature } : {}),
+        ...(typeof r.initiationVerified === 'boolean' ? { initiationVerified: r.initiationVerified } : {}),
+        ...(r.verifiedEmpty ? { verifiedEmpty: true } : {}),
         ...(r.detectedPageParam ? { detectedPageParam: r.detectedPageParam } : {}),
         ...(r.detectedPageSizeParam ? { detectedPageSizeParam: r.detectedPageSizeParam } : {}),
         ...paginationCapabilities(r.method),
@@ -851,9 +975,12 @@ function createNetworkRingCollector(allowedOrigins = null) {
       }));
   };
 
+  const getCurrentQueryGeneration = (targetKey) => queryStateByTarget.get(targetKey)?.queryGeneration || 0;
+  const getCurrentDocumentGeneration = (targetKey) => docGenByTarget.get(targetKey) ?? 0;
+
   return {
-    attachPage, exactResponses, listApis, getApiRecord, getAllRecords, pushEntry, getSeq, getWriteSeq,
-    listNewListApisSince, listWriteRequestsSince,
+    attachPage, exactResponses, isCurrentQuery, listApis, getApiRecord, getAllRecords, pushEntry, getSeq, getWriteSeq,
+    listNewListApisSince, listWriteRequestsSince, getCurrentQueryGeneration, getCurrentDocumentGeneration,
   };
 }
 
@@ -1116,15 +1243,100 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
   const nonFixedTables = allVisibleTables.filter(el => !(typeof el.closest === 'function' && el.closest(FIXED_CLONE_SEL)));
   const tables = nonFixedTables.length ? nonFixedTables : allVisibleTables;
 
+  const ownsNode = (node, candidate) => typeof node?.closest !== 'function' || node.closest('table') === candidate;
   const firstHeaderRow = (candidate) => {
     if (!recognizeClassicHeaders || candidate.tHead?.rows.length) return null;
-    const row = [...candidate.rows].find(visible);
-    const cells = row && [...row.cells].filter(visible);
-    return cells?.length >= 2 && cells.every(cell => cell.tagName === 'TH' && cell.scope !== 'row') ? row : null;
+    const directRows = [...candidate.rows].filter(r => visible(r) && ownsNode(r, candidate));
+    const row = directRows[0];
+    const cells = row && [...row.cells].filter(c => visible(c) && ownsNode(c, candidate));
+    if (!cells || cells.length < 2) return null;
+    if (cells.every(cell => cell.tagName === 'TH' && cell.scope !== 'row')) return row;
+    // B11: Pure-<td> header is accepted ONLY when explicit expectedHeaders are bound and all match row 1.
+    // Without expectedHeaders, row 1 may be real business data and must NEVER be silently dropped.
+    if (Array.isArray(expectedHeaders) && expectedHeaders.length > 0 && cells.every(cell => cell.tagName === 'TD')) {
+      const texts = cells.map(c => c.innerText.trim());
+      if (texts.every(t => t && t.length <= 120) && new Set(texts).size === texts.length
+          && expectedHeaders.every(h => texts.includes(h))) {
+        return row;
+      }
+    }
+    return null;
   };
   const headerRows = (candidate) => {
     const implicit = firstHeaderRow(candidate);
-    return implicit ? [implicit] : Array.from(candidate.tHead?.rows || []).filter(visible);
+    return implicit ? [implicit] : Array.from(candidate.tHead?.rows || []).filter(r => visible(r) && ownsNode(r, candidate));
+  };
+  const isLayoutWrapperTable = (candidate) => {
+    if (!candidate.querySelector?.('table')) return false;
+    if (candidate.tHead?.rows.length) return false;
+    const directRows = [...candidate.rows].filter(r => ownsNode(r, candidate));
+    const hasOwnTh = directRows.some(r => [...r.cells].some(c => ownsNode(c, candidate) && c.tagName === 'TH'));
+    return !hasOwnTh;
+  };
+  const resolveHeaderGrid = (hdrRows) => {
+    if (!hdrRows.length || hdrRows.length > 3) return { error: 'TABLE_HEADER_REQUIRED' };
+    const checkboxSelector = 'input[type="checkbox"], [role="checkbox"]';
+    if (hdrRows.length === 1) {
+      const cells = [...hdrRows[0].cells].filter(visible);
+      if (!cells.length || cells.some(cell => cell.colSpan !== 1 || cell.rowSpan !== 1)) {
+        return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+      }
+      const selectionColumns = new Set(cells.flatMap((cell, position) =>
+        !cell.innerText.trim() && cell.querySelector(checkboxSelector) ? [position] : []));
+      const columns = cells.filter((_, position) => !selectionColumns.has(position)).map(cell => cell.innerText.trim());
+      if (!columns.length || columns.length > 40 || columns.some(label => !label || label.length > 120)
+          || new Set(columns).size !== columns.length) {
+        return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+      }
+      return { columns, totalCols: cells.length, selectionColumns };
+    }
+    // B11: Multi-row merged headers (2-3 rows): expand rectangular rowSpan/colSpan and keep parent path for leaf names.
+    const grid = Array.from({ length: hdrRows.length }, () => []);
+    let totalCols = 0;
+    for (let r = 0; r < hdrRows.length; r++) {
+      let col = 0;
+      const rowCells = [...hdrRows[r].cells].filter(visible);
+      for (const cell of rowCells) {
+        while (grid[r][col] !== undefined) col++;
+        const cs = Math.max(1, Number(cell.colSpan) || 1);
+        const rs = Math.max(1, Number(cell.rowSpan) || 1);
+        if (r + rs > hdrRows.length || col + cs > 48) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+        const txt = cell.innerText.trim();
+        const isChk = !txt && Boolean(cell.querySelector(checkboxSelector));
+        for (let dr = 0; dr < rs; dr++) {
+          for (let dc = 0; dc < cs; dc++) {
+            if (grid[r + dr][col + dc] !== undefined) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+            grid[r + dr][col + dc] = { text: txt, isChk };
+          }
+        }
+        col += cs;
+      }
+      totalCols = Math.max(totalCols, grid[r].length);
+    }
+    if (!totalCols || totalCols > 40) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+    const selectionColumns = new Set();
+    const columns = [];
+    for (let c = 0; c < totalCols; c++) {
+      const parts = [];
+      let allChk = true;
+      for (let r = 0; r < hdrRows.length; r++) {
+        const slot = grid[r][c];
+        if (!slot) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+        if (!slot.isChk) allChk = false;
+        if (slot.text && parts[parts.length - 1] !== slot.text) parts.push(slot.text);
+      }
+      if (allChk && !parts.length) {
+        selectionColumns.add(c);
+        continue;
+      }
+      const label = parts.join(' / ');
+      if (!label || label.length > 120) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+      columns.push(label);
+    }
+    if (!columns.length || new Set(columns).size !== columns.length) {
+      return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+    }
+    return { columns, totalCols, selectionColumns };
   };
 
   const readCell = cell => {
@@ -1150,10 +1362,14 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       '.pagination .active',
       '.pagination .current',
       '.el-pagination .number.active',
+      '.el-pagination .number.is-active',
       '.ant-pagination-item-active',
       '.layui-laypage-curr',
       '.ivu-page-item-active',
       '.pager .active',
+      '.pager .current',
+      '.page .current',
+      '.page .cur',
     ].join(', ');
     // Old server-rendered pages often put both the result table and pager inside a layout table.
     const inRow = el => {
@@ -1163,8 +1379,76 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         (owner === tableRef || headerRows(owner).length > 0 || !owner.contains(tableRef)));
     };
     const nextName = el => [el.innerText, el.value, el.getAttribute('aria-label'), el.getAttribute('title'),
-      el.getAttribute('alt'), el.querySelector?.('img[alt]')?.alt].some(v => /^(下一页|下页|Next|›|»)$/i.test((v || '').trim()));
+      el.getAttribute('alt'), el.querySelector?.('img[alt]')?.alt].some(v =>
+      /^(?:下一页|下页|后一页|后页|下一頁|next(?:\s*page)?|›|»)(?:\s*[›»>])?$/i.test((v || '').trim()));
     const actions = 'a, button, input[type="submit"], input[type="button"], input[type="image"], img[onclick]';
+    const highRiskFormRe = /(提交|审批通过|批准|确认支付|立即支付|确认付款|付款|打款|转账|删除|彻底删除|驳回|作废|注销|归档并关闭|确认报送|submit|approve|pay\s*now|checkout|delete|remove\s*permanently|confirm\s*payment|reject)/i;
+    const currentDocHref =
+      (typeof location !== 'undefined' && location?.href) ||
+      (typeof window !== 'undefined' && window?.location?.href) ||
+      expectedUrl || '';
+    const evaluateFormSafety = (formEl) => {
+      if (!formEl || !currentDocHref) return { safe: false, resolvedAction: '' };
+      try {
+        const rawAction = (formEl.getAttribute('action') || '').trim();
+        const resolved = new URL(rawAction || currentDocHref, currentDocHref);
+        const cur = new URL(currentDocHref);
+        if (resolved.origin !== cur.origin || resolved.pathname !== cur.pathname) {
+          return { safe: false, resolvedAction: resolved.href };
+        }
+        if (highRiskFormRe.test(resolved.pathname) || formEl.querySelector?.('input[type="password"], input[type="file"]')) {
+          return { safe: false, resolvedAction: resolved.href };
+        }
+        const submitBtns = [...(formEl.querySelectorAll?.('button:not([type="button"]):not([type="reset"]), input[type="submit"], input[type="image"]') || [])];
+        for (const btn of submitBtns) {
+          const txt = [btn.innerText, btn.value, btn.getAttribute?.('aria-label'), btn.getAttribute?.('title'), btn.getAttribute?.('alt')].join(' ');
+          if (highRiskFormRe.test(txt)) return { safe: false, resolvedAction: resolved.href };
+        }
+        return { safe: true, resolvedAction: resolved.href };
+      } catch {
+        return { safe: false, resolvedAction: '' };
+      }
+    };
+    const collectQueryFormValues = () => {
+      const values = {};
+      if (typeof document.querySelectorAll !== 'function') return values;
+      let controlsRead = 0;
+      const seenControls = new Set();
+      const recordField = (field) => {
+        if (controlsRead >= 60 || seenControls.has(field)) return;
+        seenControls.add(field);
+        const name = (field.getAttribute?.('name') || '').trim();
+        if (!name || name.length > 80) return;
+        const type = (field.getAttribute?.('type') || '').toLowerCase();
+        if (['password', 'file', 'submit', 'button', 'image', 'reset'].includes(type)) return;
+        if ((type === 'checkbox' || type === 'radio') && !field.checked) return;
+        if (field.disabled) return;
+        if (field.tagName === 'SELECT') {
+          const selectedVals = [...(field.selectedOptions || [])].map(opt => String(opt.value ?? ''));
+          if (!selectedVals.length) return;
+          values[name] = (values[name] || []).concat(selectedVals);
+        } else {
+          values[name] = (values[name] || []).concat([String(field.value ?? '')]);
+        }
+        controlsRead += 1;
+      };
+      const forms = [...document.querySelectorAll('form')].slice(0, 10);
+      for (const formEl of forms) {
+        if (formEl.querySelector?.('input[type="password"], input[type="file"]')) continue;
+        for (const field of (formEl.querySelectorAll?.('input[name], select[name], textarea[name]') || [])) {
+          recordField(field);
+        }
+      }
+      // Also support modern/jQuery search toolbars whose filter controls sit outside a <form> tag.
+      for (const field of document.querySelectorAll('input[name], select[name], textarea[name]')) {
+        if (controlsRead >= 60) break;
+        if (seenControls.has(field)) continue;
+        if (field.closest?.('form, table, [role="row"]')) continue;
+        if (!visible(field)) continue;
+        recordField(field);
+      }
+      return values;
+    };
     // Prefer the closest table panel, never another table's pager.
     let panel = document;
     for (let root = tableRef?.parentElement; root; root = root.parentElement) {
@@ -1230,6 +1514,18 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         '.pagination a, .el-pagination .number, .ant-pagination-item a, .layui-laypage a',
       )].filter(el => eligible(el) && el.innerText.trim() === String(current[0] + 1)));
     }
+    if (!next.length && current.length === 1 && (fullMatches.length || rowOnlyMatches.length || pageCounts.size)) {
+      const numericNext = [...scoped.querySelectorAll('a[href], button')].filter(el => {
+        if (!eligible(el) || el.innerText.trim() !== String(current[0] + 1)) return false;
+        const holder = el.parentElement?.parentElement || el.parentElement;
+        if (!holder) return false;
+        const peerNums = [...holder.querySelectorAll('a, button, span, li')].filter(
+          peer => peer !== el && visible(peer) && !inRow(peer) && /^\d{1,6}$/.test((peer.textContent || '').trim()),
+        );
+        return peerNums.length >= 1;
+      });
+      if (numericNext.length === 1) next.push(numericNext[0]);
+    }
     if (next.length > 1) return { ambiguous: true };
     if (scoped === panel && [...panel.querySelectorAll('nav,[role="navigation"],.pagination,.pager')]
       .filter(zone => visible(zone) && !inRow(zone) && zone.querySelector(actions) &&
@@ -1247,15 +1543,86 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         (next.length && target && next[0] !== target)) return { ambiguous: true };
     if (target && !invalid) {
       const link = target.matches('a[href]') && target;
-      known.href = link ? link.href : null;
-      known.manual = !link || link.hasAttribute('download') || link.hasAttribute('ping') ||
-        !!link.closest('form,[onclick],[onmousedown],[onpointerdown],[onkeydown]') ||
+      const rawHref = link ? (link.getAttribute('href') || '').trim() : '';
+      const isJsOrHashHref = Boolean(link && (/^(?:javascript:|#)/i.test(rawHref) || !/^https?:/i.test(link.href || '')));
+      const enclosingForm = target.closest?.('form') || null;
+      const formEval = evaluateFormSafety(enclosingForm);
+      const targetType = (target.getAttribute('type') || '').toLowerCase();
+      const onclickEl = target.hasAttribute('onclick') ? target : target.closest?.('[onclick]') || null;
+      known.href = link && !isJsOrHashHref ? link.href : null;
+      // Pure HTTP(S) <a href> inside a safe read-only query <form> (classic JSP wrapper form) does not submit the form.
+      const blockedByUnsafeForm = Boolean(enclosingForm && !formEval.safe);
+      known.manual = !link || isJsOrHashHref || link.hasAttribute('download') || link.hasAttribute('ping') ||
+        blockedByUnsafeForm ||
+        !!link.closest('[onclick],[onmousedown],[onpointerdown],[onkeydown]') ||
         !!link.querySelector('[onclick],[onmousedown],[onpointerdown]') ||
         !!document.querySelector('base[target]') || !!(link.target && link.target !== '_self');
       known.label = [target.innerText, target.title, target.getAttribute('aria-label'),
         target.querySelector('img[alt]')?.alt].filter(Boolean).join(' ').trim();
+      known.tag = target.localName;
+      known.inForm = Boolean(enclosingForm);
+      known.formMethod = (enclosingForm?.getAttribute('method') || '').toUpperCase();
+      known.formAction = enclosingForm?.getAttribute('action') || '';
+      known.resolvedFormAction = formEval.resolvedAction;
+      known.formIsSafeQuery = formEval.safe;
+      known.jsHrefText = isJsOrHashHref ? rawHref.slice(0, 240) : '';
+      known.onclickText = onclickEl ? String(onclickEl.getAttribute('onclick') || '').slice(0, 240) : '';
+      known.hasSubmitType = Boolean(
+        (target.localName === 'button' && (!targetType || targetType === 'submit') && enclosingForm) ||
+        (target.localName === 'input' && (targetType === 'submit' || targetType === 'image')),
+      );
       if (pin) known.nodes = {target, table:tableRef, scoped};
     }
+    // Layer 1: collect same-pager sibling HTTP(S) links so the host can mathematically infer
+    // any pagination parameter name, progression (1-based / 0-based / offset / path), and canonical scope.
+    const declaredPagesSingle = pageCounts.size === 1 ? [...pageCounts][0] : null;
+    const siblingByPage = new Map();
+    let siblingConflict = false;
+    let curOrigin = '';
+    try { curOrigin = currentDocHref ? new URL(currentDocHref).origin : ''; } catch { curOrigin = ''; }
+    for (const el of (scoped.querySelectorAll?.('a[href]') || [])) {
+      if (siblingByPage.size >= 20) break;
+      if (!visible(el) || inRow(el) || el.hasAttribute?.('download') || el.hasAttribute?.('ping')) continue;
+      if (el.target && el.target !== '_self') continue;
+      if (el.closest?.('[onclick],[onmousedown],[onpointerdown],[onkeydown]') || el.querySelector?.('[onclick],[onmousedown],[onpointerdown]')) continue;
+      const rawH = (el.getAttribute?.('href') || '').trim();
+      if (!rawH || /^(?:javascript:|#)/i.test(rawH)) continue;
+      let absHref;
+      try {
+        const parsed = currentDocHref ? new URL(el.href || rawH, currentDocHref) : new URL(el.href);
+        if ((curOrigin && parsed.origin !== curOrigin) || !/^https?:$/i.test(parsed.protocol)) continue;
+        absHref = parsed.href;
+      } catch {
+        continue;
+      }
+      const txt = [el.innerText, el.getAttribute?.('aria-label'), el.getAttribute?.('title')].map(v => (v || '').trim()).find(Boolean) || '';
+      let pgNum = null;
+      if (/^\d{1,6}$/.test(txt)) {
+        pgNum = Number(txt);
+      } else if (/^(?:首页|第一页|first(?:\s*page)?)$/i.test(txt)) {
+        pgNum = 1;
+      } else if (declaredPagesSingle && /^(?:末页|尾页|最后一页|last(?:\s*page)?)$/i.test(txt)) {
+        pgNum = declaredPagesSingle;
+      }
+      if (!Number.isSafeInteger(pgNum) || pgNum < 1) continue;
+      if (siblingByPage.has(pgNum)) {
+        if (siblingByPage.get(pgNum) !== absHref) siblingConflict = true;
+      } else {
+        siblingByPage.set(pgNum, absHref);
+      }
+    }
+    if (!siblingConflict && siblingByPage.size > 0) {
+      known.siblingLinks = [...siblingByPage.entries()].map(([p, h]) => ({ page: p, href: h }));
+    }
+    const queryFormValues = collectQueryFormValues();
+    if (Object.keys(queryFormValues).length) {
+      known.queryFormValues = queryFormValues;
+    }
+    const genHost = (panel !== document && panel?.getAttribute?.('data-query-gen'))
+      ? panel
+      : tableRef?.closest?.('[data-query-gen]') || null;
+    const rawGen = genHost ? Number(genHost.getAttribute('data-query-gen')) : NaN;
+    if (Number.isInteger(rawGen)) known.queryGen = rawGen;
     const tablePos = layout ? 1 : tableRef ? tables.indexOf(tableRef) + 1 : 1;
     if (current.length === 1 && fullMatches.length === 1) {
       return { page: current[0], totals: fullMatches[0], table: tablePos, ...known };
@@ -1376,34 +1743,71 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       el => visible(el) && !el.querySelector('table'),
     );
     if (!grids.length) return null;
+    const readGridCell = (cell) => {
+      if (!cell.querySelector?.('input, select, textarea') &&
+          cell.querySelector?.('.countdown-timer, [role="timer"], [data-live-timer="true"]')) {
+        const clone = cell.cloneNode(true);
+        for (const t of clone.querySelectorAll('.countdown-timer, [role="timer"], [data-live-timer="true"]')) {
+          t.remove();
+        }
+        return (clone.textContent || '').trim();
+      }
+      return readCell(cell);
+    };
     const matchGrid = (grid) => {
-      const hdrs = [...grid.querySelectorAll('[role="columnheader"]')].filter(visible).map(el => el.innerText.trim());
+      const hdrs = [...grid.querySelectorAll('[role="columnheader"]')]
+        .filter(el => visible(el) && !el.closest('[aria-hidden="true"], .fixed-column-clone, [data-fixed-clone="true"]'))
+        .map(el => el.innerText.trim());
       if (!hdrs.length || hdrs.length > 40 || hdrs.some(h => !h || h.length > 120) || new Set(hdrs).size !== hdrs.length) {
         return null;
       }
       if (expectedHeaders.length && !expectedHeaders.every(h => hdrs.includes(h))) return null;
-      const rows = [...grid.querySelectorAll('[role="row"]')].filter(visible);
-      const rowCount = Number(grid.getAttribute('aria-rowcount'));
+      const rows = [...grid.querySelectorAll('[role="row"]')].filter(
+        el => visible(el) && !el.closest('[aria-hidden="true"], .fixed-column-clone, [data-fixed-clone="true"]'),
+      );
+      const rawRowCount = grid.getAttribute('aria-rowcount');
+      const rowCount = rawRowCount !== null && rawRowCount !== '' ? Number(rawRowCount) : NaN;
       const indices = rows.map(row => Number(row.getAttribute('aria-rowindex'))).filter(n => Number.isInteger(n) && n > 0);
-      const virtual = (!rowCount && grid.scrollHeight > grid.clientHeight) || rowCount === -1 || rowCount > rows.length || (indices.length > 0 &&
+      const virtual = (!Number.isFinite(rowCount) && grid.scrollHeight > grid.clientHeight) || rowCount === -1 || rowCount > rows.length || (indices.length > 0 &&
         (indices[0] > 2 || indices.some((index, i) => i > 0 && index !== indices[i - 1] + 1)));
       const recs = [];
       const positions = [];
+      const seenRowIndex = new Map();
       let size = 0;
+      let missingIndex = false;
       for (const r of rows) {
         if (r.querySelector('[role="columnheader"]')) continue;
         const cells = [...r.querySelectorAll('[role="gridcell"], [role="cell"]')].filter(visible);
         if (cells.length !== hdrs.length) return { error: 'TABLE_ROWS_UNSUPPORTED' };
-        const vals = cells.map(readCell);
+        const vals = cells.map(readGridCell);
         if (vals.includes(null)) return { error: 'TABLE_ROWS_UNSUPPORTED' };
         size += vals.reduce((acc, v) => acc + v.length + 8, 0);
         if (recs.length >= 2000 || size > 256 * 1024) return { error: 'TABLE_READ_LIMIT' };
-        positions.push(Number(r.getAttribute('aria-rowindex')) - 1);
-        recs.push(Object.fromEntries(hdrs.map((h, i) => [h, vals[i]])));
+        const rawIdx = r.getAttribute('aria-rowindex');
+        const idxNum = rawIdx !== null && rawIdx !== '' ? Number(rawIdx) : NaN;
+        const recObj = Object.fromEntries(hdrs.map((h, i) => [h, vals[i]]));
+        if (!Number.isInteger(idxNum) || idxNum < 2) {
+          missingIndex = true;
+          positions.push(NaN);
+          recs.push(recObj);
+        } else if (seenRowIndex.has(idxNum)) {
+          if (JSON.stringify(seenRowIndex.get(idxNum)) !== JSON.stringify(recObj)) {
+            return { error: 'COLLECTION_DATA_CHANGED' };
+          }
+        } else {
+          seenRowIndex.set(idxNum, recObj);
+          positions.push(idxNum - 1);
+          recs.push(recObj);
+        }
       }
       if (!recs.length || grid.closest?.('[aria-busy="true"]')) return {error:'FULL_SCOPE_UNVERIFIED'};
+      const indexUnverified = virtual && (missingIndex || !Number.isSafeInteger(rowCount) || rowCount <= 1);
       return { columns: hdrs, records: recs, pagination: detectPagination(grid), tableKind: 'aria_grid', virtual,
-        ...(virtual ? { grid_indices: positions, grid_total: rowCount - 1 } : {}) };
+        ...(virtual ? {
+          grid_indices: positions,
+          grid_total: Number.isSafeInteger(rowCount) ? rowCount - 1 : null,
+          ...(indexUnverified ? { grid_index_unverified: true } : {}),
+        } : {}) };
     };
     const parsed = (requireUniqueTable ? grids : grids.slice(index - 1,index)).map(matchGrid).filter(Boolean);
     if (!parsed.length) return null;
@@ -1411,14 +1815,16 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     return parsed[0];
   };
 
-  const matchingTables = expectedHeaders.length ? tables.filter(candidate => headerRows(candidate).some(row => {
-    const headers = [...row.cells].filter(visible).map(cell => cell.innerText.trim());
-    return expectedHeaders.every(header => headers.includes(header));
-  })) : [];
+  const dataTables = tables.filter(candidate => !isLayoutWrapperTable(candidate));
+  const matchingTables = expectedHeaders.length ? dataTables.filter(candidate => {
+    const resolved = resolveHeaderGrid(headerRows(candidate));
+    if (resolved.error) return false;
+    return expectedHeaders.every(header => resolved.columns.includes(header));
+  }) : [];
   if (requireUniqueTable && matchingTables.length > 1) return { error: 'AMBIGUOUS_TABLE' };
   const candidates = requireUniqueTable
-    ? tables.filter(candidate => candidate.tHead?.rows.length || firstHeaderRow(candidate))
-    : tables;
+    ? dataTables.filter(candidate => candidate.tHead?.rows.length || firstHeaderRow(candidate))
+    : dataTables;
   if (requireUniqueTable && !expectedHeaders.length && candidates.length > 1) return { error: 'AMBIGUOUS_TABLE' };
   const table = requireUniqueTable && expectedHeaders.length ? matchingTables[0] : candidates[index - 1];
   if (table && expectedHeaders.length && !matchingTables.includes(table)) return {error:'TABLE_NOT_FOUND'};
@@ -1433,16 +1839,10 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
   if (table.querySelector('table')) return { error: 'NESTED_TABLE_UNSUPPORTED' };
   const implicitHeader = firstHeaderRow(table);
   const headers = headerRows(table);
-  if (headers.length !== 1) return { error: 'TABLE_HEADER_REQUIRED' };
-  const cells = [...headers[0].cells].filter(visible);
-  const checkboxSelector = 'input[type="checkbox"], [role="checkbox"]';
-  const selectionColumns = new Set(cells.flatMap((cell, position) =>
-    !cell.innerText.trim() && cell.querySelector(checkboxSelector) ? [position] : []));
-  const columns = cells.filter((_, position) => !selectionColumns.has(position)).map(cell => cell.innerText.trim());
-  if (!columns.length || columns.length > 40 || cells.some(cell => cell.colSpan !== 1 || cell.rowSpan !== 1)
-      || columns.some(label => !label || label.length > 120) || new Set(columns).size !== columns.length) {
-    return { error: 'TABLE_HEADERS_UNSUPPORTED' };
-  }
+  const resolvedHeaders = resolveHeaderGrid(headers);
+  if (resolvedHeaders.error) return { error: resolvedHeaders.error };
+  const { columns, totalCols, selectionColumns } = resolvedHeaders;
+  const cells = { length: totalCols };
   const rowOverhead = columns.reduce((size, column) => size + column.length + 6, 0);
   const records = [];
   if (totalOnly) return { columns, records, pagination: detectPagination(table) };
@@ -1466,7 +1866,7 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     const activeSpans = [];
     for (const row of body.rows) {
       if (row === implicitHeader || !visible(row)) continue;
-      if (recognizeClassicHeaders && typeof row.matches === 'function' && row.matches('[aria-hidden="true"], .ant-table-measure-row, .ant-table-placeholder, .el-table__empty-block')) {
+      if (recognizeClassicHeaders && typeof row.matches === 'function' && row.matches('[aria-hidden="true"], .ant-table-measure-row, .ant-table-placeholder, .el-table__empty-block, tr.summary-row, tr[data-row-type="summary"], tr.el-table__row--summary, tr.ant-table-summary')) {
         continue;
       }
       const rowCells = [...row.cells].filter(visible);
@@ -1627,7 +2027,8 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
           const { nodes, ...pagination } = value.pagination;
           return { ...value, pagination };
         });
-        if (result.pagination?.href) {
+        const hasPinnedNodes = await snapshot.evaluate(value => Boolean(value.pagination?.nodes));
+        if (hasPinnedNodes && (result.pagination?.href || (pager.allowInteractive && result.pagination?.hasNext && !result.pagination?.invalid))) {
           pager.nodes = await snapshot.evaluateHandle(value => value.pagination.nodes);
           pager.handles.add(pager.nodes);
         }
@@ -1678,15 +2079,31 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
   }
   let pageEvidence;
   if (pagination && result.columns) {
-    const pageParams = [...start.searchParams].filter(([key]) => ALLOWED_PAGE_PARAM_KEYS.has(key.toLowerCase()));
-    const scopeParams = [...start.searchParams].filter(([key]) => !ALLOWED_PAGE_PARAM_KEYS.has(key.toLowerCase()));
-    const scope = createHash('sha256').update(JSON.stringify([
-      start.origin, start.pathname, binding, scopeParams, table.columns,
-    ])).digest('hex');
+    const customPageKey = pager?.contract?.key ? String(pager.contract.key).toLowerCase() : '';
+    const isPageParam = (key) => {
+      const lower = key.toLowerCase();
+      return ALLOWED_PAGE_PARAM_KEYS.has(lower) || (customPageKey && lower === customPageKey);
+    };
+    const pageParams = [...start.searchParams].filter(([key]) => isPageParam(key));
+    const scopeParams = [...start.searchParams]
+      .filter(([key, val]) => !isPageParam(key) && !isIdentityPlaceholderParam(key, [val]))
+      .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+    const scopePath = pager?.contract?.kind?.startsWith('path_')
+      ? canonicalResourcePath(start.href, pager.contract)
+      : null;
+    const scope = createHash('sha256').update(JSON.stringify(
+      scopePath
+        ? [scopePath, binding, scopeParams, table.columns]
+        : [start.origin, start.pathname, binding, scopeParams, table.columns],
+    )).digest('hex');
     if (pagination.totals) {
       const [totalPages, totalRows] = pagination.totals.split(':').map(Number);
       const urlMatches = pageParams.length <= 1 && (pageParams.length
-        ? /^\d+$/.test(pageParams[0][1]) && Number(pageParams[0][1]) === pagination.page
+        ? /^\d+$/.test(pageParams[0][1]) && (
+          Number(pageParams[0][1]) === pagination.page ||
+          Number(pageParams[0][1]) === pagination.page - 1 ||
+          (table.records.length > 0 && Number(pageParams[0][1]) === (pagination.page - 1) * table.records.length)
+        )
         : pagination.page === 1);
       if (Number.isSafeInteger(totalRows) && totalRows >= table.records.length
           && Number.isSafeInteger(totalPages) && pagination.page > 0 && pagination.page <= totalPages) {
@@ -1725,9 +2142,32 @@ async function readPreCapturedPageApis(page, allowedOrigins, keyword = '') {
     const raw = await page.evaluate((kw) => {
       const ring = Array.isArray(window.__genesisApiRing) ? window.__genesisApiRing : [];
       const needle = String(kw || '').trim().toLowerCase();
+      const curHref = (typeof window !== 'undefined' && window && window.location && window.location.href) || '';
+      const routeKeyOf = (rawUrl) => {
+        if (!rawUrl || typeof rawUrl !== 'string') return '';
+        try {
+          const u = curHref ? new URL(rawUrl, curHref) : new URL(rawUrl);
+          const p = '/' + String(u.pathname || '').replace(/^\/+|\/+$/g, '');
+          const h = String(u.hash || '');
+          if (h.startsWith('#/') || h.startsWith('#!/')) {
+            const hRoute = h.replace(/^#!?/, '').split('?')[0].replace(/^\/+|\/+$/g, '');
+            return u.origin + p + '#/' + hRoute;
+          }
+          return u.origin + p;
+        } catch {
+          return '';
+        }
+      };
+      const curRouteKey = routeKeyOf(curHref);
       return ring
-        .filter(r => !needle || String(r.urlPath || '').toLowerCase().includes(needle)
-          || (Array.isArray(r.sampleKeys) && r.sampleKeys.some(k => String(k).toLowerCase().includes(needle))))
+        .filter(r => {
+          if (r && r.documentUrl && curRouteKey) {
+            const recRouteKey = routeKeyOf(r.documentUrl);
+            if (recRouteKey && recRouteKey !== curRouteKey) return false;
+          }
+          return !needle || String(r.urlPath || '').toLowerCase().includes(needle)
+            || (Array.isArray(r.sampleKeys) && r.sampleKeys.some(k => String(k).toLowerCase().includes(needle)));
+        })
         .slice(-20)
         .reverse()
         .map(r => ({
@@ -1735,6 +2175,7 @@ async function readPreCapturedPageApis(page, allowedOrigins, keyword = '') {
           method: r.method,
           url: r.url,
           urlPath: r.urlPath,
+          documentUrl: r.documentUrl || '',
           status: r.status,
           itemsPath: r.itemsPath,
           itemCount: r.itemCount,
@@ -1756,6 +2197,7 @@ async function readPreCapturedPageApis(page, allowedOrigins, keyword = '') {
           reqId: r.reqId,
           method: r.method,
           urlPath: r.urlPath,
+          ...(r.documentUrl ? { documentUrl: r.documentUrl } : {}),
           status: r.status,
           itemsPath: r.itemsPath,
           itemCount: r.itemCount,
@@ -1782,11 +2224,11 @@ async function listMergedApis(page, networkRing, targetKey, keyword, allowedOrig
   if (minSeq > 0) {
     // Strictly honor post-navigation since_seq: never fall back to unfiltered page_tap
     // (window.__genesisApiRing retains pre-navigation home-page APIs across SPA routes).
-    return cdpApis.slice(0, 20);
+    return cdpApis.filter((api) => api.currentQuery !== false).slice(0, 20);
   }
   const pageApis = await readPreCapturedPageApis(page, allowedOrigins, keyword);
   const seen = new Set(cdpApis.map(a => `${a.method}:${a.urlPath}`));
-  const merged = [...cdpApis];
+  const merged = cdpApis.filter((api) => api.currentQuery !== false);
   for (const item of pageApis) {
     const key = `${item.method}:${item.urlPath}`;
     if (!seen.has(key)) {
@@ -2065,9 +2507,33 @@ async function clickInSameOriginFrame(page, frameId, selector, allowedOrigins) {
   if (!resolved) return { error: 'WORKBENCH_FRAME_OUTSIDE_SCOPE' };
   const {frame, url:source} = resolved;
   const parent = page.url();
-  if (frame === page.mainFrame() || frame.parentFrame() !== page.mainFrame()) return { error:'WORKBENCH_TARGET_UNVERIFIED' };
-  const stopped = () => page.isClosed() || page.url() !== parent ||
-    resolveAuthorizedFrame(page, frameId, allowedOrigins)?.frame !== frame ? 'WORKBENCH_PAGE_CHANGED' : '';
+  const mainFrame = page.mainFrame();
+  if (frame === mainFrame) return { error: 'WORKBENCH_TARGET_UNVERIFIED' };
+  // B10: Verify hop-by-hop same-origin ancestor chain up to mainFrame (max depth 4);
+  // refuse any cross-origin intermediate frame or detached hierarchy.
+  const mainOrigin = new URL(parent).origin;
+  const chain = [];
+  let cur = frame;
+  for (let depth = 0; cur && cur !== mainFrame && depth < 4; depth++) {
+    const curUrl = String(cur.url?.() || '');
+    if (!isWorkbenchUrlAllowed(curUrl, allowedOrigins) || new URL(curUrl).origin !== mainOrigin) {
+      return { error: 'WORKBENCH_FRAME_OUTSIDE_SCOPE' };
+    }
+    chain.push(cur);
+    cur = typeof cur.parentFrame === 'function' ? cur.parentFrame() : null;
+  }
+  if (cur !== mainFrame || !chain.length) return { error: 'WORKBENCH_FRAME_OUTSIDE_SCOPE' };
+
+  const stopped = () => {
+    if (page.isClosed() || page.url() !== parent) return 'WORKBENCH_PAGE_CHANGED';
+    if (resolveAuthorizedFrame(page, frameId, allowedOrigins)?.frame !== frame) return 'WORKBENCH_PAGE_CHANGED';
+    let check = frame;
+    for (const expectedFrame of chain) {
+      if (check !== expectedFrame) return 'WORKBENCH_PAGE_CHANGED';
+      check = typeof check.parentFrame === 'function' ? check.parentFrame() : null;
+    }
+    return check === mainFrame ? '' : 'WORKBENCH_PAGE_CHANGED';
+  };
   const node = await frame.evaluateHandle(css => {
     const found = document.querySelectorAll(css);
     return found.length === 1 ? found[0] : null;
@@ -2081,13 +2547,27 @@ async function clickInSameOriginFrame(page, frameId, selector, allowedOrigins) {
           el.querySelector('[onclick],[onmousedown],[onpointerdown]') || el.hasAttribute('download') ||
           el.hasAttribute('ping') || (el.target && el.target !== '_self') || document.querySelector('base[target]')) return null;
       const rect = el.getBoundingClientRect();
-      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
-      const host = window.frameElement;
-      if (!host || !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
-          !host.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+      let x = rect.x + rect.width / 2;
+      let y = rect.y + rect.height / 2;
+      if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
           !el.contains(document.elementFromPoint(x, y))) return null;
-      const bounds = host.getBoundingClientRect();
-      if (parent.document.elementFromPoint(bounds.x + host.clientLeft + x, bounds.y + host.clientTop + y) !== host) return null;
+      // Walk up same-origin enclosing frames/framesets verifying visibility and hit-test at each hop.
+      let win = window;
+      for (let hop = 0; hop < 4 && win && win !== win.top; hop++) {
+        let host;
+        try { host = win.frameElement; } catch { return null; }
+        if (!host || !host.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
+        const bounds = host.getBoundingClientRect();
+        const px = bounds.x + host.clientLeft + x;
+        const py = bounds.y + host.clientTop + y;
+        let parentDoc;
+        try { parentDoc = win.parent.document; } catch { return null; }
+        if (parentDoc.elementFromPoint(px, py) !== host) return null;
+        x = px;
+        y = py;
+        win = win.parent;
+      }
+      if (win !== window.top) return null;
       return { href:el.href, label:[el.innerText, el.title, el.getAttribute('aria-label')].join(' ') };
     }, selector);
     const observed = await inspect();
@@ -2148,8 +2628,40 @@ function displayScope(scope) {
   return Buffer.byteLength(JSON.stringify(values)) <= 2048 ? values : undefined;
 }
 
-function parseSnapshotJson(body) {
-  const text = typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body);
+const ALLOWED_RESPONSE_CHARSETS = new Map([
+  ['utf-8', 'utf-8'],
+  ['utf8', 'utf-8'],
+  ['gbk', 'gbk'],
+  ['gb2312', 'gbk'],
+  ['gb18030', 'gb18030'],
+]);
+
+function extractDeclaredCharset(contentType) {
+  const raw = String(contentType || '');
+  const matches = [...raw.matchAll(/;\s*charset\s*=\s*"?([A-Za-z0-9._-]+)"?/gi)].map((m) => m[1].toLowerCase());
+  if (!matches.length) return 'utf-8';
+  const normalized = new Set(matches.map((c) => ALLOWED_RESPONSE_CHARSETS.get(c) || `unsupported:${c}`));
+  if (normalized.size > 1) throw new SyntaxError('Conflicting charset declaration');
+  const only = [...normalized][0];
+  if (only.startsWith('unsupported:')) throw new SyntaxError(`Unsupported charset: ${only}`);
+  return only;
+}
+
+function parseSnapshotJson(body, options = {}) {
+  const encoding = extractDeclaredCharset(options?.contentType);
+  let text;
+  if (typeof body === 'string') {
+    // B12: Pre-decoded string cannot recover non-UTF-8 bytes or U+FFFD corruption.
+    if (encoding !== 'utf-8' || body.includes('\uFFFD')) {
+      throw new SyntaxError('Raw bytes required for non-UTF-8 or corrupted response');
+    }
+    text = body;
+  } else {
+    text = new TextDecoder(encoding, { fatal: true }).decode(body);
+    if (text.includes('\uFFFD')) {
+      throw new SyntaxError('Replacement character detected in decoded response');
+    }
+  }
   // Keep numeric lexemes intact. Reject ambiguous objects before JSON.parse can overwrite a field.
   const objects = [];
   return JSON.parse(text.replace(
@@ -2245,7 +2757,7 @@ async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxP
         if (Number(response.headers()['content-length']) > MAX_RING_SINGLE_BYTES) { cut('API_CAPTURE_LIMIT'); break; }
         const body = await response.body();
         if (body.length > MAX_RING_SINGLE_BYTES) { cut('API_CAPTURE_LIMIT'); break; }
-        payload = parseSnapshotJson(body);
+        payload = parseSnapshotJson(body, { contentType: response.headers()['content-type'] });
       } catch {
         cut('COLLECTION_RESPONSE_INVALID');
         break;
@@ -2498,7 +3010,7 @@ async function readOrdinaryPage(page, url, headers, timeout, itemsPath) {
     const body = await response.body();
     if (body.length > MAX_RING_SINGLE_BYTES) return { reason: 'API_CAPTURE_LIMIT' };
     try {
-      return inspectPage(parseSnapshotJson(body), itemsPath) || { reason: 'COLLECTION_RESPONSE_INVALID' };
+      return inspectPage(parseSnapshotJson(body, { contentType: response.headers()['content-type'] }), itemsPath) || { reason: 'COLLECTION_RESPONSE_INVALID' };
     } catch {
       return { reason: 'COLLECTION_RESPONSE_INVALID' };
     }
@@ -2825,6 +3337,29 @@ async function captureApiDataset(page, networkRing, targetKey, args, allowedOrig
   if (expectedPage && (page.url() !== expectedPage || rec.documentUrl !== expectedPage)) {
     return { error: 'WORKBENCH_PAGE_CHANGED' };
   }
+  const stillCurrent = () => page.url?.() === sourcePage &&
+    (fromPageTap || !networkRing?.isCurrentQuery || networkRing.isCurrentQuery(targetKey, rec));
+  if (!stillCurrent()) return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  // G4-08 / G4-12: Re-verify bound document/query generation & initiation evidence right before reading (fail-closed)!
+  if (args.expected_document_generation !== undefined &&
+      (rec.documentGeneration === undefined ||
+        Number(rec.documentGeneration) !== Number(args.expected_document_generation))) {
+    return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  }
+  if (args.expected_query_generation !== undefined &&
+      (rec.queryGeneration === undefined ||
+        Number(rec.queryGeneration) !== Number(args.expected_query_generation))) {
+    return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  }
+  if (args.expected_query_scope_digest !== undefined &&
+      (rec.queryScopeDigest === undefined ||
+        String(rec.queryScopeDigest) !== String(args.expected_query_scope_digest))) {
+    return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  }
+  if ((args.expected_query_generation !== undefined || args.expected_document_generation !== undefined) &&
+      rec.initiationVerified !== true) {
+    return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  }
   if (!isWorkbenchUrlAllowed(rec.url, allowedOrigins)) {
     return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
   }
@@ -2883,11 +3418,14 @@ async function captureApiDataset(page, networkRing, targetKey, args, allowedOrig
   if (rec.snapshotProtocol && args.expected_scope_digest) return { error: 'COLLECTION_SCOPE_MISMATCH' };
   const create = () => (rec.snapshotProtocol ? captureSnapshotPages : captureOrdinaryPages)(
     page, rec, args, itemsPath, pageParam, maxPages, maxRecords);
-  if (stream) return pullPage(page, targetKey, args, create);
-  return (await create().next()).value;
+  const result = stream ? await pullPage(page, targetKey, args, create) : (await create().next()).value;
+  return stillCurrent() ? result : { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
 }
 
 async function collectVirtualGrid(page, args, origins, initial, maxPages, maxRecords, signal, budget) {
+  if (initial.grid_index_unverified) {
+    return { error: 'VIRTUAL_INDEX_UNVERIFIED' };
+  }
   const target = resolveAuthorizedFrame(page, initial.frame_id, origins);
   if (!target || !args.record_key || !Number.isSafeInteger(initial.grid_total) || initial.grid_total <= 0) return null;
   const { frame, url } = target;
@@ -2906,6 +3444,8 @@ async function collectVirtualGrid(page, args, origins, initial, maxPages, maxRec
     let pages = 0;
     let bytes = 2;
     let top = 0;
+    let lastAnchorTop = 0;
+    let backtracks = 0;
     const finish = reason => ({ records, pages, reason, traversal: reason ? 'interrupted' : 'exhausted' });
     while (pages < maxPages && Date.now() < deadline) {
       if (changed()) return finish('WORKBENCH_PAGE_CHANGED');
@@ -2917,10 +3457,11 @@ async function collectVirtualGrid(page, args, origins, initial, maxPages, maxRec
       if (!position) return finish('WORKBENCH_PAGE_CHANGED');
       let prior;
       let window;
-      for (let attempt = 0; attempt < 8; attempt++) {
-        await page.waitForTimeout(60);
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await page.waitForTimeout(25);
         const view = await readVisibleTable(page, args.table_index, origins, args.required_headers || [], initial.frame_id, url);
         if (changed() || view.error) return finish(view.error || 'WORKBENCH_PAGE_CHANGED');
+        if (view.grid_index_unverified) return finish('VIRTUAL_INDEX_UNVERIFIED');
         if (view.grid_total !== initial.grid_total || JSON.stringify(view.columns) !== JSON.stringify(initial.columns)) {
           return finish('COLLECTION_DATA_CHANGED');
         }
@@ -2932,7 +3473,18 @@ async function collectVirtualGrid(page, args, origins, initial, maxPages, maxRec
         prior = signature;
       }
       if (budget.expired() || Date.now() >= deadline) return finish('COLLECTION_TIMEOUT');
-      if (!window || (pages && window.grid_indices[0] > records.length)) return finish('COLLECTION_PAGE_GAP');
+      if (!window) return finish('COLLECTION_PAGE_GAP');
+      if (pages && window.grid_indices[0] > records.length) {
+        // C16: Bounded anchor backtrack within the same verified snapshot when variable row heights jump past the overlap.
+        if (backtracks < 3 && position.top - lastAnchorTop > 1) {
+          backtracks++;
+          top = lastAnchorTop + Math.floor((position.top - lastAnchorTop) / 2);
+          continue;
+        }
+        return finish('COLLECTION_PAGE_GAP');
+      }
+      backtracks = 0;
+      lastAnchorTop = position.top;
       pages++;
       for (const [i, row] of window.records.entries()) {
         const index = window.grid_indices[i] - 1;
@@ -2979,57 +3531,1577 @@ async function collectVirtualGrid(page, args, origins, initial, maxPages, maxRec
   }
 }
 
-// Learn a page parameter from the next link or matching page counters.
-// A different filter, duplicate query parameter, hash or endpoint is not a page transition.
-const PAGE_NUMBER_KEYS = new Set(['p', 'page', 'pagenum', 'page_num', 'pageno', 'page_no',
-  'current', 'currentpage', 'current_page', 'pageindex', 'page_index', 'page[number]']);
+// Universal pagination parameter whitelist (Layer 2 fallback when no sibling pager links exist).
+const PAGE_NUMBER_KEYS = new Set([
+  'p', 'pn', 'pg', 'cp', 'pno',
+  'page', 'pagenum', 'page_num', 'pageno', 'page_no', 'pagenumber', 'page_number',
+  'current', 'currentpage', 'current_page', 'curpage', 'cur_page', 'currpage', 'curr_page',
+  'nowpage', 'now_page', 'gotopage', 'goto_page', 'topage', 'to_page',
+  'pageindex', 'page_index', 'pageidx', 'page_idx', 'page[number]',
+]);
+
+function isIdentityPlaceholderParam(key, values) {
+  return Array.isArray(values) && values.length === 1 && /^\d{1,6}$/.test(key) && values[0] === key;
+}
+
+function isSafePaginationParamName(key) {
+  if (typeof key !== 'string' || !key || key.length > 64) return false;
+  if (!/^[A-Za-z0-9_.\[\]-]+$/.test(key)) return false;
+  if (HIGH_RISK_QUERY_KEY_RE.test(key) || SECRET_JSON_KEY_RE.test(key)) return false;
+  return true;
+}
+
+// Preserve raw percent-encoded values so GBK/non-UTF-8 JSP query parameters compare byte-accurately,
+// while normalizing hex escape case (%e5 -> %E5) and '+' vs '%20' spaces.
+function parseRawQueryMap(urlObj) {
+  const map = new Map();
+  const rawSearch = (urlObj.search || '').replace(/^\?/, '');
+  if (!rawSearch) return map;
+  for (const part of rawSearch.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+    let key = rawKey;
+    try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch { /* keep raw */ }
+    let decodedVal = null;
+    try { decodedVal = decodeURIComponent(rawVal.replace(/\+/g, ' ')); } catch { /* non-UTF8 (e.g. GBK) */ }
+    const normRaw = rawVal
+      .replace(/\+/g, '%20')
+      .replace(/%[0-9a-f]{2}/gi, (m) => m.toUpperCase());
+    const list = map.get(key) || [];
+    list.push({ raw: normRaw, decoded: decodedVal });
+    map.set(key, list);
+  }
+  return map;
+}
+
+function canonicalScopeSnapshot(urlObj, excludeKey = null) {
+  const map = parseRawQueryMap(urlObj);
+  const out = {};
+  for (const key of [...map.keys()].sort()) {
+    if (excludeKey !== null && key === excludeKey) continue;
+    out[key] = map.get(key).map(v => v.raw);
+  }
+  return out;
+}
+
+function decodeValueList(entries) {
+  return entries.map(e => e.decoded);
+}
+
+function expectedPageParamValue(contract, pageNum) {
+  if (contract.kind === 'query_1based' || contract.kind === 'path_1based') return String(pageNum);
+  if (contract.kind === 'query_0based' || contract.kind === 'path_0based') return String(pageNum - 1);
+  if (contract.kind === 'query_offset' || contract.kind === 'path_offset') return String((pageNum - 1) * contract.step);
+  return null;
+}
+
+function canonicalResourcePath(urlStr, contract) {
+  let u;
+  try { u = new URL(urlStr); } catch { return ''; }
+  if (!contract || !contract.kind.startsWith('path_')) return `${u.origin}${u.pathname}`;
+  const segs = u.pathname.split('/');
+  const { segIdx, prefix, suffix, baseSegments } = contract;
+  if (segs.length === baseSegments.length) {
+    const sameStatic = baseSegments.every((s, idx) => idx === segIdx || segs[idx] === s);
+    const curSeg = segs[segIdx] || '';
+    if (sameStatic && curSeg.startsWith(prefix) && curSeg.endsWith(suffix)) {
+      const mid = curSeg.slice(prefix.length, suffix.length ? curSeg.length - suffix.length : curSeg.length);
+      if (/^\d+$/.test(mid)) return `${u.origin}${baseSegments.join('/')}`;
+    }
+  }
+  // Allow page 1 without the trailing page segment (e.g. /list -> /list/2, /list/ -> /list/2, or /list -> /list/page/2).
+  const trimmedSegs = u.pathname.length > 1 && u.pathname.endsWith('/') ? segs.slice(0, -1) : segs;
+  if (trimmedSegs.length === segIdx && trimmedSegs.every((s, idx) => s === baseSegments[idx])) {
+    return `${u.origin}${baseSegments.join('/')}`;
+  }
+  if (trimmedSegs.length === segIdx - 1 && /^(?:page|p)$/i.test(baseSegments[segIdx - 1] || '') &&
+      trimmedSegs.every((s, idx) => s === baseSegments[idx])) {
+    return `${u.origin}${baseSegments.join('/')}`;
+  }
+  return `${u.origin}${u.pathname}`;
+}
+
+function matchUrlAgainstContract(urlStr, expectedPage, contract, lockedScope) {
+  let u;
+  try { u = new URL(urlStr); } catch { return false; }
+  if (u.origin !== contract.origin || u.hash !== contract.hash) return false;
+  const expectedVal = expectedPageParamValue(contract, expectedPage);
+  if (expectedVal === null) return false;
+
+  if (contract.kind.startsWith('query_')) {
+    if (u.pathname !== contract.pathname) return false;
+    const rawMap = parseRawQueryMap(u);
+    const targetEntries = rawMap.get(contract.key) || [];
+    if (targetEntries.length !== 1 || targetEntries[0].raw !== expectedVal) return false;
+    if (lockedScope) {
+      const curScope = canonicalScopeSnapshot(u, contract.key);
+      if (JSON.stringify(curScope) !== JSON.stringify(lockedScope)) return false;
+    }
+    return true;
+  }
+
+  if (contract.kind.startsWith('path_')) {
+    const segs = u.pathname.split('/');
+    if (segs.length !== contract.baseSegments.length) return false;
+    const expectedSeg = `${contract.prefix}${expectedVal}${contract.suffix}`;
+    for (let i = 0; i < segs.length; i++) {
+      if (i === contract.segIdx ? segs[i] !== expectedSeg : segs[i] !== contract.baseSegments[i]) return false;
+    }
+    if (lockedScope) {
+      const curScope = canonicalScopeSnapshot(u, null);
+      if (JSON.stringify(curScope) !== JSON.stringify(lockedScope)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function inferNumericProgression(valA, pageA, valB, pageB, pageSize) {
+  if (!/^\d+$/.test(valA) || !/^\d+$/.test(valB)) return null;
+  const nA = Number(valA);
+  const nB = Number(valB);
+  if (!Number.isSafeInteger(nA) || !Number.isSafeInteger(nB) || nA === nB) return null;
+  if (nA === pageA && nB === pageB) return { mode: '1based', step: 1 };
+  if (nA === pageA - 1 && nB === pageB - 1) return { mode: '0based', step: 1 };
+  if (pageSize > 0 && nA === (pageA - 1) * pageSize && nB === (pageB - 1) * pageSize) {
+    return { mode: 'offset', step: pageSize };
+  }
+  return null;
+}
+
+function diffSiblingUrlPair(urlStrA, pageA, urlStrB, pageB, pageSize) {
+  if (pageA === pageB || pageA < 1 || pageB < 1) return null;
+  let a, b;
+  try { a = new URL(urlStrA); b = new URL(urlStrB); } catch { return null; }
+  if (a.origin !== b.origin || a.hash !== b.hash) return null;
+
+  // Mode 1: Query-parameter progression (supports ANY safe param name, 1-based / 0-based / offset).
+  if (a.pathname === b.pathname) {
+    const mapA = parseRawQueryMap(a);
+    const mapB = parseRawQueryMap(b);
+    const allKeys = new Set([...mapA.keys(), ...mapB.keys()]);
+    const changed = [...allKeys].filter(k =>
+      JSON.stringify((mapA.get(k) || []).map(v => v.raw)) !== JSON.stringify((mapB.get(k) || []).map(v => v.raw)));
+    if (changed.length !== 1) return null;
+    const [key] = changed;
+    if (!isSafePaginationParamName(key)) return null;
+    const valsA = mapA.get(key) || [];
+    const valsB = mapB.get(key) || [];
+    if (valsA.length !== 1 || valsB.length !== 1) return null;
+    const prog = inferNumericProgression(valsA[0].raw, pageA, valsB[0].raw, pageB, pageSize);
+    if (!prog) return null;
+    const scope = canonicalScopeSnapshot(a, key);
+    return {
+      contract: {
+        kind: `query_${prog.mode}`,
+        key,
+        step: prog.step,
+        origin: a.origin,
+        pathname: a.pathname,
+        hash: a.hash,
+      },
+      scope,
+    };
+  }
+
+  // Mode 2: Path-segment progression (e.g. /list/2 -> /list/3, /list_2.html -> /list_3.html).
+  if (JSON.stringify(canonicalScopeSnapshot(a, null)) !== JSON.stringify(canonicalScopeSnapshot(b, null))) return null;
+  if (HIGH_RISK_ACTION_RE.test(a.pathname) || HIGH_RISK_ACTION_RE.test(b.pathname)) return null;
+  const segA = a.pathname.split('/');
+  const segB = b.pathname.split('/');
+  if (segA.length !== segB.length) return null;
+  const diffIdx = [];
+  for (let i = 0; i < segA.length; i++) {
+    if (segA[i] !== segB[i]) diffIdx.push(i);
+  }
+  if (diffIdx.length !== 1) return null;
+  const [segIdx] = diffIdx;
+  const sA = segA[segIdx];
+  const sB = segB[segIdx];
+  let pLen = 0;
+  while (pLen < sA.length && pLen < sB.length && sA[pLen] === sB[pLen]) pLen++;
+  // Backtrack prefix if it stopped mid-number.
+  while (pLen > 0 && /\d/.test(sA[pLen - 1])) pLen--;
+  let sLen = 0;
+  while (sLen < (sA.length - pLen) && sLen < (sB.length - pLen) && sA[sA.length - 1 - sLen] === sB[sB.length - 1 - sLen]) sLen++;
+  while (sLen > 0 && /\d/.test(sA[sA.length - sLen])) sLen--;
+  const prefix = sA.slice(0, pLen);
+  const suffix = sLen ? sA.slice(sA.length - sLen) : '';
+  const numA = sA.slice(pLen, sA.length - sLen);
+  const numB = sB.slice(pLen, sB.length - sLen);
+  const prog = inferNumericProgression(numA, pageA, numB, pageB, pageSize);
+  if (!prog) return null;
+  const baseSegments = segA.map((s, idx) => (idx === segIdx ? `${prefix}{page}${suffix}` : s));
+  return {
+    contract: {
+      kind: `path_${prog.mode}`,
+      segIdx,
+      prefix,
+      suffix,
+      step: prog.step,
+      baseSegments,
+      origin: a.origin,
+      pathname: a.pathname,
+      hash: a.hash,
+    },
+    scope: canonicalScopeSnapshot(a, null),
+  };
+}
+
+// Layer 1: Infer pagination contract and canonical scope purely from sibling links in the same pager container.
+function inferPagerContract(siblingLinks, nextHref, currentPage, pageSize, allowedOrigins) {
+  const byPage = new Map();
+  const candidates = Array.isArray(siblingLinks) ? [...siblingLinks] : [];
+  if (nextHref && Number.isSafeInteger(currentPage) && currentPage >= 1) {
+    candidates.push({ page: currentPage + 1, href: nextHref });
+  }
+  for (const item of candidates) {
+    if (!item || !Number.isSafeInteger(item.page) || item.page < 1 || typeof item.href !== 'string') continue;
+    if (allowedOrigins && !isWorkbenchUrlAllowed(item.href, allowedOrigins)) continue;
+    if (byPage.has(item.page)) {
+      if (byPage.get(item.page) !== item.href) return null;
+    } else {
+      byPage.set(item.page, item.href);
+    }
+  }
+  const entries = [...byPage.entries()].sort((x, y) => x[0] - y[0]);
+  if (entries.length < 2) return null;
+  const nextPage = currentPage + 1;
+  const anchorIdx = entries.findIndex(([p]) => p === nextPage);
+  const firstIdx = anchorIdx >= 0 ? anchorIdx : 0;
+  const otherIdx = firstIdx === 0 ? 1 : 0;
+  const inferred = diffSiblingUrlPair(
+    entries[firstIdx][1], entries[firstIdx][0],
+    entries[otherIdx][1], entries[otherIdx][0],
+    pageSize,
+  );
+  if (!inferred) return null;
+  // Every sibling link in the pager must agree with the inferred contract & canonical scope.
+  for (const [pg, href] of entries) {
+    if (!matchUrlAgainstContract(href, pg, inferred.contract, inferred.scope)) return null;
+  }
+  return { tier: 'sibling_inferred', ...inferred };
+}
+
+function formValuesMatchQuery(formVals, queryEntries) {
+  if (!Array.isArray(formVals) || !formVals.length) return false;
+  const decoded = decodeValueList(queryEntries);
+  if (decoded.some(v => v === null || v.includes('\uFFFD'))) return false;
+  if (formVals.length !== decoded.length) return false;
+  const a = [...formVals].map(v => String(v).trim()).sort();
+  const b = [...decoded].map(v => String(v).trim()).sort();
+  return a.every((v, i) => v === b[i]);
+}
+
+function formConflictsWithQuery(queryFormValues, key, queryEntries) {
+  if (!queryFormValues || !Object.hasOwn(queryFormValues, key)) return false;
+  const decoded = decodeValueList(queryEntries);
+  // Non-UTF-8 (e.g. GBK) encoded query bytes cannot be safely compared as UTF-8 strings against DOM values;
+  // sibling consistency + totalRows/columns checks still guard against drift.
+  if (decoded.some(v => v === null || v.includes('\uFFFD'))) return false;
+  return !formValuesMatchQuery(queryFormValues[key], queryEntries);
+}
+
+// Validate adopting initial page-1 -> page-2 query scope without permitting filter drift or high-risk params.
+function validateInitialScopeAdoption(beforeUrlObj, afterUrlObj, excludeKey, options = {}) {
+  const { siblingProven = false, queryFormValues = null, page1Count = 0 } = options;
+  const beforeMap = parseRawQueryMap(beforeUrlObj);
+  const afterMap = parseRawQueryMap(afterUrlObj);
+  const addedKeys = [];
+
+  // 1. Every existing non-pagination param already in Page 1's URL MUST be preserved identically.
+  for (const [key, bEntries] of beforeMap.entries()) {
+    if (excludeKey !== null && key === excludeKey) continue;
+    const bRaws = bEntries.map(e => e.raw);
+    const aEntries = afterMap.get(key) || [];
+    const aRaws = aEntries.map(e => e.raw);
+    if (JSON.stringify(bRaws) === JSON.stringify(aRaws)) continue;
+    // Dropping an empty param (k="") or identity placeholder is harmless; altering any non-empty filter is forbidden.
+    if (!aRaws.length && (bRaws.every(v => v === '') || isIdentityPlaceholderParam(key, bRaws))) continue;
+    return { ok: false, changedKeys: [key] };
+  }
+
+  // 2. Every NEW non-pagination param appearing on Page 2 must pass strict safety & scope-drift checks.
+  for (const [key, aEntries] of afterMap.entries()) {
+    if (excludeKey !== null && key === excludeKey) continue;
+    if (beforeMap.has(key)) continue;
+    addedKeys.push(key);
+    if (HIGH_RISK_QUERY_KEY_RE.test(key) || SECRET_JSON_KEY_RE.test(key)) {
+      return { ok: false, changedKeys: addedKeys };
+    }
+    const aRaws = aEntries.map(e => e.raw);
+    const aDecoded = decodeValueList(aEntries);
+    const isHarmless =
+      isIdentityPlaceholderParam(key, aRaws) ||
+      aRaws.every(v => v === '') ||
+      (PAGE_SIZE_PARAM_KEYS.has(key.toLowerCase()) && aRaws.length === 1 && /^\d+$/.test(aRaws[0]) &&
+        Number(aRaws[0]) >= Math.max(1, page1Count));
+    if (isHarmless) continue;
+    if (siblingProven) {
+      // Sibling links proved this exact filter set is the pager's canonical scope (e.g. POST-filtered JSP list);
+      // reject only if a visible search form control on the page explicitly contradicts the value.
+      if (formConflictsWithQuery(queryFormValues, key, aEntries)) {
+        return { ok: false, changedKeys: addedKeys };
+      }
+      continue;
+    }
+    // Layer 2 (single link, no siblings): non-harmless new filter MUST be explicitly corroborated by the page form.
+    if (queryFormValues && Object.hasOwn(queryFormValues, key) && formValuesMatchQuery(queryFormValues[key], aEntries)) {
+      continue;
+    }
+    if (aDecoded.some(v => v === null)) {
+      return { ok: false, changedKeys: addedKeys };
+    }
+    return { ok: false, changedKeys: addedKeys };
+  }
+
+  return { ok: true, changedKeys: addedKeys };
+}
+
+// Unified Layer 1 + Layer 2 page transition matcher.
+// Returns { contract, scope, tier, key } or null on scope mismatch.
+function matchPageTransition(before, after, current, state = {}, context = {}) {
+  if (!before || !after || before === after) return null;
+  let a, b;
+  try { a = new URL(before); b = new URL(after); } catch { return null; }
+  if (a.origin !== b.origin || a.hash !== b.hash) return null;
+  if (HIGH_RISK_ACTION_RE.test(b.pathname)) return null;
+
+  const { siblingLinks = null, queryFormValues = null, pageSize = 0, allowedOrigins = null } = context;
+
+  // Fast path: contract already locked from Page 1 -> Page 2. Zero scope drift allowed!
+  if (state.contract) {
+    if (!matchUrlAgainstContract(after, current + 1, state.contract, state.scope)) return null;
+    return {
+      contract: state.contract,
+      scope: state.scope,
+      tier: state.tier || 'locked',
+      key: state.contract.key || `${state.contract.kind}:${state.contract.segIdx}`,
+    };
+  }
+
+  // Layer 1: Self-proving sibling pager contract (supports ANY safe param name, 1-based / 0-based / offset / path).
+  const siblingInferred = inferPagerContract(siblingLinks, after, current, pageSize, allowedOrigins);
+  if (siblingInferred && matchUrlAgainstContract(after, current + 1, siblingInferred.contract, siblingInferred.scope)) {
+    const { contract, scope } = siblingInferred;
+    if (contract.kind.startsWith('query_')) {
+      if (a.pathname !== contract.pathname) return null;
+      if (current === 1) {
+        const adopted = validateInitialScopeAdoption(a, b, contract.key, {
+          siblingProven: true, queryFormValues, page1Count: pageSize,
+        });
+        if (!adopted.ok) return null;
+      } else {
+        if (JSON.stringify(canonicalScopeSnapshot(a, contract.key)) !== JSON.stringify(scope)) return null;
+      }
+      const fromEntries = parseRawQueryMap(a).get(contract.key) || [];
+      const expectedFrom = expectedPageParamValue(contract, current);
+      if (fromEntries.length > 1) return null;
+      if (fromEntries.length === 1 && fromEntries[0].raw !== expectedFrom) return null;
+      if (!fromEntries.length && current !== 1) return null;
+      return { contract, scope, tier: 'sibling_inferred', key: contract.key };
+    }
+    // Path-based sibling contract: verify before URL is same canonical resource and query scope adopts safely.
+    if (canonicalResourcePath(before, contract) !== canonicalResourcePath(after, contract)) return null;
+    if (current === 1) {
+      const adopted = validateInitialScopeAdoption(a, b, null, {
+        siblingProven: true, queryFormValues, page1Count: pageSize,
+      });
+      if (!adopted.ok) return null;
+    } else {
+      if (JSON.stringify(canonicalScopeSnapshot(a, null)) !== JSON.stringify(scope)) return null;
+    }
+    return { contract, scope, tier: 'sibling_inferred', key: `${contract.kind}:${contract.segIdx}` };
+  }
+
+  // Layer 2: Single-link fallback (expanded standard page/offset parameter keys + safe initial scope adoption).
+  if (a.pathname === b.pathname) {
+    const mapA = parseRawQueryMap(a);
+    const mapB = parseRawQueryMap(b);
+    const allKeys = new Set([...mapA.keys(), ...mapB.keys()]);
+    const changed = [...allKeys].filter(k =>
+      JSON.stringify((mapA.get(k) || []).map(v => v.raw)) !== JSON.stringify((mapB.get(k) || []).map(v => v.raw)));
+    const pageCandidates = [];
+    for (const key of changed) {
+      const lower = key.toLowerCase();
+      if (!PAGE_NUMBER_KEYS.has(lower) && !OFFSET_PARAM_KEYS.has(lower)) continue;
+      const fromEntries = mapA.get(key) || [];
+      const toEntries = mapB.get(key) || [];
+      if (fromEntries.length > 1 || toEntries.length !== 1 || !/^\d+$/.test(toEntries[0].raw)) continue;
+      const toVal = Number(toEntries[0].raw);
+      const hasFrom = fromEntries.length === 1;
+      if (hasFrom && !/^\d+$/.test(fromEntries[0].raw)) continue;
+      const fromVal = hasFrom ? Number(fromEntries[0].raw) : null;
+
+      if (PAGE_NUMBER_KEYS.has(lower)) {
+        if (toVal === current + 1 && (!hasFrom ? current === 1 : fromVal === current)) {
+          pageCandidates.push({ key, kind: 'query_1based', step: 1 });
+        } else if (toVal === current && hasFrom && fromVal === current - 1) {
+          pageCandidates.push({ key, kind: 'query_0based', step: 1 });
+        }
+      } else if (OFFSET_PARAM_KEYS.has(lower) && pageSize > 0) {
+        if (toVal === current * pageSize && (!hasFrom ? current === 1 : fromVal === (current - 1) * pageSize)) {
+          pageCandidates.push({ key, kind: 'query_offset', step: pageSize });
+        }
+      }
+    }
+    if (pageCandidates.length !== 1) return null;
+    const picked = pageCandidates[0];
+    // Reject conflicting duplicate page parameters (e.g. both page=2 and pageNo=1 present simultaneously).
+    if ([...allKeys].some(k => k !== picked.key && (PAGE_NUMBER_KEYS.has(k.toLowerCase()) || OFFSET_PARAM_KEYS.has(k.toLowerCase())))) {
+      return null;
+    }
+    if (current === 1) {
+      const adopted = validateInitialScopeAdoption(a, b, picked.key, {
+        siblingProven: false, queryFormValues, page1Count: pageSize,
+      });
+      if (!adopted.ok) return null;
+    } else if (changed.length !== 1) {
+      return null;
+    }
+    const contract = {
+      kind: picked.kind,
+      key: picked.key,
+      step: picked.step,
+      origin: a.origin,
+      pathname: a.pathname,
+      hash: a.hash,
+    };
+    const scope = canonicalScopeSnapshot(b, picked.key);
+    return { contract, scope, tier: 'single_link', key: picked.key };
+  }
+
+  // Layer 2 path fallback: /list/1 -> /list/2, /list -> /list/2, /list/ -> /list/2, or /list -> /list/page/2.
+  const segA = a.pathname.split('/');
+  const cleanSegA = a.pathname.length > 1 && a.pathname.endsWith('/') ? segA.slice(0, -1) : segA;
+  const segB = b.pathname.split('/');
+  let pathContract = null;
+  if (segA.length === segB.length) {
+    const inferred = diffSiblingUrlPair(before, current, after, current + 1, pageSize);
+    if (inferred && inferred.contract.kind.startsWith('path_')) pathContract = inferred.contract;
+  }
+  if (!pathContract && current === 1 && segB.length === cleanSegA.length + 1 &&
+      cleanSegA.every((s, idx) => s === segB[idx]) && segB[segB.length - 1] === '2') {
+    pathContract = {
+      kind: 'path_1based', segIdx: segB.length - 1, prefix: '', suffix: '', step: 1,
+      baseSegments: [...cleanSegA, '{page}'], origin: a.origin, pathname: b.pathname, hash: a.hash,
+    };
+  } else if (!pathContract && current === 1 && segB.length === cleanSegA.length + 2 &&
+      cleanSegA.every((s, idx) => s === segB[idx]) && /^(?:page|p)$/i.test(segB[cleanSegA.length]) && segB[segB.length + 1] === '2') {
+    pathContract = {
+      kind: 'path_1based', segIdx: segB.length - 1, prefix: '', suffix: '', step: 1,
+      baseSegments: [...cleanSegA, segB[cleanSegA.length], '{page}'], origin: a.origin, pathname: b.pathname, hash: a.hash,
+    };
+  }
+  if (pathContract) {
+    if (current === 1) {
+      const adopted = validateInitialScopeAdoption(a, b, null, {
+        siblingProven: false, queryFormValues, page1Count: pageSize,
+      });
+      if (!adopted.ok) return null;
+    } else if (JSON.stringify(canonicalScopeSnapshot(a, null)) !== JSON.stringify(canonicalScopeSnapshot(b, null))) {
+      return null;
+    }
+    return {
+      contract: pathContract,
+      scope: canonicalScopeSnapshot(b, null),
+      tier: 'single_link_path',
+      key: `${pathContract.kind}:${pathContract.segIdx}`,
+    };
+  }
+  return null;
+}
+
+function classifyPageTransition(before, observation, state = {}) {
+  const obsPage = observation?.page ?? null;
+  const obsKeys = Array.isArray(observation?.keys) ? observation.keys : [];
+  const obsQuery = observation?.query ?? null;
+  const obsQgen = observation?.queryGen ?? null;
+  const busy = Boolean(observation?.busy);
+
+  if (!before) {
+    if (obsPage !== null && obsPage !== 1) {
+      return { decision: 'blocked', reason: 'COLLECTION_START_REQUIRED' };
+    }
+    if (busy) {
+      state.lastSig = null;
+      state.stableHits = 0;
+      return { decision: 'wait', reason: null };
+    }
+    return { decision: 'advanced', reason: null };
+  }
+
+  const prevQgen = before.queryGen ?? null;
+  if (Number.isInteger(prevQgen) && Number.isInteger(obsQgen) && obsQgen < prevQgen) {
+    return { decision: 'blocked', reason: 'STALE_QUERY_RESPONSE' };
+  }
+  if (before.query != null && obsQuery != null && obsQuery !== before.query) {
+    return { decision: 'blocked', reason: 'COLLECTION_SCOPE_MISMATCH' };
+  }
+
+  const prevPage = before.page ?? null;
+  const prevKeys = Array.isArray(before.keys) ? before.keys : [];
+  const seenPages = new Set(Array.isArray(before.seenPages) ? before.seenPages : (prevPage !== null ? [prevPage] : []));
+  const seenKeys = new Set(Array.isArray(before.seenKeys) ? before.seenKeys : prevKeys);
+
+  const pageChanged = prevPage !== null && obsPage !== null && obsPage !== prevPage;
+  const keysChanged = JSON.stringify(obsKeys) !== JSON.stringify(prevKeys);
+
+  if (busy || (!pageChanged && !keysChanged) || (pageChanged && !keysChanged && prevKeys.length > 0)) {
+    state.lastSig = null;
+    state.stableHits = 0;
+    return { decision: 'wait', reason: null };
+  }
+
+  if (prevPage !== null && obsPage !== null && (obsPage !== prevPage + 1 || seenPages.has(obsPage))) {
+    return { decision: 'blocked', reason: 'COLLECTION_PAGE_GAP' };
+  }
+
+  if (new Set(obsKeys).size !== obsKeys.length || obsKeys.some((k) => seenKeys.has(k))) {
+    return { decision: 'blocked', reason: 'COLLECTION_DUPLICATE_KEY' };
+  }
+
+  const sig = JSON.stringify([obsPage, obsKeys]);
+  if (state.lastSig === sig) {
+    state.stableHits = (state.stableHits || 0) + 1;
+  } else {
+    state.lastSig = sig;
+    state.stableHits = 1;
+  }
+  if (state.stableHits >= 2) {
+    return { decision: 'advanced', reason: null };
+  }
+  return { decision: 'wait', reason: null };
+}
 
 function pageTransition(before, after, current, parameter) {
-  if (before === after) return null;
-  const a = new URL(before);
-  const b = new URL(after);
-  if (a.origin !== b.origin || a.pathname !== b.pathname || a.hash !== b.hash) return null;
-  const keys = new Set([...a.searchParams.keys(), ...b.searchParams.keys()]);
-  const changed = [...keys].filter(key =>
-    JSON.stringify(a.searchParams.getAll(key)) !== JSON.stringify(b.searchParams.getAll(key)));
-  if (changed.length !== 1 || (parameter && parameter !== changed[0])) return null;
-  const [key] = changed;
-  if (!PAGE_NUMBER_KEYS.has(key.toLowerCase()) ||
-      [...keys].some(k => k !== key && (PAGE_NUMBER_KEYS.has(k.toLowerCase()) || ALLOWED_PAGE_PARAM_KEYS.has(k.toLowerCase())))) return null;
-  const from = a.searchParams.getAll(key);
-  const to = b.searchParams.getAll(key);
-  if (!key || from.length > 1 || to.length !== 1 || !/^\d+$/.test(to[0]) || Number(to[0]) !== current + 1 ||
-      (from.length ? !/^\d+$/.test(from[0]) || Number(from[0]) !== current : current !== 1)) return null;
-  return key;
+  const matched = matchPageTransition(before, after, current, {}, {});
+  if (!matched) return null;
+  if (parameter && matched.key !== parameter) return null;
+  return matched.key;
+}
+
+// L1 deterministic pagination target preparation (runs inside target document).
+// Centers the pager target within both viewport and scrollable ancestors, and performs
+// one bounded avoidance scroll if a non-modal fixed/sticky top or bottom chrome bar covers it.
+function preparePagerTargetDom({ target }) {
+  if (!target || !target.isConnected) return { scrollAction: 'none' };
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 1024;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 768;
+  const MODAL_SEL = [
+    '[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]', 'dialog[open]',
+    '.el-dialog__wrapper', '.el-overlay', '.el-message-box__wrapper',
+    '.ant-modal-wrap', '.ant-modal-mask', '.v-modal', '.modal.show', '.modal.in',
+    '.layui-layer-shade', '.layui-layer-dialog',
+    '.el-loading-mask', '.ant-spin-spinning', '.ivu-spin-show-text', '[aria-busy="true"]',
+  ].join(',');
+  const INTERACTIVE_SEL = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[onclick],[tabindex]:not([tabindex="-1"])';
+  const trustedMask = globalThis.__workpalTrustedMask;
+  const activeGen = globalThis.__workpalAutomationGuard?.generation
+    ? String(globalThis.__workpalAutomationGuard.generation) : '';
+  const isTrustedMask = (hit) => {
+    if (!hit || !trustedMask || hit !== trustedMask.node) return false;
+    if (activeGen && trustedMask.generation && trustedMask.generation !== activeGen) return false;
+    return true;
+  };
+  const reaches = (hit) => Boolean(hit && (hit === target || target.contains(hit)));
+  const getClippedFragments = (el) => {
+    const bounds = el.getBoundingClientRect();
+    if (!(bounds.width > 0 && bounds.height > 0)) return [];
+    let clipLeft = 0, clipTop = 0, clipRight = vw, clipBottom = vh;
+    let anc = el.parentElement;
+    for (let d = 0; anc && anc !== document.documentElement && d < 16; d++, anc = anc.parentElement) {
+      try {
+        const st = getComputedStyle(anc);
+        if (/(?:auto|scroll|hidden|clip)/.test(`${st.overflowX} ${st.overflowY}`)) {
+          const ar = anc.getBoundingClientRect();
+          clipLeft = Math.max(clipLeft, ar.left);
+          clipTop = Math.max(clipTop, ar.top);
+          clipRight = Math.min(clipRight, ar.right);
+          clipBottom = Math.min(clipBottom, ar.bottom);
+        }
+      } catch { /* ignore */ }
+    }
+    const raw = typeof el.getClientRects === 'function' ? Array.from(el.getClientRects()) : [bounds];
+    const frags = raw.filter(r => r && r.width > 0 && r.height > 0);
+    const list = frags.length ? frags : [bounds];
+    const out = [];
+    for (const f of list) {
+      const l = Math.max(f.left, clipLeft);
+      const t = Math.max(f.top, clipTop);
+      const r = Math.min(f.right, clipRight);
+      const b = Math.min(f.bottom, clipBottom);
+      if (r - l >= 1 && b - t >= 1) out.push({ left: l, top: t, width: r - l, height: b - t });
+    }
+    return out;
+  };
+  const hitStackAt = (x, y) => {
+    if (typeof document.elementsFromPoint === 'function') {
+      return (document.elementsFromPoint(x, y) || []).filter(el => !isTrustedMask(el));
+    }
+    const single = document.elementFromPoint(x, y);
+    return single && !isTrustedMask(single) ? [single] : [];
+  };
+  const offsets = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.25], [0.75, 0.25]];
+  const probe = () => {
+    const frags = getClippedFragments(target);
+    let blocker = null;
+    for (const frag of frags) {
+      for (const [fx, fy] of offsets) {
+        const stack = hitStackAt(frag.left + frag.width * fx, frag.top + frag.height * fy);
+        const topEl = stack[0] || null;
+        if (reaches(topEl)) return { reachable: true, blocker: null };
+        if (!blocker && topEl) blocker = topEl;
+      }
+    }
+    return { reachable: false, blocker };
+  };
+  const findFixedEdgeChrome = (el) => {
+    if (!el || el.closest?.(INTERACTIVE_SEL)) return null;
+    let cur = el;
+    for (let d = 0; cur && cur !== document.body && cur !== document.documentElement && d < 8; d++, cur = cur.parentElement) {
+      if (cur.matches?.(MODAL_SEL)) return null;
+      let st;
+      try { st = getComputedStyle(cur); } catch { return null; }
+      if (st.position === 'fixed' || st.position === 'sticky') {
+        const r = cur.getBoundingClientRect();
+        if (!(r.height > 0 && r.height <= 140 && r.height <= vh * 0.25)) return null;
+        if (cur.querySelector?.(MODAL_SEL)) return null;
+        if (r.top <= 8 && r.bottom <= vh * 0.28) return { edge: 'top', rect: r };
+        if (r.bottom >= vh - 8 && r.top >= vh * 0.72) return { edge: 'bottom', rect: r };
+        return null;
+      }
+    }
+    return null;
+  };
+
+  if (probe().reachable) return { scrollAction: 'none' };
+
+  try {
+    target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  } catch {
+    try { target.scrollIntoView(true); } catch { /* ignore */ }
+  }
+  let anc = target.parentElement;
+  for (let d = 0; anc && anc !== document.documentElement && d < 12; d++, anc = anc.parentElement) {
+    try {
+      const st = getComputedStyle(anc);
+      const ar = anc.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      if (/(?:auto|scroll)/.test(st.overflowY) && anc.scrollHeight > anc.clientHeight) {
+        if (tr.top < ar.top + 4 || tr.bottom > ar.bottom - 4) {
+          anc.scrollTop += (tr.top + tr.height / 2) - (ar.top + ar.height / 2);
+        }
+      }
+      if (/(?:auto|scroll)/.test(st.overflowX) && anc.scrollWidth > anc.clientWidth) {
+        if (tr.left < ar.left + 4 || tr.right > ar.right - 4) {
+          anc.scrollLeft += (tr.left + tr.width / 2) - (ar.left + ar.width / 2);
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const afterCenter = probe();
+  if (afterCenter.reachable) return { scrollAction: 'center_scroll' };
+
+  const chrome = findFixedEdgeChrome(afterCenter.blocker);
+  if (chrome) {
+    const tr = target.getBoundingClientRect();
+    const delta = chrome.edge === 'bottom'
+      ? Math.ceil(tr.bottom - chrome.rect.top + 16)
+      : -Math.ceil(chrome.rect.bottom - tr.top + 16);
+    if (delta !== 0) {
+      let scrolled = false;
+      let scroller = target.parentElement;
+      for (let d = 0; scroller && scroller !== document.documentElement && d < 12; d++, scroller = scroller.parentElement) {
+        try {
+          const st = getComputedStyle(scroller);
+          if (/(?:auto|scroll)/.test(st.overflowY) && scroller.scrollHeight > scroller.clientHeight) {
+            const before = scroller.scrollTop;
+            scroller.scrollTop += delta;
+            if (scroller.scrollTop !== before) {
+              scrolled = true;
+              break;
+            }
+          }
+        } catch { /* ignore */ }
+      }
+      if (!scrolled && typeof window.scrollBy === 'function') {
+        window.scrollBy(0, delta);
+      }
+      return { scrollAction: 'avoid_fixed_bar' };
+    }
+  }
+  return { scrollAction: 'center_scroll' };
+}
+
+// L1 deterministic pagination target liveness & occlusion verification (runs inside target document).
+// Strictly blocks real modals, overlays, loading masks, interactive occluders, offscreen/clip traps,
+// and detached/replaced targets, while avoiding false positives from fixed top/bottom chrome bars
+// or narrow-viewport layout clipping (e.g. side-by-side AI drawer) when no modal blocks the page.
+function verifyPagerTargetDom({ target, table, scoped }, { other, formSelector = '', checkDisabled = false, requireScopedContains = false } = {}) {
+  if (!other || target !== other.target || table !== other.table || scoped !== other.scoped) {
+    return { ok: false, subReason: 'node_replaced' };
+  }
+  if (!target.isConnected || !table?.isConnected) {
+    return { ok: false, subReason: 'node_detached' };
+  }
+  if (requireScopedContains && !scoped?.contains(target)) {
+    return { ok: false, subReason: 'outside_scope' };
+  }
+  const rowEl = target.closest('tr, [role="row"]');
+  if (rowEl) {
+    const isAriaRow = rowEl.getAttribute?.('role') === 'row';
+    const rowTable = rowEl.closest?.('table');
+    const inOuterLayoutTable = !isAriaRow && Boolean(rowTable && rowTable !== table && rowTable.contains(table));
+    const inTableFooter = !isAriaRow && Boolean(target.closest('tfoot'));
+    if (!inOuterLayoutTable && !inTableFooter) {
+      return { ok: false, subReason: 'inside_row' };
+    }
+  }
+  if (checkDisabled && (target.disabled ||
+      target.closest('[aria-disabled="true"], .disabled, .is-disabled, .ant-pagination-disabled, .layui-disabled'))) {
+    return { ok: false, subReason: 'target_disabled' };
+  }
+  if (!target.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+    return { ok: false, subReason: 'not_visible' };
+  }
+  if (formSelector) {
+    const forms = [...document.querySelectorAll(formSelector)];
+    if (forms.length !== 1 || !forms[0].contains(target)) {
+      return { ok: false, subReason: 'form_mismatch' };
+    }
+  }
+  const rect = target.getBoundingClientRect();
+  if (!(rect.width > 0 && rect.height > 0)) {
+    return { ok: false, subReason: 'zero_bounds' };
+  }
+
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 1024;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 768;
+  const baseMeta = {
+    rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+    viewport: { w: Math.round(vw), h: Math.round(vh) },
+  };
+  const MODAL_SEL = [
+    '[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]', 'dialog[open]',
+    '.el-dialog__wrapper', '.el-overlay', '.el-message-box__wrapper',
+    '.ant-modal-wrap', '.ant-modal-mask', '.v-modal', '.modal.show', '.modal.in',
+    '.layui-layer-shade', '.layui-layer-dialog',
+    '.el-loading-mask', '.ant-spin-spinning', '.ivu-spin-show-text', '[aria-busy="true"]',
+  ].join(',');
+  const INTERACTIVE_SEL = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[onclick],[tabindex]:not([tabindex="-1"])';
+  const trustedMask = globalThis.__workpalTrustedMask;
+  const activeGen = globalThis.__workpalAutomationGuard?.generation
+    ? String(globalThis.__workpalAutomationGuard.generation) : '';
+  const isTrustedMask = (hit) => {
+    if (!hit || !trustedMask || hit !== trustedMask.node) return false;
+    if (activeGen && trustedMask.generation && trustedMask.generation !== activeGen) return false;
+    return true;
+  };
+  const reaches = (hit) => Boolean(hit && (hit === target || target.contains(hit)));
+  const blockerMeta = (el) => {
+    if (!el) return {};
+    let pos = '';
+    try { pos = getComputedStyle(el).position || ''; } catch { /* ignore */ }
+    return {
+      hitTag: String(el.tagName || '').toLowerCase(),
+      ...(el.getAttribute?.('role') ? { hitRole: String(el.getAttribute('role')).slice(0, 32) } : {}),
+      ...(pos ? { hitPos: pos } : {}),
+    };
+  };
+  const hitStackAt = (x, y) => {
+    if (typeof document.elementsFromPoint === 'function') {
+      return (document.elementsFromPoint(x, y) || []).filter(el => !isTrustedMask(el));
+    }
+    const single = document.elementFromPoint(x, y);
+    return single && !isTrustedMask(single) ? [single] : [];
+  };
+  const isNonInteractiveEdgeChrome = (el) => {
+    if (!el || el.closest?.(INTERACTIVE_SEL)) return false;
+    let cur = el;
+    for (let d = 0; cur && cur !== document.body && cur !== document.documentElement && d < 8; d++, cur = cur.parentElement) {
+      if (cur.matches?.(MODAL_SEL)) return false;
+      let st;
+      try { st = getComputedStyle(cur); } catch { return false; }
+      if (st.position === 'fixed' || st.position === 'sticky') {
+        const r = cur.getBoundingClientRect();
+        if (!(r.height > 0 && r.height <= 140 && r.height <= vh * 0.25)) return false;
+        if (cur.querySelector?.(MODAL_SEL)) return false;
+        const hugsTop = r.top <= 8 && r.bottom <= vh * 0.28;
+        const hugsBottom = r.bottom >= vh - 8 && r.top >= vh * 0.72;
+        return hugsTop || hugsBottom;
+      }
+    }
+    return false;
+  };
+
+  let clipLeft = 0, clipTop = 0, clipRight = vw, clipBottom = vh;
+  let smallClipTrap = false;
+  let clippedByWideShell = false;
+  let anc = target.parentElement;
+  for (let d = 0; anc && anc !== document.documentElement && d < 16; d++, anc = anc.parentElement) {
+    try {
+      const st = getComputedStyle(anc);
+      if (/(?:auto|scroll|hidden|clip)/.test(`${st.overflowX} ${st.overflowY}`)) {
+        const ar = anc.getBoundingClientRect();
+        const clipsX = /(?:hidden|clip)/.test(st.overflowX) && (rect.right > ar.right + 1 || rect.left < ar.left - 1);
+        const clipsY = /(?:hidden|clip)/.test(st.overflowY) && (rect.bottom > ar.bottom + 1 || rect.top < ar.top - 1);
+        if (clipsX || clipsY) {
+          if (ar.width < Math.min(240, vw * 0.5) || ar.height < 60) smallClipTrap = true;
+          else clippedByWideShell = true;
+        }
+        clipLeft = Math.max(clipLeft, ar.left);
+        clipTop = Math.max(clipTop, ar.top);
+        clipRight = Math.min(clipRight, ar.right);
+        clipBottom = Math.min(clipBottom, ar.bottom);
+      }
+    } catch { /* ignore */ }
+  }
+
+  const rawRects = typeof target.getClientRects === 'function' ? Array.from(target.getClientRects()) : [rect];
+  const validFragments = rawRects.filter(r => r && r.width > 0 && r.height > 0);
+  const fragments = validFragments.length ? validFragments : [rect];
+  const clippedFragments = [];
+  for (const f of fragments) {
+    const l = Math.max(f.left, clipLeft);
+    const t = Math.max(f.top, clipTop);
+    const r = Math.min(f.right, clipRight);
+    const b = Math.min(f.bottom, clipBottom);
+    if (r - l >= 1 && b - t >= 1) {
+      clippedFragments.push({ left: l, top: t, width: r - l, height: b - t });
+    }
+  }
+
+  const offsets = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.25], [0.75, 0.25]];
+  let firstBlocker = null;
+  let interactiveBlocker = null;
+  let sawEdgeChromeBypass = false;
+  for (const frag of clippedFragments) {
+    for (const [fx, fy] of offsets) {
+      const stack = hitStackAt(frag.left + frag.width * fx, frag.top + frag.height * fy);
+      const topEl = stack[0] || null;
+      if (reaches(topEl)) return { ok: true, subReason: 'reachable' };
+      if (!firstBlocker && topEl) firstBlocker = topEl;
+      if (topEl && !topEl.contains(target) && topEl.closest?.(INTERACTIVE_SEL)) {
+        interactiveBlocker ||= topEl;
+      }
+      const targetIdx = stack.findIndex(el => reaches(el));
+      if (targetIdx > 0) {
+        const above = stack.slice(0, targetIdx);
+        if (above.every(el => isNonInteractiveEdgeChrome(el))) {
+          sawEdgeChromeBypass = true;
+        }
+      }
+    }
+  }
+
+  const hasBlockingModalOverlay = () => {
+    try {
+      for (const el of document.querySelectorAll(MODAL_SEL)) {
+        if (isTrustedMask(el) || el.contains(target)) continue;
+        const st = getComputedStyle(el);
+        if (st.pointerEvents === 'none') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        return el;
+      }
+    } catch { /* ignore */ }
+    const grid = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
+    for (const [gx, gy] of grid) {
+      const stack = hitStackAt(vw * gx, vh * gy);
+      const topEl = stack[0];
+      if (!topEl || topEl === document.body || topEl === document.documentElement) continue;
+      let cur = topEl;
+      for (let d = 0; cur && cur !== document.body && cur !== document.documentElement && d < 6; d++, cur = cur.parentElement) {
+        if (isTrustedMask(cur) || cur.contains(target)) break;
+        let st;
+        try { st = getComputedStyle(cur); } catch { break; }
+        if (st.pointerEvents === 'none') continue;
+        if (st.position === 'fixed' || st.position === 'sticky') {
+          const r = cur.getBoundingClientRect();
+          if (r.width * r.height >= 0.45 * vw * vh) return cur;
+        }
+      }
+    }
+    const tr = table.getBoundingClientRect();
+    const tl = Math.max(tr.left, 0), tt = Math.max(tr.top, 0);
+    const tri = Math.min(tr.right, vw), tb = Math.min(tr.bottom, vh);
+    if (tri - tl >= 4 && tb - tt >= 4) {
+      const tHit = hitStackAt((tl + tri) / 2, (tt + tb) / 2)[0] || null;
+      const tableWrap = table.closest?.('.el-table, .ant-table, .vxe-table') || null;
+      const sameTableWrap = Boolean(tableWrap && tHit && tHit.closest?.('.el-table, .ant-table, .vxe-table') === tableWrap);
+      if (tHit && tHit !== table && !table.contains(tHit) && !tHit.contains(table) && !sameTableWrap && !isNonInteractiveEdgeChrome(tHit)) {
+        let cur = tHit;
+        for (let d = 0; cur && cur !== document.body && cur !== document.documentElement && d < 6; d++, cur = cur.parentElement) {
+          let st;
+          try { st = getComputedStyle(cur); } catch { break; }
+          if (cur.matches?.(MODAL_SEL) || st.position === 'fixed' || st.position === 'absolute') {
+            return cur;
+          }
+        }
+      }
+    }
+    return null;
+  };
+
+  const modalBlocker = hasBlockingModalOverlay();
+  if (modalBlocker) {
+    return { ok: false, subReason: 'modal_occluded', meta: { ...baseMeta, ...blockerMeta(modalBlocker) } };
+  }
+
+  if (clippedFragments.length > 0) {
+    if (interactiveBlocker) {
+      return { ok: false, subReason: 'interactive_occluded', meta: { ...baseMeta, ...blockerMeta(interactiveBlocker) } };
+    }
+    if (sawEdgeChromeBypass) {
+      return { ok: true, subReason: 'fixed_bar_bypass', meta: { ...baseMeta, ...blockerMeta(firstBlocker) } };
+    }
+    return { ok: false, subReason: 'occluded', meta: { ...baseMeta, ...blockerMeta(firstBlocker) } };
+  }
+
+  const tableRect = table.getBoundingClientRect();
+  const inNormalLayout = rect.left >= -200 && rect.top >= -200 &&
+    rect.left <= Math.max(vw, tableRect.right) + 400 &&
+    rect.top <= Math.max(vh, tableRect.bottom) + 400;
+  const clippedByViewportOrShell = !smallClipTrap &&
+    (rect.right > vw || rect.left < 0 || rect.bottom > vh || rect.top < 0 || clippedByWideShell);
+  if (inNormalLayout && clippedByViewportOrShell) {
+    return { ok: true, subReason: 'viewport_clip_bypass', meta: baseMeta };
+  }
+  return { ok: false, subReason: 'clipped_or_offscreen', meta: baseMeta };
+}
+
+// L2 high-risk / auth / business-action modal text guard (shared by DOM notice dismissal & native dialog guard).
+const HIGH_RISK_DIALOG_TEXT_RE = /(登录已过期|登录超时|会话过期|重新登录|请先登录|身份验证|安全验证|验证码|图形码|滑块验证|短信验证|密码|二次确认|确认删除|彻底删除|不可恢复|确认提交|确认审批|审批通过|确认驳回|确认作废|确认注销|确认支付|立即支付|确认付款|打款|转账|提现|退款|扣款|归档并关闭|session\s*expired|sign\s*in|log\s*in|log\s*out|password|captcha|otp|verify\s*code|confirm\s*delete|permanently\s*delete|confirm\s*payment|confirm\s*submit|approve|reject)/i;
+
+// L2 safe notice-dialog dismissal (runs inside target document).
+// Strictly limited to non-interactive, non-auth, non-form, low-risk announcement/notice modals.
+// Never clicks buttons inside POST/submit forms or dialogs containing inputs, passwords, or high-risk text.
+function dismissSafeNoticeDialogDom({ highRiskTextSource, highRiskActionSource }) {
+  const highRiskTextRe = new RegExp(highRiskTextSource, 'i');
+  const highRiskActionRe = new RegExp(highRiskActionSource, 'i');
+  const SAFE_DISMISS_LABEL_RE = /^(?:确定|确认|好的|知道了|我知道了|关闭|关掉|取消|暂不提醒|不再提示|稍后再说|跳过|ok|confirm|got\s*it|close|dismiss|cancel|×|✕|✖|x)$/i;
+  const NOTICE_MODAL_SEL = [
+    '[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]', 'dialog[open]',
+    '.el-dialog__wrapper', '.el-overlay', '.el-message-box__wrapper',
+    '.ant-modal-wrap', '.modal.show', '.modal.in', '.layui-layer-dialog', '.layui-layer',
+  ].join(',');
+  const LOADING_SEL = '.el-loading-mask,.ant-spin-spinning,.ivu-spin-show-text,[aria-busy="true"]';
+  const trustedMask = globalThis.__workpalTrustedMask;
+  const activeGen = globalThis.__workpalAutomationGuard?.generation
+    ? String(globalThis.__workpalAutomationGuard.generation) : '';
+  const isTrustedMask = (el) => {
+    if (!el || !trustedMask || el !== trustedMask.node) return false;
+    if (activeGen && trustedMask.generation && trustedMask.generation !== activeGen) return false;
+    return true;
+  };
+  const isVisibleEl = (el) => {
+    if (!el || !el.isConnected) return false;
+    let st;
+    try { st = getComputedStyle(el); } catch { return false; }
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    return true;
+  };
+
+  if ([...document.querySelectorAll(LOADING_SEL)].some(el => !isTrustedMask(el) && isVisibleEl(el))) {
+    return { dismissed: false, refuseReason: 'loading_active' };
+  }
+
+  const modals = [...document.querySelectorAll(NOTICE_MODAL_SEL)]
+    .map((el, idx) => ({ el, idx }))
+    .filter(({ el }) => !isTrustedMask(el) && isVisibleEl(el))
+    .sort((a, b) => {
+      const za = Number.parseInt(getComputedStyle(a.el).zIndex, 10) || 0;
+      const zb = Number.parseInt(getComputedStyle(b.el).zIndex, 10) || 0;
+      if (zb !== za) return zb - za;
+      return b.idx - a.idx;
+    })
+    .map(({ el }) => el);
+  // Prefer the innermost dialog container if a wrapper contains a nested dialog.
+  const modal = modals.find(m => !modals.some(other => other !== m && m.contains(other))) || modals[0] || null;
+  if (!modal) return { dismissed: false, refuseReason: 'no_notice_modal' };
+
+  if (modal.querySelector('input[type="password"], input[type="file"]')) {
+    return { dismissed: false, refuseReason: 'dialog_auth_or_input' };
+  }
+  const editableInputs = [...modal.querySelectorAll('input, textarea, select')].filter((el) => {
+    const t = String(el.getAttribute('type') || 'text').toLowerCase();
+    return !['hidden', 'button', 'submit', 'reset'].includes(t) && isVisibleEl(el);
+  });
+  if (editableInputs.length > 0) {
+    return { dismissed: false, refuseReason: 'dialog_has_form_inputs' };
+  }
+
+  const modalText = String(modal.innerText || modal.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 800);
+  if (highRiskTextRe.test(modalText)) {
+    return { dismissed: false, refuseReason: 'dialog_high_risk_text' };
+  }
+
+  const btnSel = 'button, a, [role="button"], input[type="button"], .el-dialog__headerbtn, .ant-modal-close, .layui-layer-close, .close';
+  const rawButtons = [...modal.querySelectorAll(btnSel)].filter((btn) => {
+    if (!isVisibleEl(btn) || btn.disabled || btn.closest('[aria-disabled="true"], .disabled, .is-disabled')) return false;
+    const form = btn.closest('form');
+    if (form) {
+      const method = String(form.getAttribute('method') || 'GET').toUpperCase();
+      const bType = String(btn.getAttribute('type') || (btn.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase();
+      if (method === 'POST' || bType === 'submit') return false;
+    }
+    return true;
+  });
+
+  const scored = [];
+  for (const btn of rawButtons) {
+    const rawLabel = [
+      btn.innerText, btn.value, btn.getAttribute('aria-label'), btn.getAttribute('title'),
+    ].map(v => String(v || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+    const isCloseIconClass = btn.matches('.el-dialog__headerbtn, .ant-modal-close, .layui-layer-close, .close');
+    const label = rawLabel || (isCloseIconClass ? 'close' : '');
+    if (!label || highRiskActionRe.test(label) || !SAFE_DISMISS_LABEL_RE.test(label)) continue;
+    let priority = 3;
+    let buttonKind = 'confirm';
+    if (/^(?:我知道了|知道了|好的|暂不提醒|不再提示|稍后再说|跳过|got\s*it|dismiss)$/i.test(label)) {
+      priority = 1;
+      buttonKind = 'acknowledge';
+    } else if (/^(?:关闭|关掉|close|×|✕|✖|x)$/i.test(label) || isCloseIconClass) {
+      priority = 2;
+      buttonKind = 'close';
+    } else if (/^(?:确定|确认|ok|confirm)$/i.test(label)) {
+      priority = 2;
+      buttonKind = 'confirm';
+    } else if (/^(?:取消|cancel)$/i.test(label)) {
+      priority = 4;
+      buttonKind = 'cancel';
+    }
+    scored.push({ btn, priority, buttonKind });
+  }
+
+  if (!scored.length) return { dismissed: false, refuseReason: 'no_safe_dismiss_button' };
+  scored.sort((a, b) => a.priority - b.priority);
+  const chosen = scored[0];
+  chosen.btn.click();
+  return { dismissed: true, buttonKind: chosen.buttonKind };
+}
+
+async function tryDismissNoticeDialogForPager(page, frame, currentUrl, allowedOrigins, stopped, options = {}) {
+  const { allowNoticeDialogDismiss = false, dialogBudget = null, existingGuard = null, phase = 'pager' } = options;
+  if (!allowNoticeDialogDismiss) return { dismissed: false, blockedReason: '' };
+  if (dialogBudget && dialogBudget.count >= 3) {
+    writeDiagnostic('pager_notice_dialog_refused', { phase, refuseReason: 'budget_exhausted' });
+    return { dismissed: false, blockedReason: '' };
+  }
+  const guard = existingGuard || await attachAutoSafeRequestGuard(page, currentUrl, allowedOrigins).catch(() => null);
+  try {
+    const outcome = await frame.evaluate(dismissSafeNoticeDialogDom, {
+      highRiskTextSource: HIGH_RISK_DIALOG_TEXT_RE.source,
+      highRiskActionSource: HIGH_RISK_ACTION_RE.source,
+    });
+    if (!outcome?.dismissed) {
+      writeDiagnostic('pager_notice_dialog_refused', {
+        phase,
+        refuseReason: outcome?.refuseReason || 'refused',
+      });
+      return { dismissed: false, blockedReason: guard?.blockedReason || '' };
+    }
+    if (dialogBudget) dialogBudget.count += 1;
+    // Poll briefly until modal closes or CDP guard triggers (fast-exit once modal is gone).
+    const settleUntil = Date.now() + 450;
+    while (Date.now() < settleUntil) {
+      if (guard?.blockedReason || stopped()) break;
+      await page.waitForTimeout(50);
+      const stillOpen = await frame.evaluate(() => {
+        const sel = '[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],.el-dialog__wrapper,.el-overlay,.el-message-box__wrapper,.ant-modal-wrap,.modal.show,.modal.in,.layui-layer-dialog,.layui-layer';
+        return [...document.querySelectorAll(sel)].some((el) => {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+      }).catch(() => false);
+      if (!stillOpen) {
+        await page.waitForTimeout(40);
+        break;
+      }
+    }
+    if (guard?.blockedReason) {
+      writeDiagnostic('pager_notice_dialog_refused', {
+        phase,
+        refuseReason: 'network_guard_blocked',
+        blockedReason: guard.blockedReason,
+      });
+      return { dismissed: false, blockedReason: guard.blockedReason };
+    }
+    writeDiagnostic('pager_notice_dialog_dismissed', {
+      phase,
+      buttonKind: outcome.buttonKind || 'confirm',
+    });
+    return { dismissed: true, blockedReason: '' };
+  } catch {
+    return { dismissed: false, blockedReason: guard?.blockedReason || '' };
+  } finally {
+    if (!existingGuard) await guard?.detach?.();
+  }
 }
 
 // A locator is only a hint. The built-in adapter can follow one numbered, same-resource
 // document link. No control events, script buttons, form submissions or redirects.
-async function advanceDocument(page, current, stopped, read) {
+async function advanceDocument(page, current, stopped, read, options = {}) {
+  const { allowNoticeDialogDismiss = false, dialogBudget = null, allowedOrigins = null } = options;
   const { view, pager } = current;
   const nav = pager.next;
   if (nav.manual || !nav.numbered || view.frame_id !== 'main' ||
       HIGH_RISK_ACTION_RE.test(nav.label + ' ' + new URL(nav.href).pathname)) return 'REQUIRES_HUMAN_CONFIRMATION';
-  if (!pager.nodes) return 'WORKBENCH_TARGET_UNVERIFIED';
+  if (!pager.nodes) {
+    writeDiagnostic('pager_target_unverified', { phase: 'advance_document', subReason: 'missing_nodes' });
+    return 'WORKBENCH_TARGET_UNVERIFIED';
+  }
   return navigateBoundDocument(page, page.mainFrame(), pager.url, nav.href, stopped, async () => {
-    await pager.nodes.evaluate(({target}) => {
-      const rect = target.getBoundingClientRect();
-      if (rect.bottom > innerHeight || rect.top < 0 || rect.right > innerWidth || rect.left < 0) {
-        target.scrollIntoView({ block:'nearest', inline:'nearest', behavior:'instant' });
+    let attemptedDismiss = false;
+    while (true) {
+      const prep = await pager.nodes.evaluate(preparePagerTargetDom);
+      const check = await read();
+      if (check.view.page_fingerprint !== view.page_fingerprint || check.pager.url !== pager.url ||
+          JSON.stringify(check.pager.next) !== JSON.stringify(nav) || !check.pager.nodes) {
+        const subReason = check.view.page_fingerprint !== view.page_fingerprint ? 'fingerprint_changed'
+          : check.pager.url !== pager.url ? 'url_changed'
+            : !check.pager.nodes ? 'missing_nodes' : 'nav_changed';
+        writeDiagnostic('pager_target_unverified', { phase: 'advance_document', subReason });
+        return 'WORKBENCH_TARGET_UNVERIFIED';
       }
-    });
-    const check = await read();
-    if (check.view.page_fingerprint !== view.page_fingerprint || check.pager.url !== pager.url ||
-        JSON.stringify(check.pager.next) !== JSON.stringify(nav) || !check.pager.nodes) return 'WORKBENCH_TARGET_UNVERIFIED';
-    const live = await pager.nodes.evaluate(({target, table, scoped}, other) => {
-      if (target !== other.target || table !== other.table || scoped !== other.scoped ||
-          !target.isConnected || !table?.isConnected || !target.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
-      const rect = target.getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      return !!hit && target.contains(hit);
-    }, check.pager.nodes);
-    return live ? '' : 'WORKBENCH_TARGET_UNVERIFIED';
+      const verify = await pager.nodes.evaluate(verifyPagerTargetDom, {
+        other: check.pager.nodes,
+        checkDisabled: false,
+        requireScopedContains: false,
+      });
+      if (!verify?.ok) {
+        if (verify?.subReason === 'modal_occluded' && allowNoticeDialogDismiss && !attemptedDismiss) {
+          attemptedDismiss = true;
+          const dismissed = await tryDismissNoticeDialogForPager(
+            page, page.mainFrame(), pager.url, allowedOrigins, stopped,
+            { allowNoticeDialogDismiss, dialogBudget, phase: 'advance_document' },
+          );
+          if (dismissed.blockedReason) return dismissed.blockedReason;
+          if (dismissed.dismissed && !stopped()) continue;
+        }
+        writeDiagnostic('pager_target_unverified', {
+          phase: 'advance_document',
+          subReason: verify?.subReason || 'unverified',
+          ...(verify?.meta || {}),
+        });
+        return 'WORKBENCH_TARGET_UNVERIFIED';
+      }
+      if (prep?.scrollAction && prep.scrollAction !== 'none' || verify.subReason !== 'reachable') {
+        writeDiagnostic('pager_target_l1_recovered', {
+          phase: 'advance_document',
+          scrollAction: prep?.scrollAction || 'none',
+          verifyReason: verify.subReason,
+        });
+      }
+      return '';
+    }
   });
+}
+
+// Layer 3 runtime network guard for auto_safe interactive pagination:
+// intercepts out-of-scope origins, write HTTP methods (DELETE/PUT/PATCH), cross-path Document POSTs,
+// high-risk action paths, and file attachment downloads BEFORE they leave the browser.
+async function attachAutoSafeRequestGuard(page, currentUrl, allowedOrigins) {
+  if (typeof page?.context !== 'function') return null;
+  const ctx = page.context();
+  if (typeof ctx?.newCDPSession !== 'function') return null;
+  let curParsed;
+  try { curParsed = new URL(currentUrl); } catch { return null; }
+  const session = await ctx.newCDPSession(page);
+  const state = {
+    blockedReason: '',
+    async detach() {
+      await session.detach().catch(() => {});
+    },
+  };
+  session.on('Fetch.requestPaused', ({ requestId, request, resourceType, responseHeaders, responseStatusCode }) => {
+    let denyReason = '';
+    const isResponse = responseStatusCode !== undefined;
+    if (isResponse) {
+      const download = responseHeaders?.some(
+        h => h.name.toLowerCase() === 'content-disposition' && /attachment/i.test(h.value),
+      );
+      if (download) denyReason = 'REQUIRES_HUMAN_CONFIRMATION';
+    } else {
+      const method = String(request?.method || 'GET').toUpperCase();
+      const reqUrl = String(request?.url || '');
+      if (allowedOrigins && !isWorkbenchUrlAllowed(reqUrl, allowedOrigins)) {
+        denyReason = 'COLLECTION_SCOPE_MISMATCH';
+      } else if (NAV_WRITE_HTTP_METHODS.has(method)) {
+        denyReason = 'REQUIRES_HUMAN_CONFIRMATION';
+      } else {
+        try {
+          const parsed = new URL(reqUrl);
+          if (HIGH_RISK_ACTION_RE.test(parsed.pathname)) {
+            denyReason = 'REQUIRES_HUMAN_CONFIRMATION';
+          } else if (resourceType === 'Document' && method === 'POST' &&
+              (parsed.origin !== curParsed.origin || parsed.pathname !== curParsed.pathname)) {
+            denyReason = 'REQUIRES_HUMAN_CONFIRMATION';
+          }
+        } catch {
+          denyReason = 'COLLECTION_SCOPE_MISMATCH';
+        }
+      }
+    }
+    if (denyReason) {
+      state.blockedReason ||= denyReason;
+      void session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+    } else {
+      void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
+    }
+  });
+  await session.send('Fetch.enable', {
+    patterns: [
+      { resourceType: 'Document', requestStage: 'Request' },
+      { resourceType: 'Document', requestStage: 'Response' },
+      { resourceType: 'XHR', requestStage: 'Request' },
+      { resourceType: 'Fetch', requestStage: 'Request' },
+    ],
+  });
+  return state;
+}
+
+// C-2 & Layer 3: Explicitly authorized interactive pagination boundary
+// (SPA icon/text buttons, contract-bound JSP, or host-authorized auto_safe read-only JSP/SPA pagers).
+// Default remains closed (REQUIRES_HUMAN_CONFIRMATION). Dispatches at most ONCE; never retries on unknown outcome.
+async function advanceInteractivePager(page, current, stopped, read, options = {}) {
+  const {
+    allowInteractive, policy, jspContract, allowedOrigins,
+    expectedRows = null, capturedRows = 0,
+    allowNoticeDialogDismiss = false, dialogBudget = null, existingGuard = null, targetFrame = null,
+  } = options;
+  if (allowInteractive !== true || !['spa_icon_pager', 'jsp_bound_pager', 'auto_safe'].includes(policy)) {
+    return 'REQUIRES_HUMAN_CONFIRMATION';
+  }
+  const { view, pager } = current;
+  const nav = pager.next;
+  if (!nav || !nav.hasNext || nav.invalid || !pager.nodes) {
+    const subReason = !nav || !nav.hasNext ? 'no_next' : nav.invalid ? 'nav_invalid' : 'missing_nodes';
+    writeDiagnostic('pager_target_unverified', { phase: 'advance_interactive', subReason });
+    return 'WORKBENCH_TARGET_UNVERIFIED';
+  }
+  if (HIGH_RISK_ACTION_RE.test(nav.label || '')) {
+    return 'REQUIRES_HUMAN_CONFIRMATION';
+  }
+  if (nav.href && !isWorkbenchUrlAllowed(nav.href, allowedOrigins)) {
+    return 'COLLECTION_SCOPE_MISMATCH';
+  }
+  if (policy === 'spa_icon_pager') {
+    if (nav.inForm && (nav.hasSubmitType || nav.formMethod === 'POST')) {
+      return 'REQUIRES_HUMAN_CONFIRMATION';
+    }
+  } else if (policy === 'jsp_bound_pager') {
+    if (!jspContract || typeof jspContract !== 'object' ||
+        !nav.inForm || !jspContract.allowed_action || nav.formAction !== jspContract.allowed_action) {
+      return 'REQUIRES_HUMAN_CONFIRMATION';
+    }
+  } else if (policy === 'auto_safe') {
+    // Layer 3: Host-authorized safe interactive pagination for JS/SPA & same-path read-only JSP query forms.
+    const hasProgressEvidence = Boolean(
+      nav.numbered && (
+        (Number.isSafeInteger(nav.declaredPages) && nav.page < nav.declaredPages) ||
+        (expectedRows != null && capturedRows < expectedRows)
+      ),
+    );
+    if (!hasProgressEvidence) {
+      return 'REQUIRES_HUMAN_CONFIRMATION';
+    }
+    const scriptText = `${nav.jsHrefText || ''} ${nav.onclickText || ''}`.trim();
+    if (scriptText && HIGH_RISK_SCRIPT_RE.test(scriptText)) {
+      return 'REQUIRES_HUMAN_CONFIRMATION';
+    }
+    if (nav.inForm && !nav.formIsSafeQuery) {
+      return 'REQUIRES_HUMAN_CONFIRMATION';
+    }
+  }
+  if (stopped()) return stopped();
+  try {
+    let attemptedDismiss = false;
+    while (true) {
+      const prep = await pager.nodes.evaluate(preparePagerTargetDom);
+      const check = await read();
+      if (stopped()) return stopped();
+      if (check.view.page_fingerprint !== view.page_fingerprint || check.pager.url !== pager.url ||
+          !check.pager.nodes || check.pager.next?.page !== nav.page) {
+        const subReason = check.view.page_fingerprint !== view.page_fingerprint ? 'fingerprint_changed'
+          : check.pager.url !== pager.url ? 'url_changed'
+            : !check.pager.nodes ? 'missing_nodes' : 'page_changed';
+        writeDiagnostic('pager_target_unverified', { phase: 'advance_interactive', subReason });
+        return 'WORKBENCH_TARGET_UNVERIFIED';
+      }
+      const verify = await pager.nodes.evaluate(verifyPagerTargetDom, {
+        other: check.pager.nodes,
+        formSelector: policy === 'jsp_bound_pager' ? String(jspContract?.form_selector || '') : '',
+        checkDisabled: true,
+        requireScopedContains: true,
+      });
+      if (!verify?.ok) {
+        if (verify?.subReason === 'modal_occluded' && allowNoticeDialogDismiss && !attemptedDismiss) {
+          attemptedDismiss = true;
+          const dismissed = await tryDismissNoticeDialogForPager(
+            page, targetFrame || page.mainFrame(), pager.url, allowedOrigins, stopped,
+            { allowNoticeDialogDismiss, dialogBudget, existingGuard, phase: 'advance_interactive' },
+          );
+          if (dismissed.blockedReason) return dismissed.blockedReason;
+          if (dismissed.dismissed && !stopped()) continue;
+        }
+        writeDiagnostic('pager_target_unverified', {
+          phase: 'advance_interactive',
+          subReason: verify?.subReason || 'unverified',
+          ...(verify?.meta || {}),
+        });
+        return 'WORKBENCH_TARGET_UNVERIFIED';
+      }
+      if (prep?.scrollAction && prep.scrollAction !== 'none' || verify.subReason !== 'reachable') {
+        writeDiagnostic('pager_target_l1_recovered', {
+          phase: 'advance_interactive',
+          scrollAction: prep?.scrollAction || 'none',
+          verifyReason: verify.subReason,
+        });
+      }
+      break;
+    }
+    if (stopped()) return stopped();
+
+    let dialogBlocked = false;
+    const onDialog = (dialog) => {
+      const dType = typeof dialog?.type === 'function' ? String(dialog.type() || '') : 'unknown';
+      const dMsg = typeof dialog?.message === 'function' ? String(dialog.message() || '') : '';
+      if (allowNoticeDialogDismiss && dType === 'alert' && !HIGH_RISK_DIALOG_TEXT_RE.test(dMsg)) {
+        writeDiagnostic('pager_native_alert_accepted', { phase: 'advance_interactive' });
+        if (typeof dialog?.accept === 'function') {
+          void dialog.accept().catch(() => {});
+        }
+        return;
+      }
+      dialogBlocked = true;
+      writeDiagnostic('pager_native_dialog_blocked', { phase: 'advance_interactive', dialogType: dType });
+      if (typeof dialog?.dismiss === 'function') {
+        void dialog.dismiss().catch(() => {});
+      }
+    };
+    page.on?.('dialog', onDialog);
+    try {
+      await pager.nodes.evaluate(({ target }) => { target.click(); });
+    } finally {
+      page.off?.('dialog', onDialog);
+    }
+    if (dialogBlocked) return 'REQUIRES_HUMAN_CONFIRMATION';
+    return stopped() || '';
+  } catch {
+    return stopped() || 'NEXT_CLICK_FAILED';
+  }
+}
+
+// C-3: Independent incremental collection branch (load_more / infinite_scroll).
+// Strictly gated by allow_incremental_collect === true. Never publishes full scope without termination proof.
+async function collectIncrementalList(page, args, allowedOrigins, signal) {
+  if (args.allow_incremental_collect !== true) {
+    return { error: 'REQUIRES_HUMAN_CONFIRMATION' };
+  }
+  const incMode = String(args.incremental_mode || '').trim();
+  if (!['load_more', 'infinite_scroll'].includes(incMode)) {
+    return { error: 'REQUIRES_HUMAN_CONFIRMATION' };
+  }
+  const frameId = String(args.frame_id || '').trim();
+  const keyColumns = args.record_key ? [].concat(args.record_key) : [];
+  if (!keyColumns.length) return { error: 'COLLECTION_KEY_MISSING' };
+  const requiredHeaders = Array.isArray(args.required_headers) ? args.required_headers : [];
+  const budget = domBudget(args);
+  const { maxPages, maxRecords } = budget;
+  if (!maxPages || !maxRecords || !budget.bytes) return { error: 'DOM_LIMIT_PREDICTED' };
+  const target = resolveAuthorizedFrame(page, frameId, allowedOrigins);
+  if (!target) return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
+  const mainUrl = page.url();
+  let frameReplaced = false;
+  const onFrameNav = (fr) => {
+    if (fr === target.frame) frameReplaced = true;
+  };
+  page.on?.('framenavigated', onFrameNav);
+  const stopped = () => signal?.aborted ? 'COLLECTION_INTERRUPTED' :
+    budget.expired() ? 'COLLECTION_TIMEOUT' :
+    frameReplaced || page.isClosed?.() || resolveAuthorizedFrame(page, frameId, allowedOrigins)?.frame !== target.frame ||
+    page.url() !== mainUrl ? 'WORKBENCH_PAGE_CHANGED' : '';
+
+  try {
+    const readOnce = () => readVisibleTable(page, args.table_index, allowedOrigins, requiredHeaders, frameId, undefined, undefined, undefined, undefined, args.record_key);
+    let view = await readOnce();
+    if (stopped()) return { error: stopped() };
+    if (view.error) return { error: view.error };
+    const extractKeys = (rows) => rows.map((r) => domKey(r, keyColumns));
+    let prevKeys = extractKeys(view.records);
+    if (prevKeys.some((k) => !k)) return { error: 'COLLECTION_KEY_MISSING' };
+    if (new Set(prevKeys).size !== prevKeys.length) return { error: 'COLLECTION_DUPLICATE_KEY' };
+    let records = [...view.records];
+    let steps = 1;
+    let reason = '';
+    let status = 'partial';
+    let traversal = 'interrupted';
+
+    if (incMode === 'load_more') {
+      while (steps < maxPages) {
+        if (stopped()) { reason = stopped(); break; }
+        const clickOutcome = await target.frame.evaluate((riskPatternSrc) => {
+          const riskRe = new RegExp(riskPatternSrc, 'i');
+          const candidates = [...document.querySelectorAll('button, a, [data-load-more="true"]')].filter((el) => {
+            if (el.closest('table, [role="row"]')) return false;
+            const style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+            const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+            return el.getAttribute('data-load-more') === 'true' || /^(加载更多|查看更多|load\s*more)$/i.test(txt);
+          });
+          const hasMoreEl = document.querySelector('[data-has-more]');
+          const hasMore = hasMoreEl ? hasMoreEl.getAttribute('data-has-more') : null;
+          if (candidates.length > 1) return { status: 'ambiguous', hasMore };
+          if (!candidates.length) return { status: 'missing', hasMore };
+          const btn = candidates[0];
+          const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+          const inPostForm = Boolean(btn.closest('form') && ((btn.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
+          if (inPostForm || riskRe.test(label)) return { status: 'risk_blocked', hasMore };
+          let rect = btn.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return { status: 'unverified', hasMore };
+          let hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          if (!hit || (hit !== btn && !btn.contains(hit))) {
+            try { btn.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch {}
+            rect = btn.getBoundingClientRect();
+            hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          }
+          if (!hit || (hit !== btn && !btn.contains(hit))) return { status: 'unverified', hasMore };
+          btn.click();
+          return { status: 'clicked', hasMore };
+        }, HIGH_RISK_ACTION_RE.source);
+        if (clickOutcome.status === 'ambiguous') { reason = 'COLLECTION_NEXT_AMBIGUOUS'; break; }
+        if (clickOutcome.status === 'risk_blocked') { reason = 'REQUIRES_HUMAN_CONFIRMATION'; break; }
+        if (clickOutcome.status === 'unverified') { reason = 'WORKBENCH_TARGET_UNVERIFIED'; break; }
+        if (clickOutcome.status === 'missing') {
+          if (clickOutcome.hasMore === 'false' || (view.page_evidence?.total_rows != null && records.length === view.page_evidence.total_rows)) {
+            traversal = 'exhausted';
+            status = 'unknown';
+            reason = 'FULL_SCOPE_UNVERIFIED';
+          } else {
+            traversal = 'interrupted';
+            status = 'unknown';
+            reason = 'FULL_SCOPE_UNVERIFIED';
+          }
+          break;
+        }
+        let nextView = null;
+        let lastSig = '';
+        let stable = 0;
+        const waitUntil = Date.now() + Math.min(budget.remaining(), 4000);
+        while (Date.now() < waitUntil) {
+          if (stopped()) { reason = stopped(); break; }
+          await page.waitForTimeout(40);
+          const probe = await readOnce();
+          if (probe.error) continue;
+          const sig = JSON.stringify(probe.records);
+          if (sig === JSON.stringify(records)) continue;
+          if (sig === lastSig) stable++;
+          else { lastSig = sig; stable = 1; }
+          if (stable >= 2) { nextView = probe; break; }
+        }
+        if (reason) break;
+        if (!nextView) { reason = 'NO_PAGE_PROGRESS'; break; }
+        const nextKeys = extractKeys(nextView.records);
+        if (nextKeys.some((k) => !k)) { reason = 'COLLECTION_KEY_MISSING'; break; }
+        if (new Set(nextKeys).size !== nextKeys.length) { reason = 'COLLECTION_DUPLICATE_KEY'; break; }
+        // C07: Strict prefix invariance — full-table replacement MUST be rejected, never treated as append!
+        if (nextKeys.length < prevKeys.length || prevKeys.some((k, idx) => nextKeys[idx] !== k)) {
+          reason = 'INCREMENTAL_PREFIX_REPLACED';
+          break;
+        }
+        if (nextKeys.length === prevKeys.length) { reason = 'NO_PAGE_PROGRESS'; break; }
+        if (nextView.records.length > maxRecords) { reason = 'ROW_LIMIT_REACHED'; break; }
+        view = nextView;
+        records = [...nextView.records];
+        prevKeys = nextKeys;
+        steps++;
+      }
+    } else {
+      // infinite_scroll: scroll unique container, verify prefix/overlap, NEVER certify complete without explicit end proof!
+      let noGrowthAtBottom = 0;
+      while (steps < maxPages) {
+        if (stopped()) { reason = stopped(); break; }
+        const scrollInfo = await target.frame.evaluate(() => {
+          const box = document.querySelector('[data-infinite-scroll="true"]') ||
+            [...document.querySelectorAll('div, section, main')].find((el) => el.scrollHeight > el.clientHeight && el.querySelector('table'));
+          if (!box) return { found: false };
+          const endConfirmed = Boolean(box.getAttribute('data-list-end') === 'true' ||
+            document.querySelector('[data-list-end="true"], [data-has-more="false"]'));
+          const atBottomBefore = box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+          box.scrollTop = Math.min(box.scrollHeight - box.clientHeight, box.scrollTop + Math.max(1, Math.floor(box.clientHeight * 0.75)));
+          const atBottomAfter = box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+          return { found: true, atBottomBefore, atBottomAfter, endConfirmed };
+        });
+        if (!scrollInfo.found) { reason = 'WORKBENCH_TARGET_UNVERIFIED'; break; }
+        await page.waitForTimeout(80);
+        const probe = await readOnce();
+        if (stopped()) { reason = stopped(); break; }
+        if (probe.error) { reason = probe.error; break; }
+        const nextKeys = extractKeys(probe.records);
+        if (nextKeys.some((k) => !k)) { reason = 'COLLECTION_KEY_MISSING'; break; }
+        if (new Set(nextKeys).size !== nextKeys.length) { reason = 'COLLECTION_DUPLICATE_KEY'; break; }
+        // Require overlap with previous window so no silent gap can slip through
+        const overlap = prevKeys.some((k) => nextKeys.includes(k));
+        if (!overlap) { reason = 'COLLECTION_PAGE_GAP'; break; }
+        const added = probe.records.filter((_, idx) => !prevKeys.includes(nextKeys[idx]));
+        if (added.length) {
+          if (records.length + added.length > maxRecords) { reason = 'ROW_LIMIT_REACHED'; break; }
+          records = [...records, ...added];
+          prevKeys = [...prevKeys, ...nextKeys.filter((k) => !prevKeys.includes(k))];
+          noGrowthAtBottom = 0;
+          steps++;
+        } else if (scrollInfo.atBottomAfter) {
+          noGrowthAtBottom++;
+          if (noGrowthAtBottom >= 2) {
+            if (scrollInfo.endConfirmed && (view.page_evidence?.total_rows == null || records.length === view.page_evidence.total_rows)) {
+              traversal = 'exhausted';
+              status = 'unknown';
+              reason = 'FULL_SCOPE_UNVERIFIED';
+            } else {
+              traversal = 'interrupted';
+              status = 'unknown';
+              reason = 'INFINITE_SCROLL_END_UNVERIFIED';
+            }
+            break;
+          }
+        } else {
+          steps++;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      records,
+      pages_fetched: steps,
+      columns: view.columns,
+      source_url: view.source_url,
+      frame_id: view.frame_id,
+      coverage: {
+        status,
+        traversal,
+        ...(reason ? { reason } : {}),
+        channel: incMode,
+        captured_pages: steps,
+        captured_rows: records.length,
+        distinct_keys: prevKeys.length,
+      },
+    };
+  } finally {
+    page.off?.('framenavigated', onFrameNav);
+  }
 }
 
 // Bind the request and its outcome to one existing document. Do not dispatch a DOM click,
@@ -3135,12 +5207,52 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   const target = resolveAuthorizedFrame(page, frameId, allowedOrigins);
   if (!target) return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
   const mainUrl = page.url();
+  const allowInteractive = args.allow_interactive_pager === true &&
+    ['spa_icon_pager', 'jsp_bound_pager', 'auto_safe'].includes(String(args.interactive_pager_policy || ''));
+  const allowNoticeDialogDismiss = args.allow_notice_dialog_dismiss === true;
+  const dialogBudget = { count: 0 };
+  const rawResume = args.resume_state && typeof args.resume_state === 'object' &&
+    !args.record_layout && mode !== 'page_total' && mode !== 'count' ? args.resume_state : null;
+  const resumeState = (() => {
+    if (!rawResume) return null;
+    const cp = Number(rawResume.captured_pages);
+    const cr = Number(rawResume.captured_rows);
+    if (!Number.isSafeInteger(cp) || cp < 1 || cp >= maxPages || !Number.isSafeInteger(cr) || cr < 1 || cr >= maxRecords) {
+      return null;
+    }
+    const er = rawResume.expected_rows != null && Number.isSafeInteger(Number(rawResume.expected_rows)) && Number(rawResume.expected_rows) >= cr
+      ? Number(rawResume.expected_rows) : null;
+    const cols = Array.isArray(rawResume.columns)
+      ? rawResume.columns.slice(0, 40).filter(c => typeof c === 'string' && c.length <= 120) : [];
+    const hexRe = /^[0-9a-f]{64}$/;
+    const lastFp = typeof rawResume.last_page_fingerprint === 'string' && hexRe.test(rawResume.last_page_fingerprint)
+      ? rawResume.last_page_fingerprint : '';
+    const seenFps = Array.isArray(rawResume.seen_fingerprints)
+      ? rawResume.seen_fingerprints.slice(0, 200).filter(fp => typeof fp === 'string' && hexRe.test(fp)) : [];
+    const seenKs = Array.isArray(rawResume.seen_keys)
+      ? rawResume.seen_keys.slice(0, 10000).filter(k => typeof k === 'string' && k.length > 0 && k.length <= 512) : [];
+    const canonicalUrl = typeof rawResume.canonical_url === 'string' && rawResume.canonical_url.length <= 512
+      ? rawResume.canonical_url : '';
+    return {
+      capturedPages: cp, capturedRows: cr, expectedRows: er, columns: cols,
+      canonicalUrl, lastPageFingerprint: lastFp, seenFingerprints: seenFps, seenKeys: seenKs,
+    };
+  })();
+  let subframeReplaced = false;
+  const onSubframeNav = (fr) => {
+    if (target.frameId !== 'main' && fr === target.frame) subframeReplaced = true;
+  };
+  page.on?.('framenavigated', onSubframeNav);
   const stopped = () => signal?.aborted ? 'COLLECTION_INTERRUPTED' :
     budget.expired() ? 'COLLECTION_TIMEOUT' :
-    page.isClosed?.() || resolveAuthorizedFrame(page, frameId, allowedOrigins)?.frame !== target.frame ||
+    subframeReplaced || page.isClosed?.() || resolveAuthorizedFrame(page, frameId, allowedOrigins)?.frame !== target.frame ||
     target.frameId !== 'main' && page.url() !== mainUrl ? 'WORKBENCH_PAGE_CHANGED' : '';
+  const pagerContractState = { contract: null, scope: null, tier: null };
   const read = async () => {
-    const pager = { nextTarget, handles, rule, totalOnly: mode === 'page_total' };
+    const pager = {
+      nextTarget, handles, rule, totalOnly: mode === 'page_total', allowInteractive,
+      contract: pagerContractState.contract,
+    };
     const view = await readVisibleTable(page, tableIndex, allowedOrigins, requiredHeaders, frameId, undefined, undefined, pager,
       args.record_layout, args.record_key);
     rule ||= pager.rule;
@@ -3155,8 +5267,12 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   let captured = 0;
   let duplicates = 0;
   let missing = 0;
+  let resumedFromPages = 0;
+  let resumeHandled = false;
+  let lastPageFingerprint = '';
 
   let reason = '';
+  try {
   while (pages < maxPages) {
     reason = stopped();
     if (reason) break;
@@ -3192,64 +5308,115 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       if (grid?.error) return grid;
       if (grid) return { ...grid, mode, frame_id:view.frame_id, records: project(grid.records), columns: mode === 'project' ? projected : grid.columns };
     }
+    const curFingerprint = createHash('sha256').update(JSON.stringify(view.records)).digest('hex');
+    let skipIngestCurrentPage = false;
+    if (!resumeHandled && resumeState) {
+      resumeHandled = true;
+      const curCanonical0 = canonicalResourcePath(pager.url || view.source_url, pagerContractState.contract);
+      const sameResource = !resumeState.canonicalUrl || curCanonical0 === resumeState.canonicalUrl;
+      const sameColumns = !resumeState.columns.length || JSON.stringify(view.columns) === JSON.stringify(resumeState.columns);
+      const curExpected0 = evidence?.total_rows ?? nav?.declared ?? null;
+      const sameExpected = resumeState.expectedRows == null || curExpected0 === resumeState.expectedRows;
+      const onLastCapturedPage = (nav?.numbered && nav.page === resumeState.capturedPages) ||
+        (!nav?.numbered && resumeState.lastPageFingerprint && curFingerprint === resumeState.lastPageFingerprint);
+      const onNextExpectedPage = Boolean(nav?.numbered && nav.page === resumeState.capturedPages + 1);
+      if (onLastCapturedPage) {
+        if (!sameResource) { reason = 'COLLECTION_SCOPE_MISMATCH'; break; }
+        if (!sameColumns) { reason = 'COLUMNS_CHANGED'; break; }
+        if (!sameExpected) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
+        if (resumeState.lastPageFingerprint && curFingerprint !== resumeState.lastPageFingerprint) {
+          if (resumeState.capturedPages > 1) {
+            reason = 'COLLECTION_SNAPSHOT_CHANGED';
+            break;
+          }
+          // Page 1 data changed while paused: fall back cleanly to a fresh full capture from page 1.
+        } else {
+          first = current;
+          pages = resumeState.capturedPages;
+          captured = resumeState.capturedRows;
+          resumedFromPages = resumeState.capturedPages;
+          lastPageFingerprint = curFingerprint;
+          for (const fp of resumeState.seenFingerprints) fingerprints.add(fp);
+          fingerprints.add(curFingerprint);
+          for (const k of resumeState.seenKeys) keys.add(k);
+          skipIngestCurrentPage = true;
+        }
+      } else if (onNextExpectedPage) {
+        if (!sameResource) { reason = 'COLLECTION_SCOPE_MISMATCH'; break; }
+        if (!sameColumns) { reason = 'COLUMNS_CHANGED'; break; }
+        if (!sameExpected) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
+        pages = resumeState.capturedPages;
+        captured = resumeState.capturedRows;
+        resumedFromPages = resumeState.capturedPages;
+        lastPageFingerprint = resumeState.lastPageFingerprint;
+        for (const fp of resumeState.seenFingerprints) fingerprints.add(fp);
+        for (const k of resumeState.seenKeys) keys.add(k);
+      }
+      // If user navigated back to page 1 (when capturedPages > 1), leave resumedFromPages=0 for clean fresh full read.
+    }
     first ||= current;
     const initial = first.view.page_evidence;
     const expectedRows = initial?.total_rows ?? first.pager.next?.declared;
-    if (nav?.numbered && nav.page !== pages + 1) {
-      reason = 'COLLECTION_PAGE_GAP';
-      break;
-    }
-    if (view.source_url !== first.view.source_url || nav?.table !== first.pager.next?.table) {
-      reason = 'COLLECTION_SCOPE_MISMATCH';
-      break;
-    }
-    if (JSON.stringify(first.view.columns) !== JSON.stringify(view.columns)) {
-      reason = 'COLUMNS_CHANGED';
-      break;
-    }
-    if (Boolean(initial) !== Boolean(evidence) || first.pager.next?.numbered && !nav?.numbered) {
-      reason = 'COLLECTION_PAGE_EVIDENCE_LOST';
-      break;
-    }
-    if (expectedRows !== (evidence?.total_rows ?? nav?.declared) ||
-        nav?.declaredPages !== first.pager.next?.declaredPages) {
-      reason = 'COLLECTION_SNAPSHOT_CHANGED';
-      break;
-    }
-    const fingerprint = createHash('sha256').update(JSON.stringify(view.records)).digest('hex');
-    if (fingerprints.has(fingerprint)) {
-      reason = keyColumns.length ? 'COLLECTION_DUPLICATE_KEY' : 'REPEATED_PAGE';
-      break;
-    }
-    fingerprints.add(fingerprint);
-    const selected = view.records.slice(0, maxRecords - captured);
-    const output = project(selected);
-    if (!budget.append(output)) {
-      reason = 'API_CAPTURE_LIMIT';
-      break;
-    }
-    const pageKeys = new Set();
-    if (keyColumns.length) {
-      for (const row of selected) {
-        const digest = domKey(row, keyColumns);
-        if (!digest) {
-          missing++;
-          continue;
-        }
-        if (keys.has(digest) || pageKeys.has(digest)) duplicates++;
-        else pageKeys.add(digest);
+    let selected = view.records;
+    if (!skipIngestCurrentPage) {
+      if (nav?.numbered && nav.page !== pages + 1) {
+        reason = pages === 0 && nav.page !== 1 ? 'COLLECTION_START_REQUIRED' : 'COLLECTION_PAGE_GAP';
+        break;
       }
-    }
-    if (duplicates || missing) {
-      reason = duplicates ? 'COLLECTION_DUPLICATE_KEY' : 'COLLECTION_KEY_MISSING';
-      break;
-    }
-    for (const key of pageKeys) keys.add(key);
-    records.push(...output);
-    pages++;
-    captured += selected.length;
-    if (args.record_layout) {
-      for (const name of Object.keys(tally)) tally[name] += view.record_evidence[name];
+      const firstCanonical = canonicalResourcePath(first.pager.url || first.view.source_url, pagerContractState.contract);
+      const curCanonical = canonicalResourcePath(pager.url || view.source_url, pagerContractState.contract);
+      if (curCanonical !== firstCanonical || nav?.table !== first.pager.next?.table) {
+        reason = 'COLLECTION_SCOPE_MISMATCH';
+        break;
+      }
+      if (JSON.stringify(first.view.columns) !== JSON.stringify(view.columns)) {
+        reason = 'COLUMNS_CHANGED';
+        break;
+      }
+      if (Boolean(initial) !== Boolean(evidence) || first.pager.next?.numbered && !nav?.numbered) {
+        reason = 'COLLECTION_PAGE_EVIDENCE_LOST';
+        break;
+      }
+      if (expectedRows !== (evidence?.total_rows ?? nav?.declared) ||
+          nav?.declaredPages !== first.pager.next?.declaredPages) {
+        reason = 'COLLECTION_SNAPSHOT_CHANGED';
+        break;
+      }
+      if (fingerprints.has(curFingerprint)) {
+        reason = keyColumns.length ? 'COLLECTION_DUPLICATE_KEY' : 'REPEATED_PAGE';
+        break;
+      }
+      fingerprints.add(curFingerprint);
+      lastPageFingerprint = curFingerprint;
+      selected = view.records.slice(0, maxRecords - captured);
+      const output = project(selected);
+      if (!budget.append(output)) {
+        reason = 'API_CAPTURE_LIMIT';
+        break;
+      }
+      const pageKeys = new Set();
+      if (keyColumns.length) {
+        for (const row of selected) {
+          const digest = domKey(row, keyColumns);
+          if (!digest) {
+            missing++;
+            continue;
+          }
+          if (keys.has(digest) || pageKeys.has(digest)) duplicates++;
+          else pageKeys.add(digest);
+        }
+      }
+      if (duplicates || missing) {
+        reason = duplicates ? 'COLLECTION_DUPLICATE_KEY' : 'COLLECTION_KEY_MISSING';
+        break;
+      }
+      for (const key of pageKeys) keys.add(key);
+      records.push(...output);
+      pages++;
+      captured += selected.length;
+      if (args.record_layout) {
+        for (const name of Object.keys(tally)) tally[name] += view.record_evidence[name];
+      }
     }
     if (view.virtual) { reason = 'VIRTUAL_VIEWPORT_ONLY'; break; }
     if (selected.length < view.records.length) { reason = 'ROW_LIMIT_REACHED'; break; }
@@ -3265,13 +5432,156 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     if (nav?.invalid) { reason = 'WORKBENCH_TARGET_UNVERIFIED'; break; }
     if (!nav?.hasNext) { reason = expectedRows != null || declaredPages != null ? 'PAGES_MISSING' : ''; break; }
     if (!selected.length) { reason = 'NO_PAGE_PROGRESS'; break; }
-    if (!nav.href || nav.manual) { reason = 'REQUIRES_HUMAN_CONFIRMATION'; break; }
-    if (!isWorkbenchUrlAllowed(nav.href, allowedOrigins) ||
-        pageTransition(pager.url, nav.href, pages, parameter) === null) {
+    if (!nav.href || nav.manual) {
+      if (!allowInteractive) { reason = 'REQUIRES_HUMAN_CONFIRMATION'; break; }
+      const prevQueryGen = nav.queryGen ?? null;
+      const prevPageKeys = keyColumns.length
+        ? view.records.map((row) => domKey(row, keyColumns)).filter(Boolean)
+        : view.records.map((row) => JSON.stringify(row));
+      const interactivePolicy = String(args.interactive_pager_policy || '');
+      const autoSafeGuard = interactivePolicy === 'auto_safe'
+        ? await attachAutoSafeRequestGuard(page, pager.url, allowedOrigins).catch(() => null)
+        : null;
+      try {
+      reason = await advanceInteractivePager(page, current, stopped, read, {
+        allowInteractive,
+        policy: interactivePolicy,
+        jspContract: args.jsp_pager_contract || null,
+        allowedOrigins,
+        expectedRows,
+        capturedRows: captured,
+        allowNoticeDialogDismiss,
+        dialogBudget,
+        existingGuard: autoSafeGuard,
+        targetFrame: target.frame,
+      });
+      if (!reason && autoSafeGuard?.blockedReason) reason = autoSafeGuard.blockedReason;
+      if (reason) break;
+      for (const handle of handles) await handle.dispose().catch(() => {});
+      handles.clear();
+
+      const waitLimit = Math.min(budget.remaining(), Math.max(200, Number(args.interactive_wait_ms) || 8000));
+      const until = Date.now() + waitLimit;
+      const transBefore = {
+        page: nav.page,
+        keys: prevPageKeys,
+        seenPages: Array.from({ length: pages }, (_, i) => i + 1),
+        seenKeys: [...keys],
+        queryGen: prevQueryGen,
+      };
+      const transState = {};
+      current = null;
+      while (Date.now() < until) {
+        if (autoSafeGuard?.blockedReason) {
+          reason = autoSafeGuard.blockedReason;
+          break;
+        }
+        reason = stopped();
+        if (reason) break;
+        try {
+          if (await target.frame.evaluate(() => [...document.querySelectorAll(
+            '.el-loading-mask,.ant-spin-spinning,.ivu-spin-show-text,[aria-busy="true"]',
+          )].some(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible'))) {
+            await page.waitForTimeout(80);
+            continue;
+          }
+          const probe = await read();
+          if (probe.view.error) {
+            if (args.record_layout || ['TABLE_ROWS_UNSUPPORTED','TABLE_HEADERS_UNSUPPORTED','COLLECTION_DUPLICATE_KEY',
+              'COLLECTION_KEY_MISSING','TABLE_READ_LIMIT','AMBIGUOUS_TABLE'].includes(probe.view.error)) {
+              reason = probe.view.error;
+              if (probe.view.position) issue = {page:pages+1, position:probe.view.position};
+              break;
+            }
+            await page.waitForTimeout(80);
+            continue;
+          }
+          const probeKeys = keyColumns.length
+            ? probe.view.records.map((row) => domKey(row, keyColumns))
+            : probe.view.records.map((row) => JSON.stringify(row));
+          if (keyColumns.length && probeKeys.some((k) => !k)) {
+            reason = 'COLLECTION_KEY_MISSING';
+            break;
+          }
+          const trans = classifyPageTransition(transBefore, {
+            page: probe.pager.next?.page ?? null,
+            keys: probeKeys,
+            queryGen: probe.pager.next?.queryGen ?? null,
+            busy: false,
+          }, transState);
+          if (trans.decision === 'blocked') {
+            reason = trans.reason || 'COLLECTION_PAGE_GAP';
+            break;
+          }
+          if (trans.decision === 'advanced') {
+            if (probe.pager.url !== pager.url) {
+              const matchedInteractive = matchPageTransition(pager.url, probe.pager.url, pages, pagerContractState, {
+                siblingLinks: nav.siblingLinks || probe.pager.next?.siblingLinks,
+                queryFormValues: nav.queryFormValues || probe.pager.next?.queryFormValues,
+                pageSize: first.view.records.length,
+                allowedOrigins,
+              });
+              if (!matchedInteractive) {
+                writeDiagnostic('pagination_scope_mismatch', {
+                  phase: 'interactive_after_click',
+                  page: pages + 1,
+                  hasSiblings: Boolean(nav.siblingLinks?.length),
+                });
+                reason = 'COLLECTION_SCOPE_MISMATCH';
+                break;
+              }
+              pagerContractState.contract = matchedInteractive.contract;
+              pagerContractState.scope = matchedInteractive.scope;
+              pagerContractState.tier = matchedInteractive.tier;
+              parameter = matchedInteractive.key;
+            }
+            current = probe;
+            break;
+          }
+          if (probe.pager.nodes) {
+            handles.delete(probe.pager.nodes);
+            await probe.pager.nodes.dispose().catch(() => {});
+          }
+        } catch { /* Frame may still be updating. */ }
+        await page.waitForTimeout(60);
+      }
+      if (!reason && autoSafeGuard?.blockedReason) reason = autoSafeGuard.blockedReason;
+      } finally {
+        await autoSafeGuard?.detach?.();
+      }
+      if (reason) break;
+      if (!current) { reason = stopped() || 'NO_PAGE_PROGRESS'; break; }
+      continue;
+    }
+    const matchedNext = isWorkbenchUrlAllowed(nav.href, allowedOrigins)
+      ? matchPageTransition(pager.url, nav.href, pages, pagerContractState, {
+        siblingLinks: nav.siblingLinks,
+        queryFormValues: nav.queryFormValues,
+        pageSize: first.view.records.length,
+        allowedOrigins,
+      })
+      : null;
+    if (!matchedNext) {
+      let changedKeys = [];
+      try {
+        const aKeys = new Set(parseRawQueryMap(new URL(pager.url)).keys());
+        const bKeys = new Set(parseRawQueryMap(new URL(nav.href)).keys());
+        changedKeys = [...new Set([...aKeys, ...bKeys])].slice(0, 12);
+      } catch { /* ignore malformed URL */ }
+      writeDiagnostic('pagination_scope_mismatch', {
+        phase: 'url_before_nav',
+        page: pages + 1,
+        hasSiblings: Boolean(nav.siblingLinks?.length),
+        queryKeys: changedKeys,
+      });
       reason = 'COLLECTION_SCOPE_MISMATCH';
       break;
     }
-    reason = await advanceDocument(page, current, stopped, read);
+    reason = await advanceDocument(page, current, stopped, read, {
+      allowNoticeDialogDismiss,
+      dialogBudget,
+      allowedOrigins,
+    });
     if (reason) break;
     for (const handle of handles) await handle.dispose().catch(() => {});
     handles.clear();
@@ -3331,20 +5641,42 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       await page.waitForTimeout(120);
     }
     if (!current) { reason ||= stopped() || 'NO_PAGE_PROGRESS'; break; }
-    const nextParam = pageTransition(pager.url, current.pager.url, pages, parameter);
-    if (nextParam === null || (current.pager.url !== pager.url && !nav.numbered && current.pager.url !== nav.href)) {
+    const confirmedNext = matchPageTransition(pager.url, current.pager.url, pages, pagerContractState, {
+      siblingLinks: nav.siblingLinks,
+      queryFormValues: nav.queryFormValues,
+      pageSize: first.view.records.length,
+      allowedOrigins,
+    });
+    if (!confirmedNext || (current.pager.url !== pager.url && !nav.numbered && current.pager.url !== nav.href)) {
       reason = 'COLLECTION_SCOPE_MISMATCH';
       break;
     }
-    parameter = nextParam;
+    pagerContractState.contract = confirmedNext.contract;
+    pagerContractState.scope = confirmedNext.scope;
+    pagerContractState.tier = confirmedNext.tier;
+    parameter = confirmedNext.key;
+  }
+  } finally {
+    page.off?.('framenavigated', onSubframeNav);
   }
 
   reason ||= stopped();
   if (!pages) return { error: reason || 'COLLECTION_PAGE_EVIDENCE_LOST', ...(issue && {issue}) };
   const expected = first.view.page_evidence?.total_rows ?? first.pager.next?.declared;
+  const canonicalUrl = canonicalResourcePath(first.pager.url || first.view.source_url, pagerContractState.contract);
+  const resumeCheckpoint = reason ? {
+    captured_pages: pages,
+    captured_rows: captured,
+    ...(expected != null ? { expected_rows: expected } : {}),
+    ...(canonicalUrl ? { canonical_url: canonicalUrl } : {}),
+    ...(lastPageFingerprint ? { last_page_fingerprint: lastPageFingerprint } : {}),
+    seen_fingerprints: [...fingerprints].slice(0, 200),
+  } : null;
   return {
     ok: true, mode, records, columns: mode === 'project' ? projected : first.view.columns,
     source_url: first.view.source_url, frame_id:first.view.frame_id, pages_fetched: pages,
+    ...(resumedFromPages > 0 ? { resumed_from_pages: resumedFromPages } : {}),
+    ...(resumeCheckpoint ? { resume_checkpoint: resumeCheckpoint } : {}),
     ...(args.record_layout ? {record_evidence:tally} : {}),
     ...(issue && {issue}),
     coverage: {
@@ -3557,7 +5889,8 @@ function readControlMetadata(el, { enter }) {
   };
 }
 
-async function verifyLiveDomHighRisk(page, toolName, args) {
+async function verifyLiveDomHighRisk(page, toolName, args, options = {}) {
+  const temporarySandbox = Boolean(options?.temporarySandbox);
   const key = String(args?.key || '').toLowerCase();
   const keyboardActivation = toolName === 'browser_press_key' && ['enter', 'numpadenter', 'space', ' '].includes(key);
   const fieldTool = ['browser_type', 'browser_select_option', 'browser_fill_form'].includes(toolName);
@@ -3587,7 +5920,10 @@ async function verifyLiveDomHighRisk(page, toolName, args) {
       if (fieldTool && SECRET_FIELD_RE.test([meta.type, meta.fieldName, meta.autocomplete, meta.ariaLabel].join(' '))) {
         return { code: 'SECRET_FIELD_BLOCKED' };
       }
-      if ((keyboardActivation || toolName === 'browser_click' || dragging) && (meta.implicitSubmit || isHighRiskElementMetadata(meta))) {
+      if (
+        (keyboardActivation || toolName === 'browser_click' || dragging)
+        && ((!temporarySandbox && meta.implicitSubmit) || isHighRiskElementMetadata(meta, { temporarySandbox }))
+      ) {
         return { ...meta, code: 'REQUIRES_HUMAN_CONFIRMATION' };
       }
     } catch {
@@ -3606,13 +5942,14 @@ function resolveAllowedTargetIds(env = process.env) {
     .filter(Boolean);
 }
 
-function isHighRiskElementMetadata(meta) {
+function isHighRiskElementMetadata(meta, options = {}) {
   if (!meta || typeof meta !== 'object') return false;
   if (meta.hasSubmitGuard === true) return true;
   const combined = [meta.innerText, meta.text, meta.value, meta.ariaLabel, meta.title]
     .filter(v => typeof v === 'string' && v.trim())
     .join(' ');
   if (HIGH_RISK_ACTION_RE.test(combined)) return true;
+  if (options?.temporarySandbox === true) return false;
   const typeVal = String(meta.type || '').trim().toLowerCase();
   const tagVal = String(meta.tag || '').trim().toLowerCase();
   if (tagVal === 'input' && ['submit','image'].includes(typeVal)) return true;
@@ -3635,6 +5972,15 @@ function isWorkbenchSession(env = process.env) {
   return resolveAllowedTargetIds(env).length > 0;
 }
 
+function isTemporarySandboxSession(env = process.env) {
+  const sid = String(env?.PLAYWRIGHT_MCP_SESSION_ID || '').trim();
+  return (
+    sid.startsWith('workbench:')
+    && Object.hasOwn(env || {}, 'WORKBENCH_EXPECTED_APP_ID')
+    && String(env.WORKBENCH_EXPECTED_APP_ID || '').trim() === ''
+  );
+}
+
 function isSecretFieldActionArgs(toolName, args) {
   if (!args || typeof args !== 'object') return false;
   if (toolName === 'browser_type' || toolName === 'browser_select_option') {
@@ -3655,10 +6001,19 @@ function isSecretFieldActionArgs(toolName, args) {
   return false;
 }
 
-function isHighRiskActionArgs(toolName, args) {
+function isHighRiskActionArgs(toolName, args, options = {}) {
+  if (toolName === 'browser_handle_dialog') return true;
   if (!args || typeof args !== 'object') return false;
-  if (toolName === 'browser_handle_dialog') return args.accept !== false;
-  if (toolName === 'browser_type') return args.submit === true;
+  if (toolName === 'browser_type') {
+    if (args.submit !== true) return false;
+    if (options?.temporarySandbox === true) {
+      const haystack = [args.element, args.target, args.text, args.label]
+        .filter(v => typeof v === 'string' && v.trim())
+        .join(' ');
+      return HIGH_RISK_ACTION_RE.test(haystack);
+    }
+    return true;
+  }
   if (toolName === 'browser_click') {
     const haystack = [args.element, args.target, args.text, args.label]
       .filter(v => typeof v === 'string' && v.trim())
@@ -3704,7 +6059,7 @@ function filterServerMessage(message, policy = resolveWorkbenchActionPolicy(), o
   if (!Array.isArray(tools)) return message;
   const visibleTools = tools.filter(tool => {
     const name = tool?.name;
-    if (BLOCKED_TOOLS.has(name)) return false;
+    if (BLOCKED_TOOLS.has(name) || (name === 'browser_handle_dialog' && isWorkbenchSession())) return false;
     if (policy === 'read_only' && !WORKBENCH_READ_ONLY_TOOLS.has(name)) return false;
     if (policy === 'guided_auto' && WORKBENCH_GUIDED_BLOCKED_TOOLS.has(name)) return false;
     return true;
@@ -3732,10 +6087,11 @@ function filterServerMessage(message, policy = resolveWorkbenchActionPolicy(), o
   };
 }
 
-function blockedToolResponse(message, policy = resolveWorkbenchActionPolicy()) {
+function blockedToolResponse(message, policy = resolveWorkbenchActionPolicy(), options = {}) {
+  const temporarySandbox = options?.temporarySandbox ?? isTemporarySandboxSession();
   const toolName = message?.params?.name;
   if (message?.method !== 'tools/call') return null;
-  if (BLOCKED_TOOLS.has(toolName)) {
+  if (BLOCKED_TOOLS.has(toolName) || (toolName === 'browser_handle_dialog' && isWorkbenchSession())) {
     return {
       jsonrpc: '2.0',
       id: message.id,
@@ -3805,7 +6161,7 @@ function blockedToolResponse(message, policy = resolveWorkbenchActionPolicy()) {
       },
     };
   }
-  if (policy === 'guided_auto' && isHighRiskActionArgs(toolName, message?.params?.arguments)) {
+  if (policy === 'guided_auto' && isHighRiskActionArgs(toolName, message?.params?.arguments, { temporarySandbox })) {
     return {
       jsonrpc: '2.0',
       id: message.id,
@@ -4009,9 +6365,11 @@ function guardedContext(realContext, realPage, extraAllowedPages = [], { rootSna
 }
 
 const VOLATILE_COOKIE_NAME_RE = /^(?:sidebarStatus|sidebar_status|size|theme|lang|language|locale|i18next|next-i18next|django_language|_ga(?:_.*)?|_gid|_gat.*|hm_lvt_.*|hm_lpvt_.*|__utm[a-z])$/i;
-const SESSION_IDENTITY_KEY_RE = /(?:token|auth|jwt|ticket|session[_-]?id|jsessionid|\bsid\b|user(?:info|name|id|data|profile)?|account|tenant|org[_-]?id|login|identity|principal|credential|csrf|xsrf)/i;
-const VOLATILE_STORAGE_KEY_RE = /^(?:sessionObj|sidebarStatus|sidebar_status|visitedViews|cachedViews|tagsView|tags_view|activeMenu|active_menu|defaultOpeneds|openKeys|selectedKeys|topNav|lastRoute|last_route|currentRoute|routeHistory|routerHistory|tabList|tabs|navState|menuState|menuCollapsed|collapsed|collapse|firstLogin|first_login|theme|layout|layoutSetting|layout-setting|settings|size|lang|language|locale|i18n|i18next|tableColumns|table_columns|pageSize|page_size|pagination|scrollPos|scroll_pos|searchParams|filterState|recent|history|lastVisit|lastActive|heartbeat|loglevel|debug|__.*__|hm_.*|_ga.*)$/i;
-const VOLATILE_STORAGE_FRAGMENT_RE = /(?:sidebar|visited[_-]?views|cached[_-]?views|tags[_-]?view|active[_-]?menu|open[_-]?keys|selected[_-]?keys|layout[_-]?setting|first[_-]?login|scroll[_-]?pos|page[_-]?size|table[_-]?columns|loglevel)/i;
+const SESSION_IDENTITY_KEY_RE = /(?:token|auth|jwt|ticket|session[_-]?id|jsessionid|\bsid\b|satoken|sa[-_]?token|sso|oidc|oauth|user(?:info|name|id|data|profile|code|no)?|account|acct|tenant|org(?:[_-]?id|[_-]?code|[_-]?info|[_-]?name)?|dept(?:[_-]?id|[_-]?code)?|corp(?:[_-]?id)?|role(?:s|[_-]?id)?|perm(?:ission)?s?|login|identity|principal|credential|csrf|xsrf|access[_-]?key|refresh|current(?:[_-]?(?:user|account|org|tenant))?|^current$)/i;
+const VOLATILE_STORAGE_KEY_RE = /^(?:sessionObj|sidebarStatus|sidebar_status|visitedViews|cachedViews|tagsView|tags_view|activeMenu|active_menu|defaultOpeneds|openKeys|selectedKeys|topNav|lastRoute|last_route|currentRoute|routeHistory|routerHistory|tabList|tabs|navState|menuState|menuCollapsed|collapsed|collapse|firstLogin|first_login|lastLogin|last_login|loginTime|login_time|loginHistory|login_history|theme|layout|layoutSetting|layout-setting|settings|size|lang|language|locale|i18n|i18next|tableColumns|table_columns|pageSize|page_size|pagination|scrollPos|scroll_pos|searchParams|filterState|recent|history|lastVisit|lastActive|heartbeat|loglevel|debug|__.*__|hm_.*|_ga.*)$/i;
+const VOLATILE_STORAGE_FRAGMENT_RE = /(?:sidebar|visited[_-]?views|cached[_-]?views|tags[_-]?view|active[_-]?menu|open[_-]?keys|selected[_-]?keys|layout[_-]?setting|scroll[_-]?pos|page[_-]?size|table[_-]?columns|loglevel)/i;
+const VOLATILE_LOGIN_META_RE = /(?:(?:first|last)[_-]?login|login[_-]?(?:time|at|date|count|history|tip|modal|guide|banner|notice))/i;
+const JWT_LIKE_VALUE_RE = /^(?:bearer\s+)?eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$/i;
 
 function compareCodePoints(left, right) {
   return left < right ? -1 : (left > right ? 1 : 0);
@@ -4023,17 +6381,27 @@ function isIdentityCookie(cookie) {
   return !VOLATILE_COOKIE_NAME_RE.test(name);
 }
 
-function isIdentityStorageEntry(key, isLocalStorage) {
+function isJwtLikeStorageValue(rawValue) {
+  if (typeof rawValue !== 'string') return false;
+  const trimmed = rawValue.trim();
+  if (trimmed.length < 24 || trimmed.length > 8192) return false;
+  const unquoted = (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+  return JWT_LIKE_VALUE_RE.test(unquoted);
+}
+
+function isIdentityStorageEntry(key, isLocalStorage, value = '') {
+  void isLocalStorage;
   const name = String(key || '').trim();
   if (!name) return false;
-  if (VOLATILE_STORAGE_KEY_RE.test(name)) return false;
-  if (!isLocalStorage) {
-    return SESSION_IDENTITY_KEY_RE.test(name);
-  }
+  if (VOLATILE_STORAGE_KEY_RE.test(name) || VOLATILE_LOGIN_META_RE.test(name)) return false;
   if (VOLATILE_STORAGE_FRAGMENT_RE.test(name) && !SESSION_IDENTITY_KEY_RE.test(name)) {
     return false;
   }
-  return true;
+  if (SESSION_IDENTITY_KEY_RE.test(name)) return true;
+  if (isJwtLikeStorageValue(value)) return true;
+  return false;
 }
 
 function sanitizeIdentityDiagKey(rawKey) {
@@ -4093,7 +6461,7 @@ function createIdentityGuard(pages, directory = '', tab = '') {
             storageId: { securityOrigin: origin, isLocalStorage },
           });
           const filtered = entries
-            .filter(entry => Array.isArray(entry) && isIdentityStorageEntry(entry[0], isLocalStorage))
+            .filter(entry => Array.isArray(entry) && isIdentityStorageEntry(entry[0], isLocalStorage, entry[1]))
             .sort((a, b) => compareCodePoints(String(a[0]), String(b[0])));
           const bucketMap = new Map();
           for (const [k, v] of filtered) {
@@ -4292,7 +6660,8 @@ class JsonLineStdioTransport {
           });
           return;
         }
-        const highRiskMeta = await verifyLiveDomHighRisk(activePage, toolName, args);
+        const temporarySandbox = this._hooks?.temporarySandbox ?? isTemporarySandboxSession();
+        const highRiskMeta = await verifyLiveDomHighRisk(activePage, toolName, args, { temporarySandbox });
         if (highRiskMeta) {
           await this.send({
             jsonrpc: '2.0',
@@ -4529,7 +6898,8 @@ async function main() {
       },
       async () => contextProxy,
     );
-    const checkIdentity = scopedWorkbench && createIdentityGuard(
+    const temporarySandbox = isTemporarySandboxSession(process.env);
+    const checkIdentity = scopedWorkbench && !temporarySandbox && createIdentityGuard(
       [...allowedPagesById.values()], process.env.WORKBENCH_IDENTITY_DIR, process.env.PLAYWRIGHT_MCP_SESSION_ID,
     );
     if (checkIdentity) await checkIdentity();
@@ -4537,6 +6907,7 @@ async function main() {
       ? {
           ...(scopedWorkbench && {
             checkIdentity,
+            temporarySandbox,
             canReadPage: () => isWorkbenchUrlAllowed((allowedPagesById.get(activeTargetId) || page).url(), allowedOrigins),
             canNavigateTo: url => isWorkbenchUrlAllowed(url, allowedOrigins),
           }),
@@ -4623,7 +6994,27 @@ async function main() {
             if (scopedWorkbench && toolName === 'workbench_collect_paginated_table') {
               let data;
               try {
-                data = await collectPaginatedTable(selectedPage, args, allowedOrigins, {
+                // Strip privileged interactive/incremental flags from untrusted MCP tool arguments so callers/models
+                // can never self-authorize page clicks without explicit host policy authorization (§7.4).
+                const {
+                  allow_interactive_pager: _stripInteractive,
+                  interactive_pager_policy: _stripPolicy,
+                  jsp_pager_contract: _stripJsp,
+                  allow_incremental_collect: _stripInc,
+                  incremental_mode: _stripIncMode,
+                  allow_notice_dialog_dismiss: rawNoticeDismiss,
+                  ...sanitizedArgs
+                } = args || {};
+                // Layer 3: Only the trusted host subprocess environment (guided_auto + WORKBENCH_SAFE_INTERACTIVE_PAGER=1)
+                // can authorize read-only auto_safe interactive pagination for JS/SPA & same-path JSP query forms.
+                if (currentPolicy === 'guided_auto' && String(process.env.WORKBENCH_SAFE_INTERACTIVE_PAGER || '').trim() === '1') {
+                  sanitizedArgs.allow_interactive_pager = true;
+                  sanitizedArgs.interactive_pager_policy = 'auto_safe';
+                  if (rawNoticeDismiss === true) {
+                    sanitizedArgs.allow_notice_dialog_dismiss = true;
+                  }
+                }
+                data = await collectPaginatedTable(selectedPage, sanitizedArgs, allowedOrigins, {
                   get aborted() { return signal?.aborted || (allowedPagesById.get(activeTargetId) || page) !== selectedPage; },
                 });
               } catch {
@@ -4866,6 +7257,17 @@ module.exports = {
   followVisibleLink,
   readVisibleTable,
   extractVisibleTable,
+  parseSnapshotJson,
+  classifyPageTransition,
+  pageTransition,
+  matchPageTransition,
+  inferPagerContract,
+  canonicalResourcePath,
+  isIdentityPlaceholderParam,
+  advanceInteractivePager,
+  collectVirtualGrid,
+  collectIncrementalList,
+  captureOrdinaryPages,
   blockedToolResponse,
   filterServerMessage,
   findTargetPage,
@@ -4875,6 +7277,7 @@ module.exports = {
   writeDiagnostic,
   acquireTarget,
   isWorkbenchSession,
+  isTemporarySandboxSession,
   resolveWorkbenchActionPolicy,
   resolveAllowedTargetIds,
   isWorkbenchUrlAllowed,

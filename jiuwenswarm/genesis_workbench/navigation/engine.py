@@ -372,12 +372,46 @@ class NavigationEngine:
 
     # ---- resolution -------------------------------------------------------------
 
-    def _narrow(self, candidates: list[Candidate], parents: list[str]) -> list[Candidate]:
-        """Prefer candidates whose owner chain matches the parents the user named."""
-        if len(candidates) <= 1 or not parents:
+    def _narrow(
+        self,
+        candidates: list[Candidate],
+        parents: list[str],
+        *,
+        scan: ScanResult | None = None,
+        run: _Run | None = None,
+    ) -> list[Candidate]:
+        """Prefer candidates whose owner chain matches the parents the user named.
+
+        B02: When explicit parents are requested, never fall back to a candidate whose
+        observed owner chain explicitly belongs to a different parent menu, unless
+        LLM/Vision already semantically mapped and expanded that alternate parent and
+        none of the requested parent names exist on the page.
+        """
+        if not candidates or not parents:
             return candidates
         strong = [c for c in candidates if c.path and path_matches(c.path, parents)]
-        return strong or candidates
+        if strong:
+            return strong
+        requested_parent_exists = bool(
+            scan is not None
+            and any(
+                not c.unsafe and is_exact(p, c.label)
+                for p in parents
+                for c in scan.candidates
+            )
+        )
+        semantic_expanded = bool(
+            run is not None
+            and (run.llm_rounds > 0 or run.vision_rounds > 0)
+            and not requested_parent_exists
+        )
+        out: list[Candidate] = []
+        for c in candidates:
+            if not c.path:
+                out.append(c)
+            elif semantic_expanded and any(squash_label(p) in run.expanded_parents for p in c.path):
+                out.append(c)
+        return out
 
     def _resolve(self, scan: ScanResult, target: list[str], run: _Run) -> _Resolution:
         leaf_label, parents = target[-1], target[:-1]
@@ -388,7 +422,7 @@ class NavigationEngine:
 
         if run.active_fingerprint is not None and safe_exact:
             fp_matched = [c for c in safe_exact if fingerprint_matches_candidate(run.active_fingerprint, c)]
-            narrowed_fp = self._narrow(fp_matched, parents)
+            narrowed_fp = self._narrow(fp_matched, parents, scan=scan, run=run)
             if len(narrowed_fp) == 1:
                 strat = (
                     "memory" if run.memory_entry is not None
@@ -405,10 +439,10 @@ class NavigationEngine:
                 for c in scan.candidates
             )
             if not (self._authorized_override and has_unexpanded_parent):
-                return _Resolution("drift", options=self._narrow(safe_exact, parents))
+                return _Resolution("drift", options=self._narrow(safe_exact, parents, scan=scan, run=run))
             safe_exact = []
 
-        narrowed = self._narrow(safe_exact, parents)
+        narrowed = self._narrow(safe_exact, parents, scan=scan, run=run)
         # P0-6: when user named explicit parent(s) and the only visible exact leaf sits under
         # a different parent while the requested parent is visible & unexpanded, expand the
         # requested parent first instead of auto-clicking the wrong parent's duplicate leaf.
@@ -444,7 +478,7 @@ class NavigationEngine:
                 and squash_label(c.label) not in rejected
                 and grade_match(leaf_label, c.label) is Tier.B
             ]
-            near = self._narrow(near, parents)
+            near = self._narrow(near, parents, scan=scan, run=run)
             if len(near) == 1:
                 tier = Tier.C if run.memory_state == "drift" else Tier.B
                 return _Resolution("found", near[0], tier, "structural")
@@ -619,16 +653,6 @@ class NavigationEngine:
         ):
             via = "goto"
             res = await self._prim.act(scan, leaf, via="goto", label=f"进入「{leaf.label}」", expect_list_api=True)
-        if not res["ok"]:
-            if str(res.get("error") or "") == "STALE_SCAN" and run.stale < 2:
-                run.stale += 1
-                return await self._loop(target, run, nav_start_seq)
-            return self._act_failure(res, scan, target)
-        actual_via = str(res.get("via") or via)
-        run.leaf_via_click = actual_via in {"click", "hover"}
-        if run.leaf_via_click:
-            run.clicks += 1
-
         expected = {
             "href_path": leaf.href_path or "",
             "labels": [*target[:-1], leaf.label],
@@ -636,7 +660,32 @@ class NavigationEngine:
                 c.href_path for c in scan.candidates if c.href_path and c.href_path != leaf.href_path
             ][:200],
         }
-        verify = await self._prim.verify(expected)
+        already_on_target = False
+        verify: dict[str, Any] | None = None
+        if not res["ok"]:
+            if str(res.get("error") or "") == "STALE_SCAN" and run.stale < 2:
+                run.stale += 1
+                return await self._loop(target, run, nav_start_seq)
+            if str(res.get("error") or "") == "NAVIGATION_NO_EFFECT" and not res.get("unsafe_effect"):
+                pre_verify = await self._prim.verify(expected)
+                pre_grade, _ = grade_landing(pre_verify, res.get("effect"))
+                if pre_grade in {"strong", "medium"}:
+                    already_on_target = True
+                    verify = pre_verify
+                    res = {
+                        **res,
+                        "ok": True,
+                        "url": res.get("url") or pre_verify.get("url") or "",
+                    }
+            if not res["ok"]:
+                return self._act_failure(res, scan, target)
+        actual_via = str(res.get("via") or via)
+        run.leaf_via_click = False if already_on_target else actual_via in {"click", "hover"}
+        if run.leaf_via_click:
+            run.clicks += 1
+
+        if verify is None:
+            verify = await self._prim.verify(expected)
         grade, contradiction = grade_landing(verify, res.get("effect"))
         if grade == "verify_error":
             err_code = contradiction or "VERIFY_FAILED"
@@ -704,6 +753,7 @@ class NavigationEngine:
             "nav_fingerprint": NavFingerprint.from_candidate(leaf).to_dict(),
             "url": res.get("url"),
             "via_click": run.leaf_via_click,
+            "already_on_target": already_on_target,
             "doc_replaced": bool((res.get("effect") or {}).get("doc_replaced")),
             "tier": run.tier.value,
             "strategy": run.strategy,

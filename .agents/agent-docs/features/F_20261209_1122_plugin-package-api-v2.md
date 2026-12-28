@@ -1,4 +1,6 @@
 ---
+author: caoshouling
+author_email: 1046757614@qq.com
 id: F_20261209_1122_plugin-package-api-v2
 title: Agent 插件接口 v2
 type: F
@@ -15,6 +17,7 @@ files:
   - jiuwenswarm/server/runtime/agent_adapter/management_routes.py
   - jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
 designs: []
+design_note: 原文档标记为无独立设计。本文记录 Agent 插件接口 v2 的实现契约，现有正文及提交 0c4365227 未列出独立 D/SDD 编号。
 ---
 
 # Agent 插件接口 v2

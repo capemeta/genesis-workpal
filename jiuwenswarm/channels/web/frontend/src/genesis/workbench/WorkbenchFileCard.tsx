@@ -20,10 +20,12 @@ import {
 } from 'lucide-react';
 import { FileIcon, resolveFileIconType } from '../../components/FileIcon';
 import { toast } from '../../components/ui/Toast/toastStore';
+import { isEnterprise } from '../../edition';
 import {
   appendInlinePreviewParam,
   archiveAutomationArtifactToLibraryApi,
   buildAutomationArtifactDownloadUrl,
+  openWorkbenchSessionLocalFileApi,
 } from './workbenchApi';
 
 export interface WorkbenchFilePreviewTarget {
@@ -34,6 +36,7 @@ export interface WorkbenchFilePreviewTarget {
   sizeBytes?: number;
   subtitle?: string;
   historyOnly: boolean;
+  wbSessionId?: string;
 }
 
 export interface WorkbenchFileCardProps {
@@ -72,12 +75,69 @@ interface OverflowMenuPosition {
   bottom?: number;
 }
 
-export function openWorkbenchLocalFile(filePath: string, downloadUrl: string): void {
-  if (filePath && window.jiuwenDesktop?.openLocalFile) {
-    void window.jiuwenDesktop.openLocalFile(filePath);
-  } else if (downloadUrl) {
-    window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+export interface OpenWorkbenchLocalFileOptions {
+  wbSessionId?: string;
+  onError?: (errorMessage?: string) => void;
+}
+
+type PywebviewOpenFileWindow = Window & {
+  pywebview?: {
+    api?: {
+      open_local_file?: (
+        filePath: string,
+      ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+    };
+  };
+};
+
+export async function openWorkbenchLocalFile(
+  filePath: string,
+  downloadUrl: string,
+  options?: OpenWorkbenchLocalFileOptions,
+): Promise<boolean> {
+  const cleanPath = (filePath || '').trim();
+  if (cleanPath && typeof window !== 'undefined') {
+    if (window.jiuwenDesktop?.openLocalFile) {
+      try {
+        const res = await window.jiuwenDesktop.openLocalFile(cleanPath);
+        if (res?.ok) return true;
+        options?.onError?.(res?.error);
+        return false;
+      } catch (err) {
+        options?.onError?.(err instanceof Error ? err.message : undefined);
+        return false;
+      }
+    }
+    const pyOpen = (window as PywebviewOpenFileWindow).pywebview?.api?.open_local_file;
+    if (pyOpen) {
+      try {
+        const res = await pyOpen(cleanPath);
+        if (res?.ok) return true;
+        options?.onError?.(res?.error);
+        return false;
+      } catch (err) {
+        options?.onError?.(err instanceof Error ? err.message : undefined);
+        return false;
+      }
+    }
+    if (!isEnterprise() && options?.wbSessionId) {
+      try {
+        const res = await openWorkbenchSessionLocalFileApi(options.wbSessionId, cleanPath);
+        if (res?.ok) return true;
+        options?.onError?.();
+        return false;
+      } catch (err) {
+        options?.onError?.(err instanceof Error ? err.message : undefined);
+        return false;
+      }
+    }
   }
+  if (downloadUrl) {
+    window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  options?.onError?.();
+  return false;
 }
 
 export function triggerWorkbenchFileDownload(downloadUrl: string, filename: string): void {

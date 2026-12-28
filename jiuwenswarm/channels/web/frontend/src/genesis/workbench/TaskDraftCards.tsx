@@ -4,10 +4,15 @@ import type { RelativePeriod } from './workbenchApi';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import {
+  isReadOnlyAutomationDraft,
+  isStrictlyCompletedReceipt,
+  type OaDraftPrefillReviewCardModel,
+} from './automationAdmission';
 import { draftFields, matchesSavedDraft, pinnedRead } from './verification';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
 import {
-  favoriteTask, fetchTaskDrafts, reviseAutomationDraft, runAutomationDraft, saveTaskDraft, switchTaskRevision,
+  automationStopReason, favoriteTask, fetchTaskDrafts, reviseAutomationDraft, runAutomationDraft, saveTaskDraft, switchTaskRevision,
   type CatalogScope, type TaskEntry, type DraftTrial, type SkillMethod, type TaskCatalog, type TaskDraft, type TeachingNote, type VerifiedInput,
 } from './workbenchApi';
 
@@ -51,24 +56,6 @@ function extractAutomationInputs(draft: TaskDraft): AutomationInputField[] {
     }
   }
   return entries;
-}
-
-function hasAutomationBatchLoop(draft: TaskDraft): boolean {
-  const def = draft.pending ?? draft.definition;
-  const rawSteps = Array.isArray(def?.steps) ? def.steps : [];
-  const visit = (nodes: unknown[]): boolean => {
-    for (const raw of nodes) {
-      if (!raw || typeof raw !== 'object') continue;
-      const step = raw as Record<string, unknown>;
-      const op = typeof step.op === 'string' ? step.op : '';
-      if (op === 'dataset.for_each' || op === 'table.for_each_row') return true;
-      if (Array.isArray(step.body) && visit(step.body)) return true;
-      if (Array.isArray(step.then) && visit(step.then)) return true;
-      if (Array.isArray(step.else) && visit(step.else)) return true;
-    }
-    return false;
-  };
-  return visit(rawSteps);
 }
 
 function Goals({ goals }: { goals: TaskDraft['summary']['goals'] }) {
@@ -283,7 +270,7 @@ export function clearTaskDirectoryCache() {
   reading.clear();
 }
 
-export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, automationDisabled, onTrial, selectedId, unified, refreshNonce, onCountChange }: {
+export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, automationDisabled, onTrial, onMethod, selectedId, unified, refreshNonce, onCountChange }: {
   onEditTeaching?: (note: TeachingNote) => void;
   onMethod?: (method: SkillMethod) => void;
   selectedId?: string;
@@ -439,7 +426,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
         inputs: values,
       });
       if (!mountedRef.current) return;
-      if (res.status === 'completed') {
+      if (isStrictlyCompletedReceipt(res)) {
         setExpandedParamDraftId(null);
         setAutomationInputsByDraft((prev) => {
           if (!(draft.draft_id in prev)) return prev;
@@ -455,7 +442,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
         setQuickRunFeedback((prev) => ({
           ...prev,
           [draft.draft_id]: {
-            ok: true,
+            ok: false,
             text: res.human_instruction || t('workbenchSkills.quickRunWaitingHuman'),
           },
         }));
@@ -464,7 +451,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
           ...prev,
           [draft.draft_id]: {
             ok: false,
-            text: t('workbenchSkills.quickRunFailed', { reason: res.stop_reason || res.status }),
+            text: t('workbenchSkills.quickRunFailed', { reason: automationStopReason(res.stop_reason || res.status) }),
           },
         }));
       }
@@ -504,6 +491,12 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
     {busy && !unified && <small role="status">{t('workbenchSkills.loading')}</small>}
     {error && <div role="alert">{t('workbenchSkills.changed')}</div>}
     {catalog && !busy && <>
+      {onMethod && catalog.methods?.map(method => (
+        <button key={method.slug} type="button" className="gwb-btn-secondary" disabled={disabled || editing}
+          data-testid="skill-method" onClick={() => onMethod(method)}>
+          {method.slug} · {t('workbenchSkills.assist')}
+        </button>
+      ))}
       {catalog.unavailable?.map((key, i) => <div role="alert" key={key}>
         {t('workbenchFlow.stale', { n: i + 1 })}
         <button type="button" className="gwb-btn-secondary" disabled={editing} data-testid={'workbench-unstar-' + i}
@@ -526,7 +519,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       if (draft.status === 'needs_review') {
         const note = draft.summary;
         return <button type="button" className="gwb-btn-secondary"
-          key={draft.draft_id} disabled={busy || editing}
+          key={draft.draft_id} disabled={busy || editing || !note.teaching}
           onClick={() => dispatchOpenWorkflowsStudio({ appId })}>
           {note.name} · {t('workbenchTeaching.needsReview')} ↗
         </button>;
@@ -534,7 +527,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       if (draft.purpose === 'automation' || draft.definition?.purpose === 'automation') {
         const riskTier = draft.summary.risk_tier;
         const riskKey = riskTier ? `workbenchFlow.studio.riskTier_${riskTier}` : null;
-        const isBatchWrite = riskTier === 'write_batch' || hasAutomationBatchLoop(draft);
+        const isBatchWrite = !isReadOnlyAutomationDraft(draft) || riskTier === 'write_batch';
         const dynamicFields = extractAutomationInputs(draft);
         const paramValues = automationInputsByDraft[draft.draft_id] ?? {};
         const paramsExpanded = expandedParamDraftId === draft.draft_id;
@@ -747,4 +740,57 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       </article>;
     })}
   </section>;
+}
+
+export function OaDraftPrefillReviewCard({ review }: { review: OaDraftPrefillReviewCardModel }) {
+  const { t } = useTranslation();
+  return (
+    <article className="gwb-card" data-testid="oa-draft-prefill-review-card">
+      <header className="gwb-card-head">
+        <strong>{t('workbenchPrefill.title')}</strong>
+        <span data-testid="oa-draft-submit-state">
+          {review.submitted ? t('workbenchPrefill.submitted') : t('workbenchPrefill.draftOnlyBadge')}
+        </span>
+      </header>
+      <p className="gwb-notice" data-testid="oa-draft-notice">
+        {t('workbenchPrefill.draftOnlyNotice')}
+      </p>
+      {review.blocked_reason && (
+        <p className="gwb-error" data-testid="oa-draft-blocked-reason">
+          {t('workbenchPrefill.blockedPrefix', { reason: review.blocked_reason })}
+        </p>
+      )}
+      {review.excluded_review_count > 0 && (
+        <p className="gwb-muted" data-testid="oa-draft-excluded-count">
+          {t('workbenchPrefill.excludedCount', { count: review.excluded_review_count })}
+        </p>
+      )}
+      <div className="gwb-prefill-fields">
+        {review.fields.map((field) => (
+          <div key={field.field_id} className="gwb-prefill-field-row" data-testid={`oa-draft-field-${field.field_id}`}>
+            <div>
+              <strong>{field.label}</strong>
+              <small>
+                {t('workbenchPrefill.sourceTransform', {
+                  source: field.source_dataset_ref || '-',
+                  transform: field.transform || 'identity',
+                })}
+              </small>
+            </div>
+            <div>
+              <span>{t('workbenchPrefill.beforeValue', { value: field.original_value || '-' })}</span>
+              <span> · </span>
+              <span>{t('workbenchPrefill.proposedValue', { value: field.proposed_value || '-' })}</span>
+              <span> · </span>
+              <span>{t('workbenchPrefill.actualValue', { value: field.actual_value ?? '-' })}</span>
+            </div>
+            <small data-testid={`oa-draft-field-status-${field.field_id}`}>
+              {t(`workbenchPrefill.status.${field.review_status}`)}
+              {field.error_code ? ` (${field.error_code})` : ''}
+            </small>
+          </div>
+        ))}
+      </div>
+    </article>
+  );
 }

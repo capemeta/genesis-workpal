@@ -51,10 +51,41 @@ class TrialEvidenceStore:
         if self.root.resolve() != self.root:
             raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "Invalid evidence path")
 
-    def _path(self, definition_digest: str) -> Path:
+    def _storage_stem(
+        self,
+        definition_digest: str,
+        *,
+        draft_id: str | None = None,
+        revision: int | None = None,
+        binding_digest: str | None = None,
+    ) -> str:
         if not _DIGEST_RE.fullmatch(definition_digest):
             raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "Invalid definition digest")
-        path = self.root / f"{definition_digest[:32]}.json"
+        if draft_id is None and revision is None and binding_digest is None:
+            return definition_digest[:32]
+        return digest([
+            self.namespace,
+            definition_digest,
+            str(draft_id or ""),
+            int(revision or 0),
+            str(binding_digest or ""),
+        ])[:32]
+
+    def _path(
+        self,
+        definition_digest: str,
+        *,
+        draft_id: str | None = None,
+        revision: int | None = None,
+        binding_digest: str | None = None,
+    ) -> Path:
+        stem = self._storage_stem(
+            definition_digest,
+            draft_id=draft_id,
+            revision=revision,
+            binding_digest=binding_digest,
+        )
+        path = self.root / f"{stem}.json"
         if path.resolve() != path:
             raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "Invalid evidence path")
         return path
@@ -66,14 +97,31 @@ class TrialEvidenceStore:
         execution_mode: Literal["dry_run", "sample_trial"],
         run_id: str,
         counters: dict[str, Any],
+        draft_id: str | None = None,
+        revision: int | None = None,
+        binding_digest: str | None = None,
     ) -> dict[str, Any]:
         self.root.mkdir(parents=True, exist_ok=True)
-        path = self._path(definition_digest)
-        lock_path = self.root / f"{definition_digest[:32]}.lock"
+        stem = self._storage_stem(
+            definition_digest,
+            draft_id=draft_id,
+            revision=revision,
+            binding_digest=binding_digest,
+        )
+        path = self.root / f"{stem}.json"
+        lock_path = self.root / f"{stem}.lock"
         with portalocker.Lock(str(lock_path), mode="a", timeout=2):
-            existing = self.get(definition_digest) or {
+            existing = self.get(
+                definition_digest,
+                draft_id=draft_id,
+                revision=revision,
+                binding_digest=binding_digest,
+            ) or {
                 "namespace": self.namespace,
                 "definition_digest": definition_digest,
+                **({"draft_id": draft_id} if draft_id is not None else {}),
+                **({"revision": int(revision)} if revision is not None else {}),
+                **({"binding_digest": binding_digest} if binding_digest is not None else {}),
                 "dry_run_count": 0,
                 "sample_trial_count": 0,
                 "last_dry_run": None,
@@ -93,22 +141,51 @@ class TrialEvidenceStore:
             else:
                 existing["sample_trial_count"] = int(existing.get("sample_trial_count") or 0) + 1
                 existing["last_sample_trial"] = receipt
-            existing["digest"] = digest([self.namespace, definition_digest, existing["dry_run_count"], existing["sample_trial_count"]])
+            digest_parts: list[Any] = [
+                self.namespace,
+                definition_digest,
+                existing["dry_run_count"],
+                existing["sample_trial_count"],
+            ]
+            if draft_id is not None or revision is not None or binding_digest is not None:
+                digest_parts.extend([draft_id or "", int(revision or 0), binding_digest or ""])
+            existing["digest"] = digest(digest_parts)
             atomic(path, json.dumps(existing, ensure_ascii=False, sort_keys=True).encode("utf-8"))
             return existing
 
-    def get(self, definition_digest: str) -> dict[str, Any] | None:
-        path = self._path(definition_digest)
+    def get(
+        self,
+        definition_digest: str,
+        *,
+        draft_id: str | None = None,
+        revision: int | None = None,
+        binding_digest: str | None = None,
+    ) -> dict[str, Any] | None:
+        path = self._path(
+            definition_digest,
+            draft_id=draft_id,
+            revision=revision,
+            binding_digest=binding_digest,
+        )
         if not path.is_file():
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            expected = digest([
+            digest_parts: list[Any] = [
                 self.namespace,
                 definition_digest,
                 data.get("dry_run_count"),
                 data.get("sample_trial_count"),
-            ])
+            ]
+            if draft_id is not None or revision is not None or binding_digest is not None:
+                if (
+                    data.get("draft_id") != draft_id
+                    or data.get("revision") != (int(revision) if revision is not None else None)
+                    or data.get("binding_digest") != binding_digest
+                ):
+                    return None
+                digest_parts.extend([draft_id or "", int(revision or 0), binding_digest or ""])
+            expected = digest(digest_parts)
             if data.get("namespace") != self.namespace or data.get("digest") != expected:
                 return None
             return data
@@ -157,10 +234,24 @@ class ConfirmationTokenStore:
         tab_id: str,
         expected_origin: str | None,
         risk_tier: str,
+        manifest_digest: str | None = None,
+        identity: str | None = None,
         require_trial_evidence: bool = True,
         evidence_store: TrialEvidenceStore | None = None,
+        draft_id: str | None = None,
+        revision: int | None = None,
+        binding_digest: str | None = None,
     ) -> dict[str, Any]:
-        evidence = evidence_store.get(definition_digest) if evidence_store else None
+        evidence = (
+            evidence_store.get(
+                definition_digest,
+                draft_id=draft_id,
+                revision=revision,
+                binding_digest=binding_digest,
+            )
+            if evidence_store
+            else None
+        )
         if risk_tier == "write_batch" and require_trial_evidence:
             has_trial = bool(
                 evidence
@@ -180,6 +271,7 @@ class ConfirmationTokenStore:
         record = {
             "token": token,
             "namespace": self.namespace,
+            "identity": identity,
             "definition_digest": definition_digest,
             "context_digest": self._context_digest(
                 definition_digest=definition_digest,
@@ -187,6 +279,7 @@ class ConfirmationTokenStore:
                 tab_id=tab_id,
                 expected_origin=expected_origin,
             ),
+            "manifest_digest": manifest_digest,
             "issued_at": _utc_now(),
             "expires_epoch": expires_at,
             "consumed_request_id": None,
@@ -199,6 +292,39 @@ class ConfirmationTokenStore:
             "evidence": evidence,
         }
 
+
+    def check_admissions(self, run_root: Path, *, identity: str | None = None) -> None:
+        """A consumed ticket without a snapshot must never silently become a fresh batch."""
+        paths = list(self.root.glob("wbc_*.json"))
+        seen = {p.resolve() for p in paths}
+        if identity and self.root.parent.parent.is_dir():
+            for peer_path in self.root.parent.parent.glob("*/confirmation_tokens/wbc_*.json"):
+                resolved = peer_path.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    paths.append(peer_path)
+        for path in paths:
+            is_own_dir = path.parent.resolve() == self.root.resolve()
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(record, dict):
+                    raise ValueError("invalid token record")
+            except (OSError, ValueError) as exc:
+                if is_own_dir:
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "受理记录已损坏，请核对") from exc
+                continue
+            same_scope = record.get("namespace") == self.namespace or (
+                bool(identity) and record.get("identity") == identity
+            )
+            if not same_scope:
+                continue
+            if record.get("consumed_request_id") and record.get("manifest_digest"):
+                run_id = record.get("run_id")
+                if not isinstance(run_id, str) or not re.fullmatch(r"run_[A-Za-z0-9_-]{4,60}", run_id):
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "受理记录缺少有效运行标识，请核对")
+                if not (run_root / run_id / "state.json").is_file():
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "受理记录缺少运行快照，请核对")
+
     def consume(
         self,
         token: str,
@@ -209,6 +335,10 @@ class ConfirmationTokenStore:
         expected_origin: str | None,
         request_id: str,
         run_id: str,
+        manifest_digest: str | None = None,
+        replay_only: bool = False,
+        request_digest: str | None = None,
+        lookup_only: bool = False,
     ) -> tuple[bool, str]:
         """Atomically consume a single-use token.
 
@@ -232,6 +362,17 @@ class ConfirmationTokenStore:
             except (OSError, ValueError) as exc:
                 raise WorkbenchError(403, "WORKBENCH_CONFIRMATION_INVALID", "放量确认令牌已损坏") from exc
 
+            if lookup_only:
+                if not rec.get("consumed_request_id") or not rec.get("request_digest"):
+                    return False, run_id
+                if (
+                    request_digest and rec["request_digest"] == request_digest
+                    and rec["consumed_request_id"] == request_id and rec.get("run_id")
+                    and rec.get("namespace") == self.namespace and rec.get("definition_digest") == definition_digest
+                ):
+                    return True, str(rec["run_id"])
+                return False, run_id
+
             expected_ctx = self._context_digest(
                 definition_digest=definition_digest,
                 inputs=inputs,
@@ -247,6 +388,8 @@ class ConfirmationTokenStore:
 
             consumed_req = rec.get("consumed_request_id")
             if consumed_req is not None:
+                if rec.get("request_digest") and rec["request_digest"] != request_digest:
+                    raise WorkbenchError(409, "WORKBENCH_CONFIRMATION_CONSUMED", "确认请求的参数已变化，请重新预检")
                 if consumed_req == request_id and rec.get("run_id"):
                     return True, str(rec["run_id"])
                 raise WorkbenchError(409, "WORKBENCH_CONFIRMATION_CONSUMED", "该放量确认令牌已被使用，不能重复提交")
@@ -254,6 +397,11 @@ class ConfirmationTokenStore:
             if time.time() > float(rec.get("expires_epoch") or 0):
                 raise WorkbenchError(403, "WORKBENCH_CONFIRMATION_EXPIRED", "放量确认令牌已超时，请重新预检确认")
 
+            if replay_only:
+                return False, run_id
+            if rec.get("manifest_digest") != manifest_digest:
+                raise WorkbenchError(409, "WORKBENCH_CONFIRMATION_INVALID", "批准范围已变化，请重新预检")
+            rec["request_digest"] = request_digest
             rec["consumed_request_id"] = request_id
             rec["run_id"] = run_id
             rec["consumed_at"] = _utc_now()
@@ -270,13 +418,25 @@ def _safe_excel_cell(value: Any) -> Any:
     return value
 
 
+def _format_optional_count(value: Any) -> Any:
+    """Preserve explicit 0 vs None (unknown) in exported audit summaries."""
+    if value is None:
+        return "未知"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return value
+    return _safe_excel_cell(str(value))
+
+
 def export_ledger_xlsx(
     *,
     run_id: str,
     state: dict[str, Any],
     ledger_rows: list[dict[str, Any]],
+    receipt: dict[str, Any] | None = None,
 ) -> bytes:
-    """Render a sanitized two-sheet Excel audit workbook for an automation run."""
+    """Render a sanitized two-sheet Excel audit workbook consistent with canonical run receipts."""
     wb = openpyxl.Workbook()
     header_fill = PatternFill(start_color="EEF2FF", end_color="EEF2FF", fill_type="solid")
     header_font = Font(bold=True, color="1E293B")
@@ -288,12 +448,16 @@ def export_ledger_xlsx(
     for cell in ws_sum[1]:
         cell.fill = header_fill
         cell.font = header_font
-    counters = state.get("counters") or {}
-    summary_pairs = [
+    view = receipt if isinstance(receipt, dict) else state
+    status = str(view.get("status") or "")
+    stop_reason = view.get("stop_reason")
+    reason_display = str(stop_reason) if stop_reason else ("正常完成" if status == "completed" else "未知")
+    counters = view.get("counters") or state.get("counters") or {}
+    summary_pairs: list[tuple[str, Any]] = [
         ("运行 ID", _safe_excel_cell(run_id)),
-        ("执行模式", _safe_excel_cell(str(state.get("execution_mode") or ""))),
-        ("当前状态", _safe_excel_cell(str(state.get("status") or ""))),
-        ("停止原因", _safe_excel_cell(str(state.get("stop_reason") or "正常完成"))),
+        ("执行模式", _safe_excel_cell(str(view.get("execution_mode") or state.get("execution_mode") or ""))),
+        ("当前状态", _safe_excel_cell(status)),
+        ("停止原因", _safe_excel_cell(reason_display)),
         ("扫描页数", int(counters.get("pages_scanned") or 0)),
         ("匹配条数", int(counters.get("matched") or 0)),
         ("成功条数", int(counters.get("succeeded") or 0)),
@@ -302,9 +466,39 @@ def export_ledger_xlsx(
         ("失败条数", int(counters.get("failed") or 0)),
         ("条件待核实(uncertain)", int(counters.get("uncertain") or 0)),
         ("结果未知待核实(unknown_outcome)", int(counters.get("unknown_outcome") or 0)),
+    ]
+    outcome_summary = view.get("outcome_summary")
+    if isinstance(outcome_summary, dict):
+        summary_pairs.extend([
+            ("前次已确认(prior_confirmed)", _format_optional_count(outcome_summary.get("prior_confirmed"))),
+            ("本次成功(outcome.succeeded)", _format_optional_count(outcome_summary.get("succeeded"))),
+            ("条件跳过(outcome.skipped_condition)", _format_optional_count(outcome_summary.get("skipped_condition"))),
+            ("明确拒绝/失败(outcome.failed)", _format_optional_count(outcome_summary.get("failed"))),
+            ("条件待核实(outcome.uncertain)", _format_optional_count(outcome_summary.get("uncertain"))),
+            ("待核对(outcome.unknown_outcome)", _format_optional_count(outcome_summary.get("unknown_outcome"))),
+            ("未开始(outcome.not_started)", _format_optional_count(outcome_summary.get("not_started"))),
+        ])
+    traversal = view.get("traversal") or state.get("traversal")
+    if isinstance(traversal, dict) and traversal:
+        for step_id, info in traversal.items():
+            if not isinstance(info, dict):
+                continue
+            prefix = f"遍历[{step_id}]"
+            summary_pairs.extend([
+                (f"{prefix}范围(scope)", _format_optional_count(info.get("scope"))),
+                (f"{prefix}状态(state)", _format_optional_count(info.get("state"))),
+                (f"{prefix}已确认页数(confirmed_pages)", _format_optional_count(info.get("confirmed_pages"))),
+                (f"{prefix}最后确认页码(last_page)", _format_optional_count(info.get("last_page"))),
+                (f"{prefix}预期总行数(expected_rows)", _format_optional_count(info.get("expected_rows"))),
+                (f"{prefix}去重业务键数(distinct_keys)", _format_optional_count(info.get("distinct_keys"))),
+                (f"{prefix}原因(reason)", _format_optional_count(info.get("reason"))),
+            ])
+    if not isinstance(outcome_summary, dict) and not (isinstance(traversal, dict) and traversal):
+        summary_pairs.append(("覆盖与统计口径", "旧版运行，覆盖范围未记录"))
+    summary_pairs.extend([
         ("创建时间", _safe_excel_cell(str(state.get("created_at") or ""))),
         ("更新时间", _safe_excel_cell(str(state.get("updated_at") or ""))),
-    ]
+    ])
     for k, v in summary_pairs:
         ws_sum.append([k, v])
     ws_sum.column_dimensions["A"].width = 30

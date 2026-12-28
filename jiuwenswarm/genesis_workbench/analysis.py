@@ -15,7 +15,16 @@ from typing import Any
 
 from jiuwenswarm.genesis_workbench.datasets import FieldBindings, ReadResult, SNAPSHOT_KINDS, is_masked, load_dataset, save_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
-from jiuwenswarm.genesis_workbench.measurement import as_decimal, numeric_result, require_matching_inputs, result_status
+from jiuwenswarm.genesis_workbench.measurement import (
+    DEFAULT_PERCENT_DECIMALS,
+    allocate_percentages,
+    as_decimal,
+    normalize_percent_decimals,
+    numeric_result,
+    require_matching_inputs,
+    resolve_metadata_percent_decimals,
+    result_status,
+)
 
 _DATE_PREFIX = re.compile(r"^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?=$|[T\s])")
 _ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -148,15 +157,24 @@ def _extract_source_coverage(session_dir: Path, source_metadata: dict[str, Any])
     return out
 
 
-def _summarize_counts(rows: list[dict[str, Any]], grouped: bool, metric: str = "count") -> dict[str, Any]:
+def _summarize_counts(
+    rows: list[dict[str, Any]],
+    grouped: bool,
+    metric: str = "count",
+    *,
+    percent_decimals: int | None = None,
+) -> dict[str, Any]:
+    eff_decimals = normalize_percent_decimals(percent_decimals)
     by_period: dict[str, float] = defaultdict(float)
-    by_group: dict[str | None, float] = defaultdict(float)
+    by_group_frac: dict[str | None, Fraction] = defaultdict(Fraction)
     for row in rows:
-        val = float(row.get("value", row.get("count", 0)) or 0)
+        raw_val = row.get("value", row.get("count", 0))
+        dec_val = as_decimal(raw_val)
+        frac_val = Fraction(dec_val) if dec_val is not None else Fraction(0)
         if row.get("period") is not None:
-            by_period[str(row["period"])] += val
+            by_period[str(row["period"])] += float(frac_val)
         if grouped:
-            by_group[row.get("group")] += val
+            by_group_frac[row.get("group")] += frac_val
     summary: dict[str, Any] = {}
     if by_period:
         peak_val = max(by_period.values())
@@ -168,21 +186,29 @@ def _summarize_counts(rows: list[dict[str, Any]], grouped: bool, metric: str = "
             peak_periods=peak_periods[:8],
             tied_peak_periods=len(peak_periods),
         )
-    if by_group:
-        ranked = sorted(by_group.items(), key=lambda pair: (-pair[1], str(pair[0] or "")))
-        total = sum(v for v in by_group.values() if v > 0)
+    if by_group_frac:
+        ranked = sorted(by_group_frac.items(), key=lambda pair: (-pair[1], str(pair[0] or "")))
+        allocated = (
+            allocate_percentages(
+                [val for _, val in ranked],
+                decimals=eff_decimals,
+                tie_keys=[str(label or "") for label, _ in ranked],
+            )
+            if metric in {"count", "sum"} and all(val >= 0 for _, val in ranked)
+            else []
+        )
         summary["groups"] = [
             {
                 "label": label,
-                "count": _round_metric(value) if metric == "count" else None,
-                "value": _round_metric(value),
+                "count": _round_metric(float(value)) if metric == "count" else None,
+                "value": _round_metric(float(value)),
                 **(
-                    {"percent": round((value / total) * 100.0, 2)}
-                    if metric in {"count", "sum"} and total > 0 and value >= 0
+                    {"percent": int(allocated[idx]) if eff_decimals == 0 else float(allocated[idx])}
+                    if idx < len(allocated)
                     else {}
                 ),
             }
-            for label, value in ranked[:100]
+            for idx, (label, value) in enumerate(ranked[:100])
         ]
         if metric == "count":
             for item in summary["groups"]:
@@ -190,7 +216,7 @@ def _summarize_counts(rows: list[dict[str, Any]], grouped: bool, metric: str = "
         else:
             for item in summary["groups"]:
                 item.pop("count", None)
-        summary["total_groups"] = len(by_group)
+        summary["total_groups"] = len(by_group_frac)
     return summary
 
 
@@ -224,6 +250,7 @@ def analyze_dataset(
     unit_column: str | None = None,
     from_date: str | None = None,
     until_date: str | None = None,
+    percent_decimals: int | None = None,
     _persist: bool = True,
 ) -> dict[str, Any]:
     """Deterministically aggregate a saved dataset by group and/or time bucket.
@@ -265,6 +292,7 @@ def analyze_dataset(
             raise WorkbenchError(400, "ANALYSIS_COLUMN_NOT_FOUND", f"所选统计列 '{column}' 不在已采集的数据中")
     if top_n is not None and (type(top_n) is not int or not 2 <= top_n <= 50):
         raise WorkbenchError(400, "INVALID_TOP_N", "top_n 须为 2 至 50 的整数")
+    eff_percent_decimals = normalize_percent_decimals(percent_decimals)
     clean_labels: dict[str, str] = {}
     if value_labels is not None:
         if not isinstance(value_labels, dict) or len(value_labels) > 200:
@@ -423,6 +451,11 @@ def analyze_dataset(
     ) if grand_count or clean_metric == "count" else None
 
     def sort_value(row: dict[str, Any]) -> Fraction:
+        key = (row["period"], row["group"])
+        if clean_metric == "count":
+            return Fraction(counts[key])
+        if clean_metric == "sum" and key in totals:
+            return totals[key][0]
         return Fraction(as_decimal(row.get("value", row["count"])) or 0)
 
     clean_sort = str(sort_by or "auto").strip().lower()
@@ -434,14 +467,22 @@ def analyze_dataset(
     else:
         rows.sort(key=lambda row: key_order((row["period"], row["group"])))
 
-    if not time_bucket and group_column and clean_metric in {"count", "sum"} and grand_total > 0 and all(sort_value(row) >= 0 for row in rows):
-        for row in rows:
-            row["percent"] = numeric_result(sort_value(row) / grand_total * 100, 2)
+    if not time_bucket and group_column and clean_metric in {"count", "sum"} and rows:
+        exact_vals = [sort_value(row) for row in rows]
+        if sum(exact_vals, Fraction(0)) > 0 and all(v >= 0 for v in exact_vals):
+            allocated_pcts = allocate_percentages(
+                exact_vals,
+                decimals=eff_percent_decimals,
+                tie_keys=[str(row.get("group") or "") for row in rows],
+            )
+            for row, pct_dec in zip(rows, allocated_pcts):
+                row["percent"] = int(pct_dec) if eff_percent_decimals == 0 else float(pct_dec)
 
     excluded = sum(exclusions.values())
     agg_meta = {
         "date_column": date_column, "group_column": group_column, "unit": time_bucket,
         "row_count": len(records), "excluded_count": excluded, "metric": clean_metric, "value_column": value_column,
+        **({"percent_decimals": percent_decimals} if percent_decimals is not None else {}),
     }
     coverage = _extract_source_coverage(session_dir, source)
     # Coverage belongs to the immediate input grain, never to an ancestor's raw snapshot.
@@ -471,6 +512,7 @@ def analyze_dataset(
         "metric": clean_metric, "value_column": value_column, "sort_by": clean_sort, "top_n": top_n,
         "value_labels": clean_labels, "denominator_column": denominator_column, "unit_column": unit_column,
         "from_date": from_date, "until_date": until_date,
+        **({"percent_decimals": percent_decimals} if percent_decimals is not None else {}),
     }
     if bindings.paths:
         definition["field_paths"] = json.dumps(
@@ -493,7 +535,11 @@ def analyze_dataset(
         source_app_id=source["source_app_id"], source_url=source["source_url"], pages_fetched=source["pages_fetched"],
         source_kind="aggregation", input_dataset_ids=(dataset_id,), aggregation=agg_meta, derivation=derivation,
     )
-    summary = _summarize_counts(rows, bool(group_column), metric=clean_metric) if clean_metric == "count" else {}
+    summary = (
+        _summarize_counts(rows, bool(group_column), metric=clean_metric, percent_decimals=percent_decimals)
+        if clean_metric == "count"
+        else {}
+    )
     if clean_metric != "count" and group_column and not time_bucket:
         summary["groups"] = [
             {"label": row["group"], "value": row["value"], **({"percent": row["percent"]} if "percent" in row else {})}
@@ -855,12 +901,17 @@ def build_chart_spec(
 
     sorted_rows = sorted(
         rows,
-        key=lambda row: (-float(row.get("value", row["count"])), str(row.get("group") or "")),
+        key=lambda row: (
+            row.get("value", row["count"]) is None,
+            -float(row.get("value", row["count"]) or 0),
+            str(row.get("group") or ""),
+        ),
     )
     if len(sorted_rows) > top_n and metric in {"count", "sum"}:
         head = sorted_rows[: top_n - 1]
         tail = sorted_rows[top_n - 1 :]
-        folded_val = numeric_result(sum(Fraction(as_decimal(item.get("value", item["count"]))) for item in tail))
+        tail_decimals = [as_decimal(item.get("value", item["count"])) for item in tail]
+        folded_val = numeric_result(sum((Fraction(d) for d in tail_decimals if d is not None), Fraction(0)))
         folded_cnt = sum(int(item["count"]) for item in tail)
         existing_labels = {str(item.get("group") or "") for item in head}
         other_label = "其他"
@@ -874,14 +925,29 @@ def build_chart_spec(
             raise WorkbenchError(400, "CHART_LIMIT", "分类图表最多展示 20 个分组，请缩小范围或指定 top_n")
         raise WorkbenchError(400, "CHART_LIMIT", "均值/极值图表最多展示 20 个分组，请先缩小范围或通过 SQL 筛选前 20 项")
 
-    raw_vals = [Fraction(as_decimal(item.get("value", item["count"]))) for item in sorted_rows]
-    additive_non_neg = metric in {"count", "sum"} and all(v >= 0 for v in raw_vals)
-    total_val = sum(raw_vals) if additive_non_neg else None
+    eff_decimals = resolve_metadata_percent_decimals(metadata)
+    raw_decimals = [as_decimal(item.get("value", item["count"])) for item in sorted_rows]
+    additive_non_neg = metric in {"count", "sum"} and all(d is not None and d >= 0 for d in raw_decimals)
+    raw_vals = [Fraction(d) for d in raw_decimals if d is not None] if additive_non_neg else []
+    total_val = sum(raw_vals, Fraction(0)) if additive_non_neg else None
     can_donut = additive_non_neg and total_val is not None and total_val > 0
+    allocated_pcts = (
+        allocate_percentages(
+            raw_vals,
+            decimals=eff_decimals,
+            tie_keys=[str(item.get("group") or "") for item in sorted_rows],
+        )
+        if can_donut
+        else []
+    )
     categories: list[dict[str, Any]] = []
-    for item in sorted_rows:
+    for idx, item in enumerate(sorted_rows):
         val = item.get("value", item["count"])
-        pct = numeric_result(Fraction(as_decimal(val)) / total_val * 100, 2) if total_val and total_val > 0 else None
+        pct = (
+            (int(allocated_pcts[idx]) if eff_decimals == 0 else float(allocated_pcts[idx]))
+            if idx < len(allocated_pcts)
+            else None
+        )
         categories.append(
             {
                 "label": item.get("group"),
@@ -916,6 +982,7 @@ def build_chart_spec(
         "title": metric if evidence else metadata["name"],
         "groupColumn": details["group_column"],
         "metric": metric,
+        "percentDecimals": eff_decimals,
         **({"valueColumn": resolved_value_column} if resolved_value_column else {}),
         "rowCount": details["row_count"],
         "excludedCount": details["excluded_count"],

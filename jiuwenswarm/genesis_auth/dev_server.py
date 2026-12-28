@@ -39,7 +39,7 @@ _DEV_LOG_BACKUP_COUNT = 3
 _RUN_KEY = r"[A-Za-z0-9_-]{1,128}"
 _RUNTIME_ROUTES = {
     "GET": re.compile(
-        rf"task-drafts(?:/automation/runs/{_RUN_KEY}/(?:ledger|extracted)/export)?|observed-recipes|run-definition|history-artifact|runs/(?:by-request/)?{_RUN_KEY}"
+        rf"task-drafts(?:/automation/(?:runs/{_RUN_KEY}(?:/(?:ledger(?:/export)?|extracted/export))?|wbd_[0-9a-f]{{64}}/(?:history|revisions/wbd_[0-9a-f]{{64}})))?|observed-recipes|run-definition|history-artifact|runs/(?:by-request/)?{_RUN_KEY}"
     ),
     "POST": re.compile(
         r"turn|sessions|approval|browser-open|cancel|prepare-report-handoff|invalidate-skills|observed-recipes"

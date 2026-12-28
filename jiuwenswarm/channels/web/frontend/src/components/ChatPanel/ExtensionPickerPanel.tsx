@@ -25,7 +25,10 @@ import {
   resolvePluginPickerIdentifiers,
 } from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
-import { getEquipmentDefaults } from '../../services/equipmentDefaultsApi';
+import {
+  syncGlobalDefaultMcps,
+  toggleGlobalDefaultMcp,
+} from '../../genesis/connectors/globalMcpDefaults';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 import { PickerSearchInput } from './PickerSearchInput';
@@ -92,30 +95,15 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const connectMcp = useConnectorStore((s) => s.connect);
 
-  // 无快照新会话的默认装备预勾选：仅在会话未 hydrate 时触发一次——
-  // 已 hydrate 说明后端快照已恢复（App.tsx restoreSessionEquipment）或用户已手动改过，
-  // 默认集不得覆盖；团队模式不适用（装备走 team spec 级，后端 restore 对 team 直接跳过，
-  // 这里保持一致）。预填即 hydrate：首条消息带显式默认数组，所见即所发。默认集为空或
-  // 读取失败时不动——保持省略字段，后端回填在发送时兜底（活读取，晚于面板打开
-  // 的新增默认仍能生效），行为与旧前端完全一致。
+  // 全局默认连接器同步：打开扩展面板时立即同步最新全局默认（单 Agent 场景），
+  // 确保开启/关闭连接器后在新建会话及其他会话中默认保持一致。团队模式与
+  // auto_harness 不适用连接器默认挂载。
   const runtimeMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? '');
   useEffect(() => {
     const sid = activeSessionId;
-    if (!sid || extensionsHydrated || runtimeMode.startsWith('team')) return;
-    let cancelled = false;
-    getEquipmentDefaults()
-      .then((view) => {
-        if (cancelled || !view.mcp?.length) return;
-        useSessionStore.getState().prefillDefaultMcps(sid, view.mcp);
-      })
-      .catch(() => {
-        // 默认装备读取失败不影响面板正常使用；后端回填兜底仍然有效。
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, extensionsHydrated, runtimeMode]);
+    if (!sid || runtimeMode.startsWith('team') || runtimeMode === 'auto_harness') return;
+    void syncGlobalDefaultMcps({ applyToSessionId: sid });
+  }, [activeSessionId, runtimeMode]);
 
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [authTarget, setAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
@@ -258,9 +246,14 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     const preset = isEnterprise() && isPresetConnectorSource(
       myConnectors.find((connector) => connector.name === name)?.source,
     );
-    if (preset) store.markPresetMcpApplied(sid, name);
-    if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
-    else store.addEnabledMcp(sid, name);
+    const nextEnabled = !enabledMcps.includes(name);
+    if (preset) {
+      store.markPresetMcpApplied(sid, name);
+      if (nextEnabled) store.addEnabledMcp(sid, name);
+      else store.removeEnabledMcp(sid, name);
+      return;
+    }
+    void toggleGlobalDefaultMcp(name, nextEnabled);
   }
 
   // 未安装点连接icon走 §1.6.3；installPlugin 内部失败带 pending_connectors 时不会 throw，

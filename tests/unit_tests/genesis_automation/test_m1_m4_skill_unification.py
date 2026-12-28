@@ -335,7 +335,7 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
 
     # propose_fill_plan strips password field
     fill_res = json.loads(
-        ro_tools["workbench_propose_fill_plan"](
+        await ro_tools["workbench_propose_fill_plan"](
             fill_plan=[
                 {"field_id": "f1", "label": "项目名称", "value": "WorkPal", "source_reason": "附件"},
                 {"field_id": "pwd", "label": "登录密码", "value": "123456", "source_reason": "附件"},
@@ -711,7 +711,15 @@ async def test_workbench_approval_binds_to_the_requesting_turn(tmp_path, monkeyp
     stream = bridge.stream_turn(data)
     try:
         started = json.loads((await anext(stream)).split("\n")[1].removeprefix("data: "))
-        pending = json.loads((await asyncio.wait_for(anext(stream), timeout=2)).split("\n")[1].removeprefix("data: "))
+        async def next_approval():
+            async for frame in stream:
+                event, _, body = frame.partition("\n")
+                if event == "event: approval.required":
+                    return json.loads(body.removeprefix("data: "))
+                assert event not in {"event: turn.error", "event: turn.done", "event: turn.incomplete"}, event
+            pytest.fail("Approval was never requested")
+
+        pending = await asyncio.wait_for(next_approval(), timeout=5)
         args = ("wb_approval", pending["approval_id"], "approve_once")
         assert pending["turn_id"] == started["turn_id"]
         assert not (await bridge.resolve_approval(*args, turn_id="expired-turn"))["ok"]

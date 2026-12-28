@@ -27,6 +27,12 @@ from .batch_store import atomic
 from .datasets import sensitive_field
 from .errors import WorkbenchError
 from .models import utc_now_iso
+from .recipe_freshness import (
+    RecipeSelectionDecision,
+    normalize_api_pathname,
+    normalize_page_route,
+    select_live_api_for_recipe,
+)
 from .task_planning import (
     BrowserRead,
     DeferredGoal,
@@ -106,15 +112,20 @@ class SaveObservedRecipeRequest(_RecipeModel):
     menu_path: list[str] = Field(default_factory=list, max_length=6)
     nav_fingerprint: dict[str, Any] | None = Field(default=None)
     target_url_path: str = Field(default="", max_length=240)
+    target_route_template: str = Field(default="", max_length=240)
     api_url_path: str = Field(min_length=1, max_length=240)
     items_path: str = Field(default="", max_length=120)
     page_param: str | None = Field(default=None, max_length=40)
     full_scope: bool = True
+    scope_mode: Literal["follow_current", "fixed_constraints"] = "follow_current"
+    fixed_scope_filters: dict[str, str] | None = Field(default=None)
+    version: Literal[1, 2] | None = Field(default=None)
     metrics: list[Metric] = Field(min_length=1, max_length=10)
     deliverables: list[Literal["chart", "docx", "xlsx", "pptx"]] = Field(default_factory=list, max_length=4)
     field_labels: dict[str, str] = Field(default_factory=dict, max_length=30)
     exclusions: list[str] = Field(default_factory=list, max_length=10)
     replace_recipe_id: str | None = Field(default=None, pattern=r"^wbr_[0-9a-f]{16}$")
+    expected_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     ai_callable: bool = True
     ai_description: str = Field(default="", max_length=240)
 
@@ -136,16 +147,34 @@ class SaveObservedRecipeRequest(_RecipeModel):
             ][:6]
         if "nav_fingerprint" in data:
             data["nav_fingerprint"] = _sanitize_nav_fingerprint(data.get("nav_fingerprint"))
+        raw_target_url = str(data.get("target_url_path") or "").strip() if isinstance(data.get("target_url_path"), str) else ""
         if isinstance(data.get("target_url_path"), str):
-            data["target_url_path"] = (
-                _normalize_url_pathname(data["target_url_path"]) if data["target_url_path"].strip() else ""
-            )
+            data["target_url_path"] = _normalize_url_pathname(raw_target_url) if raw_target_url else ""
+        raw_tpl = str(data.get("target_route_template") or "").strip() if isinstance(data.get("target_route_template"), str) else ""
+        route_src = raw_tpl or raw_target_url
+        if route_src:
+            rinfo = normalize_page_route(route_src)
+            if rinfo.hash_kind == "business_hash":
+                data["target_route_template"] = rinfo.template_key
+            elif raw_tpl and rinfo.hash_kind in {"none", "anchor"}:
+                data["target_route_template"] = rinfo.template_key
+            elif raw_tpl and rinfo.hash_kind == "unknown":
+                raise ValueError("Unknown or unsafe hash route cannot be saved in recipe")
         if isinstance(data.get("api_url_path"), str):
             data["api_url_path"] = _normalize_url_pathname(data["api_url_path"])
         if isinstance(data.get("items_path"), str):
             data["items_path"] = data["items_path"].strip()[:120]
         if isinstance(data.get("page_param"), str):
             data["page_param"] = data["page_param"].strip()[:40] or None
+        if isinstance(data.get("fixed_scope_filters"), dict):
+            cleaned_filters: dict[str, str] = {}
+            for fk, fv in list(data["fixed_scope_filters"].items())[:24]:
+                k_s = str(fk or "").strip()[:80]
+                v_s = str(fv or "").strip()[:120]
+                if not k_s or sensitive_field(k_s) or sensitive_field(v_s):
+                    raise ValueError("Sensitive or empty fixed scope filter cannot be saved")
+                cleaned_filters[k_s] = v_s
+            data["fixed_scope_filters"] = cleaned_filters
         if isinstance(data.get("deliverables"), list):
             data["deliverables"] = sorted({d for d in data["deliverables"] if isinstance(d, str)})
         if isinstance(data.get("field_labels"), dict):
@@ -166,6 +195,10 @@ class SaveObservedRecipeRequest(_RecipeModel):
             raise ValueError("Invalid app_id")
         if not self.api_url_path or self.api_url_path == "/":
             raise ValueError("Valid API pathname is required")
+        if self.scope_mode == "fixed_constraints" and not self.fixed_scope_filters:
+            raise ValueError("fixed_constraints scope_mode requires explicit fixed_scope_filters")
+        if self.scope_mode == "follow_current" and self.fixed_scope_filters is not None:
+            raise ValueError("fixed_scope_filters is only allowed when scope_mode is fixed_constraints")
         for col in _required_columns_for_metrics(self.metrics):
             if sensitive_field(col):
                 raise ValueError("Sensitive field cannot be saved in recipe")
@@ -173,9 +206,9 @@ class SaveObservedRecipeRequest(_RecipeModel):
 
 
 class ObservedRecipe(_RecipeModel):
-    """Persisted, tamper-evident blueprint for fast observed live-API replay."""
+    """Persisted, tamper-evident blueprint for fast observed live-API replay (v1 & v2)."""
 
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
     recipe_id: str = Field(pattern=r"^wbr_[0-9a-f]{16}$")
     name: str = Field(min_length=1, max_length=60)
     app_id: str = Field(min_length=1, max_length=80)
@@ -184,10 +217,13 @@ class ObservedRecipe(_RecipeModel):
     menu_path: list[str] = Field(default_factory=list, max_length=6)
     nav_fingerprint: dict[str, Any] | None = Field(default=None)
     target_url_path: str = Field(default="", max_length=240)
+    target_route_template: str = Field(default="", max_length=240)
     api_url_path: str = Field(min_length=1, max_length=240)
     items_path: str = Field(default="", max_length=120)
     page_param: str | None = Field(default=None, max_length=40)
     full_scope: bool = True
+    scope_mode: Literal["follow_current", "fixed_constraints"] = "follow_current"
+    fixed_scope_filters: dict[str, str] | None = Field(default=None)
     metrics: list[Metric] = Field(min_length=1, max_length=10)
     deliverables: list[Literal["chart", "docx", "xlsx", "pptx"]] = Field(default_factory=list, max_length=4)
     field_labels: dict[str, str] = Field(default_factory=dict, max_length=30)
@@ -218,13 +254,18 @@ class ObservedRecipe(_RecipeModel):
             "field_labels": dict(self.field_labels),
             "exclusions": list(self.exclusions),
         }
-        # Only include non-default optional fields so pre-existing signed recipes stay 100% valid.
+        # Only include non-default optional fields so pre-existing v1 signed recipes stay 100% valid.
         if self.nav_fingerprint:
             payload["nav_fingerprint"] = dict(self.nav_fingerprint)
         if not self.ai_callable:
             payload["ai_callable"] = False
         if self.ai_description:
             payload["ai_description"] = self.ai_description
+        if self.version == 2 or self.target_route_template or self.scope_mode != "follow_current" or self.fixed_scope_filters is not None:
+            payload["target_route_template"] = self.target_route_template
+            payload["scope_mode"] = self.scope_mode
+            if self.fixed_scope_filters is not None:
+                payload["fixed_scope_filters"] = dict(self.fixed_scope_filters)
         return payload
 
     def required_columns(self) -> list[str]:
@@ -278,27 +319,54 @@ class ObservedRecipeStore:
         finally:
             lock.release()
 
-    def _read_all_unlocked(self) -> list[ObservedRecipe]:
+    def _inspect_raw_entries_unlocked(self) -> tuple[list[ObservedRecipe], bool]:
+        """Return (valid_recipes, has_unknown_or_unwritable_entries).
+
+        G4-11: Readers may return known valid entries, while ALL writers MUST refuse whole-file
+        rewrite whenever unknown versions or corrupt/unrecognized entries exist on disk so future
+        versions can never be silently dropped by mark_run/save/delete/set_ai_callable.
+        """
         path = self.root / "recipes.json"
         if not path.is_file():
-            return []
+            return [], False
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return []
+            return [], True
         if not isinstance(raw, list):
-            return []
+            return [], True
         valid: list[ObservedRecipe] = []
+        has_unknown = False
         for entry in raw:
+            if not isinstance(entry, dict) or entry.get("version") not in (1, 2):
+                has_unknown = True
+                continue
             try:
                 recipe = ObservedRecipe.model_validate(entry)
             except Exception:
+                has_unknown = True
                 continue
             if recipe.app_id != self.app_id:
+                has_unknown = True
                 continue
             if recipe.digest != self._compute_digest(recipe.blueprint_payload()):
+                has_unknown = True
                 continue
             valid.append(recipe)
+        return valid, has_unknown
+
+    def _read_all_unlocked(self) -> list[ObservedRecipe]:
+        valid, _ = self._inspect_raw_entries_unlocked()
+        return valid
+
+    def _read_all_for_write_unlocked(self) -> list[ObservedRecipe]:
+        valid, has_unknown = self._inspect_raw_entries_unlocked()
+        if has_unknown:
+            raise WorkbenchError(
+                409,
+                "WORKBENCH_RECIPE_STORE_UNSUPPORTED_VERSION",
+                "常用任务存储包含未知版本或校验异常的条目，已拒绝整库改写以防数据丢失",
+            )
         return valid
 
     def _write_all_unlocked(self, recipes: list[ObservedRecipe]) -> None:
@@ -324,19 +392,54 @@ class ObservedRecipeStore:
     def save(self, req: SaveObservedRecipeRequest) -> ObservedRecipe:
         if req.app_id != self.app_id:
             raise WorkbenchError(403, "WORKBENCH_RECIPE_SCOPE_MISMATCH", "常用任务与应用上下文不匹配")
+        from .automation_flow import validate_reusable_parameterization
+
+        checks: list[dict[str, Any]] = [
+            {"url": req.api_url_path},
+            {"url": req.target_url_path},
+        ]
+        if isinstance(req.nav_fingerprint, dict):
+            checks.append({
+                "selector": req.nav_fingerprint.get("selector") or req.nav_fingerprint.get("css") or "",
+                "url": req.nav_fingerprint.get("href") or req.nav_fingerprint.get("url") or "",
+            })
+        for seg in req.menu_path:
+            checks.append({"position_intent": seg})
+        for seg in req.exclusions:
+            checks.append({"position_intent": seg, "value": seg})
+        for item in checks:
+            verdict = validate_reusable_parameterization(item)
+            if not verdict["ok"]:
+                raise WorkbenchError(
+                    400,
+                    str(verdict["code"]),
+                    "配方包含临时节点、静态位置或字面业务单号，请先参数化后再保存。",
+                )
         now = utc_now_iso()
         with self._locked():
-            existing = self._read_all_unlocked()
+            existing = self._read_all_for_write_unlocked()
             prev = next((r for r in existing if req.replace_recipe_id and r.recipe_id == req.replace_recipe_id), None)
             if req.replace_recipe_id and prev is None:
                 raise WorkbenchError(404, "WORKBENCH_RECIPE_NOT_FOUND", "待更新的常用任务不存在")
+            if prev is not None and prev.digest != req.expected_digest:
+                raise WorkbenchError(409, "WORKBENCH_RECIPE_CONFLICT", "常用任务已被其他窗口更新，请刷新后重试")
             if prev is None and len(existing) >= _MAX_RECIPES_PER_APP:
                 raise WorkbenchError(409, "WORKBENCH_RECIPE_LIMIT", "当前应用最多保存 64 个常用任务，请先清理不需要的任务")
             recipe_id = prev.recipe_id if prev is not None else f"wbr_{uuid4().hex[:16]}"
             created_at = prev.created_at if prev is not None else now
             run_count = prev.run_count if prev is not None else 0
             last_run_at = prev.last_run_at if prev is not None else None
+            effective_version: Literal[1, 2] = (
+                req.version
+                if req.version is not None
+                else (
+                    2
+                    if (req.target_route_template or req.scope_mode != "follow_current" or req.fixed_scope_filters is not None)
+                    else 1
+                )
+            )
             draft = ObservedRecipe(
+                version=effective_version,
                 recipe_id=recipe_id,
                 name=req.name,
                 app_id=self.app_id,
@@ -345,10 +448,13 @@ class ObservedRecipeStore:
                 menu_path=list(req.menu_path),
                 nav_fingerprint=dict(req.nav_fingerprint) if req.nav_fingerprint else None,
                 target_url_path=req.target_url_path,
+                target_route_template=req.target_route_template,
                 api_url_path=req.api_url_path,
                 items_path=req.items_path,
                 page_param=req.page_param,
                 full_scope=req.full_scope,
+                scope_mode=req.scope_mode,
+                fixed_scope_filters=dict(req.fixed_scope_filters) if req.fixed_scope_filters is not None else None,
                 metrics=list(req.metrics),
                 deliverables=list(req.deliverables),
                 field_labels=dict(req.field_labels),
@@ -378,7 +484,7 @@ class ObservedRecipeStore:
             raise WorkbenchError(400, "INVALID_RECIPE_ID", "常用任务标识无效")
         now = utc_now_iso()
         with self._locked():
-            existing = self._read_all_unlocked()
+            existing = self._read_all_for_write_unlocked()
             target = next((r for r in existing if r.recipe_id == recipe_id), None)
             if target is None:
                 raise WorkbenchError(404, "WORKBENCH_RECIPE_NOT_FOUND", "未找到该常用任务或已失效")
@@ -407,7 +513,7 @@ class ObservedRecipeStore:
         if not isinstance(recipe_id, str) or not _RECIPE_ID_RE.fullmatch(recipe_id):
             raise WorkbenchError(400, "INVALID_RECIPE_ID", "常用任务标识无效")
         with self._locked():
-            existing = self._read_all_unlocked()
+            existing = self._read_all_for_write_unlocked()
             kept = [r for r in existing if r.recipe_id != recipe_id]
             if len(kept) == len(existing):
                 return False
@@ -419,7 +525,7 @@ class ObservedRecipeStore:
             return
         now = utc_now_iso()
         with self._locked():
-            existing = self._read_all_unlocked()
+            existing = self._read_all_for_write_unlocked()
             changed = False
             next_list: list[ObservedRecipe] = []
             for r in existing:
@@ -445,6 +551,7 @@ def build_observed_recipe_candidate(
     field_labels: dict[str, str] | None = None,
     replaces_recipe_id: str | None = None,
     replaces_recipe_name: str | None = None,
+    expected_digest: str | None = None,
 ) -> dict[str, Any] | None:
     """Build a desensitized save-candidate payload from a cleanly completed observed API run."""
     if intent.route != "data" or intent.comparisons or not intent.metrics or len(intent.sources) != 1:
@@ -479,6 +586,8 @@ def build_observed_recipe_candidate(
             metric_labels.append(f"「{val}」汇总")
         else:
             metric_labels.append("全部记录数")
+    route_info = normalize_page_route(page_url)
+    target_route_template = route_info.template_key if route_info.hash_kind == "business_hash" else ""
     return {
         "suggested_name": suggested,
         "app_id": app_id,
@@ -487,6 +596,7 @@ def build_observed_recipe_candidate(
         "menu_path": clean_menu,
         **({"nav_fingerprint": clean_fp} if clean_fp else {}),
         "target_url_path": _normalize_url_pathname(page_url),
+        **({"target_route_template": target_route_template} if target_route_template else {}),
         "api_url_path": api_url_path,
         "items_path": (src.items_path or "").strip()[:120],
         "page_param": src.page_param,
@@ -496,7 +606,7 @@ def build_observed_recipe_candidate(
         "field_labels": clean_labels,
         "exclusions": list(intent.exclusions)[:10],
         "metric_labels": metric_labels,
-        **({"replace_recipe_id": replaces_recipe_id} if replaces_recipe_id else {}),
+        **({"replace_recipe_id": replaces_recipe_id, "expected_digest": expected_digest} if replaces_recipe_id else {}),
     }
 
 
@@ -506,60 +616,61 @@ def match_live_api_for_recipe(
     context_tab_id: str | None,
     *,
     current_page_url: str | None = None,
+    expected_document_generation: int | None = None,
+    current_query_generation: int | None = None,
+    catalog_truncated: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Deterministically verify whether a live page API matches the saved blueprint and all required columns."""
-    if recipe.target_url_path and current_page_url:
-        cur_path = _normalize_url_pathname(current_page_url)
-        exp_path = _normalize_url_pathname(recipe.target_url_path)
-        if cur_path and exp_path and cur_path != exp_path:
-            return None, "page_path_mismatch"
-    if not api_choices:
-        return None, "no_live_apis"
-    target_path = _normalize_url_pathname(recipe.api_url_path)
-    path_matches: list[dict[str, Any]] = []
-    for api in api_choices:
-        if not isinstance(api, dict):
-            continue
-        if context_tab_id and api.get("tab_id") and api.get("tab_id") != context_tab_id:
-            continue
-        if _normalize_url_pathname(str(api.get("urlPath") or "")) != target_path:
-            continue
-        if recipe.items_path and api.get("itemsPath") and str(api.get("itemsPath")) != recipe.items_path:
-            continue
-        path_matches.append(api)
-    if not path_matches:
-        return None, "api_path_changed"
-    if recipe.full_scope:
-        candidates = [
-            api for api in path_matches
-            if api.get("source") != "page_tap"
-            and api.get("paginatable") is not False
-            and str(api.get("method") or "GET").upper() == "GET"
-        ]
-        if not candidates:
-            return None, "api_not_paginatable"
-    else:
-        candidates = path_matches
-    # Pick the newest matching capture when multiple captures of the same endpoint exist.
-    matched = max(candidates, key=lambda a: (int(a.get("itemCount") or 0) > 0, int(a.get("seq") or 0)))
-    req_id = str(matched.get("reqId") or "").strip()
-    if not req_id:
-        return None, "missing_req_id"
+    """Deterministically verify whether a live page API matches the saved blueprint via unified selector."""
+    decision = select_live_api_for_recipe(
+        recipe,
+        api_choices,
+        context_tab_id,
+        current_page_url=current_page_url,
+        expected_document_generation=expected_document_generation,
+        current_query_generation=current_query_generation,
+        catalog_truncated=catalog_truncated,
+    )
+    if decision.ok:
+        return decision.matched_api, None
+    return None, decision.reason or decision.status
 
-    required_cols = recipe.required_columns()
-    non_scalar = set(str(k) for k in (matched.get("nonScalarKeys") or []) if isinstance(k, str))
-    for col in required_cols:
-        if col in non_scalar:
-            return None, f"non_scalar_field:{col}"
-    sample_keys = [str(k) for k in (matched.get("sampleKeys") or []) if isinstance(k, str)]
-    item_count = int(matched.get("itemCount") or 0)
-    truncated = bool(matched.get("schemaTruncated"))
-    if item_count > 0 and sample_keys and not truncated:
-        key_set = set(sample_keys)
-        missing = [col for col in required_cols if col not in key_set]
-        if missing:
-            return None, f"missing_fields:{','.join(missing[:4])}"
-    return matched, None
+
+def select_fresh_recipe_api_after_navigation(
+    recipe: ObservedRecipe,
+    *,
+    post_nav_apis: list[dict[str, Any]],
+    tab_id: str | None,
+    current_page_url: str | None = None,
+    expected_document_generation: int | None = None,
+    current_query_generation: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Match ONLY against post-navigation API captures; never fall back to pre-navigation candidates (G4-05)."""
+    if not isinstance(post_nav_apis, list) or not post_nav_apis:
+        return None, "no_live_apis"
+    return match_live_api_for_recipe(
+        recipe,
+        post_nav_apis,
+        tab_id,
+        current_page_url=current_page_url,
+        expected_document_generation=expected_document_generation,
+        current_query_generation=current_query_generation,
+    )
+
+
+def check_recipe_execution_permissions(
+    recipe: ObservedRecipe,
+    *,
+    exec_mode: str,
+    runtime_permissions: set[str] | frozenset[str],
+    require_ai_callable: bool = False,
+) -> tuple[bool, str | None]:
+    """Verify AI-callability and full-scope pagination permission without silent downgrade (G4-10)."""
+    if require_ai_callable and not recipe.ai_callable:
+        return False, "WORKBENCH_REPLAY_NOT_ALLOWED"
+    if recipe.full_scope:
+        if exec_mode != "guided_auto" or "fetch_paginated" not in runtime_permissions:
+            return False, "FULL_SCOPE_PERMISSION_REQUIRED"
+    return True, None
 
 
 def compile_intent_from_recipe(
@@ -612,6 +723,8 @@ def build_staged_fallback_from_recipe(recipe: ObservedRecipe) -> tuple[TaskInten
                 metric_kind=metric.metric,
                 group_hint=grp_label[:60] if grp_label else None,
                 value_hint=val_label[:60] if val_label else None,
+                time_hint=metric.time_bucket,
+                percent_decimals=metric.percent_decimals,
             ),
         )
     for deliv in recipe.deliverables:

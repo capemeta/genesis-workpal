@@ -14,9 +14,12 @@ const { createTargetHandler } = require('../../jiuwenswarm/channels/desktop/elec
 
 function createDomContext() {
   const nodesById = new Map();
+  const layout = [];
 
   class FakeElement {
     constructor(tag, opts = {}) {
+      this.top = layout.length * 36;
+      layout.push(this);
       this.tagName = tag.toUpperCase();
       this._id = '';
       this._attrs = {};
@@ -61,7 +64,7 @@ function createDomContext() {
     }
     addEventListener(type, fn) { this._listeners.set(type, fn); }
     scrollIntoView() {}
-    getBoundingClientRect() { return { left: 10, top: 10, width: 100, height: 32, right: 110, bottom: 42 }; }
+    getBoundingClientRect() { return { left: 10, top: this.top, width: 100, height: 32, right: 110, bottom: this.top + 32 }; }
     click() {
       const fn = this._listeners.get('click');
       if (fn) fn({ stopPropagation() {} });
@@ -121,6 +124,7 @@ function createDomContext() {
   const root = new FakeElement('html');
   const document = {
     documentElement: root,
+    elementsFromPoint: (x, y) => layout.filter(el => el.isConnected && y >= el.top && y < el.top + 32),
     getElementById: (id) => nodesById.get(id) || null,
     createElement: (tag) => new FakeElement(tag),
     querySelector: (sel) => root.querySelector(sel),
@@ -129,6 +133,7 @@ function createDomContext() {
 
   const sandbox = {
     document,
+    window: { innerWidth: 900, innerHeight: 800 },
     Element: FakeElement,
     Event: class { constructor(type, opts = {}) { this.type = type; this.bubbles = Boolean(opts.bubbles); } },
     MouseEvent: class { constructor(type, opts = {}) { this.type = type; this.bubbles = Boolean(opts.bubbles); } },
@@ -312,15 +317,16 @@ test('active modal dialog isolates observeCandidatesDom and execAutomationStepDo
   assert.match(observed.candidates[0].maskedText, /请选择证明名称/);
   assert.ok(observed.candidates.every((c) => !c.maskedText.includes('请输入证明名称')));
 
-  // 2. execAutomationStepDom matches ONLY the modal input uniquely (not ambiguous with background!) AND clicks floating popper option
+  // A unique modal trigger is locatable. A detached list without a verified owner is never clicked.
   const execRes = await run(execAutomationStepDom, {
     op: 'browser.select',
     strategies: [{ by: 'label', value: '证明名称' }],
     value: '公共场所卫生许可承诺书',
   });
-  assert.equal(execRes.ok, true);
-  assert.equal(modalClicked, 1);
-  assert.equal(optClicked, 1);
+  assert.equal(execRes.ok, false);
+  assert.equal(execRes.observed.reason, 'FIELD_EFFECT_UNKNOWN');
+  assert.equal(modalClicked, 0);
+  assert.equal(optClicked, 0);
 });
 
 test('actionability auto-wait handles delayed SPA mount and filters leaving-transition ghost buttons', async () => {

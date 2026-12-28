@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowRight, ArrowUpRight, CheckCircle2, Play, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
 import type { WorkbenchFlowProposal } from './types';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
-import { executeCallableFlowProposal, type CallableFlowProposalExecResult } from './workbenchApi';
+import { automationStopReason, executeCallableFlowProposal, type CallableFlowProposalExecResult } from './workbenchApi';
 
 export function FlowProposalCard({
   proposal,
@@ -201,23 +201,24 @@ export function FlowProposalCard({
 
       {result ? (
         <div
-          className={`gwb-automation-row__status ${result.ok ? 'is-ok' : 'is-warn'}`}
+          className={`gwb-automation-row__status ${result.ok && result.status === 'completed' ? 'is-ok' : 'is-warn'}`}
           role="status"
           data-testid={`workbench-proposal-result-${proposal.proposal_id}`}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            {result.ok ? <CheckCircle2 size={13} aria-hidden="true" /> : null}
+            {result.ok && result.status === 'completed' ? <CheckCircle2 size={13} aria-hidden="true" /> : null}
             {result.waiting_human
               ? result.human_instruction || t('workbenchSkills.quickRunWaitingHuman')
-              : result.ok
+              : result.ok && result.status === 'completed'
                 ? t('workbenchProposal.execDone', {
                     succeeded: result.succeeded_rows,
                     total: result.processed_rows,
                   })
-                : t('workbenchProposal.execPartial', {
+                : t('workbenchProposal.execRestricted', {
                     succeeded: result.succeeded_rows,
                     failed: result.failed_rows,
-                    reason: result.stop_reason || result.status,
+                    notStarted: result.not_started ?? Math.max(0, result.total_rows - result.processed_rows),
+                    reason: automationStopReason(result.stop_reason || result.status || 'WORKBENCH_WRITE_CONFIRMATION_REQUIRED'),
                   })}
           </span>
         </div>

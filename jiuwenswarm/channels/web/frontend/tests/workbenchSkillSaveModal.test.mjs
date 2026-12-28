@@ -79,7 +79,7 @@ test('SkillSavePreviewCard renders via standardized Modal with Electron overlay 
     path.join(ROOT, 'src', 'genesis', 'components', 'Modal', 'Modal.tsx'),
     'utf8',
   );
-  assert.match(modalSrc, /import\s+\{[^}]*\bDialog\b[^}]*\}\s+from\s+'\.\.\/\.\.\/\.\.\/components\/ui'/);
+  assert.match(modalSrc, /import\s+\{[^}]*\bDialog\b[^}]*\}\s+from\s+'\.\.\/\.\.\/\.\.\/components\/ui\/Dialog\/Dialog'/);
 
   const skillCardSrc = readFileSync(
     path.join(ROOT, 'src', 'genesis', 'workbench', 'SkillSavePreviewCard.tsx'),

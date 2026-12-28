@@ -18,7 +18,13 @@ from .session_storage import check_storage_growth
 from jiuwenswarm.genesis_workbench.analysis import _extract_source_coverage, build_chart_spec, read_calculation
 from jiuwenswarm.genesis_workbench.datasets import is_exhausted_observed_api_capture, load_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
-from jiuwenswarm.genesis_workbench.measurement import as_decimal, numeric_result
+from jiuwenswarm.genesis_workbench.measurement import (
+    as_decimal,
+    format_percent,
+    numeric_result,
+    resolve_metadata_percent_decimals,
+    total_percent_label,
+)
 
 _PALETTE = [
     "#2563EB",
@@ -111,6 +117,7 @@ def render_chart_spec_to_png(chart_spec: dict[str, Any], *, dpi: int = 180) -> b
     categories = chart_spec.get("categories") or []
     points = chart_spec.get("points") or []
     grouping = chart_spec.get("grouping") or {}
+    pct_decimals = resolve_metadata_percent_decimals(chart_spec)
 
     # Degrade all-zero or negative donut/pie specs safely to horizontal_bar so matplotlib never throws.
     if chart_type in {"donut", "pie"} and categories:
@@ -147,7 +154,11 @@ def render_chart_spec_to_png(chart_spec: dict[str, Any], *, dpi: int = 180) -> b
             lbl = _truncate_label(c.get("label"), 14)
             val = c.get("value", c.get("count", 0))
             pct = c.get("percent")
-            pct_str = f" ({pct:.1f}%)" if isinstance(pct, (int, float)) else ""
+            pct_str = (
+                f" ({format_percent(pct, pct_decimals)})"
+                if isinstance(pct, (int, float)) and not isinstance(pct, bool)
+                else ""
+            )
             legend_labels.append(f"{lbl}：{_format_num(val)}{pct_str}")
         ax.legend(
             wedges,
@@ -191,7 +202,11 @@ def render_chart_spec_to_png(chart_spec: dict[str, Any], *, dpi: int = 180) -> b
             tick.set_fontproperties(fp_small)
             tick.set_color("#64748B")
         for bar, val, pct in zip(bars, values, percents):
-            pct_str = f" ({pct:.1f}%)" if isinstance(pct, (int, float)) else ""
+            pct_str = (
+                f" ({format_percent(pct, pct_decimals)})"
+                if isinstance(pct, (int, float)) and not isinstance(pct, bool)
+                else ""
+            )
             if val < 0:
                 ax.text(
                     val - span * 0.02,
@@ -499,7 +514,8 @@ def _extract_table_for_dataset(
             fields.append(("count", "样本数", True))
         if metric == "ratio":
             fields.extend([("numerator", "分子", True), ("denominator", "分母", True)])
-        has_pct = any("percent" in r for r in rows)
+        has_pct = any(r.get("percent") is not None for r in rows)
+        pct_decimals = resolve_metadata_percent_decimals(metadata)
         if has_pct:
             fields.append(("percent", "占比", True))
 
@@ -520,7 +536,7 @@ def _extract_table_for_dataset(
             for key, _, is_num in fields:
                 val = r.get(key)
                 if key == "percent" and val is not None:
-                    line.append(f"{float(val):.2f}%")
+                    line.append(format_percent(val, pct_decimals))
                 elif is_num:
                     line.append(_format_num(val))
                 else:
@@ -542,7 +558,7 @@ def _extract_table_for_dataset(
                 elif key == "value":
                     total_line.append(_format_num(total_val))
                 elif key == "percent":
-                    total_line.append("100.00%")
+                    total_line.append(total_percent_label(pct_decimals))
                 else:
                     total_line.append("")
             table_rows.append(total_line)

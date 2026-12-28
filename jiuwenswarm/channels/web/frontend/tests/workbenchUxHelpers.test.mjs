@@ -4,6 +4,7 @@ import {
   extractFilenameFromPath,
   formatAttachmentCharCount,
   formatAttachmentSize,
+  isCompatibleTabOrigin,
   isImageFilename,
   isPdfFilename,
   parseWorkbenchTurnRecovery,
@@ -17,6 +18,7 @@ import {
   shouldAppendRecoveryExtraHint,
   shouldShowAutomationTimeline,
   shouldShowEmbeddedLiveBar,
+  shouldShowLiveStageRail,
 } from '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs';
 
 test('turn outcome uses the terminal result and supports historical messages', () => {
@@ -542,4 +544,106 @@ test('shouldAppendRecoveryExtraHint includes workbenchPlan.policyBlocked', async
     '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs'
   );
   assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.policyBlocked'), true);
+});
+
+test('parseWorkbenchTurnRecovery validates resume_collection dataset id and progress counts', () => {
+  const validDs = `ds_${'c'.repeat(32)}`;
+  const rec = parseWorkbenchTurnRecovery({
+    action: 'resume_collection',
+    original_prompt: '统计各区县数量',
+    resume_dataset_id: validDs,
+    captured_pages: 2,
+    captured_rows: 20,
+    expected_rows: 60,
+  });
+  assert.equal(rec?.action, 'resume_collection');
+  assert.equal(rec?.resume_dataset_id, validDs);
+  assert.equal(rec?.captured_pages, 2);
+  assert.equal(rec?.captured_rows, 20);
+  assert.equal(rec?.expected_rows, 60);
+
+  // Malformed resume_dataset_id or disallowed action drops dataset id
+  const badId = parseWorkbenchTurnRecovery({
+    action: 'resume_collection',
+    resume_dataset_id: 'not_a_dataset',
+    captured_pages: 0,
+  });
+  assert.equal(badId?.resume_dataset_id, undefined);
+  assert.equal(badId?.captured_pages, undefined);
+
+  const wrongAction = parseWorkbenchTurnRecovery({
+    action: 'continue_on_current_page',
+    resume_dataset_id: validDs,
+  });
+  assert.equal(wrongAction?.resume_dataset_id, undefined);
+});
+
+test('shouldShowLiveStageRail hides 4-stage data rail until a structured data pipeline stage begins', () => {
+  assert.equal(shouldShowLiveStageRail([]), false);
+  assert.equal(
+    shouldShowLiveStageRail([{ kind: 'stage', stageId: 'preparing', status: 'running' }]),
+    false,
+  );
+  assert.equal(
+    shouldShowLiveStageRail([
+      { kind: 'stage', stageId: 'preparing', status: 'done' },
+      { kind: 'stage', stageId: 'planning', status: 'running' },
+    ]),
+    false,
+  );
+  assert.equal(
+    shouldShowLiveStageRail([
+      { kind: 'stage', stageId: 'navigating', status: 'done' },
+      { kind: 'tool', toolName: 'workbench_open_tab', status: 'done' },
+      { kind: 'tool', toolName: 'browser_snapshot', status: 'running' },
+    ]),
+    false,
+  );
+  for (const dataStage of ['binding', 'collecting', 'analyzing', 'delivering']) {
+    assert.equal(
+      shouldShowLiveStageRail([{ kind: 'stage', stageId: dataStage, status: 'running' }]),
+      true,
+    );
+  }
+});
+
+test('parseWorkbenchTurnRecovery sanitizes, deduplicates, and caps quick_options', () => {
+  const rec = parseWorkbenchTurnRecovery({
+    action: 'edit_prompt',
+    original_prompt: '打开百度搜 openclaw',
+    quick_options: [
+      '  在临时标签打开百度搜索 openclaw  ',
+      '',
+      123,
+      '在临时标签打开百度搜索 openclaw',
+      '改在当前系统内查找',
+      '选项3',
+      '选项4',
+      '选项5应被截断',
+    ],
+  });
+  assert.deepEqual(rec?.quick_options, [
+    '在临时标签打开百度搜索 openclaw',
+    '改在当前系统内查找',
+    '选项3',
+    '选项4',
+  ]);
+
+  const emptyRec = parseWorkbenchTurnRecovery({
+    action: 'edit_prompt',
+    quick_options: ['   ', null],
+  });
+  assert.equal(emptyRec?.quick_options, undefined);
+});
+
+test('isCompatibleTabOrigin matches www. siblings and http-to-https upgrades without downgrading', () => {
+  assert.equal(isCompatibleTabOrigin('https://www.baidu.com/s?wd=openclaw', 'https://www.baidu.com'), true);
+  assert.equal(isCompatibleTabOrigin('https://www.baidu.com/s?wd=openclaw', 'https://baidu.com'), true);
+  assert.equal(isCompatibleTabOrigin('https://baidu.com/s?wd=openclaw', 'https://www.baidu.com'), true);
+  assert.equal(isCompatibleTabOrigin('https://www.baidu.com/s?wd=openclaw', 'http://baidu.com'), true);
+  assert.equal(isCompatibleTabOrigin('http://www.baidu.com/s?wd=openclaw', 'https://www.baidu.com'), false);
+  assert.equal(isCompatibleTabOrigin('https://www.baidu.com:8443/s', 'https://www.baidu.com'), false);
+  assert.equal(isCompatibleTabOrigin('https://evil.example.com/', 'https://www.baidu.com'), false);
+  assert.equal(isCompatibleTabOrigin('javascript:alert(1)', 'https://www.baidu.com'), false);
+  assert.equal(isCompatibleTabOrigin('', 'https://www.baidu.com'), false);
 });

@@ -11,6 +11,7 @@ import {
   Database,
   FileText,
   Globe,
+  History,
   Link2,
   Loader2,
   Navigation,
@@ -21,8 +22,13 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { WorkbenchAutomationRunState, WorkbenchExecutionSpan, WorkbenchTurnOutcome } from './types';
-import { resolveActiveMicroStep, resolveLiveStageRail } from './workbenchUxHelpers';
+import type {
+  WorkbenchAssistantMessage,
+  WorkbenchAutomationRunState,
+  WorkbenchExecutionSpan,
+  WorkbenchTurnOutcome,
+} from './types';
+import { resolveActiveMicroStep, resolveLiveStageRail, shouldShowLiveStageRail } from './workbenchUxHelpers';
 import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
 
 function resolveStageIcon(stageId?: string) {
@@ -447,15 +453,25 @@ const outcomeIcons = {
   cancelled: Square,
 };
 
-export function WorkbenchTurnStatus({ outcome }: { outcome: WorkbenchTurnOutcome }) {
+export function WorkbenchTurnStatus({
+  outcome,
+  historyExecution,
+}: {
+  outcome: WorkbenchTurnOutcome;
+  historyExecution?: WorkbenchAssistantMessage['historyExecution'];
+}) {
   const { t } = useTranslation();
-  const Icon = outcomeIcons[outcome];
+  const isEndedHistory = outcome === 'incomplete' && historyExecution === 'ended';
+  const Icon = isEndedHistory ? History : outcomeIcons[outcome];
+  const badgeVariant = isEndedHistory ? 'muted' : outcome;
+  const variantAttr = isEndedHistory ? 'history_ended' : outcome;
+  const labelKey = isEndedHistory ? 'workbenchTrace.outcome.historyEnded' : `workbenchTrace.outcome.${outcome}`;
   return (
-    <span className="gwb-span-card__outcome" data-testid="workbench-turn-outcome" data-variant={outcome}>
-      <span className={`gwb-span-card__status-badge is-${outcome}`} aria-hidden="true">
+    <span className="gwb-span-card__outcome" data-testid="workbench-turn-outcome" data-variant={variantAttr}>
+      <span className={`gwb-span-card__status-badge is-${badgeVariant}`} aria-hidden="true">
         <Icon size={10.5} strokeWidth={2.5} />
       </span>
-      <span className="gwb-span-card__status-text">{t(`workbenchTrace.outcome.${outcome}`)}</span>
+      <span className="gwb-span-card__status-text">{t(labelKey)}</span>
     </span>
   );
 }
@@ -491,10 +507,12 @@ export function computeTimelineTotalDurationMs(spans: readonly WorkbenchExecutio
 export function CompletedSpanTimelineCard({
   spans,
   outcome,
+  historyExecution,
   defaultExpanded = false,
 }: {
   spans: WorkbenchExecutionSpan[];
   outcome: WorkbenchTurnOutcome;
+  historyExecution?: WorkbenchAssistantMessage['historyExecution'];
   defaultExpanded?: boolean;
 }) {
   const { t } = useTranslation();
@@ -527,7 +545,7 @@ export function CompletedSpanTimelineCard({
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="gwb-span-card__head-left">
-          <WorkbenchTurnStatus outcome={outcome} />
+          <WorkbenchTurnStatus outcome={outcome} historyExecution={historyExecution} />
           <span className="gwb-span-card__sep" aria-hidden="true">·</span>
           <span className="gwb-span-card__subtitle">{t('workbenchTrace.executionProcess')}</span>
           {summary ? <span className="gwb-span-card__meta">{summary}</span> : null}
@@ -579,6 +597,7 @@ export function LiveSpanTimelineCard({
   const spans = run.timeline || [];
   const completedTools = spans.filter((s) => s.kind === 'tool' && s.status === 'done').length;
   const activeMicroStep = resolveActiveMicroStep(run);
+  const showStageRail = run.status === 'running' && shouldShowLiveStageRail(spans);
   const rail = resolveLiveStageRail(spans);
 
   const headerTitle = run.status === 'waiting_approval'
@@ -625,7 +644,7 @@ export function LiveSpanTimelineCard({
         </span>
       </button>
 
-      {run.status === 'running' ? (
+      {showStageRail ? (
         <div
           className="gwb-stage-rail"
           role="progressbar"

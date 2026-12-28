@@ -79,10 +79,10 @@ export function WorkbenchReviewNotice({ notice, outcome, historical = false }: W
       <span className="gwb-review-notice__icon" aria-hidden="true">
         {visualTone === 'history' ? (
           <Clock size={12} />
-        ) : visualTone === 'caution' || visualTone === 'advisory' ? (
+        ) : visualTone === 'caution' ? (
           <AlertTriangle size={12} />
         ) : (
-          <ShieldCheck size={11.5} />
+          <ShieldCheck size={12} />
         )}
       </span>
       <span className="gwb-review-notice__text">{primaryText}</span>
