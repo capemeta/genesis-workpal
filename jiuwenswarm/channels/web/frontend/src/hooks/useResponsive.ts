@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { DEFAULT_FLOATING_CARD_HIDDEN } from '../features/toolPanelVisibility';
 import { breakpoints, canFitBoth, canFitToolPanelOnly, type BreakpointKey } from '../styles/breakpoints';
 
 /* ── 基础：通用媒体查询 ── */
@@ -32,10 +33,10 @@ export function useMinWidth(key: BreakpointKey): boolean {
 
 export function useResponsiveLayout() {
   const isMobile = useMaxWidth('sm');
-  // ≤1280px 时收起态工具浮层（tool-panel-collapsed）默认不自动打开：
-  // 页面加载与窗口变窄跨过断点时隐藏，用户仍可手动展开
+  // 收起态工具浮层（tool-panel-collapsed）默认不自动弹出：
+  // 初始与窗口变窄跨过断点（≤1280px）时均保持隐藏，用户仍可随时手动展开
   const isToolPanelAutoHideViewport = useMaxWidth('toolPanelAutoHide');
-  const [toolPanelHidden, setToolPanelHidden] = useState(false);
+  const [toolPanelHidden, setToolPanelHidden] = useState(DEFAULT_FLOATING_CARD_HIDDEN);
 
   useEffect(() => {
     if (isToolPanelAutoHideViewport) {

@@ -16,10 +16,13 @@ import { useTranslation } from 'react-i18next';
 import { useDeveloperModeEnabled } from '../developerMode';
 import { GenesisDockHoverCard, useGenesisDockHoverCard } from '../GenesisDockHoverCard';
 import { openGovernanceInfoModal, useGovernanceStatus } from '../governance/governanceStatus';
+import { webClient } from '../../services/webClient';
 import { GenesisCreditsCard } from '../models/GenesisCreditsCard';
 import {
   formatCreditsMicros,
   formatCurrencyMicros,
+  formatQuotaWindowValue,
+  selectPrimaryQuotaWindow,
   summarizeCreditAllowancesRemaining,
 } from '../models/genesisBillingHelpers';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
@@ -58,8 +61,11 @@ export function GenesisAccountDock() {
   const modelsInitialized = useGenesisModelsStore((s) => s.initialized);
   const quota = useGenesisModelsStore((s) => s.quota);
   const modelsSyncing = useGenesisModelsStore((s) => s.syncing);
+  const quotaRefreshing = useGenesisModelsStore((s) => s.quotaRefreshing);
   const fetchCatalog = useGenesisModelsStore((s) => s.fetchCatalog);
-  const syncCatalog = useGenesisModelsStore((s) => s.syncCatalog);
+  const refreshQuota = useGenesisModelsStore((s) => s.refreshQuota);
+  const reportQuotaExceeded = useGenesisModelsStore((s) => s.reportQuotaExceeded);
+  const openUsageDialog = useGenesisModelsStore((s) => s.openUsageDialog);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords>({ left: 74, bottom: 16 });
@@ -86,6 +92,55 @@ export function GenesisAccountDock() {
       void fetchCatalog();
     }
   }, [authenticated, modelsInitialized, fetchCatalog]);
+
+  // Real-time lightweight quota refresh after chat turns, 429 quota errors, tab focus & popover open
+  useEffect(() => {
+    if (!authenticated) return undefined;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void refreshQuota({ minIntervalMs: 3_000 });
+      }, 1_000);
+    };
+    const unsubFinal = webClient.on('chat.final', () => {
+      scheduleRefresh();
+    });
+    const unsubError = webClient.on('chat.error', ({ payload }) => {
+      const text =
+        typeof payload === 'string'
+          ? payload
+          : payload && typeof payload === 'object'
+            ? String(
+                (payload as Record<string, unknown>).error ||
+                  (payload as Record<string, unknown>).message ||
+                  '',
+              )
+            : '';
+      if (/model_quota_exceeded|额度已达上限|额度已用完|配额已达上限|配额已用完|quota.?exceeded/i.test(text)) {
+        reportQuotaExceeded(text);
+        void refreshQuota({ force: true });
+      }
+    });
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshQuota({ minIntervalMs: 30_000 });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsubFinal();
+      unsubError();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [authenticated, refreshQuota, reportQuotaExceeded]);
+
+  useEffect(() => {
+    if (authenticated && menuOpen) {
+      void refreshQuota({ minIntervalMs: 5_000 });
+    }
+  }, [authenticated, menuOpen, refreshQuota]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -185,7 +240,20 @@ export function GenesisAccountDock() {
   const hoverBillingEnabled = hoverBilling?.billing_enabled !== false;
   const hoverCreditUnit =
     hoverBilling?.credit_unit_name || t('genesis.models.billing.defaultCreditUnit');
+  const hoverPrimaryWindow = selectPrimaryQuotaWindow(quota);
   const hoverCreditsParts: string[] = [];
+  if (hoverPrimaryWindow) {
+    hoverCreditsParts.push(
+      t('genesis.models.billing.hoverWindowRemaining', {
+        remaining: formatQuotaWindowValue(
+          hoverPrimaryWindow.remaining_tokens,
+          hoverPrimaryWindow.metric_type,
+          hoverCreditUnit,
+          hoverBilling?.base_currency,
+        ),
+      }),
+    );
+  }
   if (hoverBillingEnabled && hoverBilling?.show_credits) {
     if (hoverBilling.today_credit_micros != null && hoverBilling.today_credit_micros > 0) {
       hoverCreditsParts.push(
@@ -194,7 +262,7 @@ export function GenesisAccountDock() {
         }),
       );
     }
-    if (hoverBilling.month_credit_micros != null) {
+    if (!hoverPrimaryWindow && hoverBilling.month_credit_micros != null) {
       hoverCreditsParts.push(
         t('genesis.models.billing.hoverCreditsSummary', {
           used: formatCreditsMicros(hoverBilling.month_credit_micros),
@@ -219,7 +287,7 @@ export function GenesisAccountDock() {
         }),
       );
     }
-    if (hoverBilling.month_cost_micros != null) {
+    if (!hoverPrimaryWindow && hoverBilling.month_cost_micros != null) {
       hoverCreditsParts.push(
         t('genesis.models.billing.hoverCurrencySummary', {
           amount: formatCurrencyMicros(hoverBilling.month_cost_micros, hoverBilling.base_currency),
@@ -358,22 +426,12 @@ export function GenesisAccountDock() {
               <GenesisCreditsCard
                 quota={quota}
                 variant="popover"
-                refreshing={modelsSyncing}
-                onRefresh={() => void syncCatalog()}
-                onOpenUsageReport={
-                  studioUrl || adminUrl
-                    ? () => {
-                        setMenuOpen(false);
-                        if (studioUrl) {
-                          const target = `${studioUrl.replace(/\/+$/, '')}/settings/my-usage`;
-                          void openEcosystemApp('genesis-studio', target);
-                        } else if (adminUrl) {
-                          const target = `${adminUrl.replace(/\/+$/, '')}/my-usage`;
-                          void openEcosystemApp('genesis-admin', target);
-                        }
-                      }
-                    : undefined
-                }
+                refreshing={quotaRefreshing || modelsSyncing}
+                onRefresh={() => void refreshQuota({ force: true })}
+                onOpenUsageReport={() => {
+                  setMenuOpen(false);
+                  openUsageDialog('overview');
+                }}
               />
 
               <div className="genesis-account-popover__actions">

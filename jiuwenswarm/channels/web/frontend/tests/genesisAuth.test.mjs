@@ -123,6 +123,7 @@ test('startLogin and openEcosystemApp use Electron openAppLink (RFC 8252) and SS
     delete globalThis.document;
   });
 
+  const launchBodies = [];
   t.mock.method(globalThis, 'fetch', (url, init) => {
     if (url === '/api/genesis/auth/login/start') {
       return Promise.resolve(
@@ -139,7 +140,7 @@ test('startLogin and openEcosystemApp use Electron openAppLink (RFC 8252) and SS
     }
     if (url === '/api/genesis/auth/sso/launch') {
       const parsed = JSON.parse(String(init?.body || '{}'));
-      assert.equal(parsed.target_app, 'genesis-studio');
+      launchBodies.push(parsed);
       assert.equal(parsed.surface, 'external_browser');
       return Promise.resolve(
         Response.json({
@@ -162,6 +163,15 @@ test('startLogin and openEcosystemApp use Electron openAppLink (RFC 8252) and SS
   useGenesisAuthStore.setState({ authenticated: true, status: 'authenticated' });
   await useGenesisAuthStore.getState().openEcosystemApp('genesis-studio', 'http://127.0.0.1:8100/genesis-studio');
   assert.equal(openedLinks[1], 'http://127.0.0.1:9100/genesis-auth/sso/handoff?ticket=tkt-999');
+  assert.equal(launchBodies[0].target_app, 'genesis-studio');
+  assert.equal('target_path' in launchBodies[0], false);
+
+  await useGenesisAuthStore
+    .getState()
+    .openEcosystemApp('genesis-admin', 'http://127.0.0.1:8103/genesis-admin/my-usage', '/my-usage');
+  assert.equal(openedLinks[2], 'http://127.0.0.1:9100/genesis-auth/sso/handoff?ticket=tkt-999');
+  assert.equal(launchBodies[1].target_app, 'genesis-admin');
+  assert.equal(launchBodies[1].target_path, '/my-usage');
 });
 
 test('openEcosystemApp aborts and does not open stale handoff link if logout occurs in flight', async (t) => {
@@ -219,11 +229,18 @@ test('refresh switches browser ownership on issuer, tenant or subject changes on
   t.mock.method(globalThis, 'fetch', async url => {
     if (url.endsWith('/catalog')) return Response.json({ authenticated: true });
     assert.ok(url.endsWith('/refresh'));
-    return Response.json({ authenticated: true, ok: true, session });
+    return Response.json({
+      authenticated: true,
+      ok: true,
+      session,
+      config: { studio_web_url: '', admin_web_url: 'http://127.0.0.1:8103/genesis-admin' },
+    });
   });
   const refresh = async () => assert.equal(await previous.refreshSession(true), true);
   await refresh();
   assert.equal(resets, 0);
+  assert.equal(useGenesisAuthStore.getState().config?.studio_web_url, '');
+  assert.equal(useGenesisAuthStore.getState().config?.admin_web_url, 'http://127.0.0.1:8103/genesis-admin');
   session = { ...session, issuer: 'b' };
   await refresh();
   assert.equal(resets, 1);

@@ -10,7 +10,7 @@ import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresen
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useTranslation } from 'react-i18next';
 import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Building2, Info } from 'lucide-react';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { OrganizationTeamsList } from '../teamArea/OrganizationTeamsList';
@@ -58,7 +58,6 @@ import { useBrowserAgentActivity } from '../../features/browserAgentActivity';
 import { resolveSubagentDisplayName } from '../../features/subagent/subagentNormalizer';
 import { useDesktopBrowserHeadless } from '../../features/desktopBrowserDisplay';
 import { closeDesktopBrowserTab, openFileInDesktopBrowser, useDesktopBrowserTabFlags } from '../../features/desktopBrowserFile';
-import { useAutoOpenArtifact } from '../../genesis/office/useAutoOpenArtifact';
 import { SubagentExpandedPanel } from '../subagent/SubagentExpandedPanel';
 import { useSubagentStore, selectSubagents } from '../../stores/subagentStore';
 import { useMinWidth } from '../../hooks/useResponsive';
@@ -487,42 +486,6 @@ export function ToolPanel({
   const panelExpanded = mode === 'team' ? teamAreaExpanded : singleAgentPanelExpanded;
   const nativePanelTab = mode === 'team' ? teamAreaActiveTab : singleAgentPanelActiveTab;
 
-  // Automatically reveal the right-hand ArtifactsPanel when a brand-new
-  // previewable deliverable is produced during an active session.
-  useAutoOpenArtifact({
-    sessionId: resolvedSessionId,
-    artifacts: sessionArtifacts,
-    isProcessing,
-    shouldFullscreen,
-    onAutoOpen: useCallback(
-      (artifactId: string) => {
-        if (mode === 'auto_harness') return;
-        const artifact = sessionArtifacts.find(item => item.id === artifactId);
-        if (artifact && openFileInDesktopBrowser({ name: artifact.name, download_url: artifact.downloadUrl })) {
-          return;
-        }
-        if (mode === 'team') {
-          setTeamAreaActiveTab('artifacts');
-          setTeamAreaSelectedArtifactId(artifactId);
-          setTeamAreaExpanded(true);
-        } else {
-          setSingleAgentPanelActiveTab('artifacts');
-          setSingleAgentPanelSelectedArtifactId(artifactId);
-          setSingleAgentPanelExpanded(true);
-        }
-      },
-      [
-        mode,
-        sessionArtifacts,
-        setTeamAreaActiveTab,
-        setTeamAreaSelectedArtifactId,
-        setTeamAreaExpanded,
-        setSingleAgentPanelActiveTab,
-        setSingleAgentPanelSelectedArtifactId,
-        setSingleAgentPanelExpanded,
-      ],
-    ),
-  });
   // Discovery mounts the slot and keeps every contribution available; the plus button creates a
   // blank plugin tab whose picker converts that tab into the chosen plugin tab.
   const pluginTabs = useWebUIPluginPanelTabs({

@@ -431,6 +431,12 @@ class WorkbenchPlatformClient:
             )
             with _CACHE_LOCK:
                 _UNREACHABLE_BACKOFF[cache_key] = time.time()
+            try:
+                from jiuwenswarm.genesis_governance.gating import record_governance_health_error
+
+                record_governance_health_error("workbench", "DEPENDENCY_DOWN")
+            except Exception:  # noqa: BLE001
+                pass
             resp = None
             sync_source = "configured_ecosystem"
             remote_apps = fallback_apps

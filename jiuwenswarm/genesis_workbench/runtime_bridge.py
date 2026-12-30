@@ -2763,6 +2763,12 @@ class WorkbenchRuntimeBridge:
                 buffered_public: list[str] = []
                 buffered_bytes = 0
                 buffer_overflow = False
+                require_buffered = bool(
+                    governance_turn
+                    and governance_task_ref
+                    and governance_admission is not None
+                    and governance_admission.required_receipt == "central"
+                )
                 try:
                     async with aclosing(self._stream_session_turn(payload, wb_session_id)) as frames:
                         async for frame in frames:
@@ -2782,7 +2788,7 @@ class WorkbenchRuntimeBridge:
                                     ev_data = json.loads(raw_data)
                                 except Exception:  # noqa: BLE001
                                     ev_data = {}
-                                if buffer_overflow:
+                                if require_buffered and buffer_overflow:
                                     ev_type = "turn.error"
                                     ev_data = {
                                         "code": "GOVERNANCE_OUTPUT_LIMIT",
@@ -2806,11 +2812,17 @@ class WorkbenchRuntimeBridge:
                                     stream_id=governance_stream_id,
                                 )
                                 governance_finalized = True
-                                if not suppress and new_type == "turn.done" and new_data.get("discard_summary") is not True:
-                                    for item in buffered_public:
-                                        yield item
-                                buffered_public.clear()
+                                if require_buffered:
+                                    if not suppress and new_type == "turn.done" and new_data.get("discard_summary") is not True:
+                                        for item in buffered_public:
+                                            yield item
+                                    buffered_public.clear()
                                 yield _sse_frame(new_type, new_data)
+                                continue
+                            if not require_buffered:
+                                # Standard lightweight async mode (required_receipt='local'): stream
+                                # content frames immediately without 8MB buffering.
+                                yield frame
                                 continue
                             # Content-bearing or unknown frames are gated behind first-delivery authorization (§6.1).
                             frame_size = len(frame.encode("utf-8", errors="ignore"))

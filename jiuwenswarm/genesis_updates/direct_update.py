@@ -553,6 +553,12 @@ def download_with_resume(
 
 
 def fail_attempt(log: AttemptLog, attempt_id: str, code: str, **extra: Any) -> dict[str, Any]:
+    try:
+        from jiuwenswarm.genesis_governance.gating import record_governance_health_error
+
+        record_governance_health_error("updater", "UPDATE_FAILED")
+    except Exception:  # noqa: BLE001
+        pass
     return log.update(attempt_id, stage="failed", failure_category=code, **extra)
 
 

@@ -64,7 +64,7 @@ interface GenesisAuthStoreState {
   cancelLogin: () => Promise<void>;
   refreshSession: (force?: boolean, silent?: boolean) => Promise<boolean>;
   logout: (unified?: boolean) => Promise<void>;
-  openEcosystemApp: (targetApp: string, fallbackUrl: string) => Promise<void>;
+  openEcosystemApp: (targetApp: string, fallbackUrl: string, targetPath?: string) => Promise<void>;
   saveConfig: (updates: GenesisAuthConfigUpdatePayload) => Promise<boolean>;
   resetConfig: () => Promise<boolean>;
   probeConnectivity: (
@@ -617,6 +617,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
             authenticated: res.authenticated,
             status: 'authenticated',
             session: res.session,
+            ...(res.config ? { config: res.config } : {}),
             refreshing: false,
             error: null,
           });
@@ -720,9 +721,10 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
       }
     },
 
-    openEcosystemApp: async (targetApp, fallbackUrl) => {
+    openEcosystemApp: async (targetApp, fallbackUrl, targetPath) => {
       const cleanedFallback = fallbackUrl.trim();
       if (!cleanedFallback) return;
+      const cleanedTargetPath = targetPath?.trim() || undefined;
       const generation = sessionGeneration;
       const isDesktopHost = typeof window !== 'undefined' && Boolean(window.jiuwenDesktop?.openAppLink);
       let preOpened: Window | null = null;
@@ -743,6 +745,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           const res = await requestGenesisSsoLaunch({
             target_app: targetApp,
             fallback_url: cleanedFallback,
+            ...(cleanedTargetPath ? { target_path: cleanedTargetPath } : {}),
             surface: 'external_browser',
           });
           if (generation !== sessionGeneration) {

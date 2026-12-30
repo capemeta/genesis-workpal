@@ -392,8 +392,10 @@ class GenesisModelProxy:
             "Accept": "text/event-stream" if is_stream else "application/json",
         }
         from jiuwenswarm.genesis_governance.model_bridge import (
+            HEADER_APP,
             HEADER_LOCAL_CALL,
             HEADER_STREAM,
+            HEADER_SURFACE,
             HEADER_TASK,
             claim_task_headers,
         )
@@ -401,6 +403,8 @@ class GenesisModelProxy:
         # Always drop any caller-supplied governance headers; only the local authority issues them.
         headers.pop(HEADER_STREAM, None)
         headers.pop(HEADER_TASK, None)
+        headers.pop(HEADER_SURFACE, None)
+        headers.pop(HEADER_APP, None)
         headers.pop(HEADER_LOCAL_CALL, None)
 
         local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
@@ -558,14 +562,18 @@ class GenesisModelProxy:
             "Accept": "application/json",
         }
         from jiuwenswarm.genesis_governance.model_bridge import (
+            HEADER_APP,
             HEADER_LOCAL_CALL,
             HEADER_STREAM,
+            HEADER_SURFACE,
             HEADER_TASK,
             claim_task_headers,
         )
 
         headers.pop(HEADER_STREAM, None)
         headers.pop(HEADER_TASK, None)
+        headers.pop(HEADER_SURFACE, None)
+        headers.pop(HEADER_APP, None)
         headers.pop(HEADER_LOCAL_CALL, None)
         local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
         target_model = str(payload.get("model") or "").strip()

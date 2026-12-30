@@ -467,11 +467,16 @@ def _collect_cpu_memory_storage(c: _Collector) -> None:
             except Exception:  # noqa: BLE001
                 c.mark_missing("memory_total_bytes", "unavailable")
                 c.mark_missing("memory_available_bytes", "unavailable")
-            try:
-                swap = psutil.swap_memory()
-                c.put_bytes("swap_total_bytes", swap.total)
-            except Exception:  # noqa: BLE001
-                c.mark_missing("swap_total_bytes", "unavailable")
+            if c.wants("swap_total_bytes"):
+                swap_total = _windows_swap_total_bytes() if os.name == "nt" else None
+                if swap_total is not None:
+                    c.put_bytes("swap_total_bytes", swap_total)
+                else:
+                    try:
+                        swap = psutil.swap_memory()
+                        c.put_bytes("swap_total_bytes", swap.total)
+                    except Exception:  # noqa: BLE001
+                        c.mark_missing("swap_total_bytes", "unavailable")
 
     if want_disk:
         if psutil is None:
@@ -520,6 +525,33 @@ def _collect_cpu_memory_storage(c: _Collector) -> None:
                 else:
                     c.mark_missing("data_disk_total_bytes", "unavailable")
                     c.mark_missing("data_disk_free_bytes", "unavailable")
+
+
+def _windows_swap_total_bytes() -> int | None:
+    """Read Windows total swap bytes via GlobalMemoryStatusEx without slow PDH counters."""
+    try:
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return max(0, int(status.ullTotalPageFile) - int(status.ullTotalPhys))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _system_disk_root() -> str:

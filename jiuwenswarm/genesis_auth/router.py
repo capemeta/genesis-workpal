@@ -1235,12 +1235,22 @@ def dispatch_genesis_auth_request(
             body = _read_json_body(handler)
             force = bool(body.get("force", False))
             record = svc.refresh_session(force=force)
+            if force:
+                try:
+                    cfg_for_boot = svc.get_config()
+                    if cfg_for_boot.base_url:
+                        from jiuwenswarm.genesis_env.bridge import refresh_bootstrap_from_platform
+
+                        refresh_bootstrap_from_platform(timeout=min(cfg_for_boot.http_timeout_seconds, 2.0))
+                except Exception:  # noqa: BLE001
+                    logger.debug("Best-effort bootstrap refresh during session refresh skipped", exc_info=True)
             try:
                 from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
 
                 notify_agent_session_changed("refresh")
             except Exception:  # noqa: BLE001
                 pass
+            refreshed_cfg = svc.get_config()
             _write_json(
                 handler,
                 200,
@@ -1248,6 +1258,7 @@ def dispatch_genesis_auth_request(
                     "ok": True,
                     "authenticated": True,
                     "session": record.to_public_summary(),
+                    "config": refreshed_cfg.to_public_dict(svc.resolve_redirect_uri(origin)),
                 },
             )
             return True
@@ -1265,6 +1276,7 @@ def dispatch_genesis_auth_request(
             result = svc.request_sso_launch(
                 target_app=str(body.get("target_app") or ""),
                 fallback_url=str(body.get("fallback_url") or ""),
+                target_path=str(body.get("target_path") or ""),
                 surface=str(body.get("surface") or "external_browser"),
             )
             _write_json(handler, 200, result)

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -234,6 +235,42 @@ def _is_safe_http_url(url: str) -> bool:
         and parsed.username is None
         and parsed.password is None
     )
+
+
+_SSO_TARGET_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+
+
+def _normalize_sso_target_path(raw_path: str | None) -> str:
+    """Validate and normalize an optional in-app relative path for Web SSO Handoff."""
+    trimmed = (raw_path or "").strip()
+    if not trimmed or trimmed == "/":
+        return ""
+    if len(trimmed) > 256 or not trimmed.startswith("/") or trimmed.startswith("//"):
+        raise GenesisAuthError(
+            code="INVALID_REQUEST",
+            message="目标子路径格式无效",
+            hint="仅允许以单个 / 开头的合法站内路径。",
+            http_status=400,
+        )
+    normalized = trimmed.rstrip("/")
+    if not normalized:
+        return ""
+    if not _SSO_TARGET_PATH_RE.match(normalized):
+        raise GenesisAuthError(
+            code="INVALID_REQUEST",
+            message="目标子路径格式无效",
+            hint="仅允许以单个 / 开头的合法站内路径。",
+            http_status=400,
+        )
+    segments = normalized[1:].split("/")
+    if any(seg in {"", ".", ".."} for seg in segments):
+        raise GenesisAuthError(
+            code="INVALID_REQUEST",
+            message="目标子路径格式无效",
+            hint="不允许包含空路径段或相对目录跳转。",
+            http_status=400,
+        )
+    return normalized
 
 
 def _is_same_issuer_origin(url: str, issuer: str) -> bool:
@@ -979,6 +1016,16 @@ class GenesisAuthService:
         )
         if not include_models and platform_ok:
             gateway_ready = current.model_gateway_ready
+        if not platform_ok:
+            try:
+                from jiuwenswarm.genesis_governance.gating import record_governance_health_error
+
+                record_governance_health_error(
+                    "sync",
+                    "AUTH_EXPIRED" if auth_degraded else "DEPENDENCY_DOWN",
+                )
+            except Exception:  # noqa: BLE001
+                pass
         updated = replace(
             current,
             user=hydrated_user,
@@ -1221,6 +1268,7 @@ class GenesisAuthService:
         *,
         target_app: str,
         fallback_url: str = "",
+        target_path: str = "",
         surface: str = "external_browser",
         http_client_factory: HttpClientFactory | None = None,
     ) -> dict[str, Any]:
@@ -1239,6 +1287,8 @@ class GenesisAuthService:
                 http_status=400,
             )
 
+        normalized_target_path = _normalize_sso_target_path(target_path)
+
         cfg = self.get_config()
         resolved_fallback = (fallback_url or "").strip()
         if not resolved_fallback:
@@ -1248,6 +1298,8 @@ class GenesisAuthService:
                 resolved_fallback = cfg.assistant_web_url
             elif cleaned_target == "genesis-admin":
                 resolved_fallback = cfg.admin_web_url
+            if resolved_fallback and normalized_target_path:
+                resolved_fallback = f"{resolved_fallback.rstrip('/')}{normalized_target_path}"
 
         if resolved_fallback and not _is_safe_http_url(resolved_fallback):
             raise GenesisAuthError(
@@ -1280,15 +1332,18 @@ class GenesisAuthService:
         handoff_endpoint = f"{issuer}/oauth2/web-sso-handoff" if issuer else ""
 
         if handoff_endpoint:
+            handoff_payload: dict[str, Any] = {
+                "target_app": cleaned_target,
+                "org_id": org_id or None,
+                "surface": normalized_surface,
+            }
+            if normalized_target_path:
+                handoff_payload["target_path"] = normalized_target_path
             try:
                 resp, _ = self.request_with_auth_retry(
                     "POST",
                     handoff_endpoint,
-                    json_body={
-                        "target_app": cleaned_target,
-                        "org_id": org_id or None,
-                        "surface": normalized_surface,
-                    },
+                    json_body=handoff_payload,
                     headers={"Content-Type": "application/json"},
                     timeout_seconds=timeout,
                     http_client_factory=http_client_factory,

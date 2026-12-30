@@ -323,6 +323,8 @@ async def handle_stream(ctx: RequestContext) -> None:
         buffered_events: list[Any] = []
         buffered_bytes = 0
         buffer_overflow = False
+        held_final_event: Any | None = None
+        require_buffered = bool(governed_turn is not None and governed_turn.requires_buffered_delivery)
         async for event in runtime_stream:
             # Runtime control events normally use the callback above. Keep
             # compatibility with custom Runtime implementations without
@@ -331,7 +333,7 @@ async def handle_stream(ctx: RequestContext) -> None:
                 await _send_control_event(event)
                 continue
             outcome_tracker.observe(event)
-            if governed_turn is not None:
+            if require_buffered:
                 if _is_non_body_governance_event(event):
                     keepalive.notify_activity(terminal=event.is_complete)
                     if not await _emit_event(event):
@@ -343,6 +345,20 @@ async def handle_stream(ctx: RequestContext) -> None:
                     break
                 buffered_events.append(event)
                 buffered_bytes += ev_size
+                keepalive.notify_activity(terminal=event.is_complete)
+                continue
+            if governed_turn is not None and event.event_type == "chat.final":
+                if held_final_event is not None:
+                    try:
+                        if not await _emit_event(held_final_event):
+                            return
+                    except (WebSocketConnectionClosed, TransportClosed):
+                        logger.info(
+                            "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
+                            request.request_id,
+                        )
+                        return
+                held_final_event = event
                 keepalive.notify_activity(terminal=event.is_complete)
                 continue
             await services.persist_repeated_session_question(event, resume_state)
@@ -391,29 +407,42 @@ async def handle_stream(ctx: RequestContext) -> None:
                 request_id=request.request_id,
             )
             governed_settled = True
-            if buffer_overflow or not grant.allowed:
-                buffered_events.clear()
-                await ctx.sink.send_response(AgentResponse(
-                    request_id=request.request_id,
-                    channel_id=request.channel_id,
-                    ok=False,
-                    payload={
-                        "code": "GOVERNANCE_OUTPUT_LIMIT" if buffer_overflow else "GOVERNANCE_DELIVERY_DENIED",
-                        "error": "本次结果暂时无法展示",
-                        "message": "本次结果暂时无法展示",
-                        "detail_key": "genesisGovernance.deliveryDenied",
-                        "recoverable": False,
-                    },
-                    metadata=request.metadata,
-                ))
-                return
-            if resume_outcome != "succeeded":
-                # Never flush buffered body content on failed, cancelled, unknown, or waiting_user;
-                # only forward non-content error/status frames so the client exits processing cleanly.
-                safe_events = [ev for ev in buffered_events if _is_terminal_status_or_error_event(ev)]
-                buffered_events.clear()
+            if require_buffered:
+                if buffer_overflow or not grant.allowed:
+                    buffered_events.clear()
+                    await ctx.sink.send_response(AgentResponse(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        ok=False,
+                        payload={
+                            "code": "GOVERNANCE_OUTPUT_LIMIT" if buffer_overflow else "GOVERNANCE_DELIVERY_DENIED",
+                            "error": "本次结果暂时无法展示",
+                            "message": "本次结果暂时无法展示",
+                            "detail_key": "genesisGovernance.deliveryDenied",
+                            "recoverable": False,
+                        },
+                        metadata=request.metadata,
+                    ))
+                    return
+                if resume_outcome != "succeeded":
+                    # Never flush buffered body content on failed, cancelled, unknown, or waiting_user;
+                    # only forward non-content error/status frames so the client exits processing cleanly.
+                    safe_events = [ev for ev in buffered_events if _is_terminal_status_or_error_event(ev)]
+                    buffered_events.clear()
+                    try:
+                        for event in safe_events:
+                            if not await _emit_event(event):
+                                return
+                    except (WebSocketConnectionClosed, TransportClosed):
+                        logger.info(
+                            "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
+                            request.request_id,
+                        )
+                    return
+                if grant.handle:
+                    _attach_governance_receipt_handle(buffered_events, grant.handle)
                 try:
-                    for event in safe_events:
+                    for event in buffered_events:
                         if not await _emit_event(event):
                             return
                 except (WebSocketConnectionClosed, TransportClosed):
@@ -421,19 +450,18 @@ async def handle_stream(ctx: RequestContext) -> None:
                         "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
                         request.request_id,
                     )
-                return
-            if grant.handle:
-                _attach_governance_receipt_handle(buffered_events, grant.handle)
-            try:
-                for event in buffered_events:
-                    if not await _emit_event(event):
-                        return
-            except (WebSocketConnectionClosed, TransportClosed):
-                logger.info(
-                    "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
-                    request.request_id,
-                )
-                return
+                    return
+            elif held_final_event is not None:
+                if grant.allowed and grant.handle and resume_outcome == "succeeded":
+                    main_chat_gate.attach_receipt_handle_to_event(held_final_event, grant.handle)
+                try:
+                    await _emit_event(held_final_event)
+                except (WebSocketConnectionClosed, TransportClosed):
+                    logger.info(
+                        "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
+                        request.request_id,
+                    )
+                    return
     finally:
         if governed_turn is not None:
             from jiuwenswarm.genesis_governance import main_chat_gate as _gate

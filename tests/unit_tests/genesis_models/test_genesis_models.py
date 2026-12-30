@@ -1040,5 +1040,136 @@ def test_catalog_sanitizes_billing_badge_and_preserves_quota_billing(
     assert runtime_entry["genesis_meta"]["billing_badge"]["price_status"] == "discounted"
 
 
+def test_refresh_quota_only_skips_models_and_preserves_scoped_windows(
+    isolated_data_dir: Path,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+    called_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called_paths.append(request.url.path)
+        if request.url.path == "/api/model-gateway/v1/quota":
+            return httpx.Response(
+                200,
+                json={
+                    "period": "2026-12",
+                    "reset_at": "2027-01-01T00:00:00+08:00",
+                    "user_used_tokens": 50_000,
+                    "user_limit_tokens": None,
+                    "user_remaining_tokens": None,
+                    "tenant_used_tokens": None,
+                    "tenant_limit_tokens": None,
+                    "tenant_remaining_tokens": None,
+                    "has_personal_limits": True,
+                    "windows": [],
+                    "scoped_windows": [
+                        {
+                            "model_scope_type": "all_enterprise",
+                            "metric_type": "credit_micros",
+                            "window_type": "monthly",
+                            "window_key": "2026-12",
+                            "used_tokens": 300_000_000,
+                            "base_limit_tokens": 1_000_000_000,
+                            "effective_limit_tokens": 1_000_000_000,
+                            "remaining_tokens": 700_000_000,
+                            "exceed_action": "degrade",
+                            "status": "normal",
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"refresh_quota_only must not call {request.url.path}")
+
+    svc = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    res = svc.refresh_quota_only()
+    assert res["authenticated"] is True
+    assert called_paths == ["/api/model-gateway/v1/quota"]
+    assert res["quota"]["scoped_windows"][0]["metric_type"] == "credit_micros"
+    assert res["quota"]["scoped_windows"][0]["remaining_tokens"] == 700_000_000
+    assert res["quota"]["scoped_windows"][0]["exceed_action"] == "degrade"
+
+
+def test_usage_proxy_service_and_router_endpoints(
+    isolated_data_dir: Path,
+) -> None:
+    from io import BytesIO
+    from urllib.parse import urlparse
+
+    from jiuwenswarm.genesis_models.router import dispatch_genesis_models_request
+    from jiuwenswarm.genesis_models.usage import GenesisUsageProxyService
+
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+    seen: list[tuple[str, str]] = []
+    req_id = "11111111-2222-3333-4444-555555555555"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path == "/api/model-gateway/v1/usage/query":
+            return httpx.Response(200, json={"data": {"meta": {"pool": "enterprise"}, "summary": None, "series": [], "ranking": {"group_by": "model", "items": [], "next_cursor": None}}})
+        if request.method == "GET" and request.url.path == "/api/model-gateway/v1/quota/requests":
+            return httpx.Response(200, json={"data": {"items": [{"id": req_id, "status": "pending"}], "total": 1, "page": 1, "page_size": 20}})
+        if request.method == "POST" and request.url.path == "/api/model-gateway/v1/quota/requests":
+            return httpx.Response(200, json={"data": {"id": req_id, "status": "pending"}})
+        if request.method == "POST" and request.url.path == f"/api/model-gateway/v1/quota/requests/{req_id}/cancel":
+            return httpx.Response(200, json={"data": {"id": req_id, "status": "cancelled"}})
+        return httpx.Response(404)
+
+    usage_svc = GenesisUsageProxyService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    # Reject non-UUID cancel path safely before touching upstream
+    bad_status, bad_payload = usage_svc.cancel_quota_request("../etc/passwd")
+    assert bad_status == 400
+    assert bad_payload["error"]["code"] == "invalid_request"
+
+    class _FakeHandler:
+        def __init__(self, method: str, body: bytes = b"") -> None:
+            self.command = method
+            self.headers = {"Content-Length": str(len(body))}
+            self.rfile = BytesIO(body)
+            self.wfile = BytesIO()
+            self.status: int | None = None
+            self.out_headers: dict[str, str] = {}
+
+        def send_response(self, status: int) -> None:
+            self.status = status
+
+        def send_header(self, k: str, v: str) -> None:
+            self.out_headers[k] = v
+
+        def end_headers(self) -> None:
+            pass
+
+    h1 = _FakeHandler("POST", b'{"start_date":"2026-12-24","end_date":"2026-12-31","group_by":"model","pool":"enterprise"}')
+    assert dispatch_genesis_models_request(h1, urlparse("/api/genesis/models/usage/query"), usage_service=usage_svc)
+    assert h1.status == 200
+
+    h2 = _FakeHandler("GET")
+    assert dispatch_genesis_models_request(h2, urlparse("/api/genesis/models/quota/requests?page=1&page_size=10"), usage_service=usage_svc)
+    assert h2.status == 200
+
+    h3 = _FakeHandler("POST", b'{"window_type":"monthly","metric_type":"credit_micros","requested_amount":500000000,"reason":"project sprint"}')
+    assert dispatch_genesis_models_request(h3, urlparse("/api/genesis/models/quota/requests"), usage_service=usage_svc)
+    assert h3.status == 200
+
+    h4 = _FakeHandler("POST")
+    assert dispatch_genesis_models_request(h4, urlparse(f"/api/genesis/models/quota/requests/{req_id}/cancel"), usage_service=usage_svc)
+    assert h4.status == 200
+
+    assert seen == [
+        ("POST", "/api/model-gateway/v1/usage/query"),
+        ("GET", "/api/model-gateway/v1/quota/requests"),
+        ("POST", "/api/model-gateway/v1/quota/requests"),
+        ("POST", f"/api/model-gateway/v1/quota/requests/{req_id}/cancel"),
+    ]
+
+
+
+
 
 

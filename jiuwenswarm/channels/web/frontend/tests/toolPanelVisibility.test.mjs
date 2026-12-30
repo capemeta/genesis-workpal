@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DEFAULT_FLOATING_CARD_HIDDEN,
   resolveFloatingCardHiddenOnToggle,
   resolveToolPanelDisplayState,
 } from '../node_modules/.cache/tool-panel-visibility/toolPanelVisibility.mjs';
@@ -12,8 +13,35 @@ const baseInput = {
   toolPanelHasContent: true,
   trajectoryTaskPanelAvailable: true,
   heartbeatPanelOpen: false,
-  floatingCardHidden: true,
+  floatingCardHidden: DEFAULT_FLOATING_CARD_HIDDEN,
 };
+
+test('sending a message does not auto-open the floating overview card by default', () => {
+  assert.equal(DEFAULT_FLOATING_CARD_HIDDEN, true);
+
+  const initialEmptyState = resolveToolPanelDisplayState({
+    ...baseInput,
+    toolPanelHasContent: false,
+    trajectoryTaskPanelAvailable: false,
+  });
+  assert.deepEqual(initialEmptyState, {
+    isExpanded: false,
+    shouldRenderPanel: false,
+    chatHeaderPanelState: null,
+  });
+
+  // After sending a message, toolPanelHasContent becomes true, but the floating card stays hidden.
+  const afterMessageSentState = resolveToolPanelDisplayState({
+    ...baseInput,
+    toolPanelHasContent: true,
+    trajectoryTaskPanelAvailable: true,
+  });
+  assert.deepEqual(afterMessageSentState, {
+    isExpanded: false,
+    shouldRenderPanel: false,
+    chatHeaderPanelState: null,
+  });
+});
 
 test('collapsing the expanded detail panel keeps the floating overview card closed when it was originally closed', () => {
   let floatingCardHidden = true;

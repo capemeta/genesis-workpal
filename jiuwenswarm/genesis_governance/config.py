@@ -180,7 +180,7 @@ class GovernanceReleaseConfig:
     notice: dict[str, str] | None = None
     source_path: str = ""
     task_wait_timeout_s: float = 2.0
-    health_interval_s: float = 300.0
+    health_interval_s: float = 1800.0
     workspace_space: str = "org"
     # Optional recovery helper toggle; mandatory task review checks never bypass.
     task_recovery_enabled: bool = True

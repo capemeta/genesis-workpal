@@ -1467,3 +1467,240 @@ def test_main_chat_duplicate_submission_does_not_execute(governance_env: Path, m
         asyncio.run(_run())
     finally:
         svc.shutdown()
+
+
+def test_main_chat_local_mode_admits_and_finishes_async_without_blocking(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standard local mode admits main_chat asynchronously without waiting for /events ACK or buffering."""
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.genesis_governance import gating, main_chat_gate, service as service_mod
+
+    _write_release(governance_env)
+    platform = FakePlatform()
+    platform.required_receipt = "local"
+    platform.health_enabled = True
+    collector = FakeCollector()
+    _seed_session()
+    svc = _make_service(platform, collector)
+    monkeypatch.setattr(service_mod, "_DEFAULT_SERVICE", svc)
+    svc.notify_session_changed()
+    _wait_until(lambda: svc.status().get("state") == "ready")
+
+    @dataclass
+    class FakeRequest:
+        req_method: Any
+        params: dict[str, Any]
+        session_id: str
+        request_id: str = "req-async-local"
+
+    async def _run() -> None:
+        # Hold task.accepted on platform; local mode must still admit and finish immediately!
+        platform.hold_kinds = {"task.accepted"}
+        request = FakeRequest(
+            req_method=ReqMethod.CHAT_SEND,
+            params={"content": "async hello", "mode": "agent", "submission_id": "async-sub-1"},
+            session_id="sess-async-local",
+        )
+        t0 = time.monotonic()
+        turn = await main_chat_gate.prepare_chat_turn(request)
+        assert turn is not None
+        assert turn.required_receipt == "local"
+        assert turn.requires_buffered_delivery is False
+        assert (time.monotonic() - t0) < 1.5
+
+        grant = await main_chat_gate.finish_chat_turn(turn, "succeeded", request_id="req-async-local")
+        assert grant.allowed is True
+        assert grant.handle
+        main_chat_gate.release_chat_turn(turn)
+
+        # Record a bounded diagnostic health error and verify it flows into health snapshot
+        # and pulls the next health report forward from the long 30-min steady-state cadence.
+        svc._next_health_at = time.monotonic() + 1800.0
+        gating.record_governance_health_error("workbench", "DEPENDENCY_DOWN")
+        assert svc._next_health_at <= time.monotonic() + 31.0
+        snap = svc._health.build_snapshot(phase="ready", pending_count=0)
+        assert any(e["component"] == "workbench" and e["code"] == "DEPENDENCY_DOWN" for e in snap["errors"])
+
+        # Release hold: background flusher eventually delivers both task.accepted and task.finished.
+        platform.hold_kinds = set()
+        svc._wake.set()
+
+    try:
+        asyncio.run(_run())
+        _wait_until(
+            lambda: any(
+                ev.get("kind") == "task.accepted" and ev.get("surface") == "main_chat"
+                for body in platform.calls("/events")
+                for ev in body.get("events", [])
+            )
+            and any(
+                ev.get("kind") == "task.finished" and ev.get("result") == "generated"
+                for body in platform.calls("/events")
+                for ev in body.get("events", [])
+            ),
+        )
+    finally:
+        svc.shutdown()
+
+
+def test_workbench_async_local_targeted_expert_isolation_and_digital_employee_surface(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify:
+    1. Workbench in local mode admits/dispatches/delivers asynchronously without /events ACK or /context RTTs.
+    2. Targeted expert and owner main_chat on the same session_id stay isolated and clean up reg locks.
+    3. Independent digital_employee surface admits asynchronously, mints surface-tagged handles, and enforces model policy.
+    """
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.genesis_governance import (
+        context as gov_context,
+        gating,
+        main_chat_gate,
+        model_bridge,
+        service as service_mod,
+    )
+    from jiuwenswarm.server.runtime.model_transport import _prepare_governed_call_kwargs
+    from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
+
+    _write_release(governance_env)
+    platform = FakePlatform()
+    platform.required_receipt = "local"
+    platform.allowed_surfaces = ["workbench", "main_chat", "digital_employee"]
+    collector = FakeCollector()
+    _seed_session()
+    svc = _make_service(platform, collector)
+    monkeypatch.setattr(service_mod, "_DEFAULT_SERVICE", svc)
+    svc.notify_session_changed()
+    _wait_until(lambda: svc.status().get("state") == "ready")
+
+    @dataclass
+    class FakeRequest:
+        req_method: Any
+        params: dict[str, Any]
+        session_id: str
+        request_id: str
+
+    async def _run() -> None:
+        # Hold task.accepted so any synchronous /events wait would hang.
+        platform.hold_kinds = {"task.accepted"}
+        ctx_calls_before = len(platform.calls("/context"))
+
+        # 1. Workbench local mode: reserve -> commit -> claim -> model handle -> finalize without RTTs
+        reserved = gating.reserve_workbench_turn("wb_async_1", "req_wb_1", "crm_app", "fp-wb")
+        assert reserved.allowed and reserved.owner_token
+        committed = gating.commit_workbench_turn_accepted("wb_async_1", "req_wb_1", reserved.owner_token, app_id="crm_app")
+        assert committed.allowed and committed.required_receipt == "local"
+        gating.claim_workbench_turn_dispatch(committed.stream_id, committed.task_ref, reserved.owner_token)
+
+        wb_handle = svc.issue_model_call_handle(
+            committed.task_ref,
+            stream_id=committed.stream_id,
+            target_model="qwen-max",
+            purpose="chat",
+            owner_token=reserved.owner_token,
+        )
+        managed, wb_headers, wb_err = model_bridge.claim_task_headers(wb_handle, target_model="qwen-max", purpose="chat")
+        assert managed is True and wb_err == ""
+        assert wb_headers[model_bridge.HEADER_SURFACE] == "workbench"
+        assert wb_headers[model_bridge.HEADER_APP] == "crm_app"
+
+        ev_type, ev_data, suppress = gating.finalize_workbench_terminal(
+            committed.task_ref,
+            "turn.done",
+            {"wb_session_id": "wb_async_1", "turn_id": "t1"},
+            25,
+            stream_id=committed.stream_id,
+        )
+        assert ev_type == "turn.done" and suppress is False and ev_data.get("governance_receipt_handle")
+        assert len(platform.calls("/context")) == ctx_calls_before
+
+        # 2. Targeted expert isolation on the same session_id + reg lock cleanup
+        owner_req = FakeRequest(
+            req_method=ReqMethod.CHAT_SEND,
+            params={"content": "owner question", "mode": "agent", "submission_id": "sub-owner-1"},
+            session_id="shared-sess-1",
+            request_id="req-owner-1",
+        )
+        expert_req = FakeRequest(
+            req_method=ReqMethod.CHAT_SEND,
+            params={
+                "content": "expert question",
+                "mode": "agent",
+                "target_team_id": "team-alpha",
+                "submission_id": "sub-expert-1",
+            },
+            session_id="shared-sess-1",
+            request_id="req-expert-1",
+        )
+        owner_turn = await main_chat_gate.prepare_chat_turn(owner_req)
+        expert_turn = await main_chat_gate.prepare_chat_turn(expert_req)
+        assert owner_turn is not None and expert_turn is not None
+        assert owner_turn.scope_key == "shared-sess-1"
+        assert expert_turn.scope_key == "shared-sess-1::organization::team-alpha"
+        assert owner_turn.task_ref != expert_turn.task_ref
+        assert len(main_chat_gate._SESSION_REG_LOCKS) == 0
+
+        await main_chat_gate.finish_chat_turn(owner_turn, "succeeded", request_id="req-owner-1")
+        main_chat_gate.release_chat_turn(owner_turn)
+        await main_chat_gate.finish_chat_turn(expert_turn, "succeeded", request_id="req-expert-1")
+        main_chat_gate.release_chat_turn(expert_turn)
+
+        # 3. Independent digital_employee surface: async admit + pooled model header injection + finish
+        de_adm = gating.admit_digital_employee_turn("agent-01", "de-sess-1", "exec-01", "fp-de-1")
+        assert de_adm.managed and de_adm.allowed and de_adm.surface == "digital_employee"
+        assert de_adm.required_receipt == "local"
+
+        proxy_base = "http://127.0.0.1:18999/api/genesis/model-proxy/v1"
+        monkeypatch.setattr(
+            "jiuwenswarm.genesis_models.proxy_state.get_local_proxy_config",
+            lambda: (proxy_base, "local-key"),
+        )
+        token = gov_context.set_task_context(de_adm.context("digital_employee"))
+        try:
+            call_kwargs = _prepare_governed_call_kwargs(
+                ModelClientConfig(client_provider="OpenAI", api_key="local-key", api_base=proxy_base),
+                ModelRequestConfig(model_name="deepseek-chat"),
+                {},
+            )
+            local_handle = call_kwargs["custom_headers"][model_bridge.HEADER_LOCAL_CALL]
+            de_managed, de_headers, de_err = model_bridge.claim_task_headers(
+                local_handle,
+                target_model="deepseek-chat",
+                purpose="chat",
+            )
+            assert de_managed is True and de_err == ""
+            assert de_headers[model_bridge.HEADER_SURFACE] == "digital_employee"
+            assert model_bridge.HEADER_APP not in de_headers
+            # Third-party direct model remains blocked when allow_personal_pool=False
+            with pytest.raises(RuntimeError, match="GOVERNANCE_LOCAL_MODEL_BLOCKED"):
+                _prepare_governed_call_kwargs(
+                    ModelClientConfig(client_provider="OpenAI", api_key="k", api_base="https://api.openai.com/v1"),
+                    ModelRequestConfig(model_name="gpt-4o"),
+                    {},
+                )
+        finally:
+            gov_context.reset_task_context(token)
+
+        assert gating.finalize_digital_employee_terminal(de_adm.task_ref, "completed", 40, stream_id=de_adm.stream_id)
+        assert len(platform.calls("/context")) == ctx_calls_before
+
+        # Release hold and verify all three surfaces flush to platform outbox
+        platform.hold_kinds = set()
+        svc._wake.set()
+
+    try:
+        asyncio.run(_run())
+        _wait_until(
+            lambda: {
+                ev.get("surface")
+                for body in platform.calls("/events")
+                for ev in body.get("events", [])
+                if ev.get("kind") == "task.accepted"
+            }
+            >= {"workbench", "main_chat", "digital_employee"},
+        )
+    finally:
+        svc.shutdown()

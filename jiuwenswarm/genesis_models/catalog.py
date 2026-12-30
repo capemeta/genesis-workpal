@@ -717,6 +717,83 @@ class GenesisModelCatalogService:
                 pass
         return result
 
+    def refresh_quota_only(self) -> dict[str, Any]:
+        """Lightweight refresh of /api/model-gateway/v1/quota without re-fetching /models."""
+        status = self._auth.get_status()
+        if not status.get("authenticated"):
+            return {"authenticated": False, "quota": None, "error": None}
+        cfg = self._auth.get_config()
+        if not cfg.platform_base_url:
+            return {"authenticated": True, "quota": None, "error": None}
+
+        try:
+            session = self._auth.get_valid_session()
+        except GenesisAuthError as exc:
+            return {
+                "authenticated": exc.http_status != 401,
+                "quota": None,
+                "error": exc.to_dict(),
+            }
+
+        access_token = session.access_token
+        base = prefer_ipv4_loopback(cfg.platform_base_url.rstrip("/"))
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+        }
+        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+
+        managed, governance_headers, governance_error = managed_stream_headers()
+        if managed and governance_error:
+            return {"authenticated": True, "quota": None, "error": None}
+        if governance_headers:
+            headers.update(governance_headers)
+
+        timeout = min(cfg.http_timeout_seconds, 6.0)
+        quota: dict[str, Any] | None = None
+        try:
+            with self._http_factory(timeout) as client:
+                resp = client.get(f"{base}/api/model-gateway/v1/quota", headers=headers)
+                if resp.status_code == 401:
+                    try:
+                        refreshed = self._auth.refresh_session(
+                            force=True,
+                            stale_access_token=access_token,
+                            probe_platform=False,
+                            expected_identity=session.auth_identity,
+                        )
+                        if refreshed.access_token and refreshed.access_token != access_token:
+                            headers["Authorization"] = f"Bearer {refreshed.access_token}"
+                            resp = client.get(f"{base}/api/model-gateway/v1/quota", headers=headers)
+                    except GenesisAuthError:
+                        pass
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if isinstance(payload, dict):
+                        quota = payload
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Lightweight quota refresh skipped: %s", exc)
+
+        if quota is not None:
+            session_summary = status.get("session") or {}
+            with _CACHE_LOCK:
+                cached = _read_disk_cache()
+                if cached is not None and _matches_catalog_identity(cached, session_summary, cfg):
+                    updated = {**cached, "quota": quota}
+                    try:
+                        _write_disk_cache(updated)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Failed to update quota in disk cache: %s", exc)
+            return {"authenticated": True, "quota": quota, "error": None}
+
+        # 网络异常时回退返回磁盘缓存中的旧 quota，避免前端闪烁清空
+        session_summary = status.get("session") or {}
+        with _CACHE_LOCK:
+            cached = _read_disk_cache()
+            if cached is not None and _matches_catalog_identity(cached, session_summary, cfg):
+                return {"authenticated": True, "quota": cached.get("quota"), "error": None}
+        return {"authenticated": True, "quota": None, "error": None}
+
     def _build_runtime_entries(
         self,
         *,

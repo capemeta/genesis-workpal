@@ -528,3 +528,61 @@ def test_model_proxy_chat_403_governance_required_wakes_up_track_a(
     )
     assert h2.status == 403
     assert len(wakeups) == 2
+
+
+def test_source_dev_identity_fallback_supports_unlocked_private_mode_only(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    monkeypatch.delenv("WORKPAL_UPDATE_DESCRIPTION_DIR", raising=False)
+    gov_config.reset_release_config_cache()
+
+    # 1. Local source dev with GENESIS_DEPLOYMENT_MODE=private & GENESIS_AUTH_CONFIG_LOCKED=0 (start-backend.bat default)
+    monkeypatch.setenv("GENESIS_DEPLOYMENT_MODE", "private")
+    monkeypatch.setenv("GENESIS_AUTH_CONFIG_LOCKED", "0")
+    reset_genesis_environment_cache()
+    svc = gov_service.GovernanceService(config=gov_config.load_release_config())
+    ident = svc._installed_identity()
+    assert ident is not None
+    assert ident.status == "verified"
+    assert ident.fixture is True
+
+    # 2. Locked configuration must NEVER get the dev fallback
+    monkeypatch.setenv("GENESIS_AUTH_CONFIG_LOCKED", "1")
+    reset_genesis_environment_cache()
+    svc_locked = gov_service.GovernanceService(config=gov_config.load_release_config())
+    assert svc_locked._installed_identity() is None
+    # Restore unlocked state before governance_env teardown calls reset_genesis_auth_config()
+    monkeypatch.setenv("GENESIS_AUTH_CONFIG_LOCKED", "0")
+    reset_genesis_environment_cache()
+
+
+def test_terminal_login_error_stays_blocked_without_oscillating_to_verifying(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="verifying")
+
+    # Force missing install identity so _run_login_pipeline hits terminal INSTALL_IDENTITY_UNAVAILABLE
+    svc = gov_service.GovernanceService(
+        config=gov_config.load_release_config(),
+        identity_loader=lambda: types.SimpleNamespace(status="missing"),
+    )
+    try:
+        svc.notify_session_changed()
+        _wait_until(lambda: svc.status()["state"] == "blocked", timeout=3.0)
+        assert svc.status()["error_code"] == "INSTALL_IDENTITY_UNAVAILABLE"
+
+        # Repeated scheduler ticks on the same session must NOT flip state back to verifying
+        for _ in range(5):
+            wait_s = svc._tick()
+            assert wait_s >= 5.0
+            st = svc.status()
+            assert st["state"] == "blocked"
+            assert st["error_code"] == "INSTALL_IDENTITY_UNAVAILABLE"
+    finally:
+        svc.shutdown()
+

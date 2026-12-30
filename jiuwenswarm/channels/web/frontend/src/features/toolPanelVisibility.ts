@@ -1,3 +1,6 @@
+/** The collapsed floating overview card stays hidden until the user explicitly opens it. */
+export const DEFAULT_FLOATING_CARD_HIDDEN = true;
+
 export interface ToolPanelDisplayStateInput {
   mode: string;
   panelExpanded: boolean;

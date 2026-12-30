@@ -58,8 +58,98 @@ def _is_trusted_local_model_proxy(api_base: str) -> bool:
     return target.path.rstrip("/") == expected.path.rstrip("/")
 
 
+def _prepare_governed_call_kwargs(
+    model_client_config: ModelClientConfig | None,
+    model_config: ModelRequestConfig | None,
+    kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate managed model access and attach a fresh single-use handle via per-request custom_headers.
+
+    Reuses the existing Model / httpx client pool instead of reconstructing an SDK client per call.
+    """
+    from jiuwenswarm.genesis_governance.config import is_governance_active
+
+    if not is_governance_active():
+        return kwargs
+
+    existing_req_headers = kwargs.get("custom_headers")
+    if isinstance(existing_req_headers, dict) and any(
+        str(k).lower() == "x-workpal-local-call" and str(v or "").strip()
+        for k, v in existing_req_headers.items()
+    ):
+        return kwargs
+
+    api_base = str(getattr(model_client_config, "api_base", "") or "")
+    if not _is_trusted_local_model_proxy(api_base):
+        from jiuwenswarm.genesis_governance.model_bridge import policy_allows_personal_pool
+
+        if policy_allows_personal_pool() is True:
+            return kwargs
+        raise RuntimeError("GOVERNANCE_LOCAL_MODEL_BLOCKED")
+
+    from jiuwenswarm.genesis_governance.context import current_task_context
+    from jiuwenswarm.genesis_governance.model_bridge import HEADER_LOCAL_CALL, issue_per_call_handle
+
+    ctx = current_task_context()
+    if ctx is None or not ctx.task_ref:
+        raise RuntimeError("GOVERNANCE_MODEL_CONTEXT_MISSING")
+
+    resolved_model = str(
+        kwargs.get("model")
+        or getattr(model_config, "model_name", "")
+        or getattr(model_client_config, "model_name", "")
+        or ""
+    )
+    handle = issue_per_call_handle(target_model=resolved_model, purpose="chat")
+    if not handle:
+        raise RuntimeError("GOVERNANCE_MODEL_DENIED")
+
+    updated_kwargs = dict(kwargs)
+    merged_headers = dict(existing_req_headers) if isinstance(existing_req_headers, dict) else {}
+    merged_headers[HEADER_LOCAL_CALL] = handle
+    updated_kwargs["custom_headers"] = merged_headers
+    return updated_kwargs
+
+
+def install_governed_model_headers() -> None:
+    """Idempotently hook openjiuwen Model.invoke/stream so direct callers (e.g. JiuwenMate) inject per-call handles."""
+    if getattr(llm.Model.invoke, "_genesis_governance_headers_installed", False):
+        return
+    orig_invoke = llm.Model.invoke
+    orig_stream = llm.Model.stream
+
+    def _effective_client_config(model_obj: Model) -> ModelClientConfig | None:
+        cfg = getattr(model_obj, "model_client_config", None)
+        if cfg is not None:
+            return cfg
+        client = getattr(model_obj, "_client", None)
+        return getattr(client, "model_client_config", None)
+
+    async def _governed_invoke(self: Model, messages: Any, **kwargs: Any) -> Any:
+        call_kwargs = _prepare_governed_call_kwargs(
+            _effective_client_config(self),
+            getattr(self, "model_config", None),
+            kwargs,
+        )
+        return await orig_invoke(self, messages, **call_kwargs)
+
+    async def _governed_stream(self: Model, messages: Any, **kwargs: Any) -> AsyncIterator[AssistantMessageChunk]:
+        call_kwargs = _prepare_governed_call_kwargs(
+            _effective_client_config(self),
+            getattr(self, "model_config", None),
+            kwargs,
+        )
+        async for chunk in orig_stream(self, messages, **call_kwargs):
+            yield chunk
+
+    _governed_invoke._genesis_governance_headers_installed = True  # type: ignore[attr-defined]
+    _governed_stream._genesis_governance_headers_installed = True  # type: ignore[attr-defined]
+    llm.Model.invoke = _governed_invoke  # type: ignore[method-assign]
+    llm.Model.stream = _governed_stream  # type: ignore[method-assign]
+
+
 class _GovernedPerCallProxyModel(Model):
-    """Mints a fresh single-use X-WorkPal-Local-Call handle per model call without polluting shared caches."""
+    """Mints a fresh single-use X-WorkPal-Local-Call handle per call while reusing the pooled HTTP client."""
 
     def __init__(
         self,
@@ -71,69 +161,27 @@ class _GovernedPerCallProxyModel(Model):
         super().__init__(model_config=model_config, model_client_config=model_client_config)
         self._non_streaming = non_streaming
 
-    def _build_per_call_delegate(self, target_model: str = "") -> Model:
-        from jiuwenswarm.genesis_governance.config import is_governance_active
-
-        if not is_governance_active():
-            if self._non_streaming:
-                return _NonStreamingTransportModel(
-                    model_config=self.model_config,
-                    model_client_config=self.model_client_config,
-                )
-            return llm.Model(model_config=self.model_config, model_client_config=self.model_client_config)
-
-        api_base = str(getattr(self.model_client_config, "api_base", "") or "")
-        if not _is_trusted_local_model_proxy(api_base):
-            from jiuwenswarm.genesis_governance.model_bridge import policy_allows_personal_pool
-
-            if policy_allows_personal_pool() is True:
-                if self._non_streaming:
-                    return _NonStreamingTransportModel(
-                        model_config=self.model_config,
-                        model_client_config=self.model_client_config,
-                    )
-                return llm.Model(model_config=self.model_config, model_client_config=self.model_client_config)
-            raise RuntimeError("GOVERNANCE_LOCAL_MODEL_BLOCKED")
-
-        from jiuwenswarm.genesis_governance.context import current_task_context
-        from jiuwenswarm.genesis_governance.model_bridge import HEADER_LOCAL_CALL, issue_per_call_handle
-
-        ctx = current_task_context()
-        if ctx is None or not ctx.task_ref:
-            raise RuntimeError("GOVERNANCE_MODEL_CONTEXT_MISSING")
-
-        resolved_model = str(target_model or getattr(self.model_config, "model_name", "") or "")
-        handle = issue_per_call_handle(target_model=resolved_model, purpose="chat")
-        if not handle:
-            raise RuntimeError("GOVERNANCE_MODEL_DENIED")
-
-        existing_headers = dict(getattr(self.model_client_config, "custom_headers", None) or {})
-        existing_headers[HEADER_LOCAL_CALL] = handle
-        per_call_client_cfg = self.model_client_config.model_copy(
-            update={"custom_headers": existing_headers},
-        )
-        if self._non_streaming:
-            return _NonStreamingTransportModel(
-                model_config=self.model_config,
-                model_client_config=per_call_client_cfg,
-            )
-        return llm.Model(model_config=self.model_config, model_client_config=per_call_client_cfg)
-
     async def invoke(
         self,
         messages: str | list[BaseMessage] | list[dict],
         **kwargs: Any,
     ) -> Any:
-        delegate = self._build_per_call_delegate(str(kwargs.get("model") or ""))
-        return await delegate.invoke(messages, **kwargs)
+        call_kwargs = _prepare_governed_call_kwargs(self.model_client_config, self.model_config, kwargs)
+        return await super().invoke(messages, **call_kwargs)
 
     async def stream(
         self,
         messages: str | list[BaseMessage] | list[dict],
         **kwargs: Any,
     ) -> AsyncIterator[AssistantMessageChunk]:
-        delegate = self._build_per_call_delegate(str(kwargs.get("model") or ""))
-        async for chunk in delegate.stream(messages, **kwargs):
+        call_kwargs = _prepare_governed_call_kwargs(self.model_client_config, self.model_config, kwargs)
+        if self._non_streaming:
+            call_kwargs.pop("stream", None)
+            call_kwargs.pop("stream_options", None)
+            response = await super().invoke(messages, **call_kwargs)
+            yield AssistantMessageChunk.model_validate(response, from_attributes=True)
+            return
+        async for chunk in super().stream(messages, **call_kwargs):
             yield chunk
 
 

@@ -9,6 +9,7 @@ import {
   type GenesisBillingAllowance,
   type GenesisModelBillingBadge,
   type GenesisQuotaSummary,
+  type GenesisQuotaWindow,
 } from './genesisModelsApi';
 
 export type BillingTierKey = 'free' | 'economy' | 'standard' | 'advanced' | 'flagship';
@@ -129,13 +130,74 @@ export function formatExpiryShort(iso: string | null | undefined): string | null
   return `${month}/${day}`;
 }
 
+/**
+ * Filter personal quota windows across `windows` & `scoped_windows` according to
+ * tenant billing/credits/currency visibility switches, returning them sorted by priority.
+ */
+export function getVisibleQuotaWindows(
+  quota: GenesisQuotaSummary | null | undefined,
+): GenesisQuotaWindow[] {
+  if (!quota) return [];
+  const billing = quota.billing ?? null;
+  const billingEnabled = billing?.billing_enabled !== false;
+  const showCredits = Boolean(billingEnabled && billing?.show_credits);
+  const showCurrency = Boolean(billingEnabled && billing?.show_currency);
+
+  const combined = [...(quota.windows ?? []), ...(quota.scoped_windows ?? [])].filter((w) => {
+    if (w.effective_limit_tokens == null || w.effective_limit_tokens < 0) return false;
+    const metric = w.metric_type ?? 'tokens';
+    if (metric === 'credit_micros') return showCredits;
+    if (metric === 'cost_micros') return showCurrency;
+    return true;
+  });
+
+  const priority = (w: GenesisQuotaWindow): number => {
+    const isAll = !w.model_scope_type || w.model_scope_type === 'all_enterprise';
+    const metric = w.metric_type ?? 'tokens';
+    const scopeRank = isAll ? 0 : 100;
+    let metricRank = 40;
+    if (metric === 'credit_micros' && showCredits) metricRank = 0;
+    else if (metric === 'cost_micros' && showCurrency) metricRank = 10;
+    else if (metric === 'tokens') metricRank = 20;
+    else if (metric === 'requests') metricRank = 30;
+    const periodRank = w.window_type === 'monthly' ? 0 : w.window_type === 'daily' ? 1 : 2;
+    return scopeRank + metricRank + periodRank;
+  };
+
+  return [...combined].sort((a, b) => priority(a) - priority(b));
+}
+
+export function selectPrimaryQuotaWindow(
+  quota: GenesisQuotaSummary | null | undefined,
+): GenesisQuotaWindow | null {
+  return getVisibleQuotaWindows(quota)[0] ?? null;
+}
+
+export function formatQuotaWindowValue(
+  amount: number,
+  metricType: string | undefined,
+  creditUnitName = '积分',
+  baseCurrency?: string | null,
+): string {
+  if (metricType === 'credit_micros') {
+    return `${formatCreditsMicros(amount)} ${creditUnitName}`;
+  }
+  if (metricType === 'cost_micros') {
+    return formatCurrencyMicros(amount, baseCurrency);
+  }
+  if (metricType === 'requests') {
+    return `${Math.max(0, Math.round(amount)).toLocaleString('en-US')}`;
+  }
+  return `${formatTokensCompact(amount)} Tokens`;
+}
+
 export function resolveQuotaAlertLevel(
   quota: GenesisQuotaSummary | null | undefined,
 ): 'normal' | 'warn' | 'danger' {
   if (!quota) return 'normal';
   if (quota.tenant_quota_status === 'exhausted') return 'danger';
-  const windows = quota.windows ?? [];
-  if (windows.some((w) => w.status === 'exceeded')) return 'danger';
+  const allWindows = getVisibleQuotaWindows(quota);
+  if (allWindows.some((w) => w.status === 'exceeded')) return 'danger';
   const activeLimit = quota.user_limit_tokens ?? quota.tenant_limit_tokens ?? null;
   const activeUsed =
     quota.user_limit_tokens != null
@@ -146,7 +208,7 @@ export function resolveQuotaAlertLevel(
     if (ratio >= 1) return 'danger';
     if (ratio >= 0.85) return 'warn';
   }
-  if (quota.tenant_quota_status === 'warning' || windows.some((w) => w.status === 'warning')) {
+  if (quota.tenant_quota_status === 'warning' || allWindows.some((w) => w.status === 'warning')) {
     return 'warn';
   }
   return 'normal';

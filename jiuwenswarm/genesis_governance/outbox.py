@@ -1168,7 +1168,14 @@ class OutboxStore:
 
         return self._submit(job)
 
-    def claim_task_dispatch(self, stream_id: str, task_ref: str, owner_token: str) -> bool:
+    def claim_task_dispatch(
+        self,
+        stream_id: str,
+        task_ref: str,
+        owner_token: str,
+        *,
+        allow_unacked: bool = False,
+    ) -> bool:
         """Atomically grant the single dispatch right to the original waiting holder."""
         if not owner_token:
             return False
@@ -1176,12 +1183,20 @@ class OutboxStore:
         def job(conn: sqlite3.Connection) -> bool:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                cur = conn.execute(
-                    "UPDATE task_map SET phase='dispatched', updated_at=?"
-                    " WHERE stream_id=? AND task_ref=? AND phase='accepted'"
-                    " AND accepted_acked=1 AND owner_token=? AND finished_event_id IS NULL",
-                    (time.time(), stream_id, task_ref, owner_token),
-                )
+                if allow_unacked:
+                    cur = conn.execute(
+                        "UPDATE task_map SET phase='dispatched', updated_at=?"
+                        " WHERE stream_id=? AND task_ref=? AND phase IN ('pending_ack','accepted')"
+                        " AND owner_token=? AND finished_event_id IS NULL",
+                        (time.time(), stream_id, task_ref, owner_token),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE task_map SET phase='dispatched', updated_at=?"
+                        " WHERE stream_id=? AND task_ref=? AND phase='accepted'"
+                        " AND accepted_acked=1 AND owner_token=? AND finished_event_id IS NULL",
+                        (time.time(), stream_id, task_ref, owner_token),
+                    )
                 conn.execute("COMMIT")
                 return cur.rowcount == 1
             except Exception:

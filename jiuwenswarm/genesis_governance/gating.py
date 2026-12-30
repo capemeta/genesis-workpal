@@ -148,6 +148,7 @@ class TaskAdmissionResult:
         "phase",
         "app_key",
         "login_generation",
+        "required_receipt",
     )
 
     def __init__(
@@ -167,6 +168,7 @@ class TaskAdmissionResult:
         phase: str = "",
         app_key: str = "",
         login_generation: str = "",
+        required_receipt: str = "central",
     ) -> None:
         self.managed = managed
         self.allowed = allowed
@@ -182,6 +184,7 @@ class TaskAdmissionResult:
         self.phase = phase
         self.app_key = app_key
         self.login_generation = login_generation
+        self.required_receipt = required_receipt
 
     def context(self, surface: str) -> TaskGovernanceContext | None:
         if not self.managed or not self.task_ref:
@@ -260,6 +263,7 @@ def reserve_workbench_turn(
         phase=admission.phase,
         app_key=app_key,
         login_generation=admission.login_generation,
+        required_receipt=admission.required_receipt,
     )
 
 
@@ -315,6 +319,7 @@ def commit_workbench_turn_accepted(
         phase=admission.phase,
         app_key=str(app_id or "").strip().lower(),
         login_generation=admission.login_generation,
+        required_receipt=admission.required_receipt,
     )
 
 
@@ -408,6 +413,7 @@ def admit_workbench_turn(
         phase=admission.phase,
         app_key=app_key,
         login_generation=admission.login_generation,
+        required_receipt=admission.required_receipt,
     )
 
 
@@ -554,6 +560,7 @@ def admit_main_chat_turn(
         owner_token=admission.owner_token,
         phase=admission.phase,
         login_generation=admission.login_generation,
+        required_receipt=admission.required_receipt,
     )
 
 
@@ -617,9 +624,95 @@ def ensure_task_terminal(
         pass
 
 
+# ------------------------------------------------------------------ digital employee
+
+
+def admit_digital_employee_turn(
+    agent_id: str,
+    session_id: str,
+    execution_id: str,
+    fingerprint: str,
+) -> TaskAdmissionResult:
+    """Admit a digital employee execution turn under the independent digital_employee surface."""
+    svc = get_governance_service()
+    if not svc.is_managed_active():
+        return TaskAdmissionResult(managed=False, allowed=True)
+    local_key = f"digital_employee:{agent_id}:{session_id}:{execution_id}"
+    req_fingerprint = hashlib.sha256(str(fingerprint or "").encode("utf-8")).hexdigest()
+    try:
+        admission = svc.admit_task(
+            surface="digital_employee",
+            local_key=local_key,
+            fingerprint=req_fingerprint,
+            app_key=None,
+        )
+    except GovernanceDenied as exc:
+        _record_denial_once(exc)
+        raise _governance_runtime_error(exc.code) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise _governance_runtime_error("AUDIT_UNAVAILABLE") from exc
+    return TaskAdmissionResult(
+        managed=admission.managed,
+        allowed=admission.allowed,
+        task_ref=admission.task_ref,
+        stream_id=admission.stream_id,
+        login_ref=admission.login_ref,
+        workspace_ref=admission.workspace_ref,
+        revision=admission.revision,
+        duplicate=admission.duplicate,
+        surface="digital_employee",
+        owner_token=admission.owner_token,
+        phase=admission.phase,
+        login_generation=admission.login_generation,
+        required_receipt=admission.required_receipt,
+    )
+
+
+def finalize_digital_employee_terminal(
+    task_ref: str,
+    outcome: str,
+    duration_ms: int,
+    *,
+    stream_id: str = "",
+) -> bool:
+    """Record terminal state for a digital employee execution without blocking background delivery."""
+    svc = get_governance_service()
+    if not svc.is_managed_active() or not task_ref:
+        return False
+    normalized = str(outcome or "").strip().lower()
+    if normalized in ("completed", "succeeded", "paused"):
+        result, reason = "generated", None
+    elif normalized in ("cancelled", "stopped"):
+        result, reason = "cancelled", "USER_CANCELLED"
+    elif normalized == "blocked":
+        result, reason = "blocked", "POLICY_DENIED"
+    elif normalized == "failed":
+        result, reason = "failed", "OTHER"
+    else:
+        result, reason = "unknown", "OTHER"
+    return svc.finish_task(
+        task_ref,
+        result=result,
+        duration_ms=max(0, int(duration_ms)),
+        reason_code=reason,
+        stream_id=stream_id,
+    )
+
+
+def record_governance_health_error(component: str, code: str) -> None:
+    """Best-effort bounded diagnostic error hook (no-op when governance is inactive)."""
+    if not governance_turn_enabled():
+        return
+    try:
+        get_governance_service().record_health_error(component, code)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 __all__ = [
     "DeliveryGrant",
     "TaskAdmissionResult",
+    "admit_digital_employee_turn",
     "admit_main_chat_turn",
     "admit_workbench_turn",
     "asyncio",
@@ -628,10 +721,12 @@ __all__ = [
     "commit_workbench_turn_accepted",
     "discard_prepared_workbench_turn",
     "ensure_task_terminal",
+    "finalize_digital_employee_terminal",
     "finalize_main_chat_terminal",
     "finalize_workbench_terminal",
     "governance_turn_enabled",
     "reconcile_existing_workbench_turn",
+    "record_governance_health_error",
     "reserve_workbench_turn",
     "reset_task_context",
     "set_task_context",

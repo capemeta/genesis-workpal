@@ -72,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 AUDIT_WRITE_SCOPE = "platform.workpal.audit.write"
 MODEL_INVOKE_SCOPE = "platform.models.invoke"
-SURFACES = frozenset({"workbench", "main_chat"})
+SURFACES = frozenset({"workbench", "main_chat", "digital_employee"})
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _PURPOSE_LOGIN_PENDING = "login-pending-v1"
@@ -156,6 +156,7 @@ class TaskAdmission:
     owner_token: str = ""
     phase: str = ""
     login_generation: str = ""
+    required_receipt: str = "central"
 
 
 @dataclass(frozen=True)
@@ -300,6 +301,7 @@ class GovernanceService:
         self._electron_device_info: dict[str, Any] | None = None
         self._client_cache: tuple[str, AuditClient] | None = None
         self._last_maintenance_mono = 0.0
+        self._pending_login_checked_once = False
 
     # ------------------------------------------------------------------ boot & config
 
@@ -399,7 +401,9 @@ class GovernanceService:
                     from jiuwenswarm.genesis_updates.identity import InstallIdentity
 
                     env = load_genesis_environment()
-                    if env.deployment_mode == "standard":
+                    # 允许非打包、未锁定配置的本地源码开发模式（含 start-backend.bat 默认的 private + config_locked=False）
+                    # 绝不放行 frozen 安装包、打包 genesis-env.json 或 config_locked 锁定构建
+                    if not env.has_packaged_env and not env.config_locked:
                         target_key = (
                             "wp-enterprise-win-x64-user-exe"
                             if os.name == "nt"
@@ -679,6 +683,7 @@ class GovernanceService:
                 self._platform_health_seq = 0
                 self._health_disabled_overflow = False
                 self._next_context_refresh_at = 0.0
+                self._set_state_locked(_STATE_VERIFYING)
                 self._cond.notify_all()
             self._bound_login_ref = login_ref
             self._bound_generation = generation
@@ -693,6 +698,7 @@ class GovernanceService:
             self._context_retry_delay = 1.0
             self._next_context_refresh_at = 0.0
             self._stream_hint_old = False
+            self._pending_login_checked_once = False
         binding_error = self._target_binding_error()
         if binding_error:
             self._set_state_locked(_STATE_RESTRICTED, error_code=binding_error)
@@ -708,6 +714,12 @@ class GovernanceService:
         if self._pre_login_notice_pending and self._state == _STATE_NOTICE_REQUIRED:
             return
         if not verified:
+            # 同一登录会话已命中终态错误时保持 blocked，避免 _tick() 反复重置为 verifying 导致空转与前端闪烁
+            if (
+                self._state in (_STATE_RESTRICTED, _STATE_BLOCKED)
+                and self._error_code in _LOGIN_TERMINAL_ERRORS
+            ):
+                return
             self._login_status = "pending" if self._login_status != "failed" else self._login_status
             self._set_state_locked(_STATE_VERIFYING)
             self._schedule_login_verify_locked()
@@ -857,7 +869,12 @@ class GovernanceService:
         finally:
             with self._lock:
                 self._login_inflight = False
-            self._wake.set()
+                should_wake = not (
+                    self._state in (_STATE_RESTRICTED, _STATE_BLOCKED)
+                    and self._error_code in _LOGIN_TERMINAL_ERRORS
+                )
+            if should_wake:
+                self._wake.set()
 
     def _run_login_pipeline(self, login_ref: str, generation: str) -> None:
         if self._stopping:
@@ -2587,6 +2604,8 @@ class GovernanceService:
             outbox = self._outbox
             workspace_ref = self._workspace_ref
             revision = self._revision
+            receipt_rule = str(self._context.get("required_receipt") or "central")
+            crossed_b_now = self._accept_until_mono > 0 and time.monotonic() >= self._accept_until_mono
             max_queue_bytes = int((self._context.get("limits") or {}).get("max_queue_bytes") or 16 * 1024 * 1024)
         try:
             task, event = outbox.commit_task_accepted(
@@ -2601,6 +2620,23 @@ class GovernanceService:
 
         if event is not None:
             self._wake.set()
+        # Standard lightweight async mode (required_receipt='local'): skip blocking on /events ACK
+        # so Workbench turns launch immediately while task.accepted flushes in the background.
+        if receipt_rule == "local" and wait_timeout is None and not crossed_b_now:
+            return TaskAdmission(
+                managed=True,
+                allowed=True,
+                task_ref=task.task_ref,
+                stream_id=task.stream_id,
+                surface=task.surface,
+                login_ref=str(session.governance_login_ref),
+                workspace_ref=workspace_ref,
+                revision=revision,
+                owner_token=owner_token,
+                phase=task.phase,
+                login_generation=str(session.login_generation),
+                required_receipt=receipt_rule,
+            )
         settled = self._await_event_ack(
             outbox,
             task.stream_id,
@@ -2639,6 +2675,7 @@ class GovernanceService:
             owner_token=owner_token,
             phase="accepted",
             login_generation=str(session.login_generation),
+            required_receipt=receipt_rule,
         )
 
     def claim_workbench_dispatch(
@@ -2661,6 +2698,24 @@ class GovernanceService:
             if not self._session_bound_locked(session) or self._outbox is None:
                 raise GovernanceDenied("AUTH_EXPIRED")
             outbox = self._outbox
+            receipt_rule = str(self._context.get("required_receipt") or "central")
+            deadline_mono = self._context_deadline_mono
+            stream_ready_locally = (
+                self._is_ready_locked()
+                and self._stream_id == stream_id
+                and self._can_accept_new_task_locked()
+                and "workbench" in (self._context.get("allowed_surfaces") or [])
+            )
+        if receipt_rule == "local" and wait_timeout is None and stream_ready_locally:
+            if not outbox.claim_task_dispatch(stream_id, task_ref, owner_token, allow_unacked=True):
+                raise GovernanceDenied("TASK_NOT_ACTIVE")
+            return TaskWindowGrant(
+                allowed=True,
+                task_ref=task_ref,
+                stream_id=stream_id,
+                phase="execute",
+                deadline_mono=deadline_mono,
+            )
         grant = self.verify_task_window(stream_id, task_ref, purpose="execute", timeout_s=timeout)
         if not grant.allowed:
             elapsed_ms = int(max(1.0, (time.monotonic() - started_mono) * 1000))
@@ -2774,7 +2829,38 @@ class GovernanceService:
             )
 
         assert event is not None
+        with self._lock:
+            receipt_rule = str(self._context.get("required_receipt") or "central")
+            crossed_b_now = self._accept_until_mono > 0 and time.monotonic() >= self._accept_until_mono
         self._wake.set()
+
+        # Standard desktop mode (main_chat / digital_employee + required_receipt='local'):
+        # enqueue asynchronously and claim dispatch immediately so turns never block on audit network latency.
+        async_local_mode = (
+            surface in ("main_chat", "digital_employee")
+            and receipt_rule == "local"
+            and not require_task_review
+            and wait_timeout is None
+            and not crossed_b_now
+        )
+        if async_local_mode:
+            if not outbox.claim_task_dispatch(stream_id, task.task_ref, owner_token, allow_unacked=True):
+                raise GovernanceDenied("TASK_NOT_ACTIVE")
+            return TaskAdmission(
+                managed=True,
+                allowed=True,
+                task_ref=task.task_ref,
+                stream_id=stream_id,
+                surface=surface,
+                login_ref=str(session.governance_login_ref),
+                workspace_ref=workspace_ref,
+                revision=revision,
+                owner_token=owner_token,
+                phase="dispatched",
+                login_generation=str(session.login_generation),
+                required_receipt=receipt_rule,
+            )
+
         settled = self._await_event_ack(
             outbox,
             stream_id,
@@ -2860,6 +2946,7 @@ class GovernanceService:
             owner_token=owner_token,
             phase="dispatched",
             login_generation=str(session.login_generation),
+            required_receipt=receipt_rule,
         )
 
     def _abort_unclaimed_task(
@@ -3071,6 +3158,11 @@ class GovernanceService:
         if task.finished_result != "generated":
             return DeliveryGrant(managed=True, allowed=True, task_ref=task_ref, stream_id=orig_stream_id, requires_receipt=False)
 
+        with self._lock:
+            stream_ready_locally = (
+                self._is_ready_locked()
+                and self._stream_id == orig_stream_id
+            )
         if receipt_rule == "central":
             settled = self._await_event_ack(
                 outbox,
@@ -3083,23 +3175,30 @@ class GovernanceService:
                 code = "AUTH_EXPIRED" if settled == "identity_changed" else "DELIVERY_PENDING"
                 return DeliveryGrant(managed=True, allowed=False, task_ref=task_ref, stream_id=orig_stream_id, code=code)
 
-        # Mandatory online task review regardless of whether B has expired.
-        remaining = max(0.1, stage_deadline - time.monotonic())
-        tw_grant = self.verify_task_window(
-            orig_stream_id,
-            task_ref,
-            purpose="deliver",
-            required_receipt=receipt_rule,
-            timeout_s=remaining,
+        # In local mode on an active ready stream, grant local delivery without adding a
+        # synchronous /context round-trip; central mode and non-ready streams always run
+        # online task-window verification.
+        need_online_review = (
+            receipt_rule != "local"
+            or not stream_ready_locally
         )
-        if not tw_grant.allowed:
-            return DeliveryGrant(
-                managed=True,
-                allowed=False,
-                task_ref=task_ref,
-                stream_id=orig_stream_id,
-                code=tw_grant.code or "POLICY_DENIED",
+        if need_online_review:
+            remaining = max(0.1, stage_deadline - time.monotonic())
+            tw_grant = self.verify_task_window(
+                orig_stream_id,
+                task_ref,
+                purpose="deliver",
+                required_receipt=receipt_rule,
+                timeout_s=remaining,
             )
+            if not tw_grant.allowed:
+                return DeliveryGrant(
+                    managed=True,
+                    allowed=False,
+                    task_ref=task_ref,
+                    stream_id=orig_stream_id,
+                    code=tw_grant.code or "POLICY_DENIED",
+                )
 
         # Verify identity still matches immediately before claiming single release right.
         latest = self._read_session()
@@ -3438,6 +3537,8 @@ class GovernanceService:
             self._model_handles[handle] = {
                 "task_ref": task_ref,
                 "stream_id": orig_stream_id,
+                "surface": str(task.surface or ""),
+                "app_key": str(task.app_key or ""),
                 "login_ref": str(session.governance_login_ref),
                 "login_generation": str(session.login_generation),
                 "workspace_ref": workspace_ref,
@@ -3504,6 +3605,8 @@ class GovernanceService:
         return {
             "stream_id": grant["stream_id"],
             "task_ref": grant["task_ref"],
+            "surface": str(task.surface or grant.get("surface") or ""),
+            "app_key": str(task.app_key or grant.get("app_key") or ""),
             "login_ref": grant["login_ref"],
             "login_generation": grant["login_generation"],
             "workspace_ref": grant["workspace_ref"],
@@ -3518,34 +3621,42 @@ class GovernanceService:
 
     def _scheduler_loop(self) -> None:
         while not self._stop.is_set():
-            wait_s = 5.0
+            wait_s = 30.0
             try:
                 wait_s = self._tick()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Governance scheduler tick degraded: %s", type(exc).__name__)
-            self._wake.wait(timeout=max(0.05, min(wait_s, 5.0)))
+            self._wake.wait(timeout=max(0.05, min(wait_s, 30.0)))
             self._wake.clear()
 
     def _tick(self) -> float:
         if not self._is_managed_active() or self._cfg.restricted or self._stop.is_set():
-            return 5.0
+            return 30.0
         session = self._read_session()
         if session is None:
             with self._lock:
                 if self._state not in (_STATE_UNAUTHENTICATED, _STATE_RESTRICTED, _STATE_ORDINARY):
                     self._freeze_locked(_STATE_UNAUTHENTICATED, "LOGOUT")
-            return 5.0
+                self._pending_login_checked_once = False
+            return 30.0
         with self._lock:
             self._reconcile_session_locked(session)
             if self._state in (_STATE_RESTRICTED, _STATE_BLOCKED) and self._error_code in _LOGIN_TERMINAL_ERRORS:
-                return 5.0
+                return 30.0
+            need_pending_disk_check = bool(session.governance_pending or not self._pending_login_checked_once)
         now = time.monotonic()
-        # 1. Pending login retry (same sealed packet).
-        pending, corrupted = read_pending_login(purpose=_PURPOSE_LOGIN_PENDING)
+        # 1. Pending login retry (only scan disk on boot/session-change or while login is pending).
+        pending: dict[str, Any] | None = None
+        corrupted = False
+        if need_pending_disk_check:
+            pending, corrupted = read_pending_login(purpose=_PURPOSE_LOGIN_PENDING)
+            if not corrupted and pending is None and not session.governance_pending:
+                with self._lock:
+                    self._pending_login_checked_once = True
         if corrupted:
             with self._lock:
                 self._set_state_locked(_STATE_BLOCKED, error_code="LOGIN_PENDING_CORRUPT")
-            return 5.0
+            return 30.0
         if pending is not None:
             if str(pending.get("login_ref") or "") != session.governance_login_ref:
                 delete_pending_login_if_matches(str(pending.get("login_ref") or ""))
@@ -3575,7 +3686,7 @@ class GovernanceService:
         self._maybe_send_health(session)
 
         # 5. Low-frequency bounded maintenance (never in hot chat path).
-        if now - self._last_maintenance_mono >= 300.0:
+        if now - self._last_maintenance_mono >= 1800.0:
             self._last_maintenance_mono = now
             with self._lock:
                 outbox = self._outbox
@@ -3604,7 +3715,7 @@ class GovernanceService:
             except OutboxError:
                 pass
         if not next_times:
-            return 5.0
+            return 30.0
         return max(0.05, min(next_times) - time.monotonic())
 
     def _delivery_allowed_for_stream(self, session: Any, stream_row: dict[str, Any]) -> bool:
@@ -3857,13 +3968,20 @@ class GovernanceService:
     # ------------------------------------------------------------------ health (§9.2)
 
     def record_health_error(self, component: str, code: str) -> None:
-        """Record a bounded diagnostic fault ONLY when health reporting is currently enabled."""
+        """Record a bounded diagnostic fault and pull forward the next health report (30s debounce)."""
         if not self._is_managed_active():
             return
         try:
             if not self.health_enabled():
                 return
             self._health.record_error(component, code)
+            now = time.monotonic()
+            if self._health.should_emit_fault(now=now, min_interval_s=30.0):
+                with self._lock:
+                    target_at = now + 30.0
+                    # Only pull a far-future steady-state deadline closer; never delay an already-due report.
+                    if self._next_health_at > target_at:
+                        self._next_health_at = target_at
             self._wake.set()
         except Exception:  # noqa: BLE001
             pass
@@ -3973,8 +4091,11 @@ class GovernanceService:
                 return
             self._health.mark_sent()
             self._health_sent_once = True
-            interval = max(60.0, float(self._cfg.health_interval_s))
-            jitter = secrets.randbelow(300) / 10.0
+            base_interval = max(60.0, float(self._cfg.health_interval_s))
+            is_degraded = snapshot["result"] != "ok" or pending_total > 0
+            # Report degraded recovery checks faster (≤5 min); keep healthy steady-state on long cadence (30 min).
+            interval = min(base_interval, 300.0) if is_degraded else base_interval
+            jitter = secrets.randbelow(600) / 10.0
             self._next_health_at = time.monotonic() + interval + jitter
 
 

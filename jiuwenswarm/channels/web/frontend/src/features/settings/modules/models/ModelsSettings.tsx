@@ -886,7 +886,9 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
               role="status"
               data-testid="settings-models-managed-custom-hidden-notice"
             >
-              {t('genesis.models.managedCustomModelsHiddenNotice')}
+              {governanceStatus.state === 'ready'
+                ? t('genesis.models.managedCustomModelsHiddenNotice')
+                : t('genesis.models.managedCustomModelsPendingPolicyNotice')}
             </div>
           ) : (
             <SettingsSection

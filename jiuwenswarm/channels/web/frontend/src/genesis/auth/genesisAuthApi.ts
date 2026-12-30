@@ -297,6 +297,7 @@ export function refreshGenesisSession(force = false): Promise<{
   ok: boolean;
   authenticated: boolean;
   session: GenesisSessionSummary;
+  config?: GenesisAuthConfig;
 }> {
   return requestJson('/refresh', {
     method: 'POST',
@@ -314,6 +315,7 @@ export function logoutGenesisSession(unified = false): Promise<GenesisLogoutResp
 export function requestGenesisSsoLaunch(params: {
   target_app: string;
   fallback_url?: string;
+  target_path?: string;
   surface?: 'external_browser' | 'workpal_embedded';
 }): Promise<GenesisSsoLaunchResponse> {
   return requestJson<GenesisSsoLaunchResponse>('/sso/launch', {

@@ -17,12 +17,18 @@ test('governanceStatus distinguishes unknown, ordinary, and managed modes', asyn
 
 test('GovernanceNoticeGate removes unconditional 5s polling and technical error banners', () => {
   const src = fs.readFileSync(path.join(frontendRoot, 'src/genesis/governance/GovernanceNoticeGate.tsx'), 'utf8');
+  const css = fs.readFileSync(path.join(frontendRoot, 'src/genesis/governance/GovernanceNoticeGate.css'), 'utf8');
   assert.doesNotMatch(src, /POLL_MS\s*=\s*5000/);
   assert.doesNotMatch(src, /gov-gate-banner/);
   assert.match(src, /buildPreNoticeDismissKey/);
   assert.match(src, /genesis\.governance\.prelogin\./);
   assert.match(src, /Escape/);
   assert.match(src, /aria-modal="true"/);
+  assert.match(src, /createPortal\(/);
+  assert.match(css, /var\(--color-surface-elevated\)/);
+  assert.match(css, /var\(--color-action-primary\)/);
+  assert.match(css, /var\(--color-backdrop\)/);
+  assert.doesNotMatch(css, /--color-bg-elevated|--color-border-primary|--color-accent\b/);
 });
 
 test('workbenchApi verifies HTTP 200 plus business confirmation on receipt and app-open with bounded retry', () => {

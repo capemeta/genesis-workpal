@@ -21,6 +21,9 @@ export function GenesisChatMultiplierGuardSlot({
 }): JSX.Element | null {
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const quota = useGenesisModelsStore((s) => s.quota);
+  const lastQuotaError = useGenesisModelsStore((s) => s.lastQuotaError);
+  const clearQuotaExceeded = useGenesisModelsStore((s) => s.clearQuotaExceeded);
+  const openUsageDialog = useGenesisModelsStore((s) => s.openUsageDialog);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const models = useSessionStore((s) => s.chatAvailableModels);
   const defaultModelName = useSessionStore((s) => s.defaultModelName);
@@ -46,10 +49,15 @@ export function GenesisChatMultiplierGuardSlot({
 
   const handleSwitchModel = (target: ModelEntry) => {
     const next = selectionFromModel(target);
+    clearQuotaExceeded();
     if (!next || !activeSessionId) return;
     void selectConversationModel(activeSessionId, next).catch(() => {
       // Switching failure is surfaced by the session model selector on next interaction.
     });
+  };
+
+  const handleRequestQuota = () => {
+    openUsageDialog('requests');
   };
 
   return (
@@ -57,10 +65,15 @@ export function GenesisChatMultiplierGuardSlot({
       currentModel={currentModel}
       models={models}
       quota={quota}
+      quotaErrorMessage={lastQuotaError?.message ?? null}
       dismissed={Boolean(dismissedSessions[sessionKey])}
       disabled={disabled}
       onSwitchModel={handleSwitchModel}
-      onDismiss={() => setDismissedSessions((prev) => ({ ...prev, [sessionKey]: true }))}
+      onRequestQuota={handleRequestQuota}
+      onDismiss={() => {
+        clearQuotaExceeded();
+        setDismissedSessions((prev) => ({ ...prev, [sessionKey]: true }));
+      }}
     />
   );
 }

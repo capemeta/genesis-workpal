@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  BarChart3,
   CheckCircle2,
   RefreshCw,
   ServerCog,
@@ -30,6 +31,7 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
   const quota = useGenesisModelsStore((s) => s.quota);
   const syncing = useGenesisModelsStore((s) => s.syncing);
   const syncCatalog = useGenesisModelsStore((s) => s.syncCatalog);
+  const openUsageDialog = useGenesisModelsStore((s) => s.openUsageDialog);
 
   useEffect(() => {
     if (!initialized) {
@@ -89,6 +91,15 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
           <GenesisCreditsCard quota={quota} variant="inline" />
         </div>
         <div className="genesis-model-account-card__actions">
+          <button
+            type="button"
+            className="genesis-model-account-card__btn genesis-model-account-card__btn--ghost"
+            onClick={() => openUsageDialog('overview')}
+            data-testid="genesis-model-account-usage-btn"
+          >
+            <BarChart3 size={14} aria-hidden />
+            <span>{t('genesis.models.usageModal.openUsageBtn')}</span>
+          </button>
           <button
             type="button"
             className="genesis-model-account-card__icon-btn"

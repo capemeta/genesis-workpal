@@ -1337,6 +1337,66 @@ def test_sso_launch_supports_genesis_admin_fallback_and_rejects_credential_urls(
     assert result["reason"] == "not_authenticated"
     assert result["launch_url"] == DEFAULT_ADMIN_WEB_URL
 
+    deep_result = service.request_sso_launch(target_app="genesis-admin", target_path="/my-usage")
+    assert deep_result["supported"] is False
+    assert deep_result["launch_url"] == f"{DEFAULT_ADMIN_WEB_URL}/my-usage"
+
     with pytest.raises(GenesisAuthError) as exc_info:
         save_genesis_auth_config({"admin_web_url": "https://user:pass@admin.example.com/genesis-admin"})
     assert exc_info.value.code == "INVALID_CONFIG"
+
+
+def test_sso_launch_forwards_target_path_and_rejects_unsafe_paths(isolated_auth_env: Path) -> None:
+    store = GenesisSessionStore()
+    now = time.time()
+    store.save(
+        GenesisSessionRecord(
+            issuer="http://127.0.0.1:9100/genesis-auth",
+            client_id="genesis-workpal-native",
+            access_token="valid-token",
+            refresh_token="refresh-token",
+            expires_at=now + 3600,
+            obtained_at=now,
+            auth_time=now,
+            user=GenesisUserProfile(sub="user-1", display_name="User 1", tenant_id="tenant-1"),
+        )
+    )
+    captured_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/oauth2/web-sso-handoff"):
+            captured_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "launch_url": "http://127.0.0.1:9100/genesis-auth/sso/handoff?ticket=tkt-deep",
+                    "expires_in": 30,
+                    "mode": "handoff_redirect",
+                },
+            )
+        return httpx.Response(404)
+
+    service = GenesisAuthService(store=store, http_client_factory=_make_mock_client_factory(handler))
+    res = service.request_sso_launch(
+        target_app="genesis-admin",
+        fallback_url="http://127.0.0.1:8103/genesis-admin/my-usage",
+        target_path="/my-usage/",
+    )
+    assert res["supported"] is True
+    assert res["launch_url"] == "http://127.0.0.1:9100/genesis-auth/sso/handoff?ticket=tkt-deep"
+    assert len(captured_payloads) == 1
+    assert captured_payloads[0]["target_app"] == "genesis-admin"
+    assert captured_payloads[0]["target_path"] == "/my-usage"
+
+    for bad_path in (
+        "//evil.example/my-usage",
+        "/../secret",
+        "/my-usage?next=1",
+        "/my-usage#frag",
+        "/\\evil.example",
+        "https://evil.example/my-usage",
+    ):
+        with pytest.raises(GenesisAuthError) as exc_info:
+            service.request_sso_launch(target_app="genesis-admin", target_path=bad_path)
+        assert exc_info.value.code == "INVALID_REQUEST"
+        assert exc_info.value.http_status == 400

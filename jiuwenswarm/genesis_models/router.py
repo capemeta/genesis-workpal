@@ -13,6 +13,7 @@ from jiuwenswarm.genesis_models.catalog import (
     get_genesis_model_catalog_service,
 )
 from jiuwenswarm.genesis_models.proxy import GenesisModelProxy
+from jiuwenswarm.genesis_models.usage import GenesisUsageProxyService
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +21,13 @@ MODELS_PREFIX = "/api/genesis/models"
 PROXY_PREFIX = "/api/genesis/model-proxy"
 _MAX_CHAT_BODY_BYTES = 24 * 1024 * 1024
 _MAX_MEDIA_BODY_BYTES = 24 * 1024 * 1024
+_MAX_USAGE_BODY_BYTES = 64 * 1024
 _UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _VIDEO_TASK_RE = re.compile(rf"^/v1/videos/({_UUID_RE})$")
 _VIDEO_CONTENT_RE = re.compile(rf"^/v1/videos/({_UUID_RE})/content$")
 _MEDIA_TASK_RE = re.compile(rf"^/v1/media/tasks/({_UUID_RE})$")
 _MEDIA_ASSET_RE = re.compile(rf"^/v1/media/tasks/({_UUID_RE})/assets/(\d+)$")
+_QUOTA_REQ_CANCEL_RE = re.compile(rf"^/quota/requests/({_UUID_RE})/cancel$")
 
 
 def _write_json(handler: Any, status: int, payload: dict[str, Any]) -> None:
@@ -67,6 +70,7 @@ def dispatch_genesis_models_request(
     *,
     catalog_service: GenesisModelCatalogService | None = None,
     proxy: GenesisModelProxy | None = None,
+    usage_service: GenesisUsageProxyService | None = None,
 ) -> bool:
     """Dispatch /api/genesis/models/* and /api/genesis/model-proxy/* requests."""
     path = parsed.path.rstrip("/") or "/"
@@ -82,6 +86,11 @@ def dispatch_genesis_models_request(
             _write_json(handler, 200, svc.get_catalog(force_refresh=True))
             return True
         if method == "GET" and subpath == "/quota":
+            qs = parse_qs(parsed.query or "", keep_blank_values=False)
+            fresh = qs.get("fresh", ["0"])[0] in {"1", "true", "yes"}
+            if fresh:
+                _write_json(handler, 200, svc.refresh_quota_only())
+                return True
             catalog = svc.get_catalog(force_refresh=False)
             _write_json(
                 handler,
@@ -93,6 +102,46 @@ def dispatch_genesis_models_request(
                 },
             )
             return True
+        if method == "POST" and subpath == "/quota/refresh":
+            _write_json(handler, 200, svc.refresh_quota_only())
+            return True
+        usage_svc = usage_service if usage_service is not None else GenesisUsageProxyService()
+        if method == "POST" and subpath == "/usage/query":
+            try:
+                raw = _read_body(handler, _MAX_USAGE_BODY_BYTES)
+                body_obj = json.loads(raw.decode("utf-8")) if raw else {}
+            except (ValueError, UnicodeDecodeError):
+                _write_json(handler, 400, {"error": {"code": "invalid_request", "message": "无效的查询请求体"}})
+                return True
+            status_code, payload = usage_svc.query_usage(body_obj)
+            _write_json(handler, status_code, payload)
+            return True
+        if method == "GET" and subpath == "/quota/requests":
+            qs = parse_qs(parsed.query or "", keep_blank_values=False)
+            try:
+                page = int(qs.get("page", ["1"])[0])
+                page_size = int(qs.get("page_size", ["20"])[0])
+            except ValueError:
+                page, page_size = 1, 20
+            status_code, payload = usage_svc.list_quota_requests(page=page, page_size=page_size)
+            _write_json(handler, status_code, payload)
+            return True
+        if method == "POST" and subpath == "/quota/requests":
+            try:
+                raw = _read_body(handler, _MAX_USAGE_BODY_BYTES)
+                body_obj = json.loads(raw.decode("utf-8")) if raw else {}
+            except (ValueError, UnicodeDecodeError):
+                _write_json(handler, 400, {"error": {"code": "invalid_request", "message": "无效的加额申请请求体"}})
+                return True
+            status_code, payload = usage_svc.submit_quota_request(body_obj)
+            _write_json(handler, status_code, payload)
+            return True
+        if method == "POST":
+            cancel_match = _QUOTA_REQ_CANCEL_RE.match(subpath)
+            if cancel_match:
+                status_code, payload = usage_svc.cancel_quota_request(cancel_match.group(1))
+                _write_json(handler, status_code, payload)
+                return True
         _write_json(handler, 404, {"error": {"code": "NOT_FOUND", "message": "未找到对应的企业模型接口"}})
         return True
 

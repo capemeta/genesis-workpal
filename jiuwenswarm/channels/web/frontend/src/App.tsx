@@ -132,8 +132,10 @@ import { ConnectorMarketPanel } from './components/ConnectorMarket';
 import { LoginDialog } from './components/LoginDialog';
 import { GovernanceNoticeGate } from './genesis/governance/GovernanceNoticeGate';
 import { GenesisLoginDialog } from './genesis/auth/GenesisLoginDialog';
+import { GenesisMyUsageDialog } from './genesis/models/GenesisMyUsageDialog';
 import { GENESIS_MODELS_SYNCED_EVENT } from './genesis/models/useGenesisModelsStore';
 import { LatestSessionRestoreQueue, type RestoreOutcome } from './genesis/sessionRestore/latestSessionRestoreQueue';
+import { GenesisAutoOpenArtifactEffect } from './genesis/office/GenesisAutoOpenArtifactEffect';
 import { useHeartbeatPanelEnabled } from './genesis/heartbeatSetting';
 import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
@@ -857,7 +859,6 @@ function AppContent({
   const [requestedSettingsNavigation, setRequestedSettingsNavigation] = useState<SettingsNavigationTarget | null>(null);
   const {
     isMobile,
-    isToolPanelAutoHideViewport,
     toolPanelHidden,
     setToolPanelHidden,
   } = useResponsiveLayout();
@@ -1234,6 +1235,7 @@ function AppContent({
       setSessionId('new');
       setActiveNav('chat');
       setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
+      setToolPanelHidden(true);
     }
   }, [invalidatePendingSessionRestore, navigate, route, setToolPanelHidden]);
 
@@ -1432,6 +1434,26 @@ function AppContent({
     }
     setPanelExpanded(expanded);
   }, [mode, setPanelExpanded, setTeamAreaActiveTab, setToolPanelHidden, teamAreaActiveTab]);
+
+  const handleAutoOpenArtifactPanel = useCallback((artifactId: string) => {
+    setHeartbeatPanelOpen(false);
+    if (mode === 'team') {
+      setTeamAreaActiveTab('artifacts');
+      setTeamAreaSelectedArtifactId(artifactId);
+      setPanelExpanded(true);
+    } else {
+      setSingleAgentPanelActiveTab('artifacts');
+      setSingleAgentPanelSelectedArtifactId(artifactId);
+      setPanelExpanded(true);
+    }
+  }, [
+    mode,
+    setPanelExpanded,
+    setSingleAgentPanelActiveTab,
+    setSingleAgentPanelSelectedArtifactId,
+    setTeamAreaActiveTab,
+    setTeamAreaSelectedArtifactId,
+  ]);
 
   const browserAutoExpandedSessionRef = useRef<string | null>(null);
   useEffect(() => {
@@ -4301,6 +4323,7 @@ function AppContent({
     setSessionId(NEW_CONVERSATION_ID);
     setCurrentSession(null);
     setConversationPanelExpanded(NEW_CONVERSATION_ID, false);
+    setToolPanelHidden(true);
     // 删除/归档当前会话后 replace，避免后退回到已失效的 /chat/session/:id
     navigate(
       { kind: 'chat-new' },
@@ -4316,6 +4339,7 @@ function AppContent({
     requestComposerFocus,
     setCurrentSession,
     setSelectedProject,
+    setToolPanelHidden,
   ]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
@@ -5561,9 +5585,7 @@ function AppContent({
       return;
     }
     invalidatePendingSessionRestore();
-    if (isToolPanelAutoHideViewport) {
-      setToolPanelHidden(true);
-    }
+    setToolPanelHidden(true);
     setSelectedProject(project.is_default ? null : project);
     setActiveNav('chat');
     navigate({
@@ -5574,7 +5596,6 @@ function AppContent({
   }, [
     confirmLeaveSettings,
     invalidatePendingSessionRestore,
-    isToolPanelAutoHideViewport,
     navigate,
     setSelectedProject,
     setToolPanelHidden,
@@ -5612,9 +5633,7 @@ function AppContent({
         enterNewConversation(mode, options, { clearPreviousSession: options?.clearPreviousSession });
         return true;
       }
-      if (isToolPanelAutoHideViewport) {
-        setToolPanelHidden(true);
-      }
+      setToolPanelHidden(true);
       void handleRestoreSession(target.session_id, target.mode, target).catch((error) => {
         toast.open({
           content: error instanceof Error ? error.message : t('sessions.errors.switchSession'),
@@ -5629,7 +5648,6 @@ function AppContent({
       enterNewConversation,
       handleRestoreSession,
       invalidatePendingSessionRestore,
-      isToolPanelAutoHideViewport,
       mode,
       setToolPanelHidden,
       t,
@@ -6694,6 +6712,14 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                   />
                 )}
 
+                <GenesisAutoOpenArtifactEffect
+                  sessionId={sessionId}
+                  mode={mode}
+                  isProcessing={isProcessing}
+                  shouldFullscreen={shouldFullscreen}
+                  onOpenArtifactPanel={handleAutoOpenArtifactPanel}
+                />
+
                 {/* Tool Panel / Expanded Team Panel */}
                 {shouldRenderToolPanel && !showConversationNotFound && (
                   <ToolPanel
@@ -7124,6 +7150,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       {/* 登录弹窗：默认不显示，由 requestLogin() 等事件唤起 */}
       {FEATURE_UPSTREAM_FREE_MODELS && <LoginDialog />}
       <GenesisLoginDialog />
+      <GenesisMyUsageDialog />
     </div>
       <GovernanceNoticeGate />
     </WebUISlotProvider>

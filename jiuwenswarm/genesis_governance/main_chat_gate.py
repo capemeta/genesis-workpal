@@ -110,6 +110,7 @@ _TASKS_LOCK = threading.Lock()
 _SESSION_TASKS: dict[str, "_GovernedTurn"] = {}
 _SUBMISSION_LOCKS_GUARD = threading.Lock()
 _SESSION_REG_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_REG_WAITERS: dict[str, int] = {}
 
 _DISALLOWED_CHANNELS = frozenset(
     {
@@ -132,6 +133,7 @@ _DISALLOWED_CHANNELS = frozenset(
 @dataclass
 class _GovernedTurn:
     session_id: str
+    scope_key: str
     submission_id: str
     fingerprint: str
     task_ref: str
@@ -143,8 +145,14 @@ class _GovernedTurn:
     login_generation: str
     finalize: bool
     started_mono: float
+    required_receipt: str = "central"
     context_token: Any = None
     settled: bool = False
+
+    @property
+    def requires_buffered_delivery(self) -> bool:
+        """Buffer streaming body chunks only under strict central-receipt policy."""
+        return self.required_receipt == "central"
 
     def context(self) -> TaskGovernanceContext:
         return TaskGovernanceContext(
@@ -159,13 +167,42 @@ class _GovernedTurn:
         )
 
 
-def _session_reg_lock(session_id: str) -> threading.Lock:
+def _acquire_scope_reg_lock(scope_key: str) -> threading.Lock:
     with _SUBMISSION_LOCKS_GUARD:
-        lock = _SESSION_REG_LOCKS.get(session_id)
+        lock = _SESSION_REG_LOCKS.get(scope_key)
         if lock is None:
             lock = threading.Lock()
-            _SESSION_REG_LOCKS[session_id] = lock
+            _SESSION_REG_LOCKS[scope_key] = lock
+        _SESSION_REG_WAITERS[scope_key] = _SESSION_REG_WAITERS.get(scope_key, 0) + 1
         return lock
+
+
+def _release_scope_reg_lock(scope_key: str) -> None:
+    with _SUBMISSION_LOCKS_GUARD:
+        remaining = _SESSION_REG_WAITERS.get(scope_key, 1) - 1
+        if remaining <= 0:
+            _SESSION_REG_WAITERS.pop(scope_key, None)
+            _SESSION_REG_LOCKS.pop(scope_key, None)
+        else:
+            _SESSION_REG_WAITERS[scope_key] = remaining
+
+
+def _resolve_turn_scope_key(request: Any, session_id: str, params: dict[str, Any]) -> str:
+    """Isolate targeted non-owner expert streams from the main owner chat on the same session_id."""
+    team_id = str(params.get("target_team_id") or "").strip()
+    if not team_id:
+        return session_id
+    try:
+        from jiuwenswarm.server.management.teams import TeamsManagement
+
+        pair = TeamsManagement._team_target_and_owner(request)
+        if pair is not None:
+            resolved_team, owner_team_id = pair
+            if owner_team_id and resolved_team == owner_team_id:
+                return session_id
+    except Exception:  # noqa: BLE001
+        pass
+    return f"{session_id}::organization::{team_id}"
 
 
 def governance_error_payload(code: str) -> tuple[str, str]:
@@ -251,54 +288,60 @@ def _extract_submission_id(request: Any, params: dict[str, Any]) -> str:
 
 def _admit_root_serialized(
     session_id: str,
+    scope_key: str,
     submission_id: str,
     fingerprint: str,
 ) -> _GovernedTurn:
-    """Serialize first registration per session so concurrent retries never cancel or duplicate."""
-    reg_lock = _session_reg_lock(session_id)
-    with reg_lock:
-        with _TASKS_LOCK:
-            existing = _SESSION_TASKS.get(session_id)
-        if existing is not None and not existing.settled and existing.submission_id == submission_id:
-            if existing.fingerprint != fingerprint:
-                err_code, msg = governance_error_payload("REQUEST_CONFLICT")
-                raise _gated_error(err_code, msg, "REQUEST_CONFLICT", detail_key=governance_error_detail_key("REQUEST_CONFLICT"))
-            err_code, msg = governance_error_payload("REQUEST_IN_PROGRESS")
-            raise _gated_error(err_code, msg, "REQUEST_IN_PROGRESS", detail_key=governance_error_detail_key("REQUEST_IN_PROGRESS"))
+    """Serialize first registration per scope so concurrent retries never cancel or duplicate."""
+    reg_lock = _acquire_scope_reg_lock(scope_key)
+    try:
+        with reg_lock:
+            with _TASKS_LOCK:
+                existing = _SESSION_TASKS.get(scope_key)
+            if existing is not None and not existing.settled and existing.submission_id == submission_id:
+                if existing.fingerprint != fingerprint:
+                    err_code, msg = governance_error_payload("REQUEST_CONFLICT")
+                    raise _gated_error(err_code, msg, "REQUEST_CONFLICT", detail_key=governance_error_detail_key("REQUEST_CONFLICT"))
+                err_code, msg = governance_error_payload("REQUEST_IN_PROGRESS")
+                raise _gated_error(err_code, msg, "REQUEST_IN_PROGRESS", detail_key=governance_error_detail_key("REQUEST_IN_PROGRESS"))
 
-        try:
-            admission: TaskAdmissionResult = admit_main_chat_turn(
-                session_id,
-                submission_id,
-                fingerprint,
+            try:
+                admission: TaskAdmissionResult = admit_main_chat_turn(
+                    scope_key,
+                    submission_id,
+                    fingerprint,
+                )
+            except RuntimeError as exc:
+                code = str(exc) or "AUDIT_UNAVAILABLE"
+                err_code, msg = governance_error_payload(code)
+                raise _gated_error(err_code, msg, code, detail_key=governance_error_detail_key(code)) from exc
+
+            if admission.duplicate or not admission.allowed:
+                raw_code = "REQUEST_IN_PROGRESS" if admission.phase in ("prepared", "pending_ack", "accepted", "dispatched") else "REQUEST_ALREADY_CLOSED"
+                err_code, msg = governance_error_payload(raw_code)
+                raise _gated_error(err_code, msg, raw_code, detail_key=governance_error_detail_key(raw_code))
+
+            turn = _GovernedTurn(
+                session_id=session_id,
+                scope_key=scope_key,
+                submission_id=submission_id,
+                fingerprint=fingerprint,
+                task_ref=admission.task_ref,
+                stream_id=admission.stream_id,
+                login_ref=admission.login_ref,
+                workspace_ref=admission.workspace_ref,
+                revision=admission.revision,
+                owner_token=admission.owner_token,
+                login_generation=admission.login_generation,
+                finalize=True,
+                started_mono=time.monotonic(),
+                required_receipt=admission.required_receipt,
             )
-        except RuntimeError as exc:
-            code = str(exc) or "AUDIT_UNAVAILABLE"
-            err_code, msg = governance_error_payload(code)
-            raise _gated_error(err_code, msg, code, detail_key=governance_error_detail_key(code)) from exc
-
-        if admission.duplicate or not admission.allowed:
-            raw_code = "REQUEST_IN_PROGRESS" if admission.phase in ("prepared", "pending_ack", "accepted", "dispatched") else "REQUEST_ALREADY_CLOSED"
-            err_code, msg = governance_error_payload(raw_code)
-            raise _gated_error(err_code, msg, raw_code, detail_key=governance_error_detail_key(raw_code))
-
-        turn = _GovernedTurn(
-            session_id=session_id,
-            submission_id=submission_id,
-            fingerprint=fingerprint,
-            task_ref=admission.task_ref,
-            stream_id=admission.stream_id,
-            login_ref=admission.login_ref,
-            workspace_ref=admission.workspace_ref,
-            revision=admission.revision,
-            owner_token=admission.owner_token,
-            login_generation=admission.login_generation,
-            finalize=True,
-            started_mono=time.monotonic(),
-        )
-        with _TASKS_LOCK:
-            _SESSION_TASKS[session_id] = turn
-        return turn
+            with _TASKS_LOCK:
+                _SESSION_TASKS[scope_key] = turn
+            return turn
+    finally:
+        _release_scope_reg_lock(scope_key)
 
 
 async def prepare_chat_turn(request: Any) -> _GovernedTurn | None:
@@ -319,24 +362,26 @@ async def prepare_chat_turn(request: Any) -> _GovernedTurn | None:
     if not session_id:
         err_code, msg = governance_error_payload("POLICY_DENIED")
         raise _gated_error(err_code, msg, "POLICY_DENIED", detail_key=governance_error_detail_key("POLICY_DENIED"))
+    scope_key = _resolve_turn_scope_key(request, session_id, params)
     method = getattr(request, "req_method", None)
 
     if method == ReqMethod.CHAT_SEND and _is_root_submission(request):
         submission_id = _extract_submission_id(request, params)
-        fingerprint = _compute_submission_fingerprint(session_id, params)
-        turn = await asyncio.to_thread(_admit_root_serialized, session_id, submission_id, fingerprint)
+        fingerprint = _compute_submission_fingerprint(scope_key, params)
+        turn = await asyncio.to_thread(_admit_root_serialized, session_id, scope_key, submission_id, fingerprint)
         turn.context_token = set_task_context(turn.context())
         return turn
 
     # Continuations (steer/answer/resume): inherit active root task; fail closed if unverified.
     with _TASKS_LOCK:
-        existing = _SESSION_TASKS.get(session_id)
+        existing = _SESSION_TASKS.get(scope_key)
     if existing is None or existing.settled:
         err_code, msg = governance_error_payload("TASK_NOT_ACTIVE")
         raise _gated_error(err_code, msg, "TASK_NOT_ACTIVE", detail_key=governance_error_detail_key("TASK_NOT_ACTIVE"))
     finalize = method != ReqMethod.CHAT_SEND and str(params.get("input_mode") or "").lower() != "steer"
     turn = _GovernedTurn(
         session_id=session_id,
+        scope_key=scope_key,
         submission_id=existing.submission_id,
         fingerprint=existing.fingerprint,
         task_ref=existing.task_ref,
@@ -348,6 +393,7 @@ async def prepare_chat_turn(request: Any) -> _GovernedTurn | None:
         login_generation=existing.login_generation,
         finalize=finalize,
         started_mono=existing.started_mono,
+        required_receipt=existing.required_receipt,
     )
     turn.context_token = set_task_context(turn.context())
     return turn
@@ -386,9 +432,9 @@ async def finish_chat_turn(
         )
         turn.settled = True
         with _TASKS_LOCK:
-            current = _SESSION_TASKS.get(turn.session_id)
+            current = _SESSION_TASKS.get(turn.scope_key)
             if current is not None and current.task_ref == turn.task_ref:
-                _SESSION_TASKS.pop(turn.session_id, None)
+                _SESSION_TASKS.pop(turn.scope_key, None)
         return grant
     return DeliveryGrant(managed=True, allowed=True, task_ref=turn.task_ref, stream_id=turn.stream_id)
 
@@ -399,9 +445,9 @@ async def abandon_chat_turn(turn: _GovernedTurn | None, *, outcome: str = "unkno
     turn.settled = True
     duration_ms = int(max(0.0, time.monotonic() - turn.started_mono) * 1000)
     with _TASKS_LOCK:
-        current = _SESSION_TASKS.get(turn.session_id)
+        current = _SESSION_TASKS.get(turn.scope_key)
         if current is not None and current.task_ref == turn.task_ref:
-            _SESSION_TASKS.pop(turn.session_id, None)
+            _SESSION_TASKS.pop(turn.scope_key, None)
     try:
         await asyncio.to_thread(
             ensure_task_terminal,
@@ -418,6 +464,9 @@ async def abandon_chat_turn(turn: _GovernedTurn | None, *, outcome: str = "unkno
 def clear_session_tasks() -> None:
     with _TASKS_LOCK:
         _SESSION_TASKS.clear()
+    with _SUBMISSION_LOCKS_GUARD:
+        _SESSION_REG_LOCKS.clear()
+        _SESSION_REG_WAITERS.clear()
 
 
 def _gated_error(err_code: str, message: str, raw_code: str, *, detail_key: str = "") -> RuntimeError:
@@ -426,6 +475,32 @@ def _gated_error(err_code: str, message: str, raw_code: str, *, detail_key: str 
     err.governance_raw_code = raw_code  # type: ignore[attr-defined]
     err.governance_detail_key = detail_key  # type: ignore[attr-defined]
     return err
+
+
+def attach_receipt_handle_to_event(event: Any, handle: str) -> bool:
+    """Attach governance_receipt_handle onto a single event payload/metadata."""
+    if not handle or event is None:
+        return False
+    payload = getattr(event, "payload", None)
+    if isinstance(payload, dict):
+        payload["governance_receipt_handle"] = handle
+        return True
+    meta = getattr(event, "metadata", None)
+    if isinstance(meta, dict):
+        meta["governance_receipt_handle"] = handle
+        return True
+    return False
+
+
+def attach_receipt_handle_to_events(events: list[Any], handle: str) -> None:
+    """Attach governance_receipt_handle onto the final deliverable chat event."""
+    if not handle or not events:
+        return
+    for event in reversed(events):
+        if getattr(event, "event_type", None) in ("chat.final", "chat.delta", "chat.message") or getattr(event, "is_complete", False):
+            if attach_receipt_handle_to_event(event, handle):
+                return
+    attach_receipt_handle_to_event(events[-1], handle)
 
 
 def error_response_payload(exc: BaseException) -> dict[str, Any]:

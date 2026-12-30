@@ -5,6 +5,7 @@ Only used in managed release mode. Ordinary builds never call these helpers.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import threading
 from typing import Any
@@ -18,6 +19,47 @@ logger = logging.getLogger(__name__)
 
 AGENT_GOVERNANCE_PREFIX = "/api/v1/genesis/governance"
 _SECRET_HEADER = "X-WorkPal-Governance-Secret"
+
+_HTTP_CLIENT_LOCK = threading.Lock()
+_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_http_client() -> httpx.Client:
+    """Return a shared keep-alive loopback httpx.Client to avoid per-call TCP setup overhead."""
+    global _HTTP_CLIENT
+    client = _HTTP_CLIENT
+    if client is not None and not client.is_closed:
+        return client
+    with _HTTP_CLIENT_LOCK:
+        client = _HTTP_CLIENT
+        if client is None or client.is_closed:
+            # Keep expiry below Uvicorn's 5s default keep-alive timeout to avoid reusing
+            # half-closed loopback sockets while still pooling burst requests.
+            client = httpx.Client(
+                trust_env=False,
+                limits=httpx.Limits(
+                    max_connections=16,
+                    max_keepalive_connections=8,
+                    keepalive_expiry=3.0,
+                ),
+            )
+            _HTTP_CLIENT = client
+        return client
+
+
+def _close_http_client() -> None:
+    global _HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        client = _HTTP_CLIENT
+        _HTTP_CLIENT = None
+    if client is not None and not client.is_closed:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_close_http_client)
 
 
 def _agent_base() -> str:
@@ -37,18 +79,31 @@ def _request(method: str, path: str, payload: dict[str, Any] | None, *, timeout:
     base = _agent_base()
     if not base:
         return None
-    try:
-        with httpx.Client(timeout=timeout, trust_env=False) as client:
+    url = f"{base}{AGENT_GOVERNANCE_PREFIX}{path}"
+    for attempt in range(2):
+        try:
+            client = _get_http_client()
             headers = _headers()
             if payload is not None:
                 headers["Content-Type"] = "application/json"
-            resp = client.request(method, f"{base}{AGENT_GOVERNANCE_PREFIX}{path}", json=payload, headers=headers)
-        if resp.status_code != 200:
+            resp = client.request(
+                method,
+                url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except httpx.RemoteProtocolError:
+            if attempt == 0:
+                continue
             return None
-        data = resp.json()
-        return data if isinstance(data, dict) else None
-    except Exception:  # noqa: BLE001
-        return None
+        except Exception:  # noqa: BLE001
+            return None
+    return None
 
 
 def notify_agent_session_changed(action: str = "changed") -> None:
@@ -127,13 +182,29 @@ def forward_public(method: str, subpath: str, payload: dict[str, Any] | None, *,
     base = _agent_base()
     if not base:
         return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
-    try:
-        with httpx.Client(timeout=timeout, trust_env=False) as client:
+    url = f"{base}{AGENT_GOVERNANCE_PREFIX}{subpath}"
+    resp = None
+    for attempt in range(2):
+        try:
+            client = _get_http_client()
             headers = _headers()
             if payload is not None:
                 headers["Content-Type"] = "application/json"
-            resp = client.request(method, f"{base}{AGENT_GOVERNANCE_PREFIX}{subpath}", json=payload, headers=headers)
-    except Exception:  # noqa: BLE001
+            resp = client.request(
+                method,
+                url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+            )
+            break
+        except httpx.RemoteProtocolError:
+            if attempt == 0:
+                continue
+            return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
+        except Exception:  # noqa: BLE001
+            return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
+    if resp is None:
         return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
     try:
         data = resp.json()

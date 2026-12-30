@@ -630,3 +630,128 @@
 .dark .genesis-credits-card__report-link:hover {
   background: rgba(30, 58, 138, 0.42);
 }
+
+/* Hero remaining limit triple strip, allowance priority badge & collapsible secondary windows */
+.genesis-credits-card__track--hero {
+  margin-top: 5px;
+  height: 5px;
+}
+
+.genesis-credits-card__triple {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+
+.genesis-credits-card__triple-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.genesis-credits-card__triple-label {
+  font-size: 9.5px;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.genesis-credits-card__triple-val {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-strong, #0f172a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genesis-credits-card__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__priority-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  white-space: nowrap;
+}
+
+.genesis-credits-card__secondary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.genesis-credits-card__secondary-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--color-text-secondary, #475569);
+  cursor: pointer;
+}
+
+.genesis-credits-card__secondary-toggle:hover {
+  color: var(--color-text-strong, #0f172a);
+}
+
+.genesis-credits-card__chevron--open {
+  transform: rotate(180deg);
+}
+
+.genesis-credits-card__secondary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.genesis-credits-card__secondary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.genesis-credits-card__secondary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-card__secondary-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary, #1e293b);
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__priority-badge,
+.dark .genesis-credits-card__priority-badge {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__triple-val,
+:root[data-theme='dark'] .genesis-credits-card__secondary-val,
+.dark .genesis-credits-card__triple-val,
+.dark .genesis-credits-card__secondary-val {
+  color: #f1f5f9;
+}

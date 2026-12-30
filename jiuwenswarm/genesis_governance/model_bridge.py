@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 HEADER_LOCAL_CALL = "X-WorkPal-Local-Call"
 HEADER_STREAM = "X-WorkPal-Stream"
 HEADER_TASK = "X-WorkPal-Task"
+HEADER_SURFACE = "X-WorkPal-Surface"
+HEADER_APP = "X-WorkPal-App"
 
 
 def _is_local_governance_authority() -> bool:
@@ -112,10 +114,17 @@ def claim_task_headers(
         return True, {}, "GOVERNANCE_IDENTITY_MISMATCH"
     if expected_generation and claim.get("login_generation") and str(claim.get("login_generation")) != expected_generation:
         return True, {}, "GOVERNANCE_IDENTITY_MISMATCH"
-    return True, {
+    out_headers: dict[str, str] = {
         HEADER_STREAM: str(claim["stream_id"]),
         HEADER_TASK: str(claim["task_ref"]),
-    }, ""
+    }
+    claim_surface = str(claim.get("surface") or "").strip().lower()
+    if claim_surface:
+        out_headers[HEADER_SURFACE] = claim_surface
+    claim_app = str(claim.get("app_key") or "").strip().lower()
+    if claim_surface == "workbench" and claim_app:
+        out_headers[HEADER_APP] = claim_app
+    return True, out_headers, ""
 
 
 def managed_stream_headers() -> tuple[bool, dict[str, str], str]:

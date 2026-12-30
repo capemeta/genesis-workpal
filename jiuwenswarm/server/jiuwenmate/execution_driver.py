@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -70,11 +71,13 @@ from jiuwenswarm.server.jiuwenmate.workspace_relative_tools import install_offic
 from jiuwenswarm.server.jiuwenmate.private_reasoning import (
     PrivateReasoningEvent, install_private_reasoning, prepare_private_reasoning_invocation,
 )
+from jiuwenswarm.server.runtime.model_transport import install_governed_model_headers
 
 install_private_reasoning()
 install_dropped_stream_retry()
 install_office_relative_write_tools()
 install_presentation_handoff()
+install_governed_model_headers()
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +274,39 @@ class ExecutionDriver:
         record = state.record
         context = None
         execution_media = None
+        gov_t0 = time.monotonic()
+        gov_admission = None
+        gov_ctx_token = None
+        gov_outcome = "failed"
         try:
+            from jiuwenswarm.genesis_governance.gating import (
+                admit_digital_employee_turn,
+                governance_turn_enabled,
+            )
+
+            if governance_turn_enabled():
+                from jiuwenswarm.genesis_governance.context import set_task_context
+
+                gov_fp = (
+                    f"{record.namespace_id}:{record.agent_id}:{record.session_id}:"
+                    f"{record.request_id}:{execution.execution_id}:{record.config_fingerprint}"
+                )
+                gov_admission = await asyncio.to_thread(
+                    admit_digital_employee_turn,
+                    record.agent_id,
+                    record.session_id,
+                    execution.execution_id,
+                    gov_fp,
+                )
+                if gov_admission.managed:
+                    if not gov_admission.allowed or gov_admission.duplicate:
+                        gov_outcome = "blocked"
+                        raise PersistentAgentError(
+                            "digital employee execution denied by organization governance policy",
+                            code="GOVERNANCE_DENIED",
+                        )
+                    gov_ctx_token = set_task_context(gov_admission.context("digital_employee"))
+
             window_generation = ''
             if self._group_sharing is not None:
                 window_generation = await asyncio.to_thread(
@@ -449,7 +484,9 @@ class ExecutionDriver:
                         prepare_feishu_images(replace(record, request_input=inputs), session_workspace), handle)
                 except asyncio.CancelledError:
                     if handle.reason is not None:
-                        return "cancelled" if handle.reason == "cancel" else "stopped"
+                        gov_outcome = "cancelled" if handle.reason == "cancel" else "stopped"
+                        return gov_outcome
+                    gov_outcome = "cancelled"
                     raise
 
                 async def check_image_source():
@@ -470,7 +507,8 @@ class ExecutionDriver:
                 else None
             )
             if handle.reason is not None:
-                return "cancelled" if handle.reason == "cancel" else "stopped"
+                gov_outcome = "cancelled" if handle.reason == "cancel" else "stopped"
+                return gov_outcome
             if approval is not None and approval.execution_id != execution.recovery_ref:
                 raise PersistentAgentError("permission pause is not the continuation predecessor", code="CONFLICT")
             event_stream = (
@@ -491,8 +529,14 @@ class ExecutionDriver:
                     execution.execution_id,
                 )
                 await self._record_failure(record, execution, reason="missing_terminal", detail=None)
-            return outcome_of(terminal)
+            gov_outcome = outcome_of(terminal)
+            return gov_outcome
+        except asyncio.CancelledError:
+            gov_outcome = "cancelled" if handle.reason in (None, "cancel") else "stopped"
+            raise
         except Exception as exc:
+            if gov_outcome != "blocked":
+                gov_outcome = "blocked" if str(exc).startswith("GOVERNANCE_") else "failed"
             logger.warning(
                 "[JiuwenMate] execution failed: request=%s execution=%s error=%s",
                 record.request_id,
@@ -506,6 +550,27 @@ class ExecutionDriver:
             )
             return "failed"
         finally:
+            if gov_ctx_token is not None:
+                try:
+                    from jiuwenswarm.genesis_governance.context import reset_task_context
+
+                    reset_task_context(gov_ctx_token)
+                except Exception:  # noqa: BLE001
+                    pass
+                gov_ctx_token = None
+            if gov_admission is not None and gov_admission.managed and gov_admission.task_ref:
+                try:
+                    from jiuwenswarm.genesis_governance.gating import finalize_digital_employee_terminal
+
+                    await asyncio.to_thread(
+                        finalize_digital_employee_terminal,
+                        gov_admission.task_ref,
+                        gov_outcome,
+                        int((time.monotonic() - gov_t0) * 1000),
+                        stream_id=gov_admission.stream_id,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 try:
                     await close_bash_runtime(context)

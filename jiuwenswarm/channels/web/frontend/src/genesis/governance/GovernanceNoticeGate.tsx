@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
@@ -24,7 +25,7 @@ export interface GovernancePublicStatus {
   local_custom_models_blocked?: boolean;
 }
 
-const MANAGED_FALLBACK_POLL_MS = 45000;
+const MANAGED_FALLBACK_POLL_MS = 180000;
 
 export function buildPreNoticeDismissKey(deploymentId?: string, version?: string): string {
   const dep = String(deploymentId || 'default').trim();
@@ -242,8 +243,13 @@ export function GovernanceNoticeGate() {
 
   if (!isManaged) return null;
 
+  const renderInPortal = (node: ReactElement) => {
+    if (typeof document === 'undefined') return node;
+    return createPortal(node, document.body);
+  };
+
   if (showNoticeDialog && notice) {
-    return (
+    return renderInPortal(
       <div
         className="gov-gate-backdrop"
         role="dialog"
@@ -290,12 +296,12 @@ export function GovernanceNoticeGate() {
             </button>
           </div>
         </div>
-      </div>
+      </div>,
     );
   }
 
   if (showPreNoticeDialog && preNotice) {
-    return (
+    return renderInPortal(
       <div
         className="gov-gate-backdrop"
         role="dialog"
@@ -333,17 +339,22 @@ export function GovernanceNoticeGate() {
             </button>
           </div>
         </div>
-      </div>
+      </div>,
     );
   }
 
   if (showInfoDialog && managedNotice) {
-    return (
+    return renderInPortal(
       <div
         className="gov-gate-backdrop"
         role="dialog"
         aria-modal="true"
         aria-labelledby="gov-info-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) {
+            setInfoModalOpen(false);
+          }
+        }}
       >
         <div className="gov-gate-card" ref={dialogRef} tabIndex={-1}>
           <h2 id="gov-info-title" className="gov-gate-title">
@@ -368,7 +379,7 @@ export function GovernanceNoticeGate() {
             </button>
           </div>
         </div>
-      </div>
+      </div>,
     );
   }
 
