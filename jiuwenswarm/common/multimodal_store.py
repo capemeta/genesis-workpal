@@ -93,33 +93,26 @@ class MultimodalStore:
                 # Migration preserves switches and missing values. It never runs
                 # create-model rules or new-form validation.
                 validate_catalogue(state)
+                has_existing_vision = (
+                    state["tools"]["vision"].get("model_id") is not None
+                    or state["tools"]["vision"].get("enabled") is True
+                )
+                state["vision_auto_enable_consumed"] = has_existing_vision
             else:
                 state = _credentials(state, encrypt=False)
                 validate_catalogue(state)
+                if "vision_auto_enable_consumed" not in state:
+                    # Existing catalogues from older versions are treated as consumed so upgrades
+                    # never unexpectedly flip a user's existing vision switch.
+                    state["vision_auto_enable_consumed"] = True
                 # Retire the previous write-version metadata when loading old catalogues.
                 state.pop("revision", None)
                 # Existing catalogues expose the effective connection too. Startup
                 # apply (or the next edit) persists it and removes redundant aliases.
                 state["models"] = [normalize_legacy_model(model) for model in state["models"]]
-                # Keep Genesis Platform proxy entries synced with the active loopback URL/key.
-                try:
-                    from jiuwenswarm.genesis_models.proxy_state import get_local_proxy_config
-
-                    proxy_url, proxy_key = get_local_proxy_config()
-                    if proxy_url and proxy_key:
-                        for model in state["models"]:
-                            conn = model.get("connection") if isinstance(model, dict) else None
-                            if not isinstance(conn, dict):
-                                continue
-                            is_genesis = (
-                                conn.get("vendor_key") == "genesis-platform"
-                                or "/api/genesis/model-proxy/" in str(conn.get("api_base") or "")
-                            )
-                            if is_genesis:
-                                conn["api_base"] = proxy_url
-                                conn["api_key"] = proxy_key
-                except Exception:  # noqa: BLE001
-                    pass
+                # Refresh dynamic source_model_id references without acquiring config_write_lock
+                # recursively or double-encrypting local credentials.
+                MultimodalStore._refresh_source_model_references(path, raw, state)
             return raw, state
         except MultimodalError:
             raise
@@ -127,11 +120,120 @@ class MultimodalStore:
             raise MultimodalError("MM_CONFIG_READ_FAILED") from None
 
     @staticmethod
+    def _refresh_source_model_references(path: Path, raw: dict, state: dict) -> None:
+        """Dynamically sync source_model_id entries from local cache/raw YAML and active proxy."""
+        proxy_url, proxy_key = "", ""
+        try:
+            from jiuwenswarm.genesis_models.proxy_state import get_local_proxy_config
+
+            proxy_url, proxy_key = get_local_proxy_config()
+        except Exception:  # noqa: BLE001
+            pass
+
+        raw_defaults = []
+        models_section = raw.get("models")
+        if isinstance(models_section, dict) and isinstance(models_section.get("defaults"), list):
+            raw_defaults = models_section["defaults"]
+        env_map: dict[str, str] | None = None
+
+        def _get_env_map() -> dict[str, str]:
+            nonlocal env_map
+            if env_map is None:
+                persisted = dict(dotenv_values(path.with_name(".env"), encoding="utf-8-sig"))
+                env_map = {**os.environ, **{k: v for k, v in persisted.items() if v is not None}}
+            return env_map
+
+        for model in state["models"]:
+            if not isinstance(model, dict):
+                continue
+            conn = model.get("connection")
+            if not isinstance(conn, dict):
+                continue
+            source_model_id = str(model.get("source_model_id") or "").strip()
+            if source_model_id.startswith("genesis_"):
+                try:
+                    from jiuwenswarm.genesis_models.catalog import get_genesis_runtime_entry
+
+                    entry = get_genesis_runtime_entry(source_model_id, allow_network=False)
+                except Exception:  # noqa: BLE001
+                    entry = None
+                if isinstance(entry, dict):
+                    mcc = entry.get("model_client_config") or {}
+                    genesis_meta = entry.get("genesis_meta") if isinstance(entry.get("genesis_meta"), dict) else {}
+                    provider_name = str(genesis_meta.get("provider_name") or "").strip()
+                    conn["provider"] = f"启元AI · {provider_name}" if provider_name else "启元AI"
+                    conn["model_name"] = str(mcc.get("model_name") or conn.get("model_name") or "").strip()
+                    if proxy_url and proxy_key:
+                        conn["api_base"] = proxy_url
+                        conn["api_key"] = proxy_key
+                    if model.get("purpose") == "understanding":
+                        conn["vendor_key"] = "genesis-platform"
+                    elif model.get("purpose") == "generation":
+                        conn["protocol"] = "genesis-platform"
+                    alias = str(entry.get("alias") or "").strip()
+                    if alias and model.get("auto_managed"):
+                        model["display_name"] = alias
+                    model["_source_available"] = True
+                else:
+                    model["_source_available"] = False
+                    if proxy_url and proxy_key:
+                        conn["api_base"] = proxy_url
+                        conn["api_key"] = proxy_key
+                continue
+
+            if source_model_id:
+                hit = next(
+                    (
+                        item for item in raw_defaults
+                        if isinstance(item, dict) and str(item.get("model_id") or "").strip() == source_model_id
+                    ),
+                    None,
+                )
+                if isinstance(hit, dict):
+                    raw_client = hit.get("model_client_config")
+                    if isinstance(raw_client, dict):
+                        resolved_client = resolve_legacy(_credentials(raw_client, encrypt=False), _get_env_map())
+                        api_base = str(resolved_client.get("api_base") or "").strip()
+                        api_key = str(resolved_client.get("api_key") or "").strip()
+                        model_name = str(resolved_client.get("model_name") or "").strip()
+                        provider = str(resolved_client.get("client_provider") or "OpenAI").strip() or "OpenAI"
+                        if api_base:
+                            conn["api_base"] = api_base
+                        if api_key:
+                            conn["api_key"] = api_key
+                        if model_name:
+                            conn["model_name"] = model_name
+                        conn["provider"] = provider
+                    model["_source_available"] = True
+                else:
+                    model["_source_available"] = False
+                continue
+
+            # Legacy genesis snapshot without source_model_id: keep loopback proxy URL/key synced.
+            is_genesis = (
+                conn.get("vendor_key") == "genesis-platform"
+                or conn.get("protocol") == "genesis-platform"
+                or "/api/genesis/model-proxy/" in str(conn.get("api_base") or "")
+            )
+            if is_genesis and proxy_url and proxy_key:
+                conn["api_base"] = proxy_url
+                conn["api_key"] = proxy_key
+
+    @staticmethod
+    def _strip_transient_fields(state: dict) -> dict:
+        cleaned = deepcopy(state)
+        for model in cleaned.get("models") or []:
+            if isinstance(model, dict):
+                model.pop("_source_available", None)
+        return cleaned
+
+    @staticmethod
     def _commit(path: Path, raw: dict, state: dict, extra_updates: dict | None = None) -> dict[str, str | None]:
-        projected, updates = project_catalogue(raw, state)
+        persisted_state = MultimodalStore._strip_transient_fields(state)
+        projected, updates = project_catalogue(raw, persisted_state)
         updates.update(extra_updates or {})
         # Protect authoritative and derived credentials with the same provider.
-        projected["multimodal"] = _credentials(state, encrypt=True)
+        projected["multimodal"] = _credentials(persisted_state, encrypt=True)
         for tool in CAPABILITIES[:3]:
             block = model_block(projected, tool)
             for key in ("model_config", "model_client_config", "model_config_obj"):
@@ -205,7 +307,11 @@ class MultimodalStore:
             model = next((m for m in state["models"] if m["model_id"] == model_id), None)
             if model is None:
                 raise MultimodalError("MM_MODEL_NOT_FOUND", {"model_id": model_id})
-            editable = {key: deepcopy(value) for key, value in model.items() if key != "legacy_options"}
+            editable = {
+                key: deepcopy(value)
+                for key, value in model.items()
+                if key not in ("legacy_options", "_source_available")
+            }
             return {"model": editable, "references": references(state, model_id)}
 
     def mutate(self, operation: str, params: dict) -> tuple[dict, dict[str, str | None]]:

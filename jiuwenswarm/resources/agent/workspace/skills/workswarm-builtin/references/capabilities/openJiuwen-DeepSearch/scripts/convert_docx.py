@@ -1,8 +1,11 @@
 
+import atexit
 import os
 import re
 import base64
 import logging
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from copy import deepcopy
@@ -250,10 +253,189 @@ def _error_excerpt(resp: requests.Response) -> str:
     return excerpt
 
 
+_PW_STATE: dict[str, object] = {"pw": None, "browser": None}
+
+
+def _close_local_playwright() -> None:
+    browser = _PW_STATE.get("browser")
+    pw = _PW_STATE.get("pw")
+    _PW_STATE["browser"] = None
+    _PW_STATE["pw"] = None
+    try:
+        if browser is not None:
+            browser.close()
+    except Exception:
+        pass
+    try:
+        if pw is not None:
+            pw.stop()
+    except Exception:
+        pass
+
+
+atexit.register(_close_local_playwright)
+
+
+def _find_local_mermaid_js() -> Path | None:
+    """Locate a local standalone mermaid.min.js bundle without any network access."""
+    explicit = os.environ.get("WORKPAL_MERMAID_JS_PATH", "").strip()
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit).expanduser())
+    script_dir = Path(__file__).resolve().parent
+    candidates.append(script_dir / "assets" / "mermaid.min.js")
+    for ancestor in script_dir.parents:
+        if (ancestor / "resources").is_dir() or (ancestor / "channels").is_dir():
+            candidates.append(ancestor / "resources" / "runtime" / "mermaid" / "mermaid.min.js")
+            candidates.append(
+                ancestor / "channels" / "web" / "frontend" / "node_modules" / "mermaid" / "dist" / "mermaid.min.js",
+            )
+            break
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 10_000:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _get_local_playwright_browser():
+    if _PW_STATE.get("browser") is not None:
+        return _PW_STATE["browser"]
+    from playwright.sync_api import sync_playwright
+
+    pw = sync_playwright().start()
+    launch_errors: list[str] = []
+    browser = None
+    for launch_kwargs in (
+        {"headless": True},
+        {"headless": True, "channel": "chromium"},
+        {"headless": True, "channel": "msedge"},
+        {"headless": True, "channel": "chrome"},
+    ):
+        try:
+            browser = pw.chromium.launch(**launch_kwargs)
+            break
+        except Exception as exc:
+            launch_errors.append(f"{launch_kwargs}: {exc}")
+    if browser is None:
+        pw.stop()
+        raise RuntimeError("No local Chromium/Edge/Chrome browser available: " + "; ".join(launch_errors))
+    _PW_STATE["pw"] = pw
+    _PW_STATE["browser"] = browser
+    return browser
+
+
+def _render_mermaid_local_playwright(code: str, output_path: str) -> tuple[bool, str]:
+    """Render Mermaid diagram to PNG 100% locally using Playwright + bundled mermaid.min.js."""
+    mermaid_js = _find_local_mermaid_js()
+    if mermaid_js is None:
+        return False, "local mermaid.min.js not found"
+    try:
+        browser = _get_local_playwright_browser()
+        context = browser.new_context(
+            viewport={"width": 1600, "height": 1200},
+            device_scale_factor=2,
+        )
+        try:
+            page = context.new_page()
+            # Physically block all outbound network requests inside the headless renderer.
+            page.route("**/*", lambda route: route.abort())
+            page.set_content(
+                "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                "<style>"
+                "html,body{margin:0;padding:0;background:#ffffff;}"
+                "#container{display:inline-block;padding:24px;background:#ffffff;}"
+                "</style></head><body><div id='container'></div></body></html>",
+                wait_until="load",
+            )
+            page.add_script_tag(path=str(mermaid_js))
+            render_err = page.evaluate(
+                """async (diagramCode) => {
+                    try {
+                        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+                        const { svg } = await mermaid.render('workpal-diagram', diagramCode);
+                        const el = document.getElementById('container');
+                        el.innerHTML = svg;
+                        return '';
+                    } catch (err) {
+                        return String(err && err.message ? err.message : err);
+                    }
+                }""",
+                code,
+            )
+            if render_err:
+                return False, f"local playwright mermaid render error: {render_err}"
+            container = page.locator("#container")
+            container.screenshot(path=output_path, type="png")
+        finally:
+            context.close()
+        if Path(output_path).is_file() and Path(output_path).stat().st_size > 100:
+            return True, ""
+        return False, "local playwright produced empty PNG"
+    except Exception as exc:
+        return False, f"local playwright exception: {exc}"
+
+
+def _render_mermaid_local_mmdc(code: str, output_path: str) -> tuple[bool, str]:
+    """Fallback local offline renderer using mermaid-cli (mmdc) if installed on PATH."""
+    mmdc_bin = shutil.which("mmdc")
+    if not mmdc_bin:
+        return False, "mmdc CLI not installed"
+    with tempfile.NamedTemporaryFile("w", suffix=".mmd", encoding="utf-8", delete=False) as tmp:
+        tmp.write(code)
+        tmp_input = tmp.name
+    try:
+        completed = subprocess.run(
+            [mmdc_bin, "-i", tmp_input, "-o", output_path, "-b", "white", "-s", "2"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if completed.returncode == 0 and Path(output_path).is_file() and Path(output_path).stat().st_size > 100:
+            return True, ""
+        return False, f"mmdc exit={completed.returncode}: {(completed.stderr or completed.stdout)[:500]}"
+    except Exception as exc:
+        return False, f"mmdc exception: {exc}"
+    finally:
+        try:
+            os.unlink(tmp_input)
+        except OSError:
+            pass
+
+
 def render_mermaid(code: str, output_path: str) -> bool:
     code = clean_mermaid_code(code)
-    last_error = ""
+    errors: list[str] = []
 
+    # 本地优先（零公网外发）：方案 A - Playwright + 本地 mermaid.min.js（断网路由隔离）
+    ok_pw, err_pw = _render_mermaid_local_playwright(code, output_path)
+    if ok_pw:
+        return True
+    if err_pw:
+        errors.append(err_pw)
+
+    # 本地优先（零公网外发）：方案 B - 本机 mmdc CLI
+    ok_mmdc, err_mmdc = _render_mermaid_local_mmdc(code, output_path)
+    if ok_mmdc:
+        return True
+    if err_mmdc:
+        errors.append(err_mmdc)
+
+    if os.environ.get("WORKPAL_EXTERNAL_DIAGRAM_RENDER", "1").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        errors.append("external diagram rendering disabled (WORKPAL_EXTERNAL_DIAGRAM_RENDER=0)")
+        _save_failed_source(code, output_path, "\n\n".join(errors))
+        return False
+    last_error = "\n\n".join(errors)
+
+    # 仅在本地渲染均不可用且未禁用外网图表渲染时，才回退公网服务
     # 方案1：mermaid.ink（白底 + 放大）
     try:
         encoded = base64.urlsafe_b64encode(code.encode("utf-8")).decode("utf-8")
@@ -268,9 +450,9 @@ def render_mermaid(code: str, output_path: str) -> bool:
                 f.write(r.content)
             enhance_image(output_path)
             return True
-        last_error = "mermaid.ink\n" + _error_excerpt(r)
+        last_error += "\n\nmermaid.ink\n" + _error_excerpt(r)
     except Exception as e:
-        last_error = f"mermaid.ink exception\n{e}"
+        last_error += f"\n\nmermaid.ink exception\n{e}"
 
     # 方案2：kroki
     try:

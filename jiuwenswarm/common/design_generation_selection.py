@@ -27,7 +27,7 @@ DESIGN_GENERATION_SLOTS = ("video_gen", "visual_gen")
 # Protocols whose native payload Design can call, including reference images.
 # OpenAI-compatible chat completions are not in this set. Add a protocol here
 # only together with the matching frontend whitelist.
-DESIGN_GENERATION_PROTOCOLS = frozenset({"minimax", "modelark", "dashscope", "vllm-omni"})
+DESIGN_GENERATION_PROTOCOLS = frozenset({"minimax", "modelark", "dashscope", "vllm-omni", "genesis-platform"})
 # Flat config.set keys. The gateway already forwards config.set; these names
 # do not match the agent tool slots, so they do not rewrite that binding.
 DESIGN_GENERATION_CONFIG_KEYS = {

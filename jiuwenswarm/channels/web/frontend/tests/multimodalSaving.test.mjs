@@ -54,7 +54,8 @@ async function mount({ failRead = () => false, models } = {}) {
     render,
     writes,
     switch: (tool) => document.querySelector(`[data-testid="settings-switch"][data-variant="${tool}-enabled"]`),
-    select: (tool) => document.querySelector(`[data-testid="settings-select"][data-variant="${tool}-model"]`),
+    select: (tool) => document.querySelector(`[data-testid="settings-multimodal-tool-select-${tool}-trigger"]`),
+    option: (tool, id) => document.querySelector(`[data-testid="settings-multimodal-tool-select-${tool}-option"][data-variant="${id}"]`),
     finish: async (index, error) => act(async () => {
       const write = writes[index];
       if (error) write.reject(error);
@@ -73,25 +74,25 @@ test('duplicate model labels show only display names, expose option details, and
     model_id, display_name: 'Shared model', model_name: 'qwen3.7-max',
     api_base: 'https://models.example.com/compatible-mode/v1', capabilities: tools,
   }));
-  const details = models.map((model) => `qwen3.7-max\n${model.api_base}\n${model.model_id}`);
+  const details = models.map((model) => [model.model_id, `qwen3.7-max\n${model.api_base}\n${model.model_id}`]);
   const ui = await mount({ models });
   try {
     const trigger = ui.select('vision');
-    const selectedLabel = trigger.querySelector('[data-testid="settings-select-label"]');
+    const selectedLabel = trigger.querySelector('.unified-model-select__trigger-label');
     assert.equal(selectedLabel.textContent.trim(), 'Shared model');
-    assert.equal(trigger.title, 'Shared model');
+    assert.equal(selectedLabel.title, 'Shared model');
     await act(async () => trigger.click());
-    for (const [index, title] of details.entries()) {
-      const option = document.querySelector(`[role="option"][data-variant="${index}"]`);
-      assert.equal(option.textContent.trim(), 'Shared model');
+    for (const [id, title] of details) {
+      const option = ui.option('vision', id);
+      assert.equal(option.querySelector('.unified-model-select__option-name').textContent.trim(), 'Shared model');
       assert.equal(option.title, title);
     }
-    await act(async () => document.querySelector('[role="option"][data-variant="1"]').click());
+    await act(async () => ui.option('vision', 'b').click());
     assert.deepEqual(ui.writes.map((write) => write.params), [{ tool_id: 'vision', model_id: 'b' }]);
     await ui.finish(0);
-    assert.equal(trigger.textContent.trim(), 'Shared model');
+    assert.equal(trigger.querySelector('.unified-model-select__trigger-label').textContent.trim(), 'Shared model');
     await act(async () => trigger.click());
-    assert.equal(document.querySelector('[role="option"][data-variant="1"]').getAttribute('aria-selected'), 'true');
+    assert.equal(ui.option('vision', 'b').getAttribute('aria-selected'), 'true');
   } finally {
     await ui.close();
   }
@@ -141,7 +142,7 @@ test('saving a model selection locks its own switch while other capabilities can
   const ui = await mount();
   try {
     await act(async () => ui.select('video').click());
-    await act(async () => document.querySelector('[role="option"][data-variant="1"]').click());
+    await act(async () => ui.option('video', 'b').click());
     assert.equal(ui.select('video').disabled, true);
     assert.equal(ui.switch('video').disabled, true);
     assert.equal(ui.switch('vision').disabled, false);

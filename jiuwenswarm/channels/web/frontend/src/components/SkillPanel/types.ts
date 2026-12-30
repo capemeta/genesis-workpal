@@ -113,6 +113,16 @@ export type SkillDetail = SkillItem & {
 export type HubSkillDetailData = {
   short_desc?: string | null;
   detail_desc?: string | null;
+  publisher_name?: string | null;
+  origin_type?: string | null;
+  origin_label?: string | null;
+  origin_source_key?: string | null;
+  publisher_type?: string | null;
+  publisher_official?: boolean | null;
+  publisher_verified?: boolean | null;
+  upstream_author?: string | null;
+  badges?: string[] | null;
+  update_time?: number | null;
   /** 技能包摘要（SkillPack 时返回） */
   skillpack?: SkillPackProjection;
 };
@@ -217,6 +227,14 @@ export type MarketplacePluginItem = {
   detail_desc?: string | null;
   icon_uri?: string | null;
   publisher_name: string;
+  origin_type?: string | null;
+  origin_label?: string | null;
+  origin_source_key?: string | null;
+  publisher_type?: string | null;
+  publisher_official?: boolean | null;
+  publisher_verified?: boolean | null;
+  upstream_author?: string | null;
+  badges?: string[] | null;
   tags?: string[] | null;
   plugin_type?: string | null;
   /** 技能包标记（skill_type === 'skillpack' 时为技能包） */

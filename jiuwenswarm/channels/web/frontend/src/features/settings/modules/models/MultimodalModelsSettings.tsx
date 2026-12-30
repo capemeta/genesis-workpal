@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { settingsActionIcons } from '../../../../assets/settings';
 import { Button, Loading, Tag } from '../../../../components/ui';
+import { GenesisMultimodalModelsSection } from '../../../../genesis/models/GenesisMultimodalModelsSection';
 import { SettingsConfirmDialog, SettingsSection } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { useMultimodalSettings } from '../../services/useMultimodalSettings';
@@ -20,6 +21,12 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const [error, setError] = useState('');
   const blocked = disabled || !isConnected || saving || loading || opening || !snapshot;
+  // Genesis models are displayed in GenesisMultimodalModelsSection above; hide auto-managed
+  // Genesis shadow entries here to avoid duplicate listing.
+  const visibleModels = useMemo(
+    () => (snapshot?.models ?? []).filter((model) => !(model.auto_managed && model.source_model_id?.startsWith('genesis_'))),
+    [snapshot],
+  );
   const edit = async (modelId: string) => {
     setOpening(true);
     setError('');
@@ -50,6 +57,7 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
   };
   return <>
     <MultimodalSettingsFeedback />
+    <GenesisMultimodalModelsSection snapshot={snapshot} />
     <SettingsSection separatedRows title={t('settingsPanel.multimodal.tab')} action={
       <>
         <Button variant="primary" disabled={blocked} onClick={() => setDialog({})}
@@ -58,20 +66,30 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
     }>
       {loading && !snapshot ? <Loading /> : null}
       {error && !deletion ? <div className="settings-page__error" role="alert" data-testid="settings-multimodal-list-error">{error}</div> : null}
-      {snapshot && snapshot.models.length === 0 ? <div className="settings-models__empty" data-testid="settings-multimodal-empty">
+      {snapshot && visibleModels.length === 0 ? <div className="settings-models__empty" data-testid="settings-multimodal-empty">
         <p data-testid="settings-multimodal-empty-title">{t('settingsPanel.multimodal.empty')}</p>
         <p data-testid="settings-multimodal-empty-description">{t('settingsPanel.multimodal.emptyDescription')}</p>
       </div> : null}
       <div className="settings-models__list" data-testid="settings-multimodal-model-list" aria-busy={saving || undefined}>
-        {snapshot?.models.map((model) => <article key={model.model_id} className="settings-model-card settings-model-card--no-logo"
+        {visibleModels.map((model) => <article key={model.model_id} className="settings-model-card settings-model-card--no-logo"
           data-testid="settings-multimodal-model-card" data-variant={model.model_id}>
           <div className="settings-model-card__copy">
             <div className="settings-model-card__title-row">
               <h3 data-testid="settings-multimodal-model-name">{model.display_name}</h3>
               <Tag variant="neutral" data-testid="settings-multimodal-model-purpose">{t(`settingsPanel.multimodal.${model.purpose}`)}</Tag>
+              {model.source_model_id ? (
+                <Tag variant="neutral" data-testid="settings-multimodal-model-source-ref">
+                  {t('genesis.models.sourceRefBadge')}
+                </Tag>
+              ) : null}
             </div>
             <p data-testid="settings-multimodal-model-metadata">{[multimodalProviderLabel(model), model.model_name].filter(Boolean).join(' · ')}</p>
             <p data-testid="settings-multimodal-model-capabilities">{model.capabilities.map((tool) => t(`settingsPanel.multimodal.tools.${tool}`)).join(t('settingsPanel.multimodal.separator'))}</p>
+            {model.source_available === false ? (
+              <p className="settings-page__error" role="status" data-testid="settings-multimodal-model-source-unavailable">
+                {t('genesis.models.sourceUnavailableHint')}
+              </p>
+            ) : null}
           </div>
           <div className="settings-model-card__actions">
             <Button icon={<settingsActionIcons.edit aria-hidden />} disabled={blocked} aria-label={t('common.modify')}

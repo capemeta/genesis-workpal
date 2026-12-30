@@ -1,6 +1,7 @@
 import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
 import { attachCatalogPageMeta, type CatalogListParams, type PagedCatalogItems } from '../features/equipmentListParams';
 import { webRequest } from './webClient';
+import { extractRawProvenance } from '../genesis/marketplace/assetProvenance';
 import type {
   ConnectorConnectResponse,
   ConnectorCredentialField,
@@ -114,6 +115,7 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
     tags: raw.tags ?? [],
     updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
     editable: raw.editable === true,
+    ...extractRawProvenance(raw as unknown as Record<string, unknown>),
     publisherName: raw.publisher_name || undefined,
     installCount: typeof raw.install_count === 'number' ? raw.install_count : undefined,
     viewCount: typeof raw.view_count === 'number' ? raw.view_count : undefined,

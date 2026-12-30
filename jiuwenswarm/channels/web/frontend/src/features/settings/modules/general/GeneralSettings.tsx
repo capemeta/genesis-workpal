@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Select, Tag, type TagVariant } from '../../../../components/ui';
+import { Select, Switch, Tag, toast, type TagVariant } from '../../../../components/ui';
 import { SettingRow } from '../../components';
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { isEnterprise } from '../../../../edition';
@@ -28,6 +28,7 @@ export function ConnectionStatusSetting() {
     connectionKey === 'connected' ? 'success' : connectionKey === 'connecting' ? 'warning' : 'danger';
   return (
     <>
+      {!isEnterprise() && <DesktopAutoLaunchSetting />}
       {!isEnterprise() && <DesktopCloseBehaviorSetting />}
       <SettingRow
         title={t('settingsPanel.general.connection')}
@@ -44,6 +45,84 @@ export function ConnectionStatusSetting() {
         }
       />
     </>
+  );
+}
+
+function DesktopAutoLaunchSetting() {
+  const { t } = useTranslation();
+  const [supported, setSupported] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [systemBlocked, setSystemBlocked] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const desktop = window.jiuwenDesktop;
+    if (!desktop?.getAutoLaunch || !desktop.setAutoLaunch) return;
+    let active = true;
+    void desktop.getAutoLaunch()
+      .then((state) => {
+        if (!active || !state?.supported) return;
+        setSupported(true);
+        setEnabled(Boolean(state.enabled));
+        setSystemBlocked(Boolean(state.systemBlocked));
+      })
+      .catch(() => {
+        if (active) setSupported(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!supported) return null;
+
+  const description = systemBlocked
+    ? t('genesis.desktop.autoLaunchSystemBlocked')
+    : t('genesis.desktop.autoLaunchDescription');
+
+  return (
+    <SettingRow
+      title={t('genesis.desktop.autoLaunchTitle')}
+      description={description}
+    >
+      <Switch
+        aria-label={t('genesis.desktop.autoLaunchTitle')}
+        checked={enabled}
+        disabled={saving}
+        onChange={(next) => {
+          const desktop = window.jiuwenDesktop;
+          if (!desktop?.setAutoLaunch) return;
+          const previous = enabled;
+          const previousBlocked = systemBlocked;
+          setEnabled(next);
+          setSaving(true);
+          void desktop.setAutoLaunch(next)
+            .then((result) => {
+              if (!result?.ok) {
+                setEnabled(typeof result?.enabled === 'boolean' ? result.enabled : previous);
+                setSystemBlocked(Boolean(result?.systemBlocked ?? previousBlocked));
+                toast.open({
+                  content: t('genesis.desktop.autoLaunchSaveFailed'),
+                  variant: 'error',
+                });
+                return;
+              }
+              setEnabled(Boolean(result.enabled));
+              setSystemBlocked(Boolean(result.systemBlocked));
+            })
+            .catch(() => {
+              setEnabled(previous);
+              setSystemBlocked(previousBlocked);
+              toast.open({
+                content: t('genesis.desktop.autoLaunchSaveFailed'),
+                variant: 'error',
+              });
+            })
+            .finally(() => setSaving(false));
+        }}
+        data-testid="settings-desktop-auto-launch"
+      />
+    </SettingRow>
   );
 }
 

@@ -115,3 +115,14 @@
   color: var(--color-dock-hint-text, var(--color-text-secondary));
   overflow-wrap: break-word;
 }
+
+.genesis-dock-hover-card__credits {
+  max-width: 274px;
+  padding-top: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  color: var(--color-action-primary, #2563eb);
+  overflow-wrap: break-word;
+}

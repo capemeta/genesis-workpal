@@ -3610,6 +3610,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             from jiuwenswarm.genesis_office.router import dispatch_genesis_office_request
 
             return dispatch_genesis_office_request(self, target)
+        if target.path.startswith("/api/genesis/governance"):
+            from jiuwenswarm.genesis_governance.routes import dispatch_genesis_governance_request
+
+            return dispatch_genesis_governance_request(self, target)
         return False
 
     def do_GET(self) -> None:  # noqa: N802

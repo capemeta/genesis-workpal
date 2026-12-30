@@ -26,20 +26,12 @@ _MAX_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 _MAX_SINGLE_FILE_BYTES = 64 * 1024 * 1024
 _MAX_FILE_COUNT = 10_000
 _MAX_PATH_DEPTH = 32
-_DEFAULT_ALLOWED_HOSTS = (
-    "openjiuwen-market.obs.*.myhuaweicloud.com",
-    "*.obs.*.myhuaweicloud.com",
-    "127.0.0.1",
-    "localhost",
-)
-_TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 
 
 def _allow_insecure_http() -> bool:
-    return (
-        os.getenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "").strip().lower()
-        in _TRUE_VALUES
-    )
+    from jiuwenswarm.genesis_platform_hub import allow_private_http
+
+    return allow_private_http()
 
 
 class HubDownloadError(RuntimeError):
@@ -79,12 +71,15 @@ class HubPackageDownloader:
         self.max_file_count = max_file_count or _MAX_FILE_COUNT
         self.verify_archive_crc = verify_archive_crc
         if allowed_download_hosts is None:
+            from jiuwenswarm.genesis_platform_hub import effective_download_hosts, private_hub_locked
+
             raw = os.getenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS", "").strip()
-            allowed_download_hosts = (
-                tuple(part.strip().lower() for part in raw.split(",") if part.strip())
-                if raw
-                else _DEFAULT_ALLOWED_HOSTS
-            )
+            if raw and not private_hub_locked():
+                allowed_download_hosts = tuple(
+                    part.strip().lower() for part in raw.split(",") if part.strip()
+                )
+            else:
+                allowed_download_hosts = effective_download_hosts()
         self.allowed_download_hosts = allowed_download_hosts
 
     async def _http_fetch_bytes(self, url: str) -> bytes:
@@ -147,6 +142,10 @@ class HubPackageDownloader:
             and not _allow_insecure_http()
         ):
             raise HubDownloadError("Hub 生产下载地址必须使用 HTTPS", code="download_blocked")
+        from jiuwenswarm.genesis_platform_hub import effective_download_hosts, private_hub_locked
+
+        if private_hub_locked() and not any(self._host_matches(host, rule) for rule in effective_download_hosts()):
+            raise HubDownloadError("Private Hub download host is not allowed", code="download_blocked")
         if not any(
             self._host_matches(host, rule) for rule in self.allowed_download_hosts
         ):

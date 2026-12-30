@@ -99,8 +99,11 @@ class _RetryExecutor:
 
 
 def _get_vision_api_credentials():
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
     k = os.environ.get("VISION_API_KEY") or os.environ.get("API_KEY", "")
     b = os.environ.get("VISION_API_BASE") or os.environ.get("API_BASE", "")
+    b, k = resolve_genesis_proxy_credentials(b, k)
     m = os.environ.get("VISION_MODEL_NAME") or "gpt-4o"
     return k, b, m
 
@@ -137,13 +140,55 @@ def _make_missing_key_error() -> str:
     )
 
 
+_MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+def _download_image_as_data_uri(url: str) -> str:
+    """Download a remote image on the client side into an inline data URI for Genesis proxy."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+    }
+    buf = bytearray()
+    mime = "image/png"
+    with requests.get(
+        url,
+        headers=headers,
+        verify=get_requests_verify(),
+        timeout=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS,
+        stream=True,
+    ) as resp:
+        resp.raise_for_status()
+        raw_ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if raw_ct in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            mime = raw_ct
+        else:
+            mime = _MimeResolver.from_path(url.split("?", 1)[0])
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > _MAX_PROXY_IMAGE_BYTES:
+                raise ValueError("Remote image exceeds the 10 MB limit for Genesis Platform vision.")
+    if not buf:
+        raise ValueError("Remote image response is empty.")
+    b64 = base64.b64encode(bytes(buf)).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
 async def _invoke_openai_vision(src: str, q: str) -> str:
     api_key, api_base, model = _get_vision_api_credentials()
     if not api_key:
         return _make_missing_key_error()
 
+    from jiuwenswarm.genesis_models.proxy_headers import build_genesis_proxy_headers, is_genesis_proxy_url
+
     try:
         if os.path.exists(src):
+            if is_genesis_proxy_url(api_base) and os.path.getsize(src) > _MAX_PROXY_IMAGE_BYTES:
+                return "[ERROR]: Image file exceeds the 10 MB limit for Genesis Platform vision."
             with open(src, "rb") as img_f:
                 img_bytes = img_f.read()
             b64 = base64.b64encode(img_bytes).decode("utf-8")
@@ -154,13 +199,19 @@ async def _invoke_openai_vision(src: str, q: str) -> str:
             }
         elif _PathHelper.is_sandbox(src):
             return _make_sandbox_error_msg()
+        elif is_genesis_proxy_url(api_base) and src.strip().lower().startswith(("http://", "https://")):
+            inline_uri = await asyncio.to_thread(_download_image_as_data_uri, src.strip())
+            img_block = {"type": "image_url", "image_url": {"url": inline_uri}}
         else:
             img_block = {"type": "image_url", "image_url": {"url": src}}
 
         msgs = [{"role": "user", "content": [{"type": "text", "text": q}, img_block]}]
 
         async def _call():
-            cli = OpenAI(api_key=api_key, base_url=api_base)
+            # Mint a fresh single-use governance handle in the coroutine context on every attempt.
+            # Vision calls traverse /v1/chat/completions, whose proxy claim purpose is "chat".
+            extra_headers = build_genesis_proxy_headers(api_base, target_model=model, purpose="chat")
+            cli = OpenAI(api_key=api_key, base_url=api_base, default_headers=extra_headers or None)
             r = await asyncio.to_thread(
                 cli.chat.completions.create,
                 model=model,

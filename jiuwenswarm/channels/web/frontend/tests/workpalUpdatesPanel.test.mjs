@@ -257,3 +257,47 @@ test('manual update result shows source/version/notes/space and only portal/defe
   }, { isElectron: true, workpalUpdates: api });
   assert.deepEqual(calls, ['check', 'openPortal', 'defer']);
 });
+
+test('renders live download progress via onStateChanged and startup health banners', async () => {
+  let pushListener = null;
+  const downloadingState = {
+    ...availableState,
+    capabilities: { check: true, download: true, install: true },
+    update: {
+      ...availableState.update,
+      action: 'download',
+      manual_portal_available: false,
+      download_available: true,
+    },
+    attempt: {
+      attempt_id: 'att-live-1',
+      stage: 'downloading',
+      failure_category: '',
+      warnings: [],
+      progress: { downloaded: 5 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 50, speed_bps: 1024 * 1024 },
+    },
+    startupHealth: { attempt_id: 'att-prev', stage: 'healthy', build_no: 230, health_blockers: [] },
+  };
+  const api = {
+    getState: async () => downloadingState,
+    onStateChanged: cb => { pushListener = cb; return () => { pushListener = null; }; },
+    cancel: async () => ({ ok: true, reason: '', state: downloadingState }),
+  };
+  await withPanel(downloadingState, 'zh', async container => {
+    const progress = container.querySelector('[data-testid="workpal-updates-progress"]');
+    assert.ok(progress);
+    assert.match(progress.textContent, /50%/);
+    const health = container.querySelector('[data-testid="workpal-updates-health"]');
+    assert.equal(health.dataset.healthStage, 'healthy');
+    assert.ok(pushListener);
+    await act(async () => {
+      pushListener({
+        ...downloadingState,
+        attempt: { ...downloadingState.attempt, stage: 'verified', progress: null },
+        startupHealth: { attempt_id: 'att-prev', stage: 'uncertain', health_blockers: ['SERVICES_UNHEALTHY'] },
+      });
+    });
+    assert.ok(container.querySelector('[data-testid="workpal-updates-verified-ready"]'));
+    assert.equal(container.querySelector('[data-testid="workpal-updates-health"]').dataset.healthStage, 'uncertain');
+  }, { isElectron: true, workpalUpdates: api });
+});

@@ -25,6 +25,16 @@ export type RawAgentTemplateListItem = {
     member?: boolean;
   };
   runtime?: { provider_name?: string };
+  update_time?: number;
+  publisher_name?: string;
+  origin_type?: string;
+  origin_label?: string;
+  origin_source_key?: string;
+  publisher_type?: string;
+  publisher_official?: boolean;
+  publisher_verified?: boolean;
+  upstream_author?: string;
+  badges?: string[];
 };
 
 export type RawAgentCapability = {
@@ -96,6 +106,16 @@ export type RawAgentGroupListItem = {
   persona?: string;
   leaderId?: string;
   quickInputs?: RawLocalizedText[];
+  update_time?: number;
+  publisher_name?: string;
+  origin_type?: string;
+  origin_label?: string;
+  origin_source_key?: string;
+  publisher_type?: string;
+  publisher_official?: boolean;
+  publisher_verified?: boolean;
+  upstream_author?: string;
+  badges?: string[];
 };
 
 export type RawAgentGroupDetail = RawAgentGroupListItem & {

@@ -195,6 +195,36 @@ def dispatch_genesis_workbench_request(
                     _write_json(handler, status, result)
                     return True
 
+        # POST /api/genesis/workbench/apps/<app_key>/open-intent
+        # Host validates the catalog item and issues a one-time governance open_ref.
+        if subpath.startswith("/apps/") and method == "POST":
+            parts = [unquote(part).strip() for part in subpath[len("/apps/"):].split("/") if part]
+            if len(parts) == 2 and parts[1] == "open-intent":
+                app_key = parts[0].lower()
+                from jiuwenswarm.genesis_governance.config import is_governance_active
+
+                if not is_governance_active():
+                    _write_json(handler, 200, {"open_ref": None})
+                    return True
+                org_result = wb_platform.get_org_apps(force_refresh=False)
+                known = {
+                    str(item.get("app_id") or "").strip().lower()
+                    for item in (org_result.get("apps") or [])
+                    if isinstance(item, dict)
+                }
+                if app_key not in known:
+                    _write_json(handler, 404, WorkbenchError(404, "APP_NOT_FOUND", "应用不在当前可用目录中").to_dict())
+                    return True
+                open_ref = ""
+                try:
+                    from jiuwenswarm.genesis_governance.remote import prepare_web_host_app_open
+
+                    open_ref = prepare_web_host_app_open(app_key)
+                except Exception:  # noqa: BLE001
+                    open_ref = ""
+                _write_json(handler, 200, {"open_ref": open_ref})
+                return True
+
         # GET /api/genesis/workbench/catalog
         if method == "GET" and subpath == "/catalog":
             _write_json(handler, 200, _build_merged_catalog(wb_store, wb_platform, force_refresh=False))

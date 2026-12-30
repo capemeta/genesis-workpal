@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+from jiuwenswarm.genesis_updates.transport import open_update_request
+
 try:
     import portalocker
 except Exception:  # pragma: no cover - 运行环境缺依赖时由 _file_lock 失败关闭
@@ -214,9 +216,10 @@ class DownloadResponse:
 def urllib_transport(url: str, headers: Mapping[str, str]) -> DownloadResponse:
     request = urllib.request.Request(url, headers=dict(headers), method="GET")
     try:
-        response = urllib.request.urlopen(request, timeout=30)
+        response = open_update_request(request, timeout=30)
     except urllib.error.HTTPError as exc:
-        return DownloadResponse(status=exc.code, headers=dict(exc.headers.items()), body=[])
+        with exc:
+            return DownloadResponse(status=exc.code, headers=dict(exc.headers.items()), body=[])
     return DownloadResponse(
         status=response.status,
         headers=dict(response.headers.items()),
@@ -224,23 +227,41 @@ def urllib_transport(url: str, headers: Mapping[str, str]) -> DownloadResponse:
     )
 
 
-def post_json_transport(url: str, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+def post_json_transport(
+    url: str,
+    payload: Mapping[str, Any],
+    *,
+    auth_token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
     data = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=data, headers={"content-type": "application/json", "accept": "application/json"}, method="POST",
-    )
+    headers = {"content-type": "application/json", "accept": "application/json"}
+    if auth_token:
+        headers["authorization"] = f"Bearer {auth_token}"
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with open_update_request(request, timeout=30) as response:
             raw = response.read()
             status = response.status
     except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        status = exc.code
+        with exc:
+            raw = exc.read()
+            status = exc.code
     try:
         document = json.loads(raw.decode("utf-8")) if raw else {}
     except Exception:
         document = {}
     return status, document if isinstance(document, dict) else {}
+
+
+def _invoke_post(
+    post: Callable[..., tuple[int, dict[str, Any]]],
+    url: str,
+    payload: Mapping[str, Any],
+    auth_token: str | None,
+) -> tuple[int, dict[str, Any]]:
+    if auth_token and post is post_json_transport:
+        return post_json_transport(url, payload, auth_token=auth_token)
+    return post(url, payload)
 
 
 def request_download_ticket(
@@ -249,19 +270,27 @@ def request_download_ticket(
     decision_ref: str,
     artifact_id: str,
     attempt_id: str,
+    auth_token: str | None = None,
     post: Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]] = post_json_transport,
 ) -> dict[str, Any]:
     url = f"{api_base.rstrip('/')}/api/v1/client-updates/download-tickets"
-    status, document = post(url, {
-        "decision_ref": decision_ref,
-        "artifact_id": artifact_id,
-        "attempt_id": attempt_id,
-    })
+    status, document = _invoke_post(
+        post,
+        url,
+        {
+            "decision_ref": decision_ref,
+            "artifact_id": artifact_id,
+            "attempt_id": attempt_id,
+        },
+        auth_token,
+    )
     if status == 409:
         raise DirectUpdateError("RECHECK_REQUIRED", "下载选择已失效，请重新检查更新")
+    if status == 401:
+        raise DirectUpdateError("ENTERPRISE_AUTH_REQUIRED", "登录凭证已过期，请重新登录")
     if status == 403:
         raise DirectUpdateError("DECISION_SUBJECT_MISMATCH", "决策引用属于其他登录主体")
-    if status >= 400:
+    if not 200 <= status < 300:
         raise DirectUpdateError("DOWNLOAD_TICKET_REJECTED", "签发下载票据失败", {"status": status})
     if document.get("mode") != "direct":
         raise DirectUpdateError("DOWNLOAD_TICKET_MODE_INVALID", "下载票据用途不是自有直发")
@@ -282,23 +311,31 @@ def request_install_check(
     attempt_id: str,
     sha256: str,
     installed_build_no: int,
+    auth_token: str | None = None,
     post: Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]] = post_json_transport,
 ) -> dict[str, Any]:
     url = f"{api_base.rstrip('/')}/api/v1/client-updates/install-checks"
-    status, document = post(url, {
-        "decision_ref": decision_ref,
-        "attempt_id": attempt_id,
-        "sha256": sha256,
-        "installed_build_no": installed_build_no,
-    })
+    status, document = _invoke_post(
+        post,
+        url,
+        {
+            "decision_ref": decision_ref,
+            "attempt_id": attempt_id,
+            "sha256": sha256,
+            "installed_build_no": installed_build_no,
+        },
+        auth_token,
+    )
     if status == 409:
         code = str(document.get("code") or (document.get("detail") or {}).get("code") or "RECHECK_REQUIRED")
         if code == "INSTALL_CHECK_ALREADY_ISSUED":
             raise DirectUpdateError("INSTALL_CHECK_ALREADY_ISSUED", "该安装尝试已签发过许可")
         raise DirectUpdateError("RECHECK_REQUIRED", "安装前复核未通过，请重新检查更新")
+    if status == 401:
+        raise DirectUpdateError("ENTERPRISE_AUTH_REQUIRED", "登录凭证已过期，请重新打开当前版本登录")
     if status == 403:
         raise DirectUpdateError("DECISION_SUBJECT_MISMATCH", "决策引用属于其他登录主体")
-    if status >= 400:
+    if not 200 <= status < 300:
         raise DirectUpdateError("INSTALL_CHECK_REJECTED", "安装前复核失败", {"status": status})
     for key in ("permit_ref", "decision_ref", "attempt_id", "target_key", "artifact_id", "build_no", "native_version", "sha256", "expires_at"):
         if key not in document:
@@ -306,6 +343,35 @@ def request_install_check(
     if document.get("sha256") != sha256:
         raise DirectUpdateError("INSTALL_CHECK_INVALID", "安装许可摘要不匹配")
     return document
+
+
+def _should_attach_download_auth(download_url: str, trusted_api_base: str | None) -> bool:
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(str(download_url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    from jiuwenswarm.genesis_env.schema import BLOCKED_PUBLIC_HUB_HOSTS
+
+    if host in BLOCKED_PUBLIC_HUB_HOSTS:
+        return False
+    if not trusted_api_base:
+        from jiuwenswarm.genesis_env.bridge import is_trusted_genesis_endpoint
+
+        return is_trusted_genesis_endpoint(download_url, kind="update")
+    base = urlsplit(str(trusted_api_base).strip())
+    if base.scheme in {"http", "https"} and base.hostname:
+        port_dl = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port_base = base.port or (443 if base.scheme == "https" else 80)
+        if (
+            parsed.scheme == base.scheme and host == base.hostname.lower() and port_dl == port_base
+            and parsed.path.startswith(base.path.rstrip("/") + "/")
+        ):
+            return True
+    from jiuwenswarm.genesis_env.bridge import is_trusted_genesis_endpoint
+
+    return is_trusted_genesis_endpoint(download_url, kind="update")
 
 
 def download_with_resume(
@@ -317,10 +383,14 @@ def download_with_resume(
     log: AttemptLog | None = None,
     transport: Callable[[str, Mapping[str, str]], DownloadResponse] = urllib_transport,
     disk_free_bytes: Callable[[Path], int] | None = None,
+    auth_token: str | None = None,
+    trusted_api_base: str | None = None,
+    refresh_ticket: Callable[[], Mapping[str, Any]] | None = None,
+    on_progress: Callable[[int, int, int], None] | None = None,
     max_retries: int = 4,
     chunk_size: int = 64 * 1024,
 ) -> dict[str, Any]:
-    """受控 Range 下载：校验强 ETag/If-Range/206/200 重置/416、长度与摘要，原子落盘。"""
+    """受控 Range 下载：校验强 ETag/If-Range/206/200 重置/416、长度与摘要，支持实时进度与 409 续票。"""
     filename = safe_artifact_filename(str(ticket.get("filename") or "artifact.bin"))
     total = int(ticket["bytes"])
     sha256_expected = str(ticket["sha256"])
@@ -359,12 +429,21 @@ def download_with_resume(
     _atomic_write_json(meta_path, {"etag": etag, "total": total, "sha256": sha256_expected})
 
     attempts = 0
+    refreshed_once = False
+    started_at = time.monotonic()
+    start_offset = offset
+    last_report_at = started_at
+    last_report_bytes = offset
+    if on_progress is not None:
+        on_progress(offset, total, 0)
     while offset < total and attempts <= max_retries:
         attempts += 1
         headers = {
             "accept": "application/octet-stream",
             "X-Workpal-Download-Ref": download_ref,
         }
+        if auth_token and _should_attach_download_auth(download_url, trusted_api_base):
+            headers["Authorization"] = f"Bearer {auth_token}"
         if offset > 0:
             headers["Range"] = f"bytes={offset}-"
             headers["If-Range"] = etag
@@ -377,9 +456,18 @@ def download_with_resume(
         status = int(response.status)
         response_headers = _headers_lower(response.headers)
         response_etag = response_headers.get("etag", "")
+        if status == 409 and refresh_ticket is not None and not refreshed_once:
+            refreshed_once = True
+            next_ticket = refresh_ticket()
+            if str(next_ticket.get("etag") or "") != etag:
+                part_path.unlink(missing_ok=True)
+                meta_path.unlink(missing_ok=True)
+                raise DirectUpdateError("OBJECT_CHANGED", "下载对象已变化，请重新检查更新")
+            download_ref = str(next_ticket["download_ref"])
+            continue
         if status == 416:
             raise DirectUpdateError("RANGE_NOT_SATISFIABLE", "续传范围不可满足，请重新检查更新")
-        if status in {401, 403, 404}:
+        if status in {401, 403, 404, 409}:
             raise DirectUpdateError("RECHECK_REQUIRED", "下载资格或制品已失效，请重新检查更新")
         if status >= 500:
             if attempts > max_retries:
@@ -402,6 +490,7 @@ def download_with_resume(
             if offset > 0:
                 part_path.unlink(missing_ok=True)
                 offset = 0
+                start_offset = 0
                 _atomic_write_json(meta_path, {"etag": etag, "total": total, "sha256": sha256_expected})
             mode = "wb"
         else:
@@ -416,6 +505,14 @@ def download_with_resume(
                         raise DirectUpdateError("TARGET_LENGTH_MISMATCH", "下载内容超过票据长度")
                     stream.write(payload)
                     offset += len(payload)
+                    if on_progress is not None:
+                        now_mono = time.monotonic()
+                        if (offset - last_report_bytes) >= 256 * 1024 or (now_mono - last_report_at) >= 0.3 or offset == total:
+                            elapsed = max(now_mono - started_at, 0.001)
+                            speed_bps = int(max(0, offset - start_offset) / elapsed)
+                            on_progress(offset, total, speed_bps)
+                            last_report_at = now_mono
+                            last_report_bytes = offset
                 stream.flush()
                 os.fsync(stream.fileno())
         except DirectUpdateError:
@@ -469,6 +566,7 @@ def run_install_helper(
     launch_installer: Callable[[str], Any],
     wait_exit: Callable[[], bool] | None = None,
     wait_ports: Callable[[], bool] | None = None,
+    auth_token: str | None = None,
     post: Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]] = post_json_transport,
     now_fn: Callable[[], datetime] = utcnow,
 ) -> dict[str, Any]:
@@ -508,6 +606,7 @@ def run_install_helper(
                 attempt_id=attempt_id,
                 sha256=sha256_expected,
                 installed_build_no=installed_build_no,
+                auth_token=auth_token,
                 post=post,
             )
         except DirectUpdateError as exc:

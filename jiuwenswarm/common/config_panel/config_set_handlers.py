@@ -2052,13 +2052,17 @@ async def config_get_handler(
         payload["setup_guide_enabled"] = (
             "true" if setup_guide_cfg.get("enabled", True) else "false"
         )
+        from jiuwenswarm.genesis_defaults import get_config_yaml_default, get_env_default
+
+        rsi_default = bool(get_config_yaml_default(("rsi", "enabled"), False))
+        rea_default = bool(get_config_yaml_default(("rea", "enabled"), False))
         rsi_cfg = raw.get("rsi") or {}
         payload["rsi_enabled"] = (
-            "true" if coerce_config_bool(rsi_cfg.get("enabled"), True) else "false"
+            "true" if coerce_config_bool(rsi_cfg.get("enabled"), rsi_default) else "false"
         )
         rea_cfg = raw.get("rea") or {}
         payload["rea_enabled"] = (
-            "true" if coerce_config_bool(rea_cfg.get("enabled"), True) else "false"
+            "true" if coerce_config_bool(rea_cfg.get("enabled"), rea_default) else "false"
         )
         crypto_provider = _get_crypto_provider()
         if crypto_provider is not None:
@@ -2128,9 +2132,9 @@ async def config_get_handler(
         payload.update(flatten_symphony_for_config_panel(raw))
         payload.update(flatten_recommendation_for_config_panel(raw))
         if not payload.get("free_search_ddg_enabled"):
-            payload["free_search_ddg_enabled"] = "false"
+            payload["free_search_ddg_enabled"] = get_env_default("FREE_SEARCH_DDG_ENABLED", "true")
         if not payload.get("free_search_bing_enabled"):
-            payload["free_search_bing_enabled"] = "false"
+            payload["free_search_bing_enabled"] = get_env_default("FREE_SEARCH_BING_ENABLED", "true")
         payload.update(flatten_modes_team_for_config_panel(raw))
         # Proactive recommendation — use resolved config (env vars expanded)
         resolved = get_config()

@@ -326,8 +326,26 @@ class ActionLoopGuard:
         self.hint_threshold = hint_threshold
         self.block_threshold = block_threshold
         self._failure_counts: dict[str, int] = {}
+        self._failure_scopes: dict[str, str] = {}
         self._recent_by_scope: dict[str, list[str]] = {}
         self._cycle3_warnings: dict[str, int] = {}
+
+    def reset_scope(self, business_object: str | None = None) -> None:
+        """Clear stagnation and oscillation state for one tab (e.g. after human handoff) or all tabs."""
+        if not business_object:
+            self._failure_counts.clear()
+            self._failure_scopes.clear()
+            self._recent_by_scope.clear()
+            self._cycle3_warnings.clear()
+            return
+        prefix = f"{business_object}:"
+        for skey in [k for k in self._recent_by_scope if k.startswith(prefix)]:
+            self._recent_by_scope.pop(skey, None)
+        for skey in [k for k in self._cycle3_warnings if k.startswith(prefix)]:
+            self._cycle3_warnings.pop(skey, None)
+        for lkey in [k for k, bo in self._failure_scopes.items() if bo == business_object]:
+            self._failure_counts.pop(lkey, None)
+            self._failure_scopes.pop(lkey, None)
 
     @staticmethod
     def _logical_key(action: str, business_object: str, query_digest: str, page_pos: Any, intent: str) -> str:
@@ -385,6 +403,7 @@ class ActionLoopGuard:
 
         count = self._failure_counts.get(lkey, 0) + 1
         self._failure_counts[lkey] = count
+        self._failure_scopes[lkey] = business_object
         if count >= self.block_threshold:
             return {"action": "block", "reason": "STAGNATION_LIMIT_REACHED", "failures": count}
         if count >= self.hint_threshold:

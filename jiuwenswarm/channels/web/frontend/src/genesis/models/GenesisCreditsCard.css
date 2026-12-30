@@ -1,0 +1,632 @@
+/* Refined WorkPal credits & quota telemetry card (light & dark themes) */
+.genesis-credits-card {
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  background: linear-gradient(
+    145deg,
+    rgba(239, 246, 255, 0.85) 0%,
+    rgba(248, 250, 252, 0.96) 55%,
+    rgba(245, 243, 255, 0.65) 100%
+  );
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.genesis-credits-card--warn {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: linear-gradient(145deg, rgba(255, 251, 235, 0.9) 0%, rgba(255, 255, 255, 0.96) 100%);
+}
+
+.genesis-credits-card--danger {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: linear-gradient(145deg, rgba(254, 242, 242, 0.9) 0%, rgba(255, 255, 255, 0.96) 100%);
+}
+
+.genesis-credits-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.genesis-credits-card__icon-wrap {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: rgba(37, 99, 235, 0.11);
+  color: #2563eb;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-strong, #0f172a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genesis-credits-card__head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__period {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-card__refresh {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary, #64748b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.genesis-credits-card__refresh:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.1);
+  color: #2563eb;
+}
+
+.genesis-credits-card__hero {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.genesis-credits-card__hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__hero-main {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.genesis-credits-card__today-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(255, 251, 235, 0.88);
+  color: #b45309;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__today-icon {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__top-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.genesis-credits-card__top-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #2563eb;
+}
+
+.genesis-credits-card__top-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.genesis-credits-card__top-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__top-name {
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-primary, #1e293b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genesis-credits-card__top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__mult-mini {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.genesis-credits-card__mult-mini--emerald {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.genesis-credits-card__mult-mini--slate {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}
+
+.genesis-credits-card__mult-mini--violet {
+  background: rgba(139, 92, 246, 0.12);
+  color: #6d28d9;
+}
+
+.genesis-credits-card__mult-mini--amber {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.genesis-credits-card__top-pct {
+  min-width: 30px;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-card__top-track {
+  width: 100%;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.genesis-credits-card__top-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.genesis-credits-card__top-bar--emerald {
+  background: #10b981;
+}
+
+.genesis-credits-card__top-bar--slate {
+  background: #3b82f6;
+}
+
+.genesis-credits-card__top-bar--violet {
+  background: #8b5cf6;
+}
+
+.genesis-credits-card__top-bar--amber {
+  background: #f59e0b;
+}
+
+.genesis-credits-card__report-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.18);
+  background: rgba(255, 255, 255, 0.78);
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.genesis-credits-card__report-link:hover {
+  background: rgba(239, 246, 255, 0.95);
+  border-color: rgba(37, 99, 235, 0.36);
+}
+
+.genesis-credits-inline__today {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.11);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.genesis-credits-inline__flame {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__hero-num {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-strong, #0f172a);
+}
+
+.genesis-credits-card__hero-unit {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-card__hero-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.genesis-credits-card__hero-approx {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary, #64748b);
+}
+
+.genesis-credits-card__reset {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--color-text-tertiary, #64748b);
+}
+
+.genesis-credits-card__allowances {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.genesis-credits-card__section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #047857;
+}
+
+.genesis-credits-card__allowance-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.genesis-credits-card__allowance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__allowance-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-text-primary, #1e293b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.genesis-credits-card__scope-chip {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+
+.genesis-credits-card__allowance-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.genesis-credits-card__expiry {
+  opacity: 0.85;
+}
+
+.genesis-credits-card__tokens {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.genesis-credits-card__tokens-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.genesis-credits-card__tokens-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-card__status-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.genesis-credits-card__status-chip--warn {
+  background: rgba(245, 158, 11, 0.15);
+  color: #b45309;
+}
+
+.genesis-credits-card__status-chip--danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+
+.genesis-credits-card__track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+  display: block;
+}
+
+.genesis-credits-card__track--compact {
+  width: 96px;
+  height: 5px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.genesis-credits-card__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.genesis-credits-card__fill--normal {
+  background: linear-gradient(90deg, #3b82f6 0%, #2563eb 100%);
+}
+
+.genesis-credits-card__fill--emerald {
+  background: linear-gradient(90deg, #10b981 0%, #059669 100%);
+}
+
+.genesis-credits-card__fill--warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #d97706 100%);
+}
+
+.genesis-credits-card__fill--danger {
+  background: linear-gradient(90deg, #ef4444 0%, #dc2626 100%);
+}
+
+.genesis-credits-card__tokens-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #64748b);
+}
+
+/* Inline compact variant inside Settings -> Models card */
+.genesis-credits-inline {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(37, 99, 235, 0.12);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+}
+
+.genesis-credits-inline--warn {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: rgba(255, 251, 235, 0.75);
+}
+
+.genesis-credits-inline--danger {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(254, 242, 242, 0.75);
+}
+
+.genesis-credits-inline__metric,
+.genesis-credits-inline__allowance,
+.genesis-credits-inline__tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.genesis-credits-inline__icon {
+  color: #2563eb;
+  flex-shrink: 0;
+}
+
+.genesis-credits-inline__gift {
+  color: #059669;
+  flex-shrink: 0;
+}
+
+.genesis-credits-inline__label {
+  color: var(--color-text-secondary, #64748b);
+  font-size: 11.5px;
+}
+
+.genesis-credits-inline__value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-strong, #0f172a);
+}
+
+.genesis-credits-inline__sub {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.genesis-credits-inline__allowance-name {
+  font-size: 11.5px;
+  color: var(--color-text-secondary, #475569);
+}
+
+.genesis-credits-inline__allowance-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #047857;
+}
+
+.genesis-credits-inline__allowance-val--low {
+  color: #b45309;
+}
+
+.genesis-credits-inline__token-val {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #475569);
+}
+
+/* Dark theme adjustments */
+:root[data-theme='dark'] .genesis-credits-card,
+.dark .genesis-credits-card {
+  border-color: rgba(96, 165, 250, 0.24);
+  background: linear-gradient(145deg, rgba(30, 58, 138, 0.28) 0%, rgba(15, 23, 42, 0.72) 100%);
+}
+
+:root[data-theme='dark'] .genesis-credits-card--warn,
+.dark .genesis-credits-card--warn {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: linear-gradient(145deg, rgba(120, 53, 15, 0.28) 0%, rgba(15, 23, 42, 0.72) 100%);
+}
+
+:root[data-theme='dark'] .genesis-credits-card--danger,
+.dark .genesis-credits-card--danger {
+  border-color: rgba(248, 113, 113, 0.34);
+  background: linear-gradient(145deg, rgba(127, 29, 29, 0.28) 0%, rgba(15, 23, 42, 0.72) 100%);
+}
+
+:root[data-theme='dark'] .genesis-credits-card__icon-wrap,
+.dark .genesis-credits-card__icon-wrap {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__period,
+.dark .genesis-credits-card__period {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__section-label,
+:root[data-theme='dark'] .genesis-credits-card__scope-chip,
+:root[data-theme='dark'] .genesis-credits-inline__allowance-val,
+.dark .genesis-credits-card__section-label,
+.dark .genesis-credits-card__scope-chip,
+.dark .genesis-credits-inline__allowance-val {
+  color: #6ee7b7;
+}
+
+:root[data-theme='dark'] .genesis-credits-inline,
+.dark .genesis-credits-inline {
+  border-color: rgba(96, 165, 250, 0.2);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+:root[data-theme='dark'] .genesis-credits-card__today-chip,
+:root[data-theme='dark'] .genesis-credits-inline__today,
+.dark .genesis-credits-card__today-chip,
+.dark .genesis-credits-inline__today {
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(120, 53, 15, 0.35);
+  color: #fcd34d;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__top-label,
+.dark .genesis-credits-card__top-label {
+  color: #93c5fd;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__report-link,
+.dark .genesis-credits-card__report-link {
+  border-color: rgba(96, 165, 250, 0.28);
+  background: rgba(30, 58, 138, 0.24);
+  color: #93c5fd;
+}
+
+:root[data-theme='dark'] .genesis-credits-card__report-link:hover,
+.dark .genesis-credits-card__report-link:hover {
+  background: rgba(30, 58, 138, 0.42);
+}

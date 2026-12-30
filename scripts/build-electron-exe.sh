@@ -296,6 +296,8 @@ mkdir -p "$APP_DIR"
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, target_mcp_wrapper.cjs)
 echo "  Copying Electron desktop shell..."
 cp "$DESKTOP_DIR/main.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/genesis_env.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/auto_launch.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/update_shutdown.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/cdp_port.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/browser_panels.cjs" "$APP_DIR/"
@@ -345,9 +347,14 @@ if [ -n "$GENESIS_ENV_CONFIG_PATH" ]; then
         echo "ERROR: Genesis packaged environment config file not found: $GENESIS_ENV_CONFIG_PATH" >&2
         exit 1
     fi
-    python3 -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data, dict), "JSON root must be an object"' "$GENESIS_ENV_CONFIG_PATH"
-    cp "$GENESIS_ENV_CONFIG_PATH" "$APP_DIR/genesis-env.json"
+    python3 "$PROJECT_ROOT/scripts/bundle_genesis_env.py" "$GENESIS_ENV_CONFIG_PATH" "$APP_DIR"
     echo "  Bundled genesis-env.json from $GENESIS_ENV_CONFIG_PATH"
+fi
+
+WORKPAL_DEFAULTS_SRC="${WORKPAL_DEFAULTS_PATH:-$PROJECT_ROOT/jiuwenswarm/resources/workpal-defaults.json}"
+if [ -f "$WORKPAL_DEFAULTS_SRC" ]; then
+    cp "$WORKPAL_DEFAULTS_SRC" "$APP_DIR/workpal-defaults.json"
+    echo "  Bundled workpal-defaults.json from $WORKPAL_DEFAULTS_SRC"
 fi
 
 # Copy PyInstaller backend output (skip if FrontendOnly)
@@ -413,7 +420,7 @@ if [ ! -d "$APP_DIR/node_modules/@playwright/mcp" ]; then
     exit 1
 fi
 
-REQUIRED_FILES=(main.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs local_apps.cjs browser_panels.cjs workbench_views.cjs workbench_recording.cjs workbench_targets.cjs workbench_automation_dom.cjs workbench_element_evidence.cjs workbench_session_preload.cjs
+REQUIRED_FILES=(main.cjs auto_launch.cjs genesis_env.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs local_apps.cjs browser_panels.cjs workbench_views.cjs workbench_recording.cjs workbench_targets.cjs workbench_automation_dom.cjs workbench_element_evidence.cjs workbench_session_preload.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
     media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html

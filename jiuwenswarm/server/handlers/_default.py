@@ -44,6 +44,66 @@ async def _reject_invalid_skill_approval(ctx: RequestContext) -> bool:
     return False
 
 
+def _is_non_body_governance_event(event: Any) -> bool:
+    """Progress/heartbeat/cancel/interaction events without generated content may pass in strict mode."""
+    ev_type = str(getattr(event, "event_type", "") or "").strip().lower()
+    if ev_type == "chat.processing_status":
+        payload = getattr(event, "payload", None)
+        if isinstance(payload, dict) and payload.get("is_processing") is False:
+            return False
+        return True
+    if ev_type in (
+        "chat.heartbeat",
+        "chat.cancelled",
+        "chat.interrupt",
+        "chat.interaction_request",
+        "chat.waiting_user",
+        "context.usage",
+    ):
+        return True
+    return False
+
+
+def _is_terminal_status_or_error_event(event: Any) -> bool:
+    """Non-content error/status events safe to emit when a governed turn does not succeed."""
+    ev_type = str(getattr(event, "event_type", "") or "").strip().lower()
+    return ev_type in (
+        "chat.error",
+        "execution.error",
+        "chat.cancelled",
+        "chat.interrupt",
+        "chat.processing_status",
+    )
+
+
+def _attach_governance_receipt_handle(events: list[Any], handle: str) -> None:
+    """Attach the host-issued governance_receipt_handle to the final assistant event metadata."""
+    if not handle or not events:
+        return
+    for event in reversed(events):
+        ev_type = str(getattr(event, "event_type", "") or "").strip().lower()
+        if ev_type == "chat.final" or getattr(event, "is_complete", False):
+            payload = getattr(event, "payload", None)
+            if isinstance(payload, dict):
+                payload["governance_receipt_handle"] = handle
+                return
+            meta = getattr(event, "metadata", None)
+            if isinstance(meta, dict):
+                meta["governance_receipt_handle"] = handle
+                return
+
+
+_GOVERNED_MAX_BUFFER_EVENTS = 4096
+_GOVERNED_MAX_BUFFER_BYTES = 8 * 1024 * 1024
+
+
+def _estimate_event_bytes(event: Any) -> int:
+    payload = getattr(event, "payload", None)
+    if isinstance(payload, dict):
+        return sum(len(str(v).encode("utf-8", errors="ignore")) for v in payload.values()) + 64
+    return len(str(payload or "").encode("utf-8", errors="ignore")) + 64
+
+
 async def handle_unary(ctx: RequestContext) -> None:
     """非流式处理：调用 process_message，返回一条 E2AResponse 线 JSON。"""
     if await _reject_invalid_skill_approval(ctx):
@@ -65,39 +125,95 @@ async def handle_unary(ctx: RequestContext) -> None:
         )
 
     outcome_tracker = _TurnOutcomeTracker()
+    governed_turn = None
     try:
-        if request.req_method == ReqMethod.CHAT_ANSWER:
-            events = await runtime.answer_interaction(
-                request,
-                trigger_hook=False,
-                on_control_event=_send_control_event,
-            )
-        else:
-            events = await runtime.invoke(
-                request,
-                trigger_hook=False,
-                on_control_event=_send_control_event,
-            )
+        from jiuwenswarm.genesis_governance import main_chat_gate
 
-        for event in events:
-            outcome_tracker.observe(event)
-            await services.persist_repeated_session_question(event, resume_state)
-            await services.send_runtime_event(
-                ctx.sink,
-                event,
-                streaming=False,
-                sequence=0,
+        try:
+            governed_turn = await main_chat_gate.prepare_chat_turn(request)
+        except RuntimeError as exc:
+            await ctx.sink.send_response(AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload=main_chat_gate.error_response_payload(exc),
+                metadata=request.metadata,
+            ))
+            return
+        try:
+            if request.req_method == ReqMethod.CHAT_ANSWER:
+                events = await runtime.answer_interaction(
+                    request,
+                    trigger_hook=False,
+                    on_control_event=_send_control_event,
+                )
+            else:
+                events = await runtime.invoke(
+                    request,
+                    trigger_hook=False,
+                    on_control_event=_send_control_event,
+                )
+            for event in events:
+                outcome_tracker.observe(event)
+            if resume_state is not None and resume_state.waiting_user:
+                outcome_tracker.waiting_user = True
+            resume_outcome = outcome_tracker.outcome()
+            resume_error = (
+                outcome_tracker.error
+                if resume_outcome == "failed"
+                else outcome_tracker.unconfirmed_error()
+                if resume_outcome == "unknown"
+                else ""
             )
-        if resume_state is not None and resume_state.waiting_user:
-            outcome_tracker.waiting_user = True
-        resume_outcome = outcome_tracker.outcome()
-        resume_error = (
-            outcome_tracker.error
-            if resume_outcome == "failed"
-            else outcome_tracker.unconfirmed_error()
-            if resume_outcome == "unknown"
-            else ""
-        )
+            grant = await main_chat_gate.finish_chat_turn(
+                governed_turn,
+                resume_outcome,
+                request_id=request.request_id,
+            )
+            if not grant.allowed:
+                await ctx.sink.send_response(AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={
+                        "code": "GOVERNANCE_DELIVERY_DENIED",
+                        "error": "本次结果暂时无法展示",
+                        "message": "本次结果暂时无法展示",
+                        "detail_key": "genesisGovernance.deliveryDenied",
+                        "recoverable": False,
+                    },
+                    metadata=request.metadata,
+                ))
+                return
+            if grant.handle:
+                _attach_governance_receipt_handle(events, grant.handle)
+            for event in events:
+                if (
+                    governed_turn is not None
+                    and resume_outcome != "succeeded"
+                    and not _is_non_body_governance_event(event)
+                    and not _is_terminal_status_or_error_event(event)
+                ):
+                    continue
+                await services.persist_repeated_session_question(event, resume_state)
+                await services.send_runtime_event(
+                    ctx.sink,
+                    event,
+                    streaming=False,
+                    sequence=0,
+                )
+        except BaseException:
+            if governed_turn is not None:
+                try:
+                    from jiuwenswarm.genesis_governance.service import get_governance_service
+
+                    get_governance_service().record_health_error("agent", "OTHER")
+                except Exception:  # noqa: BLE001
+                    pass
+            await main_chat_gate.abandon_chat_turn(governed_turn)
+            raise
+        finally:
+            main_chat_gate.release_chat_turn(governed_turn)
     finally:
         try:
             await services.finalize_session_message_resume(
@@ -150,6 +266,8 @@ async def handle_stream(ctx: RequestContext) -> None:
     outcome_tracker = _TurnOutcomeTracker()
     keepalive = ctx.sink.open_stream_keepalive(request)
     runtime_stream: Any | None = None
+    governed_turn = None
+    governed_settled = False
 
     async def _send_control_event(event: Any) -> None:
         await services.send_runtime_event(
@@ -159,7 +277,40 @@ async def handle_stream(ctx: RequestContext) -> None:
             sequence=chunk_count,
         )
 
+    async def _emit_event(event: Any) -> bool:
+        nonlocal chunk_count
+        await services.persist_repeated_session_question(event, resume_state)
+        chunk_count += 1
+        keepalive.notify_activity(terminal=event.is_complete)
+        sent = await services.send_runtime_event(
+            ctx.sink,
+            event,
+            streaming=True,
+            sequence=chunk_count - 1,
+        )
+        if not sent:
+            logger.warning(
+                "[AgentWebSocketServer] 流式响应因单个 chunk 超限而停止: request_id=%s seq=%s",
+                request.request_id,
+                chunk_count - 1,
+            )
+        return sent
+
     try:
+        from jiuwenswarm.genesis_governance import main_chat_gate
+
+        try:
+            governed_turn = await main_chat_gate.prepare_chat_turn(request)
+        except RuntimeError as exc:
+            governed_settled = True
+            await ctx.sink.send_response(AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload=main_chat_gate.error_response_payload(exc),
+                metadata=request.metadata,
+            ))
+            return
         if is_targeted_expert_chat(request):
             runtime_stream = targeted_expert_runtime_stream(request)
         else:
@@ -169,6 +320,9 @@ async def handle_stream(ctx: RequestContext) -> None:
                 on_control_event=_send_control_event,
             )
         keepalive.start()
+        buffered_events: list[Any] = []
+        buffered_bytes = 0
+        buffer_overflow = False
         async for event in runtime_stream:
             # Runtime control events normally use the callback above. Keep
             # compatibility with custom Runtime implementations without
@@ -177,6 +331,20 @@ async def handle_stream(ctx: RequestContext) -> None:
                 await _send_control_event(event)
                 continue
             outcome_tracker.observe(event)
+            if governed_turn is not None:
+                if _is_non_body_governance_event(event):
+                    keepalive.notify_activity(terminal=event.is_complete)
+                    if not await _emit_event(event):
+                        return
+                    continue
+                ev_size = _estimate_event_bytes(event)
+                if len(buffered_events) >= _GOVERNED_MAX_BUFFER_EVENTS or (buffered_bytes + ev_size) > _GOVERNED_MAX_BUFFER_BYTES:
+                    buffer_overflow = True
+                    break
+                buffered_events.append(event)
+                buffered_bytes += ev_size
+                keepalive.notify_activity(terminal=event.is_complete)
+                continue
             await services.persist_repeated_session_question(event, resume_state)
             chunk_count += 1
             # 通知 keepalive 有真实 chunk 发送，重置空闲计时。
@@ -204,15 +372,75 @@ async def handle_stream(ctx: RequestContext) -> None:
                 return
         if resume_state is not None and resume_state.waiting_user:
             outcome_tracker.waiting_user = True
-        resume_outcome = outcome_tracker.outcome()
-        resume_error = (
-            outcome_tracker.error
-            if resume_outcome == "failed"
-            else outcome_tracker.unconfirmed_error()
-            if resume_outcome == "unknown"
-            else ""
-        )
+        if buffer_overflow:
+            resume_outcome = "failed"
+            resume_error = "governed output buffer exceeded"
+        else:
+            resume_outcome = outcome_tracker.outcome()
+            resume_error = (
+                outcome_tracker.error
+                if resume_outcome == "failed"
+                else outcome_tracker.unconfirmed_error()
+                if resume_outcome == "unknown"
+                else ""
+            )
+        if governed_turn is not None:
+            grant = await main_chat_gate.finish_chat_turn(
+                governed_turn,
+                resume_outcome,
+                request_id=request.request_id,
+            )
+            governed_settled = True
+            if buffer_overflow or not grant.allowed:
+                buffered_events.clear()
+                await ctx.sink.send_response(AgentResponse(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    ok=False,
+                    payload={
+                        "code": "GOVERNANCE_OUTPUT_LIMIT" if buffer_overflow else "GOVERNANCE_DELIVERY_DENIED",
+                        "error": "本次结果暂时无法展示",
+                        "message": "本次结果暂时无法展示",
+                        "detail_key": "genesisGovernance.deliveryDenied",
+                        "recoverable": False,
+                    },
+                    metadata=request.metadata,
+                ))
+                return
+            if resume_outcome != "succeeded":
+                # Never flush buffered body content on failed, cancelled, unknown, or waiting_user;
+                # only forward non-content error/status frames so the client exits processing cleanly.
+                safe_events = [ev for ev in buffered_events if _is_terminal_status_or_error_event(ev)]
+                buffered_events.clear()
+                try:
+                    for event in safe_events:
+                        if not await _emit_event(event):
+                            return
+                except (WebSocketConnectionClosed, TransportClosed):
+                    logger.info(
+                        "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
+                        request.request_id,
+                    )
+                return
+            if grant.handle:
+                _attach_governance_receipt_handle(buffered_events, grant.handle)
+            try:
+                for event in buffered_events:
+                    if not await _emit_event(event):
+                        return
+            except (WebSocketConnectionClosed, TransportClosed):
+                logger.info(
+                    "[AgentWebSocketServer] 流式响应停止，WebSocket 已关闭: request_id=%s",
+                    request.request_id,
+                )
+                return
     finally:
+        if governed_turn is not None:
+            from jiuwenswarm.genesis_governance import main_chat_gate as _gate
+
+            if not governed_settled:
+                await _gate.abandon_chat_turn(governed_turn)
+            _gate.release_chat_turn(governed_turn)
         try:
             # 尽早阻止新的 keepalive；Runtime 清理仍先完成，以尽快释放其资源。
             keepalive.signal_stop()

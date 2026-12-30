@@ -25,7 +25,20 @@ def _allow_insecure_http() -> bool:
     )
 
 
+def _is_oauth_disabled() -> bool:
+    try:
+        from jiuwenswarm.genesis_platform_hub import private_hub_locked
+
+        if private_hub_locked():
+            return True
+    except Exception:
+        return True
+    return os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode"
+
+
 def _hub_base() -> str:
+    if _is_oauth_disabled():
+        raise ValueError("SkillHub OAuth is disabled in private hub mode")
     base = (
         os.getenv("SKILLHUB_OAUTH_BASE_URL")
         or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
@@ -56,7 +69,7 @@ def _prune() -> None:
 
 
 def start(provider: str, host: str) -> tuple[int, dict]:
-    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+    if _is_oauth_disabled():
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     if provider not in _PROVIDERS:
         return 400, {"error": "invalid_provider"}
@@ -78,6 +91,8 @@ def start(provider: str, host: str) -> tuple[int, dict]:
 
 
 def complete(query: dict[str, str]) -> tuple[int, dict]:
+    if _is_oauth_disabled():
+        return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     flow = query.get("flow", "")
     provider = query.get("oauth_provider", "")
     with _lock:
@@ -129,7 +144,7 @@ def complete(query: dict[str, str]) -> tuple[int, dict]:
 
 
 def result(flow: str, claim: str) -> tuple[int, dict]:
-    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+    if _is_oauth_disabled():
         return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     with _lock:
         _prune()

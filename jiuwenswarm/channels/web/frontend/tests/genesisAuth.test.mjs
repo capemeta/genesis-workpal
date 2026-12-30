@@ -13,6 +13,12 @@ import {
   extractEndpointDisplay,
 } from '../node_modules/.cache/genesis-auth/auth/genesisAuthConfigModel.mjs';
 import { useGenesisModelsStore } from '../node_modules/.cache/genesis-auth/models/useGenesisModelsStore.mjs';
+import {
+  resetGovernanceModeForTest,
+  setGovernanceStatusSnapshot,
+  shouldHideLocalCustomModels,
+  subscribeGovernanceRefresh,
+} from '../node_modules/.cache/genesis-auth/governance/governanceStatus.mjs';
 import { useGenesisSkillsStore } from '../node_modules/.cache/genesis-auth/skills/useGenesisSkillsStore.mjs';
 
 function deferred() {
@@ -535,4 +541,67 @@ test('diagnostic snapshot formats sanitized summary and resetConfig calls DELETE
   assert.equal(calledUrl, '/api/genesis/auth/config');
   assert.equal(calledMethod, 'DELETE');
   assert.equal(useGenesisAuthStore.getState().config?.has_local_overrides, false);
+});
+
+test('governance status hides local custom models only in enforced managed states and catalog wakes governance', async (t) => {
+  setupWindow(t);
+  resetGovernanceModeForTest();
+  t.after(() => {
+    resetGovernanceModeForTest();
+  });
+
+  assert.equal(shouldHideLocalCustomModels(), false);
+
+  setGovernanceStatusSnapshot({ managed: true, state: 'verifying' });
+  assert.equal(shouldHideLocalCustomModels(), false);
+
+  setGovernanceStatusSnapshot({ managed: true, state: 'observe_only' });
+  assert.equal(shouldHideLocalCustomModels(), false);
+
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'ready',
+    allow_personal_pool: true,
+    local_custom_models_blocked: false,
+  });
+  assert.equal(shouldHideLocalCustomModels(), false);
+
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'ready',
+    allow_personal_pool: false,
+    local_custom_models_blocked: true,
+  });
+  assert.equal(shouldHideLocalCustomModels(), true);
+
+  setGovernanceStatusSnapshot({ managed: false, state: 'ordinary' });
+  assert.equal(shouldHideLocalCustomModels(), false);
+
+  let wakeupCount = 0;
+  const unsubscribe = subscribeGovernanceRefresh(() => {
+    wakeupCount += 1;
+  });
+  t.after(unsubscribe);
+
+  t.mock.method(globalThis, 'fetch', () =>
+    Promise.resolve(
+      Response.json({
+        authenticated: true,
+        gateway_ready: false,
+        tenant_name: '默认租户',
+        models: [],
+        quota: null,
+        synced_at: Date.now() / 1000,
+        error: {
+          code: 'GOVERNANCE_NOT_READY',
+          message: '受管组织策略同步中',
+          hint: '请稍后重试',
+          recoverable: true,
+        },
+      }),
+    ),
+  );
+
+  await useGenesisModelsStore.getState().fetchCatalog();
+  assert.equal(wakeupCount, 1);
 });

@@ -1,43 +1,68 @@
-"""启元私有 Hub 接入策略（独立模块，默认不改变上游 Hub 行为）。
+"""Genesis private Hub policy facade backed by the unified ``genesis_env`` contract.
 
-仅在显式配置时生效：
-- ``TEAM_SKILLS_HUB_BASE_URL`` 指向启元 Platform 私有 Hub 基址；
-- ``GENESIS_PRIVATE_HUB_LOCK=1`` 时强制要求私有基址，禁止空白配置回退公网默认；
-- ``GENESIS_HUB_SOURCE_ID`` 覆盖安装台账来源标识，默认按基址判定 genesis-platform / openjiuwen-hub；
-- ``GENESIS_WORKPAL_EDITION`` 声明客户端版别（personal/enterprise），缺失按 personal 保守封顶；
-- ``GENESIS_WORKPAL_VERSION`` / ``GENESIS_WORKPAL_PLATFORM`` 可选，随 X-WorkPal-* 请求头上报。
+Provides a thin, backwards-compatible adapter consumed by HubClient,
+HubPackageDownloader, SkillManager, SwarmSkillHub, and SwarmConnectorHub.
 """
+
 from __future__ import annotations
 
 import os
 import platform
 import sys
+from urllib.parse import urlsplit
 
-PUBLIC_HUB_DEFAULT_BASE_URL = "https://swarmskills.openjiuwen.com"
-_PRIVATE_SOURCE_ID = "genesis-platform"
-_LEGACY_SOURCE_ID = "openjiuwen-hub"
-_TRUTHY = {"1", "true", "yes", "on", "enabled"}
+from jiuwenswarm.genesis_env.bridge import (
+    is_trusted_genesis_endpoint,
+    resolve_hub_asset_url,
+)
+from jiuwenswarm.genesis_env.loader import load_genesis_environment
+from jiuwenswarm.genesis_env.schema import (
+    BLOCKED_PUBLIC_HUB_HOSTS,
+    GenesisEnvError,
+    LEGACY_HUB_SOURCE_ID,
+    PRIVATE_HUB_SOURCE_ID,
+    PUBLIC_HUB_DEFAULT_BASE_URL,
+)
+
 
 
 class PrivateHubPolicyError(RuntimeError):
-    """企业策略锁定私有 Hub 时，拒绝回退公网默认地址。"""
+    """Raised when private Hub policy rejects falling back to public defaults."""
 
 
-def _truthy(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in _TRUTHY
+def _is_public_hub_url(url: str) -> bool:
+    cleaned = str(url or "").strip().rstrip("/")
+    if not cleaned:
+        return True
+    if cleaned == PUBLIC_HUB_DEFAULT_BASE_URL:
+        return True
+    host = (urlsplit(cleaned).hostname or "").strip().lower()
+    return host in BLOCKED_PUBLIC_HUB_HOSTS
 
 
 def private_hub_locked() -> bool:
-    return _truthy("GENESIS_PRIVATE_HUB_LOCK")
+    env = load_genesis_environment(strict=True)
+    return env.network.private_hub_lock or env.is_private
 
 
 def configured_base_url() -> str:
+    env = load_genesis_environment(strict=True)
+    hub_url = env.endpoints.hub_base_url.strip().rstrip("/")
+    if hub_url:
+        return hub_url
     return (os.getenv("TEAM_SKILLS_HUB_BASE_URL") or "").strip().rstrip("/")
 
 
 def is_private_hub_configured() -> bool:
     base = configured_base_url()
-    return bool(base) and base != PUBLIC_HUB_DEFAULT_BASE_URL
+    return bool(base) and not _is_public_hub_url(base)
+
+
+def is_trusted_genesis_hub_url(url: str) -> bool:
+    """Return True only when *url* matches the configured private Genesis Hub."""
+    if not url or _is_public_hub_url(url):
+        return False
+    return is_trusted_genesis_endpoint(url, kind="hub")
 
 
 def resolve_base_url(
@@ -45,22 +70,80 @@ def resolve_base_url(
     *,
     default: str = PUBLIC_HUB_DEFAULT_BASE_URL,
 ) -> str:
-    raw = (override or configured_base_url() or default).strip().rstrip("/")
-    if private_hub_locked() and (not raw or raw == PUBLIC_HUB_DEFAULT_BASE_URL):
-        raise PrivateHubPolicyError("企业策略锁定私有 Hub：必须配置 TEAM_SKILLS_HUB_BASE_URL，禁止回退公网默认")
+    """Resolve the active Hub base URL while enforcing private Hub lock.
+
+    Package defaults (e.g. swarm_skill_hub/config.yaml pointing to the public
+    OpenJiuwen Hub) must never override a configured private Genesis Hub.
+    """
+    try:
+        configured = configured_base_url()
+    except GenesisEnvError as exc:
+        raise PrivateHubPolicyError(exc.code) from exc
+    cleaned_override = str(override or "").strip().rstrip("/")
+    locked = private_hub_locked()
+
+    if cleaned_override:
+        if _is_public_hub_url(cleaned_override):
+            if configured and not _is_public_hub_url(configured):
+                return configured
+            if locked:
+                raise PrivateHubPolicyError(
+                    "企业策略锁定私有 Hub：禁止回退公网 Hub 地址，请配置 genesis-env.json 的 base_url 或 TEAM_SKILLS_HUB_BASE_URL",
+                )
+        raw = cleaned_override
+    else:
+        raw = (configured or default).strip().rstrip("/")
+
+    if locked and raw and not _is_public_hub_url(raw) and raw != configured:
+        raise PrivateHubPolicyError("Hub endpoint is outside the configured private market")
+    if locked and (not raw or _is_public_hub_url(raw)):
+        raise PrivateHubPolicyError(
+            "企业策略锁定私有 Hub：必须配置私有 Hub 地址，禁止回退公网默认",
+        )
     return raw
 
 
+def effective_download_hosts(extra_endpoint: str = "") -> tuple[str, ...]:
+    """Return the active download host allowlist from ``genesis_env``."""
+    env = load_genesis_environment(strict=True)
+    hosts: list[str] = list(env.effective_download_hosts)
+    if extra_endpoint and not private_hub_locked():
+        host = (urlsplit(str(extra_endpoint).strip()).hostname or "").strip().lower()
+        if host and host not in hosts:
+            hosts.insert(0, host)
+    return tuple(hosts)
+
+
+def resolve_hub_download_url(raw_url: str, *, base_url: str = "") -> str:
+    """Resolve a relative Hub download_url against the active Hub origin."""
+    return resolve_hub_asset_url(raw_url, base_url=base_url)
+
+
+def allow_private_http() -> bool:
+    env = load_genesis_environment(strict=True)
+    return env.network.allow_private_http
+
+
+def third_party_skill_sources_enabled() -> bool:
+    env = load_genesis_environment(strict=True)
+    return env.network.third_party_skill_sources
+
+
+def external_diagram_render_enabled() -> bool:
+    env = load_genesis_environment(strict=True)
+    return env.network.external_diagram_render
+
+
 def hub_source_id() -> str:
-    override = os.getenv("GENESIS_HUB_SOURCE_ID", "").strip()
-    if override:
-        return override
-    return _PRIVATE_SOURCE_ID if is_private_hub_configured() else _LEGACY_SOURCE_ID
+    env = load_genesis_environment(strict=True)
+    if env.hub.source_id:
+        return env.hub.source_id
+    return PRIVATE_HUB_SOURCE_ID if is_private_hub_configured() else LEGACY_HUB_SOURCE_ID
 
 
 def workpal_edition() -> str:
-    raw = os.getenv("GENESIS_WORKPAL_EDITION", "").strip().lower()
-    return raw if raw in {"personal", "enterprise"} else "personal"
+    env = load_genesis_environment(strict=True)
+    return env.hub.edition
 
 
 def workpal_platform() -> str:
@@ -77,18 +160,18 @@ def workpal_platform() -> str:
 
 
 def genesis_access_token() -> str:
-    """复用 WorkPal 既有启元登录会话令牌（企业版读写网关货架/投稿用）；不可用时返回空串。"""
+    """Reuse WorkPal's Genesis OIDC access token when signed in; empty otherwise."""
     try:
         from jiuwenswarm.genesis_auth.oidc import get_genesis_auth_service
 
         token = get_genesis_auth_service().get_valid_access_token()
         return str(token or "").strip()
-    except Exception:  # noqa: BLE001 - 未登录或认证模块不可用时按匿名处理
+    except Exception:  # noqa: BLE001 - treat as anonymous when not signed in
         return ""
 
 
 def hub_client_headers() -> dict[str, str]:
-    """随 Hub 请求上报的客户端声明头；服务端只会据此压低、不会据此扩权。"""
+    """Client declaration headers attached to Hub requests; server only caps privileges."""
     headers = {
         "X-WorkPal-Edition": workpal_edition(),
         "X-WorkPal-Platform": workpal_platform(),

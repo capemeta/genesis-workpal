@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isEnterprise } from '../../edition';
 import { LoaderCircle } from 'lucide-react';
 
 import { useTranslation } from 'react-i18next';
 import { type AgentCatalogItem, type RequestStatus } from '../../features/agentManagement';
 import { getAgentAvatarUrl } from '../../features/agentManagement';
-import { CategoryTabs, EmptyState, PageCard } from '../ui';
+import { CategoryTabs, EmptyState, PageCard, type EntityHeaderTag } from '../ui';
 // 深引入而非 ../ui barrel：本组件被 agent-management-layout 测试以 esbuild 独立打包
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
+import { createOriginHeaderTag } from '../../genesis/marketplace/AssetOriginBadge';
+import { AssetOriginFilter } from '../../genesis/marketplace/AssetOriginFilter';
+import {
+  countItemsByOrigin,
+  matchesOriginFilter,
+  type AssetOriginFilterValue,
+} from '../../genesis/marketplace/assetProvenance';
 import ReminderIcon from '../../assets/agent-management/remind.svg?react';
 
 /** 首批渲染数量；触底后每批追加同数量（目录由 listCatalog 一次性载入内存，这里做增量展示）。 */
@@ -61,23 +68,31 @@ export function CatalogPage({
 }: CatalogPageProps) {
   const { t } = useTranslation();
   const isMine = scope === 'mine';
+  const [originFilter, setOriginFilter] = useState<AssetOriginFilterValue>('all');
+  const originCounts = useMemo(() => countItemsByOrigin(items), [items]);
+  const filteredItems = useMemo(
+    () => (isMine ? items : items.filter((item) => matchesOriginFilter(item, originFilter))),
+    [isMine, items, originFilter],
+  );
   const [visibleCount, setVisibleCount] = useState(CATALOG_BATCH_SIZE);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const catalogSentinelRef = useRef<HTMLDivElement | null>(null);
-  const hasMore = visibleCount < items.length;
-  const pageItems = items.slice(0, visibleCount);
-  const isEmpty = status === 'success' && totalItems === 0;
-  const hasQuery = query.trim().length > 0 || Boolean(category) || installation !== 'all';
+  const hasMore = visibleCount < filteredItems.length;
+  const pageItems = filteredItems.slice(0, visibleCount);
+  const isEmpty = status === 'success' && (isMine ? totalItems === 0 : filteredItems.length === 0);
+  const hasQuery = query.trim().length > 0 || Boolean(category) || installation !== 'all' || originFilter !== 'all';
 
   // 切换作用域/分类/搜索词/安装态筛选后回到首批（父组件按这些条件重建 items 数组，
   // 依赖 items 即可覆盖全部筛选路径），与 GroupCatalogPage 的重置行为一致
   useEffect(() => {
     setVisibleCount(CATALOG_BATCH_SIZE);
-  }, [items]);
+  }, [filteredItems]);
 
   const appendNextBatch = useCallback(() => {
-    setVisibleCount((count) => (count < items.length ? Math.min(count + CATALOG_BATCH_SIZE, items.length) : count));
-  }, [items.length]);
+    setVisibleCount((count) =>
+      count < filteredItems.length ? Math.min(count + CATALOG_BATCH_SIZE, filteredItems.length) : count,
+    );
+  }, [filteredItems.length]);
 
   // 时间戳节流：滚动/IntersectionObserver 高频触发，100ms 内只允许追加一次。
   const lastAppendAtRef = useRef(0);
@@ -125,7 +140,7 @@ export function CatalogPage({
   return (
     <>
       {!isMine ? (
-        <div className="page-shell agent-management-toolbar">
+        <div className="page-shell agent-management-toolbar flex flex-col gap-2">
           <CategoryTabs
             items={[
               { value: '', label: t('agentManagement.categoryAll') },
@@ -136,6 +151,12 @@ export function CatalogPage({
             ]}
             value={category}
             onChange={onCategoryChange}
+          />
+          <AssetOriginFilter
+            value={originFilter}
+            onChange={setOriginFilter}
+            counts={originCounts}
+            testId="agent-management-origin-filter"
           />
         </div>
       ) : null}
@@ -197,9 +218,12 @@ export function CatalogPage({
 
                 const avatar = { name: item.displayName, iconUrl: avatarUrl, testId: 'agent-management-card-avatar' };
 
-                const labelTags: string[] | undefined = item.tags.length > 0
-                  ? item.tags.map(tg => tg.label)
-                  : undefined;
+                const originTag = item.source !== 'local' ? createOriginHeaderTag(item, t) : null;
+                const combinedTags: EntityHeaderTag[] = [
+                  ...(originTag ? [originTag] : []),
+                  ...item.tags.map((tg) => tg.label),
+                ];
+                const labelTags: EntityHeaderTag[] | undefined = combinedTags.length > 0 ? combinedTags : undefined;
 
                 const defaultButton = item.installed
                   ? {

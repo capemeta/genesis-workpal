@@ -414,6 +414,8 @@ def is_stateless_method_request(request: AgentRequest) -> bool:
         ReqMethod.ASSETS_EXPORT,
         ReqMethod.ASSETS_IMPORT,
         ReqMethod.ASSETS_STAGE_LOCAL,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
     ):
         return True
     return request.req_method is not None and request.req_method.value.startswith(

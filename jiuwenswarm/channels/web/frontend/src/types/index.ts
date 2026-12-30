@@ -201,12 +201,41 @@ export interface ModelEntry {
     provider_code?: string;
     provider_name?: string;
     resource_scope?: 'tenant' | 'user';
+    model_type?: 'chat' | 'vision' | 'image' | 'video';
     is_org_default?: boolean;
     is_personal_default?: boolean;
     supports_stream?: boolean;
     supports_tools?: boolean;
+    capabilities?: string[];
+    supports_multimodal?: boolean;
+    supports_vision_input?: boolean;
+    supports_audio_input?: boolean;
+    supports_audio_output?: boolean;
+    supports_video_input?: boolean;
+    supports_reference_image?: boolean;
     context_window?: number | null;
+    max_input_tokens?: number | null;
+    max_output_tokens?: number | null;
+    supports_reasoning?: boolean;
+    reasoning_mode?: string;
     tenant_name?: string;
+    billing_badge?: {
+      pricing_source: 'tenant_override' | 'platform_inherited' | 'unpriced';
+      billing_mode?: 'free' | 'token' | 'per_image' | 'per_second' | 'per_request' | 'hybrid' | null;
+      multiplier_bps?: number | null;
+      multiplier_label?: string | null;
+      multiplier_source?: 'auto' | 'manual' | 'free' | null;
+      promo_label?: string | null;
+      tone: 'emerald' | 'sky' | 'amber' | 'violet' | 'slate';
+      is_free: boolean;
+      is_priced: boolean;
+      credit_unit_name: string;
+      base_multiplier_bps?: number | null;
+      base_multiplier_label?: string | null;
+      price_status?: 'normal' | 'discounted' | 'free_promo' | 'peak' | string;
+      promo_detail?: string | null;
+      schedule_hint?: string | null;
+    } | null;
   };
 }
 

@@ -373,7 +373,16 @@
     "pausedReadOnly": "已暂停，当前无法继续。请先核对业务页面，再决定是否重新运行。",
     "stepProgress": "已记录步骤 {{done}}，未核验步骤 {{remaining}}。",
     "evidenceChanged": "运行记录缺失或已变化，无法核验。请先核对业务页面，再重新试跑。",
-    "catalogUnavailable": "暂时无法连接启元平台应用目录以核验应用权限，当前会话已保留，请稍后重试。"
+    "catalogUnavailable": "暂时无法连接启元平台应用目录以核验应用权限，当前会话已保留，请稍后重试。",
+    "governanceDeliveryDenied": "本次结果暂时无法展示。",
+    "governanceNotExecuted": "本次任务未执行，请稍后重试。",
+    "governancePolicyDenied": "当前组织策略未开放此操作，任务未执行。",
+    "governanceAuthRequired": "登录状态已失效，请重新登录。",
+    "governanceApplicationRequired": "受管模式仅支持当前组织目录中的获准应用。",
+    "governanceRequestConflict": "同一请求标识对应不同内容，请重新发起。",
+    "governanceRequestClosed": "该请求已处理，请勿重复提交。",
+    "governanceUpgradeRequired": "当前客户端版本过低，请升级后再使用。",
+    "governanceResultUnknown": "暂时无法确认执行结果，请勿重复提交。"
   },
   "workbenchProbe": {
     "checking": "正在核对分页控件，尚未采用建议…",
@@ -5952,6 +5961,7 @@
     }
   },
   "skills": {
+    "thirdPartySourceDisabled": "当前部署已关闭第三方技能源。",
     "inventoryBusy": "技能目录正在被其他操作占用，请稍后重试。",
     "title": "技能",
     "subtitle": "管理并安装智能体可用的技能。",
@@ -6012,7 +6022,9 @@
       "data-science-research": "数据与科研",
       "compliance-legal": "合规与法律",
       "lifestyle-health": "生活与健康",
-      "finance-wealth": "金融与理财"
+      "finance-wealth": "金融与理财",
+      "business-operations": "商业运营",
+      "education-training": "教育教学"
     },
     "enable": "启用",
     "disable": "禁用",
@@ -6113,7 +6125,6 @@
       "placeholderSha256": "打包完成后显示 64 位小写十六进制",
       "noticeText": "技能将会被发布到 JiuwenHub。",
       "noticeView": "去查看",
-      "noticeUrl": "https://swarmskills.openjiuwen.com/?type=swarmskill",
       "errorNameTooLong": "名称不能超过 {{max}} 个字符",
       "errorInvalidName": "名称须以小写字母开头，仅含小写字母、数字和连字符",
       "errorInvalidVersion": "版本号格式应为 x.y.z（如 1.0.0）",
@@ -6826,13 +6837,20 @@
       "Custom": "自定义",
       "Other": "其他",
       "Office Productivity": "办公效率",
+      "Office & Productivity": "办公效率",
       "Software Development": "软件开发",
       "Data Science & Research": "数据与科研",
       "Multimodal & Media": "多模态媒体",
       "Content Creation": "内容创作",
       "Lifestyle & Health": "生活与健康",
       "Finance & Wealth Management": "金融与理财",
-      "Compliance & Legal": "合规与法律"
+      "Finance & Wealth": "金融与理财",
+      "Compliance & Legal": "合规与法律",
+      "Business & Operations": "商业运营",
+      "Education & Training": "教育教学",
+      "education": "教育教学",
+      "legal": "合规与法律",
+      "engineering": "软件开发"
     },
     "actions": {
       "working": "处理中",
@@ -7573,9 +7591,18 @@
       "openRecovery": "打开同源恢复",
       "directNote": "已获准使用自有直发自动更新；下载、校验与交接由受信更新模块执行，下载完成或启动安装器均不代表安装成功。",
       "download": "下载更新",
+      "downloading": "正在下载更新包…",
+      "downloadSpeed": "{{speed}}/s",
+      "verifiedReady": "安装包已通过完整性与签名复核，可随时保存工作并重启安装。",
+      "waitWindow": "当前不在企业允许的维护时间窗内，系统将在下一个维护窗口自动复查。",
+      "contactIt": "当前更新策略由企业 IT 统一托管，请联系管理员协助升级。",
+      "deadline": "安全升级截止时间：{{deadline}}",
       "install": "交接并安装",
       "cancel": "取消更新",
-      "systemNote": "已获准通过系统包管理器更新；请在系统软件更新中确认并安装，WorkPal 不会自行提权、修改系统源或替换系统文件。"
+      "systemNote": "已获准通过系统包管理器更新；请在系统软件更新中确认并安装，WorkPal 不会自行提权、修改系统源或替换系统文件。",
+      "healthHealthy": "上次更新（构建 #{{build}}）已在重启后完成健康自检，当前运行正常。",
+      "healthUncertain": "上次更新结果待核实（{{blockers}}），请核对版本或使用同源恢复入口。",
+      "identitySectionTitle": "本机安装身份与更新通道"
     }
   },
   "updatePanel": {
@@ -8117,7 +8144,9 @@
       "Lifestyle & Health": "生活与健康",
       "Finance & Wealth Management": "金融与理财",
       "Finance & Wealth": "金融与理财",
-      "Compliance & Legal": "合规与法律"
+      "Compliance & Legal": "合规与法律",
+      "Business & Operations": "商业运营",
+      "Education & Training": "教育教学"
     },
     "search": {
       "plugin": "搜索插件",
@@ -11732,5 +11761,57 @@
     "wpsTooltip": "打开 WPS Office",
     "wpsNotInstalled": "未检测到本机安装的 WPS Office",
     "wpsOpenFailed": "启动 WPS Office 失败，请重试"
+  },
+  "genesisGovernance": {
+    "noticeTitle": "组织托管与安全审计告知",
+    "preNoticeTitle": "登录前数据采集告知",
+    "purpose": "处理目的",
+    "scope": "采集范围",
+    "recipients": "接收方",
+    "retention": "保留期限",
+    "controller": "责任主体",
+    "contact": "联系方式",
+    "rights": "权利渠道",
+    "ack": "我已阅读并确认告知",
+    "acking": "正在确认…",
+    "ackFailed": "告知确认未成功，请稍后重试。",
+    "preNoticeDismiss": "我已知悉",
+    "defer": "稍后处理",
+    "declineAndSignOut": "暂不同意并退出账号",
+    "managedByOrg": "由企业组织管理",
+    "viewNotice": "查看说明",
+    "closeInfo": "我知道了",
+    "backOut": "暂不登录",
+    "taskNotExecuted": "本次任务未执行，请稍后重试",
+    "taskPolicyDenied": "当前组织策略未开放此操作，任务未执行",
+    "authRequired": "登录状态已失效，请重新登录",
+    "requestConflict": "同一请求标识对应不同内容，请重新发起",
+    "requestDuplicate": "该请求已处理，请勿重复提交",
+    "requestInProgress": "该请求正在处理中，请勿重复提交",
+    "upgradeRequired": "当前客户端版本过低，请升级后再使用",
+    "surfaceNotCovered": "受管模式当前不支持此渠道或任务入口",
+    "deliveryDenied": "本次结果暂时无法展示",
+    "resultUnknown": "暂时无法确认执行结果，请勿重复提交",
+    "state": {
+      "verifying": "正在核实登录身份…",
+      "login_pending": "已登录，设备信息待同步",
+      "notice_required": "需要确认组织告知",
+      "paused": "受管策略已暂停，受管任务暂不可用",
+      "replay_only": "当前仅允许旧任务收尾",
+      "restricted": "受管配置受限，无法开展受管工作",
+      "blocked": "受管组织策略暂不可用"
+    },
+    "error": {
+      "AUDIT_SCOPE_MISSING": "当前登录缺少审计授权，请重新登录",
+      "TENANT_NOT_APPROVED": "当前组织未纳入受管范围",
+      "UPGRADE_REQUIRED": "当前版本低于组织要求的最低构建，请升级后重试",
+      "LOGIN_REQUIRED": "登录已失效，请重新登录",
+      "PROFILE_CHANGED": "组织采集档案已变更，请重新登录",
+      "LOGIN_WINDOW_EXPIRED": "登录时间超过设备同步时限，请重新登录",
+      "POLICY_UNAVAILABLE": "受管策略暂不可用，请稍后重试",
+      "IDENTITY_UNVERIFIED": "正在核实平台账号信息…",
+      "OS_PROTECTION_UNAVAILABLE": "本机凭据保护设施不可用，受管模式已停用",
+      "MANAGED_TARGET_MISMATCH": "受管部署目标与登录配置不一致"
+    }
   }
 }

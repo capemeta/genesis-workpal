@@ -39,6 +39,7 @@ import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisLoginDialog.css';
 
 const CORE_ENDPOINT_KEYS: readonly GenesisAuthConfigEditableKey[] = [
+  'base_url',
   'auth_issuer',
   'platform_base_url',
 ];
@@ -98,11 +99,13 @@ export function GenesisLoginDialog() {
   const resetConfig = useGenesisAuthStore((s) => s.resetConfig);
   const probeConnectivity = useGenesisAuthStore((s) => s.probeConnectivity);
 
+  const [baseUrl, setBaseUrl] = useState('');
   const [authIssuer, setAuthIssuer] = useState('');
   const [platformBaseUrl, setPlatformBaseUrl] = useState('');
   const [assistantWebUrl, setAssistantWebUrl] = useState('');
   const [studioWebUrl, setStudioWebUrl] = useState('');
   const [adminWebUrl, setAdminWebUrl] = useState('');
+  const [portalWebUrl, setPortalWebUrl] = useState('');
   const [clientId, setClientId] = useState('');
   const [scopes, setScopes] = useState('');
   const [redirectUri, setRedirectUri] = useState('');
@@ -120,11 +123,13 @@ export function GenesisLoginDialog() {
 
   useEffect(() => {
     if (!config) return;
+    setBaseUrl(config.base_url ?? '');
     setAuthIssuer(config.auth_issuer);
     setPlatformBaseUrl(config.platform_base_url);
     setAssistantWebUrl(config.assistant_web_url);
     setStudioWebUrl(config.studio_web_url);
     setAdminWebUrl(config.admin_web_url ?? '');
+    setPortalWebUrl(config.portal_web_url ?? '');
     setClientId(config.client_id);
     setScopes(config.scopes);
     setRedirectUri(config.redirect_uri);
@@ -171,21 +176,25 @@ export function GenesisLoginDialog() {
 
   const draft: GenesisAuthConfigDraft = useMemo(
     () => ({
+      base_url: baseUrl,
       auth_issuer: authIssuer,
       platform_base_url: platformBaseUrl,
       assistant_web_url: assistantWebUrl,
       studio_web_url: studioWebUrl,
       admin_web_url: adminWebUrl,
+      portal_web_url: portalWebUrl,
       client_id: clientId,
       scopes,
       redirect_uri: redirectUri,
     }),
     [
+      baseUrl,
       authIssuer,
       platformBaseUrl,
       assistantWebUrl,
       studioWebUrl,
       adminWebUrl,
+      portalWebUrl,
       clientId,
       scopes,
       redirectUri,
@@ -222,6 +231,8 @@ export function GenesisLoginDialog() {
     if (src === 'override') return t('genesis.auth.sourceOverride');
     if (src === 'env') return t('genesis.auth.sourceEnv');
     if (src === 'packaged') return t('genesis.auth.sourcePackaged');
+    if (src === 'bootstrap') return t('genesis.auth.sourceBootstrap');
+    if (src === 'derived') return t('genesis.auth.sourceDerived');
     return t('genesis.auth.sourceDefault');
   };
 
@@ -292,9 +303,12 @@ export function GenesisLoginDialog() {
   };
 
   const handleProbe = () => {
+    const trimmedBase = baseUrl.trim();
+    const baseChanged = trimmedBase !== (config?.base_url ?? '').trim();
     void probeConnectivity({
-      auth_issuer: authIssuer || config?.auth_issuer,
-      platform_base_url: platformBaseUrl || config?.platform_base_url,
+      base_url: trimmedBase || undefined,
+      auth_issuer: baseChanged ? undefined : authIssuer || config?.auth_issuer,
+      platform_base_url: baseChanged ? undefined : platformBaseUrl || config?.platform_base_url,
       client_id: clientId || config?.client_id,
     });
   };
@@ -733,13 +747,23 @@ export function GenesisLoginDialog() {
                       {standardEndpointOpen ? (
                         <form className="genesis-auth-disclosure__body" onSubmit={handleSaveConfig}>
                           <label className="genesis-auth-field">
+                            {renderFieldHeader(t('genesis.auth.fieldBaseUrl'), 'base_url')}
+                            <input
+                              type="url"
+                              value={baseUrl}
+                              onChange={(e) => setBaseUrl(e.target.value)}
+                              placeholder="https://ai.example.com"
+                            />
+                            <span className="genesis-auth-field__hint">{t('genesis.auth.fieldBaseUrlHint')}</span>
+                          </label>
+                          <label className="genesis-auth-field">
                             {renderFieldHeader(t('genesis.auth.fieldAuthIssuer'), 'auth_issuer')}
                             <input
                               type="url"
                               value={authIssuer}
                               onChange={(e) => setAuthIssuer(e.target.value)}
                               placeholder="https://auth.example.com/genesis-auth"
-                              required
+                              required={!baseUrl.trim()}
                             />
                           </label>
                           <label className="genesis-auth-field">
@@ -794,6 +818,17 @@ export function GenesisLoginDialog() {
                   <div className="genesis-auth-form-section">
                     <div className="genesis-auth-form-section__title">{t('genesis.auth.sectionCoreEndpoints')}</div>
                     <label className="genesis-auth-field">
+                      {renderFieldHeader(t('genesis.auth.fieldBaseUrl'), 'base_url')}
+                      <input
+                        type="url"
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        placeholder="https://ai.example.com"
+                        disabled={configLocked}
+                      />
+                      <span className="genesis-auth-field__hint">{t('genesis.auth.fieldBaseUrlHint')}</span>
+                    </label>
+                    <label className="genesis-auth-field">
                       {renderFieldHeader(t('genesis.auth.fieldAuthIssuer'), 'auth_issuer')}
                       <input
                         type="url"
@@ -801,7 +836,7 @@ export function GenesisLoginDialog() {
                         onChange={(e) => setAuthIssuer(e.target.value)}
                         placeholder="http://127.0.0.1:9100/genesis-auth"
                         disabled={configLocked}
-                        required
+                        required={!baseUrl.trim()}
                       />
                     </label>
                     <label className="genesis-auth-field">
@@ -840,16 +875,28 @@ export function GenesisLoginDialog() {
                         />
                       </label>
                     </div>
-                    <label className="genesis-auth-field">
-                      {renderFieldHeader(t('genesis.auth.fieldAdminUrl'), 'admin_web_url')}
-                      <input
-                        type="url"
-                        value={adminWebUrl}
-                        onChange={(e) => setAdminWebUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:8103/genesis-admin"
-                        disabled={configLocked}
-                      />
-                    </label>
+                    <div className="genesis-auth-field-grid">
+                      <label className="genesis-auth-field">
+                        {renderFieldHeader(t('genesis.auth.fieldAdminUrl'), 'admin_web_url')}
+                        <input
+                          type="url"
+                          value={adminWebUrl}
+                          onChange={(e) => setAdminWebUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:8103/genesis-admin"
+                          disabled={configLocked}
+                        />
+                      </label>
+                      <label className="genesis-auth-field">
+                        {renderFieldHeader(t('genesis.auth.fieldPortalUrl'), 'portal_web_url')}
+                        <input
+                          type="url"
+                          value={portalWebUrl}
+                          onChange={(e) => setPortalWebUrl(e.target.value)}
+                          placeholder="https://ai.example.com"
+                          disabled={configLocked}
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   <div className="genesis-auth-disclosure">

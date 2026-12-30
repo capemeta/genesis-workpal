@@ -33,13 +33,114 @@ _configure_name_collation()
 CATEGORY_ID_TO_LABEL: dict[str, str] = {
     "software-development": "Software Development",
     "multimodal-media": "Multimodal & Media",
-    "office-productivity": "Office & Productivity",
+    "office-productivity": "Office Productivity",
     "lifestyle-health": "Lifestyle & Health",
     "data-science-research": "Data Science & Research",
-    "finance-wealth": "Finance & Wealth",
+    "finance-wealth": "Finance & Wealth Management",
     "compliance-legal": "Compliance & Legal",
     "content-creation": "Content Creation",
+    "business-operations": "Business & Operations",
+    "education-training": "Education & Training",
 }
+
+_UNCATEGORIZED_TOKENS = frozenset({
+    "",
+    "other",
+    "others",
+    "__other__",
+    "general",
+    "uncategorized",
+    "none",
+    "其他",
+    "其它",
+    "未分类",
+})
+
+_CATEGORY_ALIAS_TO_LABEL: dict[str, str] = {
+    # Canonical ids & official display labels
+    **{k.lower(): v for k, v in CATEGORY_ID_TO_LABEL.items()},
+    **{v.lower(): v for v in CATEGORY_ID_TO_LABEL.values()},
+    # English variants & legacy builtin manifest values
+    "office & productivity": "Office Productivity",
+    "productivity": "Office Productivity",
+    "office": "Office Productivity",
+    "workplace": "Office Productivity",
+    "collaboration": "Office Productivity",
+    "efficiency": "Office Productivity",
+    "engineering": "Software Development",
+    "programming": "Software Development",
+    "coding": "Software Development",
+    "devops": "Software Development",
+    "developer tools": "Software Development",
+    "multimodal media": "Multimodal & Media",
+    "media & design": "Multimodal & Media",
+    "product & design": "Multimodal & Media",
+    "product-design": "Multimodal & Media",
+    "design": "Multimodal & Media",
+    "data & research": "Data Science & Research",
+    "data & science research": "Data Science & Research",
+    "data analysis": "Data Science & Research",
+    "data-analysis": "Data Science & Research",
+    "research": "Data Science & Research",
+    "science": "Data Science & Research",
+    "finance & wealth": "Finance & Wealth Management",
+    "finance": "Finance & Wealth Management",
+    "financial": "Finance & Wealth Management",
+    "legal & compliance": "Compliance & Legal",
+    "legal": "Compliance & Legal",
+    "compliance": "Compliance & Legal",
+    "writing": "Content Creation",
+    "copywriting": "Content Creation",
+    "health": "Lifestyle & Health",
+    "lifestyle": "Lifestyle & Health",
+    "life": "Lifestyle & Health",
+    "business operations": "Business & Operations",
+    "business": "Business & Operations",
+    "marketing": "Business & Operations",
+    "sales": "Business & Operations",
+    "e-commerce": "Business & Operations",
+    "education training": "Education & Training",
+    "education": "Education & Training",
+    "training": "Education & Training",
+    "learning": "Education & Training",
+    # Chinese display names
+    "办公效率": "Office Productivity",
+    "办公与生产力": "Office Productivity",
+    "办公与协作": "Office Productivity",
+    "软件开发": "Software Development",
+    "开发编程": "Software Development",
+    "编程开发": "Software Development",
+    "合规与法律": "Compliance & Legal",
+    "金融与理财": "Finance & Wealth Management",
+    "金融财务": "Finance & Wealth Management",
+    "内容创作": "Content Creation",
+    "多模态媒体": "Multimodal & Media",
+    "多模态与媒体": "Multimodal & Media",
+    "产品与设计": "Multimodal & Media",
+    "数据与科研": "Data Science & Research",
+    "数据分析": "Data Science & Research",
+    "知识研究": "Data Science & Research",
+    "生活与健康": "Lifestyle & Health",
+    "生活服务": "Lifestyle & Health",
+    "商业运营": "Business & Operations",
+    "商业与营销": "Business & Operations",
+    "教育教学": "Education & Training",
+}
+
+
+def normalize_market_category_label(raw: Any) -> str:
+    """Normalize a category id, legacy alias, or Chinese label to its canonical Hub label.
+
+    Uncategorized placeholders ('', 'other', '其他', etc.) collapse to '' so they
+    always merge into the single trailing uncategorized bucket.
+    """
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    lowered = value.lower()
+    if lowered in _UNCATEGORIZED_TOKENS:
+        return ""
+    return _CATEGORY_ALIAS_TO_LABEL.get(lowered, value)
 
 _SOURCE_ALIASES = {
     "built_in": "builtin",
@@ -77,13 +178,13 @@ _OTHER_CATEGORY = "__other__"
 
 
 def resolve_category(raw: Any) -> str:
-    """Map a category id to its display label; other values pass through."""
+    """Map a category id or alias to its canonical display label; uncategorized maps to sentinel."""
     value = str(raw or "").strip()
     if not value or value.lower() == "all":
         return ""
-    if value.lower() == "other":
+    if value.lower() in _UNCATEGORIZED_TOKENS:
         return _OTHER_CATEGORY
-    return CATEGORY_ID_TO_LABEL.get(value.lower(), value)
+    return normalize_market_category_label(value)
 
 
 def normalize_timestamp(value: Any) -> int:
@@ -176,7 +277,7 @@ def card_description(card: Mapping[str, Any]) -> str:
 
 
 def card_category(card: Mapping[str, Any]) -> str:
-    return str(card.get("category") or "").strip()
+    return normalize_market_category_label(card.get("category"))
 
 
 def card_update_time(card: Mapping[str, Any]) -> int:

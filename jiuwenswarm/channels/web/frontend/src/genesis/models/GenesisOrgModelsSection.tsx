@@ -72,8 +72,10 @@ export function GenesisOrgModelsSection({
   if (!authenticated) return null;
 
   const orgLabel = tenantName || session?.user.tenant_name || t('genesis.models.defaultOrgName');
-  const orgModels = models.filter((model) => !isGenesisPersonalModel(model));
-  const personalModels = models.filter((model) => isGenesisPersonalModel(model));
+  // Main Models tab only lists chat models so non-chat media models cannot be set as chat global default.
+  const chatModels = models.filter((model) => !model.model_type || model.model_type === 'chat');
+  const orgModels = chatModels.filter((model) => !isGenesisPersonalModel(model));
+  const personalModels = chatModels.filter((model) => isGenesisPersonalModel(model));
   const showOrgSection = orgModels.length > 0 || personalModels.length === 0;
 
   const handleSync = async () => {
@@ -140,6 +142,21 @@ export function GenesisOrgModelsSection({
             ) : null}
           </div>
           <div className="genesis-org-model-card__meta">
+            {model.supports_vision_input ? (
+              <span className="genesis-org-model-card__cap">
+                <span>{t('genesis.models.capVision')}</span>
+              </span>
+            ) : null}
+            {model.supports_audio_input ? (
+              <span className="genesis-org-model-card__cap">
+                <span>{t('genesis.models.capAudio')}</span>
+              </span>
+            ) : null}
+            {model.supports_video_input ? (
+              <span className="genesis-org-model-card__cap">
+                <span>{t('genesis.models.capVideo')}</span>
+              </span>
+            ) : null}
             {model.supports_tools ? (
               <span className="genesis-org-model-card__cap">
                 <Wrench size={11.5} aria-hidden />

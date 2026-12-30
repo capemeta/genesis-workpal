@@ -1,0 +1,121 @@
+/* Four-tier semantic multiplier & promo pills for WorkPal model pickers */
+.genesis-billing-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 5px;
+}
+
+.genesis-billing-pills--compact {
+  margin-left: 4px;
+  gap: 3px;
+}
+
+.genesis-billing-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+.genesis-billing-pills--compact .genesis-billing-pill {
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.genesis-billing-pill--emerald {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #047857;
+}
+
+.genesis-billing-pill--promo-free {
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.genesis-billing-pill--slate {
+  background: rgba(100, 116, 139, 0.1);
+  border-color: rgba(100, 116, 139, 0.22);
+  color: #475569;
+}
+
+.genesis-billing-pill--violet {
+  background: rgba(139, 92, 246, 0.11);
+  border-color: rgba(139, 92, 246, 0.28);
+  color: #6d28d9;
+}
+
+.genesis-billing-pill--amber {
+  background: rgba(245, 158, 11, 0.13);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #b45309;
+}
+
+.genesis-billing-pill--sky {
+  font-family: inherit;
+  background: rgba(14, 165, 233, 0.11);
+  border-color: rgba(14, 165, 233, 0.28);
+  color: #0369a1;
+}
+
+.genesis-billing-pill--struck {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.2);
+  color: #94a3b8;
+  font-weight: 500;
+  text-decoration: line-through;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--emerald,
+.dark .genesis-billing-pill--emerald {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #6ee7b7;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--slate,
+.dark .genesis-billing-pill--slate {
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.3);
+  color: #cbd5e1;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--violet,
+.dark .genesis-billing-pill--violet {
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.36);
+  color: #c4b5fd;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--amber,
+.dark .genesis-billing-pill--amber {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fcd34d;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--sky,
+.dark .genesis-billing-pill--sky {
+  background: rgba(14, 165, 233, 0.2);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+}
+
+:root[data-theme='dark'] .genesis-billing-pill--struck,
+.dark .genesis-billing-pill--struck {
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(100, 116, 139, 0.26);
+  color: #64748b;
+}

@@ -95,10 +95,9 @@ class AgentHTTPServer:
 
     async def start(self) -> None:
         if self._workbench_only:
-            from jiuwenswarm.genesis_workbench.runtime_bridge import register_workbench_http_routes
+            from jiuwenswarm.server.agent_http_routes import build_workbench_only_http_app
 
-            app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-            register_workbench_http_routes(app)
+            app = build_workbench_only_http_app()
         else:
             app = build_http_app(self._app_services)
         tls_options = {}
@@ -130,6 +129,12 @@ class AgentHTTPServer:
         task = self._task
         self._uvicorn = None
         self._task = None
+        try:
+            from jiuwenswarm.genesis_governance.service import shutdown_governance_service_if_initialized
+
+            shutdown_governance_service_if_initialized()
+        except Exception:  # noqa: BLE001
+            logger.debug("[AgentHTTPServer] governance shutdown skipped", exc_info=True)
         if server is not None:
             server.should_exit = True
         if task is not None:

@@ -260,7 +260,15 @@ async def _execute(
             cast(dict[str, object], params.get("patch"))
         )
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_SELECT_MODEL:
-        return await host.select_model(cast(int, params.get("model_index")))
+        raw_model_id = params.get("model_id")
+        if isinstance(raw_model_id, str) and raw_model_id.strip():
+            return await host.select_model(model_id=raw_model_id.strip())
+        if "model_id" in params and raw_model_id is not None:
+            raise ValueError("model_id must be a non-empty string")
+        raw_model_index = params.get("model_index")
+        if type(raw_model_index) is not int:
+            raise ValueError("model_index must be an integer")
+        return await host.select_model(raw_model_index)
     if method == ReqMethod.PERSONAL_CONTEXT_FETCH_LIST_SERVICES:
         return {"services": await host.list_fetch_services()}
     if method == ReqMethod.PERSONAL_CONTEXT_FETCH_CREATE_SERVICE:

@@ -95,6 +95,7 @@ export type SettingItemDefinition =
     })
   | (SettingItemBase & {
       component: 'custom';
+      key?: string;
       render: ComponentType<SettingsCustomItemProps>;
     });
 export interface SettingsSectionDefinition {

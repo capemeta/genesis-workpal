@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-let rsiFeatureEnabled = true;
+let rsiFeatureEnabled = false;
 const rsiFeatureListeners = new Set<() => void>();
 
 export function setRSIFeatureEnabled(enabled: boolean): void {

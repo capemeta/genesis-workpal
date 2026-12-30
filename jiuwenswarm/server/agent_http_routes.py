@@ -212,12 +212,51 @@ def build_http_app(app_services: AppServices) -> FastAPI:
         )
 
     _register_declared_routes(app, app_services)
+    mount_local_runtime_routes(app)
+    return app
+
+
+def mount_local_runtime_routes(app: FastAPI) -> None:
+    """Mount local workbench and governance routes shared by full and workbench_only listeners."""
     try:
         from jiuwenswarm.genesis_workbench.runtime_bridge import register_workbench_http_routes
 
-        register_workbench_http_routes(app)
+        if not getattr(app.state, "_workbench_routes_mounted", False):
+            register_workbench_http_routes(app)
+            app.state._workbench_routes_mounted = True
     except Exception as exc:
         logger.debug("[AgentHTTPServer] Optional genesis_workbench runtime routes skipped: %s", exc)
+
+    managed = False
+    try:
+        from jiuwenswarm.genesis_governance.config import is_managed_release
+
+        managed = is_managed_release()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[AgentHTTPServer] Failed to check managed release status: %s", exc)
+        managed = True
+
+    try:
+        from jiuwenswarm.genesis_governance.agent_routes import register_governance_http_routes
+
+        register_governance_http_routes(app)
+    except Exception as exc:  # noqa: BLE001
+        if managed:
+            logger.error("[AgentHTTPServer] Managed governance route registration failed: %s", exc)
+            try:
+                from jiuwenswarm.genesis_governance.service import get_governance_service
+
+                get_governance_service().mark_restricted("GOVERNANCE_ROUTE_MOUNT_FAILED")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        logger.debug("[AgentHTTPServer] Optional genesis_governance routes skipped: %s", exc)
+
+
+def build_workbench_only_http_app() -> FastAPI:
+    """Build the minimal loopback HTTP app used when WORKBENCH_LOCAL_RUNTIME is enabled."""
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    mount_local_runtime_routes(app)
     return app
 
 

@@ -35,6 +35,7 @@ from jiuwenswarm.server.runtime.marketplace.hub_extensions import (
     query_system_plugin,
     read_system_plugin_file,
 )
+from jiuwenswarm.server.runtime.marketplace.listing import normalize_market_category_label
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,14 @@ def _live_container(
 
 HUB_METRIC_FIELDS = (
     "publisher_name",
+    "origin_type",
+    "origin_label",
+    "origin_source_key",
+    "publisher_type",
+    "publisher_official",
+    "publisher_verified",
+    "upstream_author",
+    "badges",
     "install_count",
     "view_count",
     "like_count",
@@ -119,10 +128,19 @@ HUB_METRIC_FIELDS = (
 )
 
 
-def hub_metric_fields(item: HubAssetSummary) -> dict[str, Any]:
-    """Hub popularity fields kept on cards for future UI use."""
+def hub_metric_fields(item: HubAssetSummary | HubAssetDetail) -> dict[str, Any]:
+    """Hub popularity and provenance fields kept on cards and details."""
+    raw_badges = getattr(item, "badges", ()) or ()
     return {
         "publisher_name": str(getattr(item, "publisher_name", "") or ""),
+        "origin_type": str(getattr(item, "origin_type", "") or ""),
+        "origin_label": str(getattr(item, "origin_label", "") or ""),
+        "origin_source_key": str(getattr(item, "origin_source_key", "") or ""),
+        "publisher_type": str(getattr(item, "publisher_type", "") or ""),
+        "publisher_official": bool(getattr(item, "publisher_official", False)),
+        "publisher_verified": bool(getattr(item, "publisher_verified", False)),
+        "upstream_author": str(getattr(item, "upstream_author", "") or ""),
+        "badges": [str(b).strip() for b in raw_badges if str(b).strip()],
         "install_count": int(getattr(item, "install_count", 0) or 0),
         "view_count": int(getattr(item, "view_count", 0) or 0),
         "like_count": int(getattr(item, "like_count", 0) or 0),
@@ -175,7 +193,7 @@ def hub_card(
         "displayName": _localized(item.display_name),
         "displayDescription": _localized(item.short_description),
         "tags": [_localized(tag) for tag in item.tags],
-        "category": item.category_name,
+        "category": normalize_market_category_label(item.category_name or item.category_id),
         "update_time": item.update_time,
         **hub_metric_fields(item),
         "avatar": item.icon_uri or None,

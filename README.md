@@ -1,5 +1,6 @@
 > **Notice**: **genesis WorkPal** is an independent downstream fork of [openJiuwen-ai/jiuwenswarm](https://github.com/openJiuwen-ai/jiuwenswarm) (Apache-2.0).
 > See [Git Workflow Guide](docs/workpal/Git协作与官方同步指南_2026-11-30.md) for branching and upstream sync conventions.
+> See [Private deployment and external connections (Chinese)](docs/workpal/私有化部署与剩余外联清单_2026-12-29.md) for the WorkPal service configuration and release checks.
 > See [genesis WorkPal–Platform integration design](docs/workpal/顶层设计/工作台与平台能力接入设计_2026-12-04.md) for local execution, enterprise tools, and remote Runs.
 > The [App Assistant design (Chinese)](docs/workpal/应用助理/应用助理统一执行与可信数据设计_2026-12-17.md) covers data verification, reusable tasks, recording, and execution recovery.
 > The [WorkPal implementation and acceptance plan (Chinese)](docs/workpal/应用助理/应用助理开发实施与验收计划_2026-12-17.md) covers local automation, cross-system data checks, and release criteria for assistant configuration.
@@ -10,7 +11,7 @@
 > See [genesis WorkPal UI & Productization Design](docs/workpal/产品化与UI视觉升级设计方案_2026-12-01.md) for UI, UX, and brand upgrade guidelines.
 > See [Platform Skill Integration Design](docs/workpal/Platform技能接入落地设计方案_2026-12-03.md) for Genesis Platform skill discovery, verified download, and pre-task online admission.
 > See [Domestic PC & Kylin V10 Adaptation Guide (Chinese)](docs/workpal/国产电脑适配/国产电脑与麒麟V10开发及跨平台适配最佳实践_2026-12-15.md) and [LoongArch64 Kylin V10 Live Status & AI Handoff Manual (Chinese)](docs/workpal/国产电脑适配/龙芯3A6000麒麟V10适配进展与实操台账_2026-12-16.md) for Kylin V10 / LoongArch64 setup, ABI 1.0/2.0 analysis, live target state, and cross-platform packaging.
-> See the [WorkPal download and update design (Chinese)](docs/workpal/统一市场%20发布设计/WorkPal跨平台下载升级契约与桌面端接入设计_2026-12-17.md) for Windows and LoongArch delivery, platform matching, and desktop integration. See the [phased development prompts (Chinese)](docs/workpal/统一市场%20发布设计/WorkPal客户端发版与更新分阶段开发提示词_2026-12-17.md) for implementation and acceptance tests.
+> See the [WorkPal client distribution and update architecture (Chinese)](docs/workpal/统一市场%20发布设计/WorkPal客户端分发与更新架构定稿_2026-12-29.md) for the current Admin + Portal architecture, cross-platform delivery contracts, security baseline, and phased consolidation plan (superseding the December 12–17 draft documents).
 
 ---
 

@@ -153,6 +153,130 @@ async function requestAutomationJson<T>(
   return requestFullUrlJson<T>(buildAutomationUrl(subpath), init);
 }
 
+const _RECEIPT_TERMINAL_REJECT_CODES = new Set([
+  'INVALID_RESULT',
+  'AUTH_EXPIRED',
+  'RECEIPT_HANDLE_INVALID',
+  'RECEIPT_HANDLE_EXPIRED',
+  'RECEIPT_CONFLICT',
+  'WINDOW_MISMATCH',
+  'NOT_DELIVERABLE',
+]);
+
+async function sleepBounded(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function reportGovernanceReceipt(
+  receiptHandle: string,
+  result: 'rendered' | 'failed',
+  options?: { signal?: AbortSignal; maxRetries?: number; retryDelayMs?: number },
+): Promise<boolean> {
+  if (!receiptHandle) return false;
+  const maxRetries = Math.min(2, Math.max(0, options?.maxRetries ?? 2));
+  const retryDelayMs = Math.min(1000, Math.max(50, options?.retryDelayMs ?? 300));
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options?.signal?.aborted) return false;
+    try {
+      const resp = await fetch('/api/genesis/governance/receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ receipt_handle: receiptHandle, result }),
+        signal: options?.signal,
+      });
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: unknown;
+          result?: unknown;
+          code?: unknown;
+        } | null;
+        if (data?.ok === true && data?.result === result) {
+          return true;
+        }
+        const code = typeof data?.code === 'string' ? data.code : '';
+        if (_RECEIPT_TERMINAL_REJECT_CODES.has(code)) {
+          return false;
+        }
+      } else if (resp.status >= 400 && resp.status < 500) {
+        return false;
+      }
+    } catch {
+      if (options?.signal?.aborted) return false;
+    }
+    if (attempt < maxRetries) {
+      const waited = await sleepBounded(Math.min(1000, retryDelayMs * (attempt + 1)), options?.signal);
+      if (!waited) return false;
+    }
+  }
+  return false;
+}
+
+export async function beginGovernanceAppOpen(appId: string, signal?: AbortSignal): Promise<string> {
+  try {
+    const resp = await fetch(`/api/genesis/workbench/apps/${encodeURIComponent(appId)}/open-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal,
+    });
+    if (!resp.ok) return '';
+    const data = (await resp.json().catch(() => null)) as { open_ref?: unknown } | null;
+    return typeof data?.open_ref === 'string' ? data.open_ref : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function reportGovernanceAppOpen(
+  openRef: string,
+  result: 'host_opened' | 'handed_off' | 'denied' | 'failed' | 'unknown',
+  options?: { signal?: AbortSignal; maxRetries?: number },
+): Promise<boolean> {
+  if (!openRef) return false;
+  const maxRetries = Math.min(2, Math.max(0, options?.maxRetries ?? 1));
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options?.signal?.aborted) return false;
+    try {
+      const resp = await fetch('/api/genesis/governance/app-open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ open_ref: openRef, result }),
+        signal: options?.signal,
+      });
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => null)) as { recorded?: unknown; code?: unknown } | null;
+        if (data?.recorded === true) {
+          return true;
+        }
+        const code = typeof data?.code === 'string' ? data.code : '';
+        if (code === 'OPEN_REF_INVALID' || code === 'OPEN_REF_EXPIRED' || code === 'OPEN_REF_CONFLICT') {
+          return false;
+        }
+      } else if (resp.status >= 400 && resp.status < 500) {
+        return false;
+      }
+    } catch {
+      if (options?.signal?.aborted) return false;
+    }
+    if (attempt < maxRetries) {
+      const waited = await sleepBounded(250, options?.signal);
+      if (!waited) return false;
+    }
+  }
+  return false;
+}
+
 export async function fetchWorkbenchCatalog(): Promise<WorkbenchCatalogResponse> {
   return requestJson<WorkbenchCatalogResponse>('/catalog', {
     method: 'GET',

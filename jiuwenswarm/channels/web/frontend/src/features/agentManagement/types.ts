@@ -27,6 +27,16 @@ export type AgentCatalogItem = {
   };
   /** Present when manifest declares an External Harness runtime (三方专家). */
   runtime?: { provider_name: string };
+  updateTime?: number;
+  publisherName?: string;
+  originType?: string;
+  originLabel?: string;
+  originSourceKey?: string;
+  publisherType?: string;
+  publisherOfficial?: boolean;
+  publisherVerified?: boolean;
+  upstreamAuthor?: string;
+  badges?: string[];
 };
 
 export type AgentCapability = {
@@ -90,6 +100,17 @@ export type AgentGroupCatalogItem = {
   tags: Array<{ id: string; label: string }>;
   avatarUrl: string | null;
   capabilities: AgentGroupCapabilities;
+  version?: string;
+  updateTime?: number;
+  publisherName?: string;
+  originType?: string;
+  originLabel?: string;
+  originSourceKey?: string;
+  publisherType?: string;
+  publisherOfficial?: boolean;
+  publisherVerified?: boolean;
+  upstreamAuthor?: string;
+  badges?: string[];
 };
 
 /**

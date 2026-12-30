@@ -55,7 +55,6 @@ import {
   GenesisSkillsApiError,
 } from '../../genesis/skills/genesisSkillsApi';
 import { installCuratedSkill } from '../../genesis/skills/curatedSkillsApi';
-import { GenesisOrgSkillsSection } from '../../genesis/skills/GenesisOrgSkillsSection';
 import { useGenesisSkillsStore } from '../../genesis/skills/useGenesisSkillsStore';
 import {
   BATCH_UNINSTALL_LIMIT,
@@ -2271,18 +2270,6 @@ export function SkillPanel({
           onOpenPacks={() => setMarketplaceSubView('packs')}
           onOpenMore={openHubMore}
           onBackFromMore={handleBackToHubDetail}
-          orgSkillsSlot={
-            genesisAuthenticated ? (
-              <GenesisOrgSkillsSection
-                searchKeyword={searchKeyword}
-                onInstalled={() => {
-                  void fetchSkills();
-                  void fetchGenesisInstalledStatus();
-                }}
-                onNotify={(type, text) => showMessage(type, text)}
-              />
-            ) : undefined
-          }
         />
       </>
     );

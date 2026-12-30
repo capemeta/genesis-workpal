@@ -87,6 +87,14 @@ class HubCatalogItem:
     tags: tuple[str, ...]
     publisher_name: str
     install_count: int
+    origin_type: str = ""
+    origin_label: str = ""
+    origin_source_key: str = ""
+    publisher_type: str = ""
+    publisher_official: bool = False
+    publisher_verified: bool = False
+    upstream_author: str = ""
+    badges: tuple[str, ...] = ()
     category_name: str = ""
     category_id: str = ""
     update_time: int = 0
@@ -118,8 +126,17 @@ class HubCatalogItem:
             public_latest_version=public_latest,
             icon_uri=_optional_icon_uri(payload),
             tags=_string_tuple(payload, "tags"),
-            publisher_name=_optional_string(payload, "publisher_name"),
+            publisher_name=_optional_string(payload, "publisher_name")
+            or _optional_string(payload, "publisher_display_name"),
             install_count=install_count,
+            origin_type=_optional_string(payload, "origin_type"),
+            origin_label=_optional_string(payload, "origin_label"),
+            origin_source_key=_optional_string(payload, "origin_source_key"),
+            publisher_type=_optional_string(payload, "publisher_type"),
+            publisher_official=bool(_optional_bool(payload, "publisher_official")),
+            publisher_verified=bool(_optional_bool(payload, "publisher_verified")),
+            upstream_author=_optional_string(payload, "upstream_author"),
+            badges=_string_tuple(payload, "badges"),
             category_name=_optional_string(payload, "category_name"),
             category_id=_optional_string(payload, "category_id"),
             update_time=normalize_timestamp(payload.get("update_time")),
@@ -145,6 +162,14 @@ class HubVersionDetail:
     tags: tuple[str, ...]
     publisher_name: str
     changelog: str
+    origin_type: str = ""
+    origin_label: str = ""
+    origin_source_key: str = ""
+    publisher_type: str = ""
+    publisher_official: bool = False
+    publisher_verified: bool = False
+    upstream_author: str = ""
+    badges: tuple[str, ...] = ()
     preview_url: str = ""
     # Published package profile (capabilities/quick inputs/persona); absent on old versions.
     package_profile: dict[str, Any] | None = None
@@ -178,8 +203,17 @@ class HubVersionDetail:
             detail_description=_optional_string(payload, "detail_desc"),
             icon_uri=_optional_icon_uri(payload),
             tags=_string_tuple(payload, "tags"),
-            publisher_name=_optional_string(payload, "publisher_name"),
+            publisher_name=_optional_string(payload, "publisher_name")
+            or _optional_string(payload, "publisher_display_name"),
             changelog=_optional_string(payload, "changelog"),
+            origin_type=_optional_string(payload, "origin_type"),
+            origin_label=_optional_string(payload, "origin_label"),
+            origin_source_key=_optional_string(payload, "origin_source_key"),
+            publisher_type=_optional_string(payload, "publisher_type"),
+            publisher_official=bool(_optional_bool(payload, "publisher_official")),
+            publisher_verified=bool(_optional_bool(payload, "publisher_verified")),
+            upstream_author=_optional_string(payload, "upstream_author"),
+            badges=_string_tuple(payload, "badges"),
             preview_url=_optional_string(payload, "preview_url"),
             package_profile=profile if isinstance(profile, dict) else None,
             file_size=_optional_int(payload, "file_size"),

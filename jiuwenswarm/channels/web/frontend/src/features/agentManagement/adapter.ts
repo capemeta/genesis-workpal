@@ -29,6 +29,7 @@ import type {
   RawTeamSkillMarketplaceItem,
 } from './raw';
 import { normalizeEquipmentIdentity, normalizeEquipmentSource } from '../equipmentMarketplace';
+import { extractRawProvenance } from '../../genesis/marketplace/assetProvenance';
 import { getApiBase } from '../../utils/env';
 import { resolveUserId } from '../../utils/userId';
 
@@ -149,6 +150,9 @@ export function normalizeAgentGroupListItem(raw: RawAgentGroupListItem, locale: 
     tags: normalizeTags(raw.tags, locale),
     avatarUrl: normalizeAvatarUrl(raw.avatar),
     capabilities: normalizeGroupCapabilities(raw.capabilities, source, installed),
+    ...(typeof raw.version === 'string' && raw.version ? { version: raw.version } : {}),
+    ...(typeof raw.update_time === 'number' ? { updateTime: raw.update_time } : {}),
+    ...extractRawProvenance(raw as unknown as Record<string, unknown>),
   };
 }
 
@@ -194,6 +198,8 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
     ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
       ? { runtime: { provider_name: raw.runtime.provider_name } }
       : {}),
+    ...(typeof raw.update_time === 'number' ? { updateTime: raw.update_time } : {}),
+    ...extractRawProvenance(raw as unknown as Record<string, unknown>),
   };
 }
 

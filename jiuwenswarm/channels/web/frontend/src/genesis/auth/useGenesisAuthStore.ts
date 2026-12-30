@@ -28,6 +28,7 @@ import {
   GENESIS_AUTH_STALE_EVENT,
   subscribeGenesisAuthSync,
 } from './genesisAuthEvents';
+import { notifyGovernanceRefreshNeeded } from '../governance/governanceStatus';
 
 export type GenesisLoginPhase = 'idle' | 'starting' | 'waiting' | 'error';
 export type GenesisLoginDialogTab = 'login' | 'config';
@@ -67,7 +68,7 @@ interface GenesisAuthStoreState {
   saveConfig: (updates: GenesisAuthConfigUpdatePayload) => Promise<boolean>;
   resetConfig: () => Promise<boolean>;
   probeConnectivity: (
-    overrides?: Partial<Pick<GenesisAuthConfig, 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
+    overrides?: Partial<Pick<GenesisAuthConfig, 'base_url' | 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
   ) => Promise<GenesisProbeResult | null>;
 }
 
@@ -231,6 +232,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           loginDialogOpen: false,
         });
         broadcastGenesisAuthChange('login');
+        notifyGovernanceRefreshNeeded();
         if (typeof window !== 'undefined' && window.jiuwenDesktop?.focusWindow) {
           void window.jiuwenDesktop.focusWindow().catch(() => undefined);
         }
@@ -437,6 +439,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           if (wasAuthenticated && expired) {
             notifySessionExpired();
             broadcastGenesisAuthChange('expired');
+            notifyGovernanceRefreshNeeded();
           }
           return;
         }
@@ -451,6 +454,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           useGenesisSkillsStore.getState().clear();
         }
         if (get().initialized && (!wasAuthenticated || identityChanged)) {
+          notifyGovernanceRefreshNeeded();
           void useGenesisModelsStore.getState().fetchCatalog();
           void useGenesisSkillsStore.getState().fetchCatalog();
           void useGenesisSkillsStore.getState().fetchInstalledStatus();
@@ -641,6 +645,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
             if (wasAuthenticated) {
               notifySessionExpired();
               broadcastGenesisAuthChange('expired');
+              notifyGovernanceRefreshNeeded();
             }
           } else {
             set({
@@ -704,6 +709,7 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
           openExternalAuthUrl(res.logout_url);
         }
         broadcastGenesisAuthChange('logout');
+        notifyGovernanceRefreshNeeded();
       } catch (err) {
         set({
           loggingOut: false,

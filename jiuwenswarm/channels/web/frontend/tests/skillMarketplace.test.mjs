@@ -163,7 +163,19 @@ test('curated_local skills render inside Featured Skills with dedicated Genesis 
     const cards = [...document.querySelectorAll('[data-testid="skill-panel-hub-card"]')];
     assert.equal(cards.length, 2);
     assert.match(cards[0].textContent, /公文写作/);
-    assert.match(cards[0].textContent, /Source: Genesis Curated/);
+    const badge = cards[0].querySelector('[data-testid="asset-origin-badge"]');
+    assert.ok(badge, 'expected unified origin badge on curated skill card');
+    assert.equal(badge.getAttribute('data-variant'), 'origin-official');
+    assert.match(badge.textContent, /Official/);
+
+    const officialFilterBtn = document.querySelector('[data-testid="skill-panel-origin-filter-official"]');
+    assert.ok(officialFilterBtn, 'expected origin filter pill for official');
+    await act(async () => {
+      officialFilterBtn.click();
+    });
+    const filteredCards = [...document.querySelectorAll('[data-testid="skill-panel-hub-card"]')];
+    assert.equal(filteredCards.length, 1);
+    assert.match(filteredCards[0].textContent, /公文写作/);
   } finally {
     await act(async () => root.unmount());
   }

@@ -22,20 +22,24 @@ const ADMIN_ROLE_EXACT = new Set([
 ]);
 
 const URL_FIELDS = new Set<GenesisAuthConfigEditableKey>([
+  'base_url',
   'auth_issuer',
   'platform_base_url',
   'assistant_web_url',
   'studio_web_url',
   'admin_web_url',
+  'portal_web_url',
   'redirect_uri',
 ]);
 
 export interface GenesisAuthConfigDraft {
+  base_url?: string;
   auth_issuer: string;
   platform_base_url: string;
   assistant_web_url: string;
   studio_web_url: string;
   admin_web_url: string;
+  portal_web_url?: string;
   client_id: string;
   scopes: string;
   redirect_uri: string;
@@ -97,11 +101,13 @@ export function computeDirtyConfigUpdates(
   allowedKeys?: readonly GenesisAuthConfigEditableKey[],
 ): GenesisAuthConfigUpdatePayload {
   const keys: readonly GenesisAuthConfigEditableKey[] = allowedKeys ?? [
+    'base_url',
     'auth_issuer',
     'platform_base_url',
     'assistant_web_url',
     'studio_web_url',
     'admin_web_url',
+    'portal_web_url',
     'client_id',
     'scopes',
     'redirect_uri',
@@ -162,8 +168,12 @@ export function buildDiagnosticSnapshotText(input: DiagnosticReportInput): strin
     `Environment: ${environmentLabel}`,
     `Auth Status: ${authenticated ? 'signed_in' : 'signed_out'}`,
     `Config Policy: ${config?.config_locked ? 'locked' : config?.has_local_overrides ? 'local_override' : config?.has_packaged_env ? 'packaged' : 'default'}`,
+    ...(config?.deployment_mode ? [`Deployment Mode: ${config.deployment_mode}`] : []),
+    ...(config?.base_url ? [`Base URL: ${extractEndpointDisplay(config.base_url)}`] : []),
     `Auth Issuer: ${extractEndpointDisplay(config?.auth_issuer) || '-'}`,
     `Platform URL: ${extractEndpointDisplay(config?.platform_base_url) || '-'}`,
+    ...(config?.hub_base_url ? [`Hub URL: ${extractEndpointDisplay(config.hub_base_url)}`] : []),
+    ...(config?.environment_fingerprint ? [`Env Fingerprint: ${config.environment_fingerprint}`] : []),
     `Effective Redirect URI: ${effectiveRedirectUri || '-'}`,
     `Ecosystem Shortcuts: ${ecosystemItems.length > 0 ? ecosystemItems.join(', ') : 'none'}`,
   ];

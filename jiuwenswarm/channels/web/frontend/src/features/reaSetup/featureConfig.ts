@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { RuntimeOS } from '../../utils/frontendPlatform';
 
-let reaFeatureEnabled = true;
+let reaFeatureEnabled = false;
 const reaFeatureListeners = new Set<() => void>();
 
 export function setREAFeatureEnabled(enabled: boolean): void {

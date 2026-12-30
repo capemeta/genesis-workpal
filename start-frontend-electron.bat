@@ -68,6 +68,8 @@ echo Close Electron window or press Ctrl+C to stop.
 echo.
 set "JIUWENSWARM_ELECTRON_FRONTEND_ONLY=1"
 set "JIUWENSWARM_ELECTRON_DEV_URL=%DEV_URL%"
+if not defined GENESIS_DEPLOYMENT_MODE set "GENESIS_DEPLOYMENT_MODE=private"
+if not defined GENESIS_AUTH_CONFIG_LOCKED set "GENESIS_AUTH_CONFIG_LOCKED=0"
 pushd "%ELECTRON_DIR%"
 node launch.cjs --vite-dev
 set "ELECTRON_EXIT=%ERRORLEVEL%"

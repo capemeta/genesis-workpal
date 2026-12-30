@@ -61,6 +61,7 @@ from jiuwenswarm.server.runtime.marketplace.listing import (
     CatalogResult,
     build_category_facets,
     filter_cards,
+    normalize_market_category_label,
     normalize_sources,
     paginate,
     resolve_category,
@@ -987,7 +988,7 @@ def _build_list_card(
         ),
         "description": description_i18n["zh"] or description_i18n["en"],
         "description_i18n": description_i18n,
-        "category": category if isinstance(category, str) else "",
+        "category": normalize_market_category_label(category) if isinstance(category, str) else "",
         "tags": tags,
         "tags_i18n": _plugin_tags_i18n(tags),
         "source": public_source,
@@ -1027,7 +1028,7 @@ async def _build_agent_template_list_card(
         "id": pkg_dir.name,
         "displayName": manifest_card.display_name or pkg_dir.name,
         "displayDescription": _i18n(manifest_card.display_description, card_description),
-        "category": manifest_card.category,
+        "category": normalize_market_category_label(manifest_card.category),
         "tags": list(manifest_card.tags),
         "source": source,
         "avatar": _resolve_package_avatar(pkg_dir, {"avatar": manifest_card.avatar}),
@@ -2700,9 +2701,18 @@ def _hub_asset_kind(kind: str) -> HubAssetKind:
 
 
 def _hub_metric_fields(item: Any) -> dict[str, Any]:
-    """Hub popularity fields kept on cards for future UI use."""
+    """Hub popularity and provenance fields kept on cards and detail payloads."""
+    raw_badges = getattr(item, "badges", ()) or ()
     return {
         "publisher_name": str(getattr(item, "publisher_name", "") or ""),
+        "origin_type": str(getattr(item, "origin_type", "") or ""),
+        "origin_label": str(getattr(item, "origin_label", "") or ""),
+        "origin_source_key": str(getattr(item, "origin_source_key", "") or ""),
+        "publisher_type": str(getattr(item, "publisher_type", "") or ""),
+        "publisher_official": bool(getattr(item, "publisher_official", False)),
+        "publisher_verified": bool(getattr(item, "publisher_verified", False)),
+        "upstream_author": str(getattr(item, "upstream_author", "") or ""),
+        "badges": [str(b).strip() for b in raw_badges if str(b).strip()],
         "install_count": int(getattr(item, "install_count", 0) or 0),
         "view_count": int(getattr(item, "view_count", 0) or 0),
         "like_count": int(getattr(item, "like_count", 0) or 0),
@@ -2718,7 +2728,7 @@ def _hub_list_card(item: HubAssetSummary) -> dict[str, Any]:
         "packageName": package_name,
         "displayName": _i18n(item.display_name, package_name),
         "displayDescription": _i18n(item.short_description),
-        "category": item.category_name,
+        "category": normalize_market_category_label(item.category_name or item.category_id),
         "source": "hub",
         "editable": False,
         "installed": False,
@@ -3144,6 +3154,8 @@ async def list_agent_groups_with_hub(
                 "avatar": resolve_package_avatar_url(item.icon_uri),
                 "tags": [_i18n(tag, tag) for tag in item.tags],
                 "version": item.public_latest_version,
+                "update_time": item.update_time,
+                **_hub_metric_fields(item),
             }
             continue
         by_id[item.asset_id] = {
@@ -3151,12 +3163,14 @@ async def list_agent_groups_with_hub(
             "name": item.package_name or item.asset_id,
             "displayName": _i18n(item.display_name, item.package_name or item.asset_id),
             "displayDescription": _i18n(item.short_description),
-            "category": item.category_name,
+            "category": normalize_market_category_label(item.category_name or item.category_id),
             "source": "hub",
             "installed": False,
             "avatar": resolve_package_avatar_url(item.icon_uri),
             "tags": [_i18n(tag, tag) for tag in item.tags],
             "version": item.public_latest_version,
+            "update_time": item.update_time,
+            **_hub_metric_fields(item),
             "memberCount": 0,
             "members": [],
             "skills": [],
@@ -3294,7 +3308,7 @@ def _build_agent_group_card(
             manifest.get("display_description"),
             str(manifest.get("description") or ""),
         ),
-        "category": category if isinstance(category, str) else "",
+        "category": normalize_market_category_label(category) if isinstance(category, str) else "",
         "tags": tags if isinstance(tags, list) else [],
         "source": source,
         "installed": installed,
@@ -3418,6 +3432,8 @@ async def show_agent_group_with_hub(
         "avatar": resolve_package_avatar_url(detail.icon_uri),
         "tags": [_i18n(tag, tag) for tag in detail.tags],
         "version": detail.version,
+        "update_time": detail.update_time,
+        **_hub_metric_fields(detail),
         "memberCount": 0,
         "members": [],
         "skills": [],

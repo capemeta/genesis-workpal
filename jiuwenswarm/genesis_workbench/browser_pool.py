@@ -522,6 +522,48 @@ class WorkbenchBrowserPool:
         self._slots.move_to_end(tab_id)
         return ok, raw_text
 
+    def reset_loop_guard(self, tab_id: str | None = None) -> None:
+        """Reset per-tab loop/stagnation blocks after external page changes such as human handoff."""
+        guard = getattr(self.collector, "loop_guard", None)
+        business_object = str(tab_id or "").strip() if tab_id else None
+        if guard is not None and hasattr(guard, "reset_scope"):
+            guard.reset_scope(business_object)
+        if not business_object:
+            self._blocked_loop_reason.clear()
+            self._last_tool_result_digest.clear()
+            return
+        prefix = f"{business_object}:"
+        for key in [k for k in self._blocked_loop_reason if k.startswith(prefix)]:
+            self._blocked_loop_reason.pop(key, None)
+        for key in [k for k in self._last_tool_result_digest if k[0] == business_object]:
+            self._last_tool_result_digest.pop(key, None)
+
+    @staticmethod
+    def _normalize_target_args(tool_name: str, args: dict[str, Any]) -> None:
+        """Map legacy Playwright ``ref`` fields to Playwright MCP 0.0.78 ``target`` fields."""
+        if tool_name in {
+            "browser_click",
+            "browser_type",
+            "browser_select_option",
+            "browser_hover",
+            "browser_snapshot",
+            "browser_take_screenshot",
+        }:
+            raw_target = args.get("target")
+            raw_ref = args.get("ref")
+            if (not isinstance(raw_target, str) or not raw_target.strip()) and isinstance(raw_ref, str) and raw_ref.strip():
+                args["target"] = raw_ref.strip()
+                args.pop("ref", None)
+        elif tool_name == "browser_fill_form" and isinstance(args.get("fields"), list):
+            for item in args["fields"]:
+                if not isinstance(item, dict):
+                    continue
+                raw_target = item.get("target")
+                raw_ref = item.get("ref")
+                if (not isinstance(raw_target, str) or not raw_target.strip()) and isinstance(raw_ref, str) and raw_ref.strip():
+                    item["target"] = raw_ref.strip()
+                    item.pop("ref", None)
+
     async def call_tool(
         self,
         tool_name: str,
@@ -532,6 +574,7 @@ class WorkbenchBrowserPool:
         """DeepAgent MCP browser tool entry point (acquires ``browser_read_lock``)."""
         args = dict(arguments)
         tab_id = args.pop("tab_id", None)
+        self._normalize_target_args(tool_name, args)
         async with self.collector.browser_read_lock:
             if self.collector.check_runtime_access is not None:
                 try:
@@ -546,8 +589,12 @@ class WorkbenchBrowserPool:
             business_object = str(tab_id or getattr(self.collector, "context_tab_id", "") or "primary")
             stable_args = {
                 k: v for k, v in args.items()
-                if k not in {"ref", "element_ref", "element", "timestamp", "ts"}
+                if k not in {"ref", "target", "element_ref", "element", "timestamp", "ts"}
             }
+            if tool_name in {"browser_click", "browser_type", "browser_select_option", "browser_hover"}:
+                elem_label = " ".join(str(args.get("element") or "").strip().lower().split())[:60]
+                if elem_label:
+                    stable_args["_element"] = elem_label
             query_digest = str(stable_args.get("query_digest") or "")
             page_pos = (
                 args.get("page")
@@ -626,7 +673,7 @@ class WorkbenchBrowserPool:
                     page_pos=page_pos,
                     intent=intent_sig,
                     progressed=progressed,
-                    ref=str(args.get("ref") or args.get("element_ref") or ""),
+                    ref=str(args.get("target") or args.get("ref") or args.get("element_ref") or ""),
                 )
                 if verdict.get("action") == "block":
                     reason = str(verdict.get("reason") or "STAGNATION_LIMIT_REACHED")

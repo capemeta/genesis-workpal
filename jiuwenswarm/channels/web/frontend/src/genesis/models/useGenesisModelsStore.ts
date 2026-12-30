@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { GenesisAuthErrorInfo } from '../auth/genesisAuthApi';
 import { notifyGenesisAuthStale } from '../auth/genesisAuthEvents';
+import { notifyGovernanceRefreshNeeded } from '../governance/governanceStatus';
 import {
   fetchGenesisModelCatalog,
   syncGenesisModelCatalog,
@@ -64,6 +65,8 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
     });
     if (res.error?.code === 'SESSION_EXPIRED') {
       notifyGenesisAuthStale();
+    } else if (res.error?.code === 'GOVERNANCE_NOT_READY') {
+      notifyGovernanceRefreshNeeded();
     }
     if (prevIds !== nextIds) {
       emitModelsSynced();
@@ -87,6 +90,8 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
     });
     if (res.error?.code === 'SESSION_EXPIRED') {
       notifyGenesisAuthStale();
+    } else if (res.error?.code === 'GOVERNANCE_NOT_READY') {
+      notifyGovernanceRefreshNeeded();
     }
     emitModelsSynced();
   },

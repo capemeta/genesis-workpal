@@ -8,7 +8,15 @@ import { webRequest } from '../../services/webClient';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { matchesAssetName } from '../../features/assetNameSearch';
 import { Pagination } from '../common/Pagination';
-import { EntityHeader, type EntityHeaderTagItem } from '../ui/EntityHeader/EntityHeader';
+import { EntityHeader, type EntityHeaderTag, type EntityHeaderTagItem } from '../ui/EntityHeader/EntityHeader';
+import { createOriginHeaderTag } from '../../genesis/marketplace/AssetOriginBadge';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
+import { AssetOriginFilter } from '../../genesis/marketplace/AssetOriginFilter';
+import {
+  countItemsByOrigin,
+  matchesOriginFilter,
+  type AssetOriginFilterValue,
+} from '../../genesis/marketplace/assetProvenance';
 import { PageCard } from '../ui/PageCard/PageCard';
 import { PageHeader } from '../ui/PageHeader/PageHeader';
 import { PageToolbar } from '../ui/PageToolbar/PageToolbar';
@@ -86,6 +94,16 @@ interface MarketAppInfo {
   public_latest_version: string;
   icon_uri: string;
   tags: string[];
+  update_time?: number;
+  publisher_name?: string;
+  origin_type?: string;
+  origin_label?: string;
+  origin_source_key?: string;
+  publisher_type?: string;
+  publisher_official?: boolean;
+  publisher_verified?: boolean;
+  upstream_author?: string;
+  badges?: string[];
   installed: boolean;
   installed_version: string;
   installed_app_id: string;
@@ -294,13 +312,25 @@ function MarketAppDetailPage({ item, detailState, onBack }: {
   onBack: () => void;
 }) {
   const { t } = useTranslation();
+  const mergedProvenance = detailState?.detail ? { ...item, ...detailState.detail } : item;
+  const originHeaderTag = createOriginHeaderTag(mergedProvenance, t);
+  const headerTags: EntityHeaderTag[] = [
+    ...(originHeaderTag ? [originHeaderTag] : []),
+    `v${item.public_latest_version}`,
+    ...(item.installed ? [t('appMarket.installedBadge')] : []),
+  ];
   return (
     <DetailPageShell backLabel={t('appMarket.backToMarket')} onBack={onBack}>
       <EntityHeader
         variant="card"
         avatar={{ name: item.display_name, iconUrl: item.icon_uri }}
         title={item.display_name}
-        tags={[`v${item.public_latest_version}`, ...(item.installed ? [t('appMarket.installedBadge')] : [])]}
+        tags={headerTags}
+      />
+      <AssetProvenanceBar
+        provenance={mergedProvenance}
+        version={detailState?.detail?.version || item.public_latest_version}
+        testId="app-market-detail-provenance"
       />
       {detailState?.state === 'loading' || !detailState ? (
         <p className="text-sm text-text-muted">{t('appMarket.loading')}</p>
@@ -352,6 +382,7 @@ export function AppMarketPanel({
   // Shared between both tabs: My Apps filters the local list, the plaza sends
   // the trimmed keyword to Hub as `query`.
   const [search, setSearch] = useState('');
+  const [marketOriginFilter, setMarketOriginFilter] = useState<AssetOriginFilterValue>('all');
   const [marketQuery, setMarketQuery] = useState('');
   const appliedMarketQuery = useRef('');
   const [activeApp, setActiveApp] = useState<(AppInfo & { instanceId: string }) | null>(null);
@@ -1390,43 +1421,64 @@ export function AppMarketPanel({
             {t(searchKeyword ? 'common.noMatches' : 'appMarket.noMarketApps')}
           </p>
         )}
-        {activeTab === 'market' && marketState === 'success' && marketApps.length > 0 && (
-          <div className="card-grid-auto">
-            {marketApps.map((item) => {
-              return (
-                <PageCard
-                  key={item.asset_id}
-                  testId="app-market-market-card"
-                  avatar={{ name: item.display_name, iconUrl: item.icon_uri }}
-                  title={item.display_name}
-                  label={[
-                    `v${item.public_latest_version}`,
-                    ...(item.installed ? [t('appMarket.installedBadge')] : []),
-                    ...(item.installed && item.work_dir_missing ? [t('appMarket.workDirMissing')] : []),
-                  ]}
-                  description={item.short_desc}
-                  onClick={() => void openMarketDetail(item)}
-                  actionSlot={
-                    <div className="app-market-card-actions" onClick={(event) => event.stopPropagation()}>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        data-testid="app-market-install"
-                        icon={<Download size={16} aria-hidden="true" />}
-                        disabled={Boolean(installingAsset) || Boolean(installJob)}
-                        onClick={() => void handleInstall(item)}
-                      >
-                        {t(item.installed
-                          ? (item.work_dir_missing ? 'appMarket.reinstall' : 'appMarket.update')
-                          : 'appMarket.install')}
-                      </Button>
-                    </div>
-                  }
+        {activeTab === 'market' && marketState === 'success' && marketApps.length > 0 && (() => {
+          const marketOriginCounts = countItemsByOrigin(marketApps);
+          const filteredMarketApps = marketApps.filter((item) => matchesOriginFilter(item, marketOriginFilter));
+          return (
+            <>
+              <div className="mb-3">
+                <AssetOriginFilter
+                  value={marketOriginFilter}
+                  onChange={setMarketOriginFilter}
+                  counts={marketOriginCounts}
+                  testId="app-market-origin-filter"
                 />
-              );
-            })}
-          </div>
-        )}
+              </div>
+              {filteredMarketApps.length === 0 ? (
+                <p className="text-sm text-text-muted">{t('common.noMatches')}</p>
+              ) : (
+                <div className="card-grid-auto">
+                  {filteredMarketApps.map((item) => {
+                    const originTag = createOriginHeaderTag(item, t);
+                    const cardTags: EntityHeaderTag[] = [
+                      ...(originTag ? [originTag] : []),
+                      `v${item.public_latest_version}`,
+                      ...(item.installed ? [t('appMarket.installedBadge')] : []),
+                      ...(item.installed && item.work_dir_missing ? [t('appMarket.workDirMissing')] : []),
+                    ];
+                    return (
+                      <PageCard
+                        key={item.asset_id}
+                        testId="app-market-market-card"
+                        avatar={{ name: item.display_name, iconUrl: item.icon_uri }}
+                        title={item.display_name}
+                        label={cardTags}
+                        description={item.short_desc}
+                        onClick={() => void openMarketDetail(item)}
+                        actionSlot={
+                          <div className="app-market-card-actions" onClick={(event) => event.stopPropagation()}>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid="app-market-install"
+                              icon={<Download size={16} aria-hidden="true" />}
+                              disabled={Boolean(installingAsset) || Boolean(installJob)}
+                              onClick={() => void handleInstall(item)}
+                            >
+                              {t(item.installed
+                                ? (item.work_dir_missing ? 'appMarket.reinstall' : 'appMarket.update')
+                                : 'appMarket.install')}
+                            </Button>
+                          </div>
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()}
         {activeTab === 'market' && marketState === 'success' && marketTotal > marketPageSize && (
           <Pagination page={marketPage} pageSize={marketPageSize} total={marketTotal}
             totalPages={Math.ceil(marketTotal / marketPageSize)} onPageChange={setMarketPage}

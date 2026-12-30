@@ -363,10 +363,10 @@ export const pcApi = {
       { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
     ),
 
-  selectModel: (model_index: number) =>
+  selectModel: (target: number | { model_id?: string; model_index?: number }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.select_model',
-      { model_index },
+      typeof target === 'number' ? { model_index: target } : target,
       { timeoutMs: FETCH_CONFIG_TIMEOUT_MS },
     ),
 

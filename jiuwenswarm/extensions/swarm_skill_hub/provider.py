@@ -87,17 +87,31 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         if client is not None:
             await client.aclose()
 
+    def _build_request_headers(self) -> dict[str, str]:
+        from jiuwenswarm.genesis_platform_hub import (
+            genesis_access_token,
+            hub_client_headers,
+            is_trusted_genesis_hub_url,
+        )
+
+        headers = dict(hub_client_headers())
+        if is_trusted_genesis_hub_url(self._base_url):
+            token = genesis_access_token()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+        return headers
+
     async def _get_data(self, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if self._client is None:
             await self.start()
         client = self._client
         if client is None:
             raise RuntimeError("SwarmSkillHub 客户端未初始化")
-        from jiuwenswarm.genesis_platform_hub import hub_client_headers
+        headers = self._build_request_headers()
 
         try:
             response = await client.get(
-                f"{self._base_url}{path}", params=params, headers=hub_client_headers(),
+                f"{self._base_url}{path}", params=params, headers=headers,
             )
         except Exception as exc:
             raise RuntimeError(f"无法连接 SwarmSkillHub: {exc}") from exc
@@ -142,6 +156,7 @@ class SwarmSkillHubProvider(SkillSourceProvider):
             ("asset_id", "asset_id"),
             ("asset_type", "asset_type"),
             ("publisher_id", "publisher_id"),
+            ("origin_type", "origin_type"),
         ):
             value = _text(filters.get(public_name))
             if value:
@@ -186,6 +201,15 @@ class SwarmSkillHubProvider(SkillSourceProvider):
                 ("slug", raw.get("slug")),
                 ("canonical_slug", raw.get("canonical_slug")),
                 ("owner_display_name", raw.get("publisher_name") or raw.get("author")),
+                ("publisher_name", raw.get("publisher_name") or raw.get("publisher_display_name")),
+                ("origin_type", raw.get("origin_type")),
+                ("origin_label", raw.get("origin_label")),
+                ("origin_source_key", raw.get("origin_source_key")),
+                ("publisher_type", raw.get("publisher_type")),
+                ("publisher_official", raw.get("publisher_official") if "publisher_official" in raw else None),
+                ("publisher_verified", raw.get("publisher_verified") if "publisher_verified" in raw else None),
+                ("upstream_author", raw.get("upstream_author")),
+                ("badges", raw.get("badges") if isinstance(raw.get("badges"), list) else None),
                 ("homepage", raw.get("homepage") or raw.get("detail_url")),
                 ("rating_avg", raw.get("rating_avg", raw.get("rating"))),
                 ("rating_count", raw.get("rating_count")),
@@ -296,6 +320,10 @@ class SwarmSkillHubProvider(SkillSourceProvider):
         download_url = _text(data.get("download_url"))
         if not download_url:
             raise RuntimeError("SwarmSkillHub 未返回 download_url")
+        if download_url.startswith("/"):
+            from jiuwenswarm.genesis_platform_hub import resolve_hub_download_url
+
+            download_url = resolve_hub_download_url(download_url, base_url=self._base_url)
         metadata: dict[str, Any] = {}
         for key in (
             "display_name",

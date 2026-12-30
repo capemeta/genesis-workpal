@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "profile_name": "workpal-default",
+  "config_yaml": {
+    "memory": {
+      "builtin": {
+        "jiuwen": {
+          "portal": {
+            "enabled": false
+          }
+        }
+      }
+    },
+    "symphony": {
+      "retrieval": {
+        "enabled": true
+      },
+      "orchestration": {
+        "experience": {
+          "enabled": true
+        }
+      }
+    },
+    "react": {
+      "evolution": {
+        "skill_evolution": false
+      },
+      "ttse": {
+        "enabled": false
+      },
+      "subagents": {
+        "cua_agent": {
+          "enabled": true
+        }
+      }
+    },
+    "browser": {
+      "headless": false,
+      "decision": {
+        "mode": "llm"
+      }
+    },
+    "a2ui": {
+      "enabled": true
+    },
+    "trajectory_ui": {
+      "enabled": true,
+      "diagnosis_enabled": true
+    },
+    "experimental": {
+      "team_organization_ui_enabled": true
+    },
+    "progressive_tool_enabled": true,
+    "progressive_tool_optimize": true,
+    "modes": {
+      "team": {
+        "jiuwen_team": {
+          "dispatch_mode": "autonomous"
+        }
+      }
+    },
+    "rea": {
+      "enabled": false
+    },
+    "rsi": {
+      "enabled": false
+    }
+  },
+  "env": {
+    "FREE_SEARCH_DDG_ENABLED": "true",
+    "FREE_SEARCH_BING_ENABLED": "true"
+  },
+  "personal_context": {
+    "master_enabled": false,
+    "collection_enabled": false,
+    "agent_use_enabled": false
+  },
+  "multimodal": {
+    "vision_auto_enable": true,
+    "vision_auto_bind_from_genesis": true
+  },
+  "desktop": {
+    "auto_launch": true
+  }
+}

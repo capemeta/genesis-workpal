@@ -5889,17 +5889,45 @@ function readControlMetadata(el, { enter }) {
   };
 }
 
+function normalizeTargetArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return args;
+  if (['browser_click', 'browser_type', 'browser_select_option', 'browser_hover', 'browser_snapshot', 'browser_take_screenshot'].includes(toolName)) {
+    if ((!args.target || typeof args.target !== 'string' || !args.target.trim()) && typeof args.ref === 'string' && args.ref.trim()) {
+      args.target = args.ref.trim();
+      delete args.ref;
+    }
+  } else if (toolName === 'browser_fill_form' && Array.isArray(args.fields)) {
+    for (const field of args.fields) {
+      if (field && typeof field === 'object' && (!field.target || typeof field.target !== 'string' || !field.target.trim()) && typeof field.ref === 'string' && field.ref.trim()) {
+        field.target = field.ref.trim();
+        delete field.ref;
+      }
+    }
+  } else if (toolName === 'browser_drag') {
+    if ((!args.startTarget || typeof args.startTarget !== 'string' || !args.startTarget.trim()) && typeof args.startRef === 'string' && args.startRef.trim()) {
+      args.startTarget = args.startRef.trim();
+      delete args.startRef;
+    }
+    if ((!args.endTarget || typeof args.endTarget !== 'string' || !args.endTarget.trim()) && typeof args.endRef === 'string' && args.endRef.trim()) {
+      args.endTarget = args.endRef.trim();
+      delete args.endRef;
+    }
+  }
+  return args;
+}
+
 async function verifyLiveDomHighRisk(page, toolName, args, options = {}) {
   const temporarySandbox = Boolean(options?.temporarySandbox);
   const key = String(args?.key || '').toLowerCase();
   const keyboardActivation = toolName === 'browser_press_key' && ['enter', 'numpadenter', 'space', ' '].includes(key);
   const fieldTool = ['browser_type', 'browser_select_option', 'browser_fill_form'].includes(toolName);
-  const scopedTarget = args?.target && ['browser_snapshot', 'browser_hover', 'browser_take_screenshot'].includes(toolName);
+  const primaryTarget = args?.target || args?.ref;
+  const scopedTarget = primaryTarget && ['browser_snapshot', 'browser_hover', 'browser_take_screenshot'].includes(toolName);
   const dragging = toolName === 'browser_drag';
   if (!keyboardActivation && toolName !== 'browser_click' && !fieldTool && !scopedTarget && !dragging) return null;
   const targets = toolName === 'browser_fill_form'
-    ? (Array.isArray(args?.fields) ? args.fields.map(field => field?.target) : [])
-    : dragging ? [args?.startTarget, args?.endTarget] : [keyboardActivation ? ':focus' : args?.target];
+    ? (Array.isArray(args?.fields) ? args.fields.map(field => field?.target || field?.ref) : [])
+    : dragging ? [args?.startTarget || args?.startRef, args?.endTarget || args?.endRef] : [keyboardActivation ? ':focus' : primaryTarget];
   const unverified = { code: 'WORKBENCH_TARGET_UNVERIFIED' };
   if (!page?.locator || !targets.length || targets.length > 40) return unverified;
 
@@ -6625,7 +6653,14 @@ class JsonLineStdioTransport {
     if (message.method === 'tools/call' && message.params?.name === 'browser_run_code') {
       message.params.name = 'browser_run_code_unsafe';
     }
-    const blockedResponse = blockedToolResponse(message);
+    if (message.method === 'tools/call' && message.params?.arguments && typeof message.params.arguments === 'object') {
+      normalizeTargetArgs(message.params.name, message.params.arguments);
+    }
+    const blockedResponse = blockedToolResponse(
+      message,
+      resolveWorkbenchActionPolicy(),
+      { temporarySandbox: this._hooks?.temporarySandbox },
+    );
     if (blockedResponse) {
       await this.send(blockedResponse);
       return;
@@ -7284,6 +7319,7 @@ module.exports = {
   isHighRiskActionArgs,
   isHighRiskElementMetadata,
   isSecretFieldActionArgs,
+  normalizeTargetArgs,
   verifyLiveDomHighRisk,
   listSameOriginFrames,
   listMergedApis,

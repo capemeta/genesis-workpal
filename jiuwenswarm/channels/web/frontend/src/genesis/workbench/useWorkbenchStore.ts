@@ -65,8 +65,14 @@ import type {
   WorkbenchTurnOutcome,
 } from './types';
 import {
+  isGovernanceManaged,
+  notifyGovernanceRefreshNeeded,
+} from '../governance/governanceStatus';
+import { registerPendingGovernanceReceipt } from '../governance/receiptTracker';
+import {
   archiveWorkbenchDownloadToLibrary,
   bindWorkbenchExecution,
+  beginGovernanceAppOpen,
   cancelWorkbenchRuntimeTurnApi,
   compileAutomationSkillApi,
   createPersonalWorkbenchApp,
@@ -81,6 +87,8 @@ import {
   parseWorkbenchLocalFile,
   parseWorkbenchUploadedFile,
   recordWorkbenchAuditLog,
+  reportGovernanceAppOpen,
+  reportGovernanceReceipt,
   refreshWorkbenchPlatformCatalog,
   requestWorkbenchSsoBootstrap,
   saveWorkbenchSessionSnapshotApi,
@@ -1641,6 +1649,33 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const { preferences, orgId, authenticated } = get();
     const effectiveMode = options.forceMode ?? resolveEffectiveOpenMode(app, preferences);
     const targetUrl = app.sso_launch_url || app.url;
+    // Non-blocking concurrent governance app.open intent pairing (§6.3): never await audit on the open critical path.
+    type GovernanceOpenOutcome = 'host_opened' | 'handed_off' | 'denied' | 'failed' | 'unknown';
+    const openAttempt: {
+      openRef: string;
+      outcome: GovernanceOpenOutcome | null;
+      reported: boolean;
+    } = { openRef: '', outcome: null, reported: false };
+    const flushGovernanceOpen = () => {
+      if (openAttempt.reported || !openAttempt.openRef || !openAttempt.outcome) return;
+      openAttempt.reported = true;
+      void reportGovernanceAppOpen(openAttempt.openRef, openAttempt.outcome);
+    };
+    const recordGovernanceOpen = (outcome: GovernanceOpenOutcome) => {
+      if (openAttempt.outcome !== null) return;
+      openAttempt.outcome = outcome;
+      flushGovernanceOpen();
+    };
+    if (app.source === 'org' && isGovernanceManaged()) {
+      void beginGovernanceAppOpen(app.app_id)
+        .then((ref) => {
+          if (ref) {
+            openAttempt.openRef = ref;
+            flushGovernanceOpen();
+          }
+        })
+        .catch(() => {});
+    }
 
     const wb = window.jiuwenDesktop?.workbench;
     const orgSessionKey = `${orgId || 'default'}:${authenticated}`;
@@ -1705,18 +1740,27 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         }
       }
 
-      if (preOpened && !preOpened.closed) {
-        try {
-          preOpened.location.replace(externalLaunchUrl);
-        } catch {
-          window.open(externalLaunchUrl, '_blank', 'noopener,noreferrer');
+      let externalHandedOff = false;
+      try {
+        if (preOpened && !preOpened.closed) {
+          try {
+            preOpened.location.replace(externalLaunchUrl);
+            externalHandedOff = true;
+          } catch {
+            externalHandedOff = Boolean(window.open(externalLaunchUrl, '_blank', 'noopener,noreferrer'));
+          }
+        } else if (wb) {
+          await wb.openExternal(externalLaunchUrl);
+          externalHandedOff = true;
+        } else if (window.jiuwenDesktop?.openAppLink) {
+          await window.jiuwenDesktop.openAppLink(externalLaunchUrl);
+          externalHandedOff = true;
+        } else {
+          externalHandedOff = Boolean(window.open(externalLaunchUrl, '_blank', 'noopener,noreferrer'));
         }
-      } else if (wb) {
-        await wb.openExternal(externalLaunchUrl);
-      } else if (window.jiuwenDesktop?.openAppLink) {
-        await window.jiuwenDesktop.openAppLink(externalLaunchUrl);
-      } else {
-        window.open(externalLaunchUrl, '_blank', 'noopener,noreferrer');
+      } catch (err) {
+        recordGovernanceOpen('failed');
+        throw err;
       }
       if (!wb && effectiveMode !== 'external') {
         toast.open({
@@ -1724,6 +1768,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           variant: 'info',
         });
       }
+      recordGovernanceOpen(externalHandedOff ? 'handed_off' : 'unknown');
       return;
     }
 
@@ -1971,6 +2016,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           void get().loadAgents();
           void get().attachLocalFile(tabId, pending.path, 'library');
         }
+        recordGovernanceOpen(tabState.loadError ? 'failed' : 'host_opened');
         return tabId;
       } catch (error) {
         if (placeholderInserted) {
@@ -1982,6 +2028,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             content: error instanceof Error ? error.message : `打开「${app.name}」失败`,
             variant: 'error',
           });
+          recordGovernanceOpen('failed');
+        } else {
+          recordGovernanceOpen('unknown');
         }
       }
     };
@@ -3586,6 +3635,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let pendingReply = '';
     let usedVisualFallback = false;
     let receiptCheck: Promise<boolean> | undefined;
+    let governanceReceiptHandle = '';
     const checkedFiles = new Map<string, string>();
     let artifactCount = 0;
     let streamStarted = false;
@@ -4405,15 +4455,16 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                                   (item) =>
                                     item.tabId === requestedReuseId
                                     && item.authStatus === 'sandbox'
-                                    && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || item.url || ''),
+                                    && Boolean(item.pinnedOrigin)
+                                    && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || ''),
                                 )
                               : undefined)
                             || [...currentTabs].reverse().find(
                               (item) =>
                                 item.authStatus === 'sandbox'
                                 && (!item.ownerDrawerTabId || item.ownerDrawerTabId === tabId)
-                                && Boolean(item.pinnedOrigin || item.url)
-                                && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || item.url || ''),
+                                && Boolean(item.pinnedOrigin)
+                                && isCompatibleTabOrigin(parsedTargetUrl.href, item.pinnedOrigin || ''),
                             )
                           )
                         : undefined;
@@ -4429,7 +4480,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                           displayLabel = parsedTargetUrl.hostname;
                           reusedSandbox = true;
                         }
-                      } else {
+                      }
+                      const reusedTabVanished = Boolean(
+                        existingSandbox && !get().openTabs.some((item) => item.tabId === existingSandbox.tabId),
+                      );
+                      if (!openedId && !signal.aborted && (!existingSandbox || reusedTabVanished)) {
                         const newTabId = get().openBlankTab(true);
                         set((state) => ({
                           openTabs: state.openTabs.map((item) =>
@@ -4564,6 +4619,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             }
             const sameTurn = frame.data.turn_id === streamEntry.turnId && frame.data.wb_session_id === wbSessionId &&
               frame.data.artifact_count === artifactCount && !streamTimeline.some((span) => span.kind !== 'stage' && span.status === 'running');
+            if (typeof (frame.data as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string') {
+              governanceReceiptHandle = String((frame.data as { governance_receipt_handle?: unknown }).governance_receipt_handle);
+            }
             const receipt = frame.data.verification;
             const bound = sameTurn && receipt && typeof receipt === 'object' && 'request_id' in receipt &&
               receipt.request_id === userMsg.id;
@@ -4676,6 +4734,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         verdict = undefined;
         streamedText = '';
         incompleteNotice = i18n.t('workbenchVerification.unmet');
+        if (governanceReceiptHandle) void reportGovernanceReceipt(governanceReceiptHandle, 'failed');
       }
       if (activeRuntimeStreams.get(tabId)?.controller === controller) activeRuntimeStreams.delete(tabId);
     }
@@ -4761,6 +4820,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const activeTabObj = get().openTabs.find((item) => item.tabId === activeTabId);
     const viewingLinkedChild = activeTabObj?.ownerDrawerTabId === tabId;
     const resultHidden = !aiDrawerOpen || aiDrawerPeek || aiDrawerYieldedForRun || (activeTabId !== tabId && !viewingLinkedChild);
+    if (streamErrorCode && streamErrorCode.startsWith('GOVERNANCE_')) {
+      notifyGovernanceRefreshNeeded();
+    }
+    // Register transient receipt handle BEFORE updating messagesByTab so the newly mounted
+    // bubble sees the pending handle on its very first render (§6.2).
+    if (governanceReceiptHandle && !failure && !incompleteNotice && turnOutcome !== 'failed' && turnOutcome !== 'incomplete' && turnOutcome !== 'blocked') {
+      registerPendingGovernanceReceipt('workbench', assistantMsg.id, governanceReceiptHandle, {
+        scopeId: tabId,
+        selectionGen: turnSelectionGen,
+      });
+    }
     set((state) => {
       const nextRuns = { ...state.automationRunByTab };
       delete nextRuns[tabId];

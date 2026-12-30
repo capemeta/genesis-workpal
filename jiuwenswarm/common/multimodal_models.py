@@ -59,8 +59,21 @@ def validate_model(model: Any) -> dict[str, Any]:
     if not isinstance(model, dict):
         raise MultimodalError("MM_VALIDATION_FAILED", {"field_errors": [{"field": "model", "key": "invalid"}]})
     result = deepcopy(model)
-    if set(result) - {"model_id", "display_name", "purpose", "capabilities", "connection"}:
+    if set(result) - {"model_id", "display_name", "purpose", "capabilities", "connection", "source_model_id", "auto_managed"}:
         invalid("model")
+    if "source_model_id" in result:
+        src_id = result["source_model_id"]
+        if src_id is None or (isinstance(src_id, str) and not src_id.strip()):
+            result.pop("source_model_id", None)
+        elif isinstance(src_id, str) and _length(src_id.strip()) <= 200:
+            result["source_model_id"] = src_id.strip()
+        else:
+            invalid("source_model_id")
+    if "auto_managed" in result:
+        if not isinstance(result["auto_managed"], bool):
+            invalid("auto_managed")
+        elif not result["auto_managed"]:
+            result.pop("auto_managed", None)
     if not valid_model_id(result.get("model_id")):
         invalid("model_id")
     name = result.get("display_name")
@@ -165,6 +178,10 @@ def validate_catalogue(state: Any) -> None:
         if (not isinstance(model.get("connection"), dict) or not isinstance(model.get("display_name"), str)
                 or not isinstance(model.get("legacy_options", {}), dict)):
             raise MultimodalError("MM_CONFIG_READ_FAILED")
+        if "source_model_id" in model and model["source_model_id"] is not None and not isinstance(model["source_model_id"], str):
+            raise MultimodalError("MM_CONFIG_READ_FAILED")
+        if "auto_managed" in model and not isinstance(model["auto_managed"], bool):
+            raise MultimodalError("MM_CONFIG_READ_FAILED")
         ids.add(model["model_id"])
     for tool in CAPABILITIES:
         binding = tools[tool]
@@ -217,6 +234,20 @@ def _confirm(params: dict, affected: list[str], activation_tools: list[str] | No
         raise MultimodalError("MM_CONFIRM_REQUIRED", details)
 
 
+def _prune_unused_auto_managed(state: dict) -> None:
+    """Remove auto-managed shadow reference models once no tool references them."""
+    referenced = {
+        state["tools"][tool]["model_id"]
+        for tool in CAPABILITIES
+        if state["tools"][tool].get("model_id")
+    }
+    state["models"] = [
+        model
+        for model in state["models"]
+        if not (model.get("auto_managed") is True and model.get("model_id") not in referenced)
+    ]
+
+
 def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
     """Calculate a complete candidate; no mutation happens before confirmation."""
     candidate = deepcopy(state)
@@ -262,6 +293,10 @@ def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
                 tools[tool]["model_id"] = model_id
             if tool in activation_tools and params["tool_activation"]["enabled"]:
                 tools[tool] = {"model_id": model_id, "enabled": True}
+        if ("vision" in model["capabilities"] or "vision" in affected) and candidate != state:
+            candidate["vision_auto_enable_consumed"] = True
+        _prune_unused_auto_managed(candidate)
+        models = candidate["models"]
         result["model_id"] = model_id
     elif operation == "models.delete":
         model_id = params.get("model_id")
@@ -275,13 +310,43 @@ def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
             tools[tool]["model_id"] = replacement["model_id"] if replacement else None
             if replacement is None:
                 tools[tool]["enabled"] = False
+        if "vision" in affected:
+            candidate["vision_auto_enable_consumed"] = True
+        _prune_unused_auto_managed(candidate)
+        models = candidate["models"]
         result["deleted"] = True
     elif operation == "tools.update":
         tool = params.get("tool_id")
-        if tool not in CAPABILITIES or not ({"model_id", "enabled"} & params.keys()):
+        if tool not in CAPABILITIES or not ({"model_id", "enabled", "source_model_payload"} & params.keys()):
             raise MultimodalError("MM_VALIDATION_FAILED")
         binding = tools[tool]
-        if "model_id" in params:
+        if "source_model_payload" in params:
+            src_payload = validate_model(params["source_model_payload"])
+            src_id = src_payload.get("source_model_id")
+            if not src_id or tool not in src_payload["capabilities"]:
+                raise MultimodalError("MM_VALIDATION_FAILED")
+            existing = next(
+                (
+                    m for m in models
+                    if m.get("source_model_id") == src_id and m.get("purpose") == src_payload["purpose"]
+                ),
+                None,
+            )
+            if existing is None:
+                src_payload["legacy_options"] = {}
+                models.append(src_payload)
+                target_model = src_payload
+            else:
+                if tool not in existing["capabilities"]:
+                    existing["capabilities"] = [
+                        cap for cap in CAPABILITIES
+                        if cap in existing["capabilities"] or cap == tool
+                    ]
+                existing["connection"] = deepcopy(src_payload["connection"])
+                existing["display_name"] = src_payload["display_name"]
+                target_model = existing
+            binding["model_id"] = target_model["model_id"]
+        elif "model_id" in params:
             model = next((m for m in models if m["model_id"] == params["model_id"]), None)
             if model is None:
                 raise MultimodalError("MM_MODEL_NOT_FOUND")
@@ -294,6 +359,10 @@ def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
             if params["enabled"] and binding["model_id"] is None:
                 raise MultimodalError("MM_MODEL_REQUIRED", {"tool_id": tool})
             binding["enabled"] = params["enabled"]
+        if tool == "vision" and tools["vision"] != state["tools"]["vision"]:
+            candidate["vision_auto_enable_consumed"] = True
+        _prune_unused_auto_managed(candidate)
+        models = candidate["models"]
     elif operation != "config.apply":
         raise MultimodalError("MM_VALIDATION_FAILED")
     changed_tools = []
@@ -317,6 +386,9 @@ def public_snapshot(state: dict) -> dict:
     result["models"] = [
         {"model_id": m["model_id"], "display_name": m["display_name"], "purpose": m["purpose"],
          "capabilities": m["capabilities"], "references": references(state, m["model_id"]),
+         "source_model_id": m.get("source_model_id"),
+         "auto_managed": bool(m.get("auto_managed", False)),
+         "source_available": bool(m.get("_source_available", True)),
          **{key: m["connection"].get(key, "") for key in ("provider", "protocol", "api_base", "model_name")},
          "api_key_configured": bool(m["connection"].get("api_key"))}
         for m in state["models"]

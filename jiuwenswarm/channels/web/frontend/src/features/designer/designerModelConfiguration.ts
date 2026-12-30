@@ -7,7 +7,7 @@ export type DesignGenerationSelection = Record<DesignGenerationSlot, string | nu
 
 // Protocols whose native payload Design can call, including reference images.
 // Keep this aligned with generation_selection.DESIGN_GENERATION_PROTOCOLS.
-const DESIGN_GENERATION_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+const DESIGN_GENERATION_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni', 'genesis-platform']);
 
 export function designGenerationProtocolSupported(protocol: string | null | undefined): boolean {
   return DESIGN_GENERATION_PROTOCOLS.has(String(protocol ?? '').trim().toLowerCase());

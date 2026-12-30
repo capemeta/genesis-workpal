@@ -809,6 +809,16 @@
   color: var(--color-text-meta);
 }
 
+.genesis-auth-source-pill--derived {
+  background: var(--color-tag-info-surface);
+  color: var(--color-tag-info-text);
+}
+
+.genesis-auth-source-pill--bootstrap {
+  background: var(--color-tag-team-surface);
+  color: var(--color-tag-team-text);
+}
+
 .genesis-auth-source-pill--packaged {
   background: var(--color-tag-info-surface);
   color: var(--color-tag-info-text);
@@ -822,6 +832,12 @@
 .genesis-auth-source-pill--override {
   background: var(--color-feedback-warning-subtle);
   color: var(--color-feedback-warning);
+}
+
+.genesis-auth-field__hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--color-text-meta);
 }
 
 .genesis-auth-field input {

@@ -87,6 +87,7 @@ import {
   type TeamLeaderIdentity,
 } from '../../features/teamLeaderIdentity';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
+import { GovernanceReceiptObserver } from '../../genesis/governance/GovernanceReceiptObserver';
 
 const CHAT_FILE_CATEGORY_LABEL_KEY: Record<ChatFileCategory, string> = {
   skill: 'chatUi.fileTypeSkill',
@@ -1277,6 +1278,16 @@ export const MessageItem = memo(function MessageItem({
             sessionId={activeSessionId}
             instanceKey={message.outputOrder.requestId}
             className="mt-2 mb-3"
+          />
+        ) : null}
+
+        {!isUser && !isStreaming && activeSessionId ? (
+          <GovernanceReceiptObserver
+            surface="main_chat"
+            messageId={id}
+            scopeId={activeSessionId}
+            eligible={role === 'assistant' && !isStreaming && !message.turnError}
+            verifyExtra={() => useChatStore.getState().activeSessionId === activeSessionId}
           />
         ) : null}
 

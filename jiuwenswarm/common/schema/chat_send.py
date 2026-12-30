@@ -99,6 +99,9 @@ class ChatSendParams(TypedDict, total=False):
     （``skill`` / ``swarm_skill`` / ``multimodal_skill``）。
     """
 
+    submission_id: NotRequired[str]
+    """宿主生成的稳定用户提交标识，用于跨传输重试去重与受管任务幂等受理。"""
+
     mode: NotRequired[str]
     """运行模式。如 agent.plan / agent.fast / code.normal / code.team / team。"""
 

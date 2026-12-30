@@ -55,8 +55,16 @@ export interface PluginPackageSummary {
   updateTime?: number;
   /** 仅本地自定义包可编辑。 */
   editable?: boolean;
-  /** Hub 热度字段，暂不参与前端展示，留给后续扩展。 */
+  /** Hub popularity & provenance fields. */
   publisherName?: string;
+  originType?: string;
+  originLabel?: string;
+  originSourceKey?: string;
+  publisherType?: string;
+  publisherOfficial?: boolean;
+  publisherVerified?: boolean;
+  upstreamAuthor?: string;
+  badges?: string[];
   installCount?: number;
   viewCount?: number;
   likeCount?: number;

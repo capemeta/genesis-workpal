@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, Zap } from 'lucide-react';
 import { CloseButton, DetailSection, Dialog, EntityHeader, MarkdownPane, PageCard, PageToolbar, Select, Tabs } from '../ui';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -576,6 +577,14 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
             </div>
           }
         />
+
+        {detail.source !== 'local' && (
+          <AssetProvenanceBar
+            provenance={detail}
+            version={detail.version}
+            testId="connector-market-system-plugin-detail-provenance"
+          />
+        )}
 
         {actionError && (
           <p

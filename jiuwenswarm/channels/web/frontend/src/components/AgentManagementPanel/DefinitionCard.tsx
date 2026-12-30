@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis } from 'lucide-react';
 import { getAgentAvatarUrl, type AgentCatalogItem } from '../../features/agentManagement';
+import { AssetOriginBadge } from '../../genesis/marketplace/AssetOriginBadge';
 import ReminderIcon from '../../assets/agent-management/remind.svg?react';
 
 type DefinitionCardProps = {
@@ -169,16 +170,21 @@ export function DefinitionCard({
                 </span>
               ) : null}
             </span>
-            <TagSummary
-              tags={item.tags}
-              fallback={
-                scope === 'mine'
-                  ? t(`agentManagement.categories.${item.category}`, {
-                      defaultValue: item.category || t('agentManagement.categoryOther'),
-                    })
-                  : undefined
-              }
-            />
+            <div className="flex items-center gap-1.5 min-w-0">
+              {item.source !== 'local' ? (
+                <AssetOriginBadge provenance={item} size="compact" />
+              ) : null}
+              <TagSummary
+                tags={item.tags}
+                fallback={
+                  scope === 'mine'
+                    ? t(`agentManagement.categories.${item.category}`, {
+                        defaultValue: item.category || t('agentManagement.categoryOther'),
+                      })
+                    : undefined
+                }
+              />
+            </div>
           </span>
         </span>
         <span className="agent-management-card__description" title={description}>

@@ -8,7 +8,7 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import urlparse
@@ -48,12 +48,75 @@ def _cache_file_path() -> Path:
     return get_genesis_auth_dir() / "genesis_models_cache.json"
 
 
+_GOVERNANCE_WAKEUP_CODES: frozenset[str] = frozenset(
+    {
+        "GOVERNANCE_ENROLLMENT_REQUIRED",
+        "GOVERNANCE_STREAM_REQUIRED",
+        "WORKPAL_GOVERNANCE_REQUIRED",
+        "GOVERNANCE_NOT_READY",
+        "GOVERNANCE_REQUIRED",
+    },
+)
+
+
+def _extract_gateway_403_info(resp: httpx.Response) -> tuple[bool, str, str]:
+    """Extract (is_governance_wakeup, safe_code, safe_detail) from a 403 response."""
+    header_wakeup = str(resp.headers.get("X-WorkPal-Governance-Required") or "").strip() == "1"
+    code = ""
+    detail = ""
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        body = None
+    if isinstance(body, dict):
+        raw_err = body.get("error") if isinstance(body.get("error"), dict) else None
+        raw_code = body.get("code") or (raw_err.get("code") if raw_err else None)
+        raw_detail = (
+            body.get("detail")
+            or body.get("message")
+            or (raw_err.get("message") if raw_err else None)
+        )
+        if isinstance(raw_code, str):
+            code = raw_code.strip()[:64]
+        if isinstance(raw_detail, str):
+            cleaned = " ".join(raw_detail.split()).strip()
+            if cleaned and ":\\" not in cleaned and not cleaned.startswith("/"):
+                detail = cleaned[:160]
+    is_wakeup = header_wakeup or code.upper() in _GOVERNANCE_WAKEUP_CODES
+    return is_wakeup, code, detail
+
+
+def _managed_cache_scope(session_summary: dict[str, Any] | None = None) -> tuple[str, int]:
+    try:
+        from jiuwenswarm.genesis_governance.config import is_governance_active, load_release_config
+        from jiuwenswarm.genesis_governance.model_bridge import current_managed_policy_revision
+
+        if not is_governance_active():
+            return "", 0
+        cfg = load_release_config()
+        deployment_id = cfg.deployment_id
+        if not deployment_id and isinstance(session_summary, dict):
+            deployment_id = str(session_summary.get("governance_deployment_id") or "")
+        return deployment_id, current_managed_policy_revision()
+    except Exception:  # noqa: BLE001
+        return "", 0
+
+
 def _matches_catalog_identity(
     cached: dict[str, Any],
     session: dict[str, Any],
     config: GenesisAuthConfig,
 ) -> bool:
     user = session.get("user") or {}
+    deployment_id, policy_rev = _managed_cache_scope(session)
+    login_ref = str(session.get("governance_login_ref") or "")
+    if deployment_id or policy_rev:
+        if (
+            cached.get("deployment_id") != deployment_id
+            or cached.get("login_ref") != login_ref
+            or int(cached.get("policy_revision") or 0) != policy_rev
+        ):
+            return False
     return bool(
         user.get("sub")
         and cached.get("user_sub") == user["sub"]
@@ -61,6 +124,68 @@ def _matches_catalog_identity(
         and cached.get("issuer") == session.get("issuer") == config.auth_issuer
         and cached.get("platform_base_url") == config.platform_base_url
     )
+
+
+_ALLOWED_BILLING_TONES: frozenset[str] = frozenset({"emerald", "sky", "amber", "violet", "slate"})
+_ALLOWED_BILLING_SOURCES: frozenset[str] = frozenset({"auto", "manual", "free"})
+_ALLOWED_PRICING_SOURCES: frozenset[str] = frozenset({"tenant_override", "platform_inherited", "unpriced"})
+_ALLOWED_PRICE_STATUSES: frozenset[str] = frozenset({"normal", "discounted", "free_promo", "peak"})
+
+
+def _sanitize_billing_badge(raw: Any, *, resource_scope: str) -> dict[str, Any] | None:
+    """Whitelist-sanitize a model billing badge from Platform so procurement prices never leak."""
+    if resource_scope == "user" or not isinstance(raw, dict):
+        return None
+    pricing_source = str(raw.get("pricing_source") or "unpriced").strip()
+    if pricing_source not in _ALLOWED_PRICING_SOURCES:
+        pricing_source = "unpriced"
+    billing_mode_raw = raw.get("billing_mode")
+    billing_mode = str(billing_mode_raw).strip() if isinstance(billing_mode_raw, str) and billing_mode_raw.strip() else None
+    raw_bps = raw.get("multiplier_bps")
+    multiplier_bps = int(raw_bps) if type(raw_bps) is int and 0 <= raw_bps <= 1_000_000 else None
+    raw_label = raw.get("multiplier_label")
+    multiplier_label = str(raw_label).strip()[:32] if isinstance(raw_label, str) and raw_label.strip() else None
+    raw_mult_source = raw.get("multiplier_source")
+    multiplier_source = (
+        str(raw_mult_source).strip()
+        if isinstance(raw_mult_source, str) and str(raw_mult_source).strip() in _ALLOWED_BILLING_SOURCES
+        else None
+    )
+    raw_promo = raw.get("promo_label")
+    promo_label = str(raw_promo).strip()[:32] if isinstance(raw_promo, str) and raw_promo.strip() else None
+    raw_tone = str(raw.get("tone") or "slate").strip()
+    tone = raw_tone if raw_tone in _ALLOWED_BILLING_TONES else "slate"
+    raw_unit = raw.get("credit_unit_name")
+    credit_unit_name = str(raw_unit).strip()[:32] if isinstance(raw_unit, str) and raw_unit.strip() else "积分"
+    raw_base_bps = raw.get("base_multiplier_bps")
+    base_multiplier_bps = int(raw_base_bps) if type(raw_base_bps) is int and 0 <= raw_base_bps <= 1_000_000 else None
+    raw_base_label = raw.get("base_multiplier_label")
+    base_multiplier_label = (
+        str(raw_base_label).strip()[:32] if isinstance(raw_base_label, str) and raw_base_label.strip() else None
+    )
+    raw_price_status = str(raw.get("price_status") or "normal").strip()
+    price_status = raw_price_status if raw_price_status in _ALLOWED_PRICE_STATUSES else "normal"
+    raw_detail = raw.get("promo_detail")
+    promo_detail = str(raw_detail).strip()[:200] if isinstance(raw_detail, str) and raw_detail.strip() else None
+    raw_schedule = raw.get("schedule_hint")
+    schedule_hint = str(raw_schedule).strip()[:160] if isinstance(raw_schedule, str) and raw_schedule.strip() else None
+    return {
+        "pricing_source": pricing_source,
+        "billing_mode": billing_mode,
+        "multiplier_bps": multiplier_bps,
+        "multiplier_label": multiplier_label,
+        "multiplier_source": multiplier_source,
+        "promo_label": promo_label,
+        "tone": tone,
+        "is_free": bool(raw.get("is_free", False)),
+        "is_priced": bool(raw.get("is_priced", False)),
+        "credit_unit_name": credit_unit_name,
+        "base_multiplier_bps": base_multiplier_bps,
+        "base_multiplier_label": base_multiplier_label,
+        "price_status": price_status,
+        "promo_detail": promo_detail,
+        "schedule_hint": schedule_hint,
+    }
 
 
 @dataclass
@@ -72,13 +197,26 @@ class GenesisEnterpriseModel:
     provider_code: str = ""
     provider_name: str = ""
     resource_scope: str = "tenant"
+    model_type: str = "chat"
     is_default: bool = False
     supports_stream: bool = True
     supports_tools: bool = True
+    capabilities: list[str] = field(default_factory=list)
+    supports_multimodal: bool = False
+    supports_vision_input: bool = False
+    supports_audio_input: bool = False
+    supports_audio_output: bool = False
+    supports_video_input: bool = False
+    supports_reference_image: bool = False
     context_window: int | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    supports_reasoning: bool = False
+    reasoning_mode: str = "none"
     created: int = 0
     owned_by: str = "enterprise"
     egress_zone: str = "intranet"
+    billing_badge: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -90,12 +228,33 @@ class GenesisEnterpriseModel:
             return None
         ctx = data.get("context_window")
         context_window = int(ctx) if isinstance(ctx, int) and ctx > 0 else None
+        raw_max_in = data.get("max_input_tokens")
+        max_input_tokens = int(raw_max_in) if isinstance(raw_max_in, int) and raw_max_in > 0 else None
+        raw_max_out = data.get("max_output_tokens")
+        max_output_tokens = int(raw_max_out) if isinstance(raw_max_out, int) and raw_max_out > 0 else None
         raw_scope = str(data.get("resource_scope") or "").strip().lower()
         owned_by = str(data.get("owned_by") or "enterprise").strip().lower() or "enterprise"
         if raw_scope in {"tenant", "user"}:
             resource_scope = raw_scope
         else:
             resource_scope = "user" if owned_by == "user" else "tenant"
+        raw_type = str(data.get("model_type") or "chat").strip().lower()
+        model_type = raw_type if raw_type in {"chat", "vision", "image", "video"} else "chat"
+        raw_caps = data.get("capabilities")
+        capabilities = [str(item).strip().lower() for item in raw_caps if isinstance(item, str) and item.strip()] if isinstance(raw_caps, list) else []
+        supports_vision_input = bool(data.get("supports_vision_input", False)) or model_type == "vision"
+        supports_audio_input = bool(data.get("supports_audio_input", False))
+        supports_audio_output = bool(data.get("supports_audio_output", False))
+        supports_video_input = bool(data.get("supports_video_input", False))
+        supports_reference_image = bool(data.get("supports_reference_image", False))
+        supports_multimodal = bool(
+            data.get("supports_multimodal", False)
+            or model_type in {"vision", "image", "video"}
+            or supports_vision_input
+            or supports_audio_input
+            or supports_audio_output
+            or supports_video_input
+        )
         raw_zone = str(data.get("egress_zone") or "").strip().lower()
         egress_zone = raw_zone if raw_zone in {"local", "intranet", "external"} else "intranet"
         return cls(
@@ -104,13 +263,26 @@ class GenesisEnterpriseModel:
             provider_code=str(data.get("provider_code") or "").strip(),
             provider_name=str(data.get("provider_name") or "").strip(),
             resource_scope=resource_scope,
-            is_default=bool(data.get("is_default", False)),
+            model_type=model_type,
+            is_default=bool(data.get("is_default", False)) and model_type == "chat",
             supports_stream=bool(data.get("supports_stream", True)),
             supports_tools=bool(data.get("supports_tools", True)),
+            capabilities=capabilities,
+            supports_multimodal=supports_multimodal,
+            supports_vision_input=supports_vision_input,
+            supports_audio_input=supports_audio_input,
+            supports_audio_output=supports_audio_output,
+            supports_video_input=supports_video_input,
+            supports_reference_image=supports_reference_image,
             context_window=context_window,
+            max_input_tokens=max_input_tokens,
+            max_output_tokens=max_output_tokens,
+            supports_reasoning=bool(data.get("supports_reasoning", False)),
+            reasoning_mode=str(data.get("reasoning_mode") or "none").strip() or "none",
             created=int(data.get("created") or 0),
             owned_by=owned_by,
             egress_zone=egress_zone,
+            billing_badge=_sanitize_billing_badge(data.get("billing_badge"), resource_scope=resource_scope),
         )
 
 
@@ -179,13 +351,26 @@ def build_genesis_model_entry(
             "provider_code": model.provider_code,
             "provider_name": model.provider_name,
             "resource_scope": model.resource_scope,
+            "model_type": model.model_type,
             "egress_zone": model.egress_zone,
             "is_org_default": model.is_default and model.resource_scope == "tenant",
             "is_personal_default": model.is_default and model.resource_scope == "user",
             "supports_stream": model.supports_stream,
             "supports_tools": model.supports_tools,
+            "capabilities": list(model.capabilities),
+            "supports_multimodal": model.supports_multimodal,
+            "supports_vision_input": model.supports_vision_input,
+            "supports_audio_input": model.supports_audio_input,
+            "supports_audio_output": model.supports_audio_output,
+            "supports_video_input": model.supports_video_input,
+            "supports_reference_image": model.supports_reference_image,
             "context_window": model.context_window,
+            "max_input_tokens": model.max_input_tokens,
+            "max_output_tokens": model.max_output_tokens,
+            "supports_reasoning": model.supports_reasoning,
+            "reasoning_mode": model.reasoning_mode,
             "tenant_name": tenant_name,
+            "billing_badge": dict(model.billing_badge) if isinstance(model.billing_badge, dict) else None,
         },
         "model_client_config": {
             "client_provider": "OpenAI",
@@ -194,6 +379,8 @@ def build_genesis_model_entry(
             "api_key": local_proxy_key,
             "verify_ssl": False,
             "vendor_key": "genesis-platform",
+            # Explicit vision declaration skips startup image_modality_warmup probes.
+            "supports_vision": model.supports_vision_input,
         },
         "model_config_obj": model_config_obj,
     }
@@ -279,17 +466,26 @@ class GenesisModelCatalogService:
                 and _matches_catalog_identity(cached, session_summary, cfg)
                 and (time.time() - float(cached.get("synced_at") or 0.0)) < ttl
             ):
+                from jiuwenswarm.genesis_governance.model_bridge import filter_managed_models
+
                 return {
                     "authenticated": True,
                     "gateway_ready": bool(cached.get("gateway_ready", False)),
                     "tenant_name": str(cached.get("tenant_name") or tenant_name),
-                    "models": cached.get("models") or [],
+                    "models": filter_managed_models(list(cached.get("models") or [])),
                     "quota": cached.get("quota"),
                     "synced_at": cached.get("synced_at"),
                     "error": cached.get("error"),
                 }
 
-        return self._fetch_and_cache(tenant_name=tenant_name)
+        result = self._fetch_and_cache(tenant_name=tenant_name)
+        try:
+            from jiuwenswarm.genesis_governance.model_bridge import filter_managed_models
+
+            result = {**result, "models": filter_managed_models(list(result.get("models") or []))}
+        except Exception:  # noqa: BLE001
+            pass
+        return result
 
     def _fetch_and_cache(self, *, tenant_name: str) -> dict[str, Any]:
         cfg = self._auth.get_config()
@@ -329,6 +525,26 @@ class GenesisModelCatalogService:
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/json",
         }
+        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+
+        managed, governance_headers, governance_error = managed_stream_headers()
+        if managed and governance_error:
+            return {
+                "authenticated": True,
+                "gateway_ready": False,
+                "tenant_name": tenant_name,
+                "models": [],
+                "quota": None,
+                "synced_at": time.time(),
+                "error": {
+                    "code": "GOVERNANCE_NOT_READY",
+                    "message": "受管组织策略尚未就绪，模型目录暂不可用",
+                    "hint": "请等待组织策略协商完成或联系管理员确认托管策略已发布。",
+                    "recoverable": True,
+                },
+            }
+        if governance_headers:
+            headers.update(governance_headers)
         timeout = min(cfg.http_timeout_seconds, 8.0)
         models: list[dict[str, Any]] = []
         quota: dict[str, Any] | None = None
@@ -392,12 +608,58 @@ class GenesisModelCatalogService:
                         "recoverable": True,
                     }
                 elif models_resp.status_code == 403:
-                    err_dict = {
-                        "code": "GATEWAY_FORBIDDEN",
-                        "message": "当前账号暂无企业模型访问权限",
-                        "hint": "请联系组织管理员确认账号与租户状态，或为客户端开通企业模型权限。",
-                        "recoverable": True,
-                    }
+                    is_wakeup, upstream_code, upstream_detail = _extract_gateway_403_info(models_resp)
+                    if is_wakeup:
+                        try:
+                            gen = str(getattr(session, "login_generation", "") or "")
+                            if hasattr(self._auth, "update_governance_metadata"):
+                                if gen:
+                                    self._auth.update_governance_metadata(
+                                        gen,
+                                        {"governance_session_mode": "verifying", "governance_pending": True},
+                                    )
+                                else:
+                                    self._auth.update_governance_metadata(
+                                        "",
+                                        {"governance_session_mode": "verifying", "governance_pending": True},
+                                        expected_identity=getattr(session, "auth_identity", None),
+                                    )
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
+
+                            notify_agent_session_changed("wakeup")
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return {
+                            "authenticated": True,
+                            "gateway_ready": False,
+                            "tenant_name": tenant_name,
+                            "models": [],
+                            "quota": None,
+                            "synced_at": time.time(),
+                            "error": {
+                                "code": "GOVERNANCE_NOT_READY",
+                                "message": "受管组织策略同步中，模型目录暂不可用",
+                                "hint": "请完成组织告知确认或等待策略同步后点击重试。",
+                                "recoverable": True,
+                            },
+                        }
+                    else:
+                        default_hint = "请联系组织管理员确认账号与租户状态，或为客户端开通企业模型权限。"
+                        if upstream_detail:
+                            hint = f"{upstream_detail}（{upstream_code}）" if upstream_code else upstream_detail
+                        elif upstream_code:
+                            hint = f"{default_hint}（{upstream_code}）"
+                        else:
+                            hint = default_hint
+                        err_dict = {
+                            "code": "GATEWAY_FORBIDDEN",
+                            "message": "当前账号暂无企业模型访问权限",
+                            "hint": hint,
+                            "recoverable": True,
+                        }
                 else:
                     err_dict = {
                         "code": "GATEWAY_ERROR",
@@ -428,22 +690,39 @@ class GenesisModelCatalogService:
             "synced_at": now,
             "error": err_dict,
         }
+        deployment_id, policy_rev = _managed_cache_scope(
+            {"governance_deployment_id": str(getattr(session, "governance_deployment_id", "") or "")},
+        )
         cache_record = {
             **result,
             "user_sub": session.user.sub,
             "tenant_id": session.user.tenant_id,
             "issuer": session.issuer,
             "platform_base_url": cfg.platform_base_url,
+            "deployment_id": deployment_id,
+            "login_ref": str(getattr(session, "governance_login_ref", "") or ""),
+            "policy_revision": policy_rev,
         }
         with _CACHE_LOCK:
             try:
                 _write_disk_cache(cache_record)
             except Exception as exc:
                 logger.debug("Failed to write genesis_models_cache.json: %s", exc)
+        if gateway_ready and models:
+            try:
+                from jiuwenswarm.genesis_defaults import schedule_vision_auto_enable
+
+                schedule_vision_auto_enable()
+            except Exception:  # noqa: BLE001
+                pass
         return result
 
-    def list_runtime_entries(self, *, allow_network: bool = True) -> list[dict[str, Any]]:
-        """Build read-only WorkPal model entries for get_available_models()."""
+    def _build_runtime_entries(
+        self,
+        *,
+        allow_network: bool = True,
+        model_types: frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
         status = self._auth.get_status(migrate_legacy=allow_network)
         if not status.get("authenticated"):
             return []
@@ -463,13 +742,21 @@ class GenesisModelCatalogService:
         if not catalog or not catalog.get("models"):
             return []
 
+        try:
+            from jiuwenswarm.genesis_governance.model_bridge import filter_managed_models
+
+            managed_models = filter_managed_models(list(catalog.get("models") or []))
+        except Exception:  # noqa: BLE001
+            managed_models = list(catalog.get("models") or [])
         proxy_base_url, local_proxy_key = get_local_proxy_config()
         entries: list[dict[str, Any]] = []
-        for raw in catalog.get("models") or []:
+        for raw in managed_models:
             if not isinstance(raw, dict):
                 continue
             model = GenesisEnterpriseModel.from_dict(raw)
             if model is None:
+                continue
+            if model_types is not None and model.model_type not in model_types:
                 continue
             entries.append(
                 build_genesis_model_entry(
@@ -480,6 +767,32 @@ class GenesisModelCatalogService:
                 ),
             )
         return entries
+
+    def list_runtime_entries(self, *, allow_network: bool = True) -> list[dict[str, Any]]:
+        """Build read-only WorkPal chat model entries for get_available_models()."""
+        return self._build_runtime_entries(allow_network=allow_network, model_types=frozenset({"chat"}))
+
+    def list_multimodal_runtime_entries(self, *, allow_network: bool = True) -> list[dict[str, Any]]:
+        """Build read-only WorkPal entries for dedicated vision/image/video Genesis models."""
+        return self._build_runtime_entries(
+            allow_network=allow_network,
+            model_types=frozenset({"vision", "image", "video"}),
+        )
+
+    def get_runtime_entry_by_id(
+        self,
+        model_id: str,
+        *,
+        allow_network: bool = False,
+    ) -> dict[str, Any] | None:
+        """Find any Genesis runtime entry (chat/vision/image/video) by stable model_id."""
+        target = str(model_id or "").strip()
+        if not target:
+            return None
+        for entry in self._build_runtime_entries(allow_network=allow_network, model_types=None):
+            if entry.get("model_id") == target:
+                return entry
+        return None
 
 
 _CATALOG_LOCK = threading.Lock()
@@ -496,9 +809,27 @@ def get_genesis_model_catalog_service() -> GenesisModelCatalogService:
 
 
 def list_genesis_model_entries(*, allow_network: bool = True) -> list[dict[str, Any]]:
-    """Convenience helper for common/config.py and models_handlers.py."""
+    """Convenience helper for common/config.py and models_handlers.py (chat models only)."""
     try:
         return get_genesis_model_catalog_service().list_runtime_entries(allow_network=allow_network)
     except Exception as exc:
         logger.debug("Skipping Genesis enterprise models: %s", exc)
         return []
+
+
+def list_genesis_multimodal_entries(*, allow_network: bool = True) -> list[dict[str, Any]]:
+    """Convenience helper returning dedicated Genesis vision/image/video model entries."""
+    try:
+        return get_genesis_model_catalog_service().list_multimodal_runtime_entries(allow_network=allow_network)
+    except Exception as exc:
+        logger.debug("Skipping Genesis multimodal models: %s", exc)
+        return []
+
+
+def get_genesis_runtime_entry(model_id: str, *, allow_network: bool = False) -> dict[str, Any] | None:
+    """Lookup any Genesis runtime model entry across chat/vision/image/video pools."""
+    try:
+        return get_genesis_model_catalog_service().get_runtime_entry_by_id(model_id, allow_network=allow_network)
+    except Exception as exc:
+        logger.debug("Skipping Genesis runtime model lookup: %s", exc)
+        return None

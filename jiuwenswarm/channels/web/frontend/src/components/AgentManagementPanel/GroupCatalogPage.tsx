@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isEnterprise } from '../../edition';
 import { useTranslation } from 'react-i18next';
 import type { AgentGroupCatalogItem, RequestStatus } from '../../features/agentManagement';
@@ -6,6 +6,12 @@ import { CategoryTabs, EmptyState } from '../ui';
 // 深引入而非 ../ui barrel：本组件会被 esbuild 独立打包进测试
 import { LoadingSpinner } from '../ui/LoadingSpinner/LoadingSpinner';
 import { GroupCard } from './GroupCard';
+import { AssetOriginFilter } from '../../genesis/marketplace/AssetOriginFilter';
+import {
+  countItemsByOrigin,
+  matchesOriginFilter,
+  type AssetOriginFilterValue,
+} from '../../genesis/marketplace/assetProvenance';
 
 /** 首批渲染数量；触底后每批追加同数量（组目录一次性载入内存，这里做增量展示）。 */
 const GROUP_CATALOG_BATCH_SIZE = 15;
@@ -50,23 +56,31 @@ export function GroupCatalogPage({
 }: GroupCatalogPageProps) {
   const { t } = useTranslation();
   const isMine = scope === 'mine';
-  const isEmpty = status === 'success' && items.length === 0;
-  const hasQuery = query.trim().length > 0 || Boolean(category) || installation !== 'all';
+  const [originFilter, setOriginFilter] = useState<AssetOriginFilterValue>('all');
+  const originCounts = useMemo(() => countItemsByOrigin(items), [items]);
+  const filteredItems = useMemo(
+    () => (isMine ? items : items.filter((item) => matchesOriginFilter(item, originFilter))),
+    [isMine, items, originFilter],
+  );
+  const isEmpty = status === 'success' && filteredItems.length === 0;
+  const hasQuery = query.trim().length > 0 || Boolean(category) || installation !== 'all' || originFilter !== 'all';
 
   const [visibleCount, setVisibleCount] = useState(GROUP_CATALOG_BATCH_SIZE);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const groupSentinelRef = useRef<HTMLDivElement | null>(null);
-  const hasMore = visibleCount < items.length;
-  const pageItems = items.slice(0, visibleCount);
+  const hasMore = visibleCount < filteredItems.length;
+  const pageItems = filteredItems.slice(0, visibleCount);
 
   // 切换作用域/分类/搜索词后回到首批，对齐专家目录的增量展示行为
   useEffect(() => {
     setVisibleCount(GROUP_CATALOG_BATCH_SIZE);
-  }, [items]);
+  }, [filteredItems]);
 
   const appendNextBatch = useCallback(() => {
-    setVisibleCount((count) => (count < items.length ? Math.min(count + GROUP_CATALOG_BATCH_SIZE, items.length) : count));
-  }, [items.length]);
+    setVisibleCount((count) =>
+      count < filteredItems.length ? Math.min(count + GROUP_CATALOG_BATCH_SIZE, filteredItems.length) : count,
+    );
+  }, [filteredItems.length]);
 
   // 时间戳节流：滚动/IntersectionObserver 高频触发，100ms 内只允许追加一次。
   const lastAppendAtRef = useRef(0);
@@ -114,7 +128,7 @@ export function GroupCatalogPage({
   return (
     <>
       {!isMine ? (
-        <div className="page-shell agent-management-toolbar">
+        <div className="page-shell agent-management-toolbar flex flex-col gap-2">
           <CategoryTabs
             items={[
               { value: '', label: t('agentManagement.categoryAll') },
@@ -127,6 +141,12 @@ export function GroupCatalogPage({
             onChange={onCategoryChange}
             wrapperTestId="agent-group-catalog-category-tabs"
             itemTestId="agent-group-catalog-category-tab"
+          />
+          <AssetOriginFilter
+            value={originFilter}
+            onChange={setOriginFilter}
+            counts={originCounts}
+            testId="agent-group-origin-filter"
           />
         </div>
       ) : null}

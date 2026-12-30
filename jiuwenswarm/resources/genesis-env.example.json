@@ -1,10 +1,23 @@
 {
-  "environment_name": "启元AI 生产环境",
-  "auth_issuer": "https://auth.genesis.example.com/genesis-auth",
-  "platform_base_url": "https://platform.genesis.example.com",
-  "assistant_web_url": "https://assistant.genesis.example.com/genesis-assistant",
-  "studio_web_url": "https://studio.genesis.example.com/genesis-studio",
-  "admin_web_url": "https://admin.genesis.example.com/genesis-admin",
+  "schema_version": 2,
+  "environment_name": "启元AI 私有化生产环境",
+  "deployment_mode": "private",
+  "base_url": "https://ai.genesis.example.com",
   "client_id": "genesis-workpal-native",
-  "config_locked": false
+  "config_locked": true,
+  "network": {
+    "allow_public_egress": false,
+    "private_hub_lock": true,
+    "allow_private_http": false,
+    "ca_bundle_path": "",
+    "ca_bundle_mode": "append",
+    "bypass_proxy_for_genesis": true,
+    "extra_download_hosts": [],
+    "external_diagram_render": false,
+    "third_party_skill_sources": false
+  },
+  "hub": {
+    "source_id": "genesis-platform",
+    "edition": "enterprise"
+  }
 }

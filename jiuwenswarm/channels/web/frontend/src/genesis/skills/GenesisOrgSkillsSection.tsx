@@ -14,8 +14,67 @@ import './GenesisOrgSkillsSection.css';
 
 interface GenesisOrgSkillsSectionProps {
   searchKeyword?: string;
+  marketplaceCategory?: string;
   onInstalled?: () => void;
   onNotify?: (type: 'success' | 'error', text: string) => void;
+}
+
+const ORG_SKILL_CATEGORY_CODE_MAP: Record<string, string> = {
+  'office-productivity': 'office-productivity',
+  '办公效率': 'office-productivity',
+  '办公与协作': 'office-productivity',
+  'software-development': 'software-development',
+  '软件开发': 'software-development',
+  '编程开发': 'software-development',
+  '开发与项目': 'software-development',
+  'compliance-legal': 'compliance-legal',
+  '合规与法律': 'compliance-legal',
+  'finance-wealth': 'finance-wealth',
+  '金融与理财': 'finance-wealth',
+  '金融财务': 'finance-wealth',
+  'content-creation': 'content-creation',
+  '内容创作': 'content-creation',
+  'multimodal-media': 'multimodal-media',
+  '多模态媒体': 'multimodal-media',
+  '产品与设计': 'multimodal-media',
+  'data-science-research': 'data-science-research',
+  '数据与科研': 'data-science-research',
+  '数据分析': 'data-science-research',
+  '知识研究': 'data-science-research',
+  'lifestyle-health': 'lifestyle-health',
+  '生活与健康': 'lifestyle-health',
+  '生活服务': 'lifestyle-health',
+  'business-operations': 'business-operations',
+  '商业运营': 'business-operations',
+  'education-training': 'education-training',
+  '教育教学': 'education-training',
+};
+
+const ORG_SKILL_CATEGORY_LABELS: Record<string, string> = {
+  'office-productivity': '办公效率',
+  'software-development': '软件开发',
+  'compliance-legal': '合规与法律',
+  'finance-wealth': '金融与理财',
+  'content-creation': '内容创作',
+  'multimodal-media': '多模态媒体',
+  'data-science-research': '数据与科研',
+  'lifestyle-health': '生活与健康',
+  'business-operations': '商业运营',
+  'education-training': '教育教学',
+};
+
+function normalizeOrgSkillCategoryCode(raw?: string | null): string {
+  const cleaned = (raw ?? '').trim().toLowerCase();
+  if (!cleaned) return '';
+  return ORG_SKILL_CATEGORY_CODE_MAP[cleaned] ?? '';
+}
+
+function formatOrgSkillCategoryLabel(raw?: string | null): string {
+  const code = normalizeOrgSkillCategoryCode(raw);
+  if (code) return ORG_SKILL_CATEGORY_LABELS[code] ?? code;
+  const cleaned = (raw ?? '').trim();
+  if (!cleaned || cleaned === 'other' || cleaned === '其他') return '';
+  return cleaned;
 }
 
 function unsupportedHint(reason?: string | null): string {
@@ -30,6 +89,7 @@ function unsupportedHint(reason?: string | null): string {
 
 export function GenesisOrgSkillsSection({
   searchKeyword = '',
+  marketplaceCategory = 'all',
   onInstalled,
   onNotify,
 }: GenesisOrgSkillsSectionProps) {
@@ -81,17 +141,26 @@ export function GenesisOrgSkillsSection({
 
   const filteredItems = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
-    if (!kw) return items;
-    return items.filter(
-      (item) =>
+    const cat = marketplaceCategory.trim().toLowerCase();
+    return items.filter((item) => {
+      if (!kw && cat && cat !== 'all') {
+        const itemCode = normalizeOrgSkillCategoryCode(item.category);
+        if (itemCode !== cat) return false;
+      }
+      if (!kw) return true;
+      return (
         item.name.toLowerCase().includes(kw) ||
         item.catalog_key.toLowerCase().includes(kw) ||
         item.description.toLowerCase().includes(kw) ||
-        item.tags.some((tag) => tag.toLowerCase().includes(kw)),
-    );
-  }, [items, searchKeyword]);
+        item.tags.some((tag) => tag.toLowerCase().includes(kw))
+      );
+    });
+  }, [items, searchKeyword, marketplaceCategory]);
 
   if (!authenticated) {
+    return null;
+  }
+  if (!searchKeyword.trim() && marketplaceCategory && marketplaceCategory !== 'all' && initialized && !loading && !error && filteredItems.length === 0) {
     return null;
   }
 
@@ -305,7 +374,9 @@ export function GenesisOrgSkillsSection({
                           启元AI 组织
                         </span>
                         <span className="genesis-org-skills__tag">v{item.version_label}</span>
-                        {item.category ? <span className="genesis-org-skills__tag">{item.category}</span> : null}
+                        {formatOrgSkillCategoryLabel(item.category) ? (
+                          <span className="genesis-org-skills__tag">{formatOrgSkillCategoryLabel(item.category)}</span>
+                        ) : null}
                       </div>
                     </div>
                     {renderActionBtn(item)}

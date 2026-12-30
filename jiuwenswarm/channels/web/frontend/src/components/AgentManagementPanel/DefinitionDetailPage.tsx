@@ -15,6 +15,7 @@ import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react'
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { DetailPromptChip, DetailSection, EntityHeader, MarkdownPane, PageToolbar, Tabs } from '../ui';
 import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
 import { DefinitionFilePreview } from './DefinitionFilePreview';
 
 type DefinitionDetailPageProps = {
@@ -270,6 +271,14 @@ export function DefinitionDetailPage({
             </div>
           }
         />
+
+        {detail.source !== 'local' ? (
+          <AssetProvenanceBar
+            provenance={detail}
+            version={detail.version}
+            testId="agent-management-detail-provenance"
+          />
+        ) : null}
 
         {actionNotice ? (
           <div

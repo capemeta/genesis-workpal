@@ -978,8 +978,15 @@ async def update_hub_app(
 
     port = hub_port or create_default_hub_asset_port()
     origin = str(getattr(port, "base_url", "") or "").rstrip("/")
-    if origin != str(record.get("hub_url") or "").rstrip("/"):
-        raise AppInstallError("app_artifact_changed", "Select the original Hub before updating this application")
+    recorded_hub = str(record.get("hub_url") or "").rstrip("/")
+    migrated_hub_origin = ""
+    if origin != recorded_hub:
+        from jiuwenswarm.genesis_platform_hub import _is_public_hub_url, is_private_hub_configured
+
+        if is_private_hub_configured() and _is_public_hub_url(recorded_hub):
+            migrated_hub_origin = origin
+        else:
+            raise AppInstallError("app_artifact_changed", "Select the original Hub before updating this application")
     progress("resolving")
     try:
         detail = await port.query_asset(
@@ -1042,6 +1049,8 @@ async def update_hub_app(
         new_record = _updated_record(
             record, detail=detail, checksum=staged.record.checksum_sha256, destination=destination,
         )
+        if migrated_hub_origin:
+            new_record["hub_url"] = migrated_hub_origin
         new_record["release_id"] = operation["release_id"]
         _mark_release(staged.destination, operation["release_id"])
         operation.update(
@@ -1071,7 +1080,7 @@ async def update_hub_app(
             "owner_id": owner_id,
             "source": "hub",
             "hub_asset_id": asset_id,
-            "hub_url": current.hub_url or record.get("hub_url", ""),
+            "hub_url": migrated_hub_origin or current.hub_url or record.get("hub_url", ""),
             "project_id": current.project_id,
             "project_dir": current.project_dir,
             "project_work_mode": current.project_work_mode,

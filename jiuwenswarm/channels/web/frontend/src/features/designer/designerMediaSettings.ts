@@ -160,6 +160,7 @@ const BACKEND_LABELS: Record<string, string> = {
   modelark: 'ModelArk',
   dashscope: 'DashScope',
   'vllm-omni': 'vLLM-Omni',
+  'genesis-platform': 'Genesis AI',
   openrouter: 'OpenRouter',
 };
 

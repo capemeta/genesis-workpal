@@ -43,6 +43,8 @@ import {
   formatGenesisBlockedReason,
   type GenesisInstalledSkillStatus,
 } from '../../genesis/skills/genesisSkillsApi';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
+import { createOriginHeaderTag } from '../../genesis/marketplace/AssetOriginBadge';
 import { buildSkillVersionOptions } from './skillVersionOptions';
 import type {
   EvolutionEntry,
@@ -217,11 +219,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
   const onBack = props.mode === 'installed' ? props.onBack : props.onBackToHubDetail;
 
   const renderShell = (
-    header: { avatar: EntityHeaderAvatar; title: string; titleEnd?: ReactNode; tags?: string[] },
+    header: { avatar: EntityHeaderAvatar; title: string; titleEnd?: ReactNode; tags?: Array<string | import('../ui').EntityHeaderTagItem> },
     headerRight: ReactNode,
     basicInfoText: ReactNode,
     body: ReactNode,
     notice?: ReactNode,
+    provenanceSlot?: ReactNode,
   ) => (
     <>
       {props.detailState === 'loading' ? (
@@ -259,6 +262,8 @@ export function SkillDetailView(props: SkillDetailViewProps) {
               tags={header.tags}
               actions={headerRight}
             />
+
+            {provenanceSlot}
 
             {/* 基本信息（skill/agent 详情共享区块组件） */}
             <DetailSection testId={`${tid}-basic-info`} title={t('skills.detail.basicInfo')}>
@@ -298,6 +303,30 @@ export function SkillDetailView(props: SkillDetailViewProps) {
     const installing = actionTarget === `install:${hubSkill.identifier || hubSkill.asset_id}`;
     // 当前广场条目是否为技能包（用于显示"包含技能"页签）
     const isHubPackSkill = hubSkill.skill_type === 'skillpack' || hubSkill.plugin_type === 'skillpack';
+    const mergedProvenance = {
+      ...hubSkill,
+      ...(hubDetail?.data
+        ? {
+            publisher_name: hubDetail.data.publisher_name || hubSkill.publisher_name,
+            origin_type: hubDetail.data.origin_type || hubSkill.origin_type,
+            origin_label: hubDetail.data.origin_label || hubSkill.origin_label,
+            origin_source_key: hubDetail.data.origin_source_key || hubSkill.origin_source_key,
+            publisher_type: hubDetail.data.publisher_type || hubSkill.publisher_type,
+            publisher_official:
+              typeof hubDetail.data.publisher_official === 'boolean'
+                ? hubDetail.data.publisher_official
+                : hubSkill.publisher_official,
+            publisher_verified:
+              typeof hubDetail.data.publisher_verified === 'boolean'
+                ? hubDetail.data.publisher_verified
+                : hubSkill.publisher_verified,
+            upstream_author: hubDetail.data.upstream_author || hubSkill.upstream_author,
+            badges: hubDetail.data.badges || hubSkill.badges,
+            update_time: hubDetail.data.update_time ?? hubSkill.updated_at,
+          }
+        : {}),
+    };
+    const originHeaderTag = createOriginHeaderTag(mergedProvenance, t);
     return renderShell(
       {
         avatar: {
@@ -306,6 +335,10 @@ export function SkillDetailView(props: SkillDetailViewProps) {
           testId: 'skill-panel-hub-avatar',
         },
         title: hubSkill.display_name || hubSkill.name,
+        tags: [
+          ...(originHeaderTag ? [originHeaderTag] : []),
+          ...(hubSkill.tags && hubSkill.tags.length > 0 ? hubSkill.tags : []),
+        ],
       },
       /* 下载/去试试按钮 */
       <div className="flex items-center gap-2 flex-shrink-0">
@@ -364,6 +397,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
           </div>
         )}
       </div>,
+      undefined,
+      <AssetProvenanceBar
+        provenance={mergedProvenance}
+        version={hubDetail?.version || hubSkill.latest_version}
+        testId="skill-panel-hub-provenance"
+      />,
     );
   }
 

@@ -23,6 +23,8 @@ export type MultimodalModel = {
   purpose: MultimodalPurpose;
   capabilities: ModelCapability[];
   connection: MultimodalConnection;
+  source_model_id?: string | null;
+  auto_managed?: boolean;
 };
 export type PublicMultimodalModel = Omit<MultimodalModel, 'connection'> & {
   provider: string;
@@ -31,6 +33,7 @@ export type PublicMultimodalModel = Omit<MultimodalModel, 'connection'> & {
   api_base: string;
   api_key_configured: boolean;
   references: MultimodalCapability[];
+  source_available?: boolean;
 };
 export type MultimodalSnapshot = {
   schema_version: 1;

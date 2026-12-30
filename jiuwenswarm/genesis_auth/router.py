@@ -1137,6 +1137,24 @@ def dispatch_genesis_auth_request(
             return True
 
         if method == "POST" and subpath == "/login/start":
+            try:
+                from jiuwenswarm.genesis_governance.config import managed_login_block_reason
+
+                block_reason = managed_login_block_reason()
+            except Exception:  # noqa: BLE001
+                block_reason = ""
+            if block_reason:
+                _write_json(
+                    handler,
+                    403,
+                    {
+                        "error": {
+                            "code": block_reason,
+                            "message": "受管组织配置未就绪或部署目标不匹配，无法发起登录",
+                        }
+                    },
+                )
+                return True
             body = _read_json_body(handler)
             req_origin = str(body.get("origin") or origin)
             client_surface = str(body.get("client_surface") or "").strip().lower()
@@ -1171,6 +1189,12 @@ def dispatch_genesis_auth_request(
             client_surface = svc.get_flow_client_surface(state_param)
             ok, record, err = svc.complete_callback(query)
             if ok and record is not None:
+                try:
+                    from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
+
+                    notify_agent_session_changed("login")
+                except Exception:  # noqa: BLE001
+                    pass
                 user_subtitle = (
                     record.user.tenant_name
                     or record.user.email
@@ -1211,6 +1235,12 @@ def dispatch_genesis_auth_request(
             body = _read_json_body(handler)
             force = bool(body.get("force", False))
             record = svc.refresh_session(force=force)
+            try:
+                from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
+
+                notify_agent_session_changed("refresh")
+            except Exception:  # noqa: BLE001
+                pass
             _write_json(
                 handler,
                 200,
@@ -1244,6 +1274,12 @@ def dispatch_genesis_auth_request(
             body = _read_json_body(handler)
             unified = bool(body.get("unified", False))
             result = svc.logout(unified=unified)
+            try:
+                from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
+
+                notify_agent_session_changed("logout")
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 from jiuwenswarm.genesis_workbench.platform_client import clear_workbench_org_cache
 

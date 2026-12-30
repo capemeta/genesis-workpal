@@ -569,7 +569,7 @@ def _build_child_command(name: str, extra_args: list[str] | None = None) -> list
     elif name == "agent":
         base = [sys.executable, "-m", "jiuwenswarm.server.app_agentserver"]
     elif name == "gateway":
-        base = [sys.executable, "-m", "agent_gateway.app_gateway"]
+        base = [sys.executable, "-m", "jiuwenswarm.channels.desktop.gateway_entry"]
     elif name == "recovery":
         base = [sys.executable, "-m", "jiuwenswarm.common.system_plugin_recovery_sidecar"]
     elif name == "app":
@@ -926,6 +926,13 @@ class _WindowApi:
     @staticmethod
     def open_external_url(url: str) -> bool:
         """Open SkillHub OAuth in the system browser, outside the desktop WebView."""
+        try:
+            from jiuwenswarm.genesis_platform_hub import private_hub_locked
+
+            if private_hub_locked():
+                return False
+        except Exception:
+            return False
         base = (
             os.getenv("SKILLHUB_OAUTH_BASE_URL")
             or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
@@ -1110,6 +1117,22 @@ class _WindowApi:
     def describe_local_files(self, paths: list[str] | None = None) -> list[dict[str, Any]]:
         """根据本机绝对路径返回与 select_local_files 同形的附件元数据。"""
         return self._runtime.describe_local_files(paths or [])
+
+    @staticmethod
+    def write_clipboard_text(text: str) -> bool:
+        """Match the Electron text limit in UTF-16 code units."""
+        if not isinstance(text, str) or not text or len(text) > 1024 * 1024:
+            return False
+        try:
+            if len(text.encode("utf-16-le")) > 2 * 1024 * 1024:
+                return False
+            import pyperclip
+
+            pyperclip.copy(text)
+            return True
+        except Exception:
+            # The Web UI can fall back to browser copy on headless systems.
+            return False
 
     def get_clipboard_files(self) -> list[dict[str, Any]]:
         """读取系统剪贴板中的文件路径并描述为附件元数据。"""

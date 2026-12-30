@@ -31,6 +31,14 @@ const {
 const { createBrowserDownloadService } = require('./browser_downloads.cjs');
 const { createDownloadBubbleController } = require('./browser_download_bubble.cjs');
 const { recordShutdownOutcome } = require('./update_shutdown.cjs');
+const { createAutoLaunchManager, readJsonPreferences, updateJsonPreferences } = require('./auto_launch.cjs');
+const {
+  deriveCompatEnv: deriveGenesisCompatEnv,
+  loadCaCertificatesForNode,
+  resolveGenesisEnvironment,
+  requireValidEnvironment,
+  resolveUpdateEndpoints,
+} = require('./genesis_env.cjs');
 const { createWorkpalUpdates, loadInstallIdentity, registerWorkpalUpdatesIpc } = require('./workpal_updates');
 const { createAppMarketWindows } = require('./app_market_windows.cjs');
 const appMarketWindows = createAppMarketWindows(BaseWindow, WebContentsView, () => mainWindow, resolveIconPath, () => app.getAppMetrics(), () => app.getLocale());
@@ -99,7 +107,90 @@ const BROWSER_VIEW_MAX_CRASHES = 5;
 const SERVICE_SHUTDOWN_TIMEOUT_MS = 5_000;
 const RUNTIME_SHUTDOWN_TIMEOUT_MS = 30_000;
 const SERVICE_KILL_TIMEOUT_MS = 1_500;
-const DEFAULT_BROWSER_URL = 'https://cn.bing.com/';
+function getResolvedGenesisEnv() {
+  return requireValidEnvironment(resolveGenesisEnvironment({
+    envMap: process.env,
+    isPackaged: Boolean(app && app.isPackaged),
+    resourcesPath: process.resourcesPath || '',
+    electronDir: __dirname,
+    fsSync,
+  }));
+}
+
+function getDefaultBrowserHomeUrl() {
+  try {
+    const resolved = getResolvedGenesisEnv();
+    return resolved?.endpoints?.browser_home_url || 'about:blank';
+  } catch {
+    return 'about:blank';
+  }
+}
+
+function getGenesisChildEnv(baseEnv = process.env) {
+  const resolved = getResolvedGenesisEnv();
+  return {
+    ...baseEnv,
+    ...deriveGenesisCompatEnv(resolved, { existingEnv: baseEnv }),
+  };
+}
+
+function createCaAwareFetch(caCertificates) {
+  if (!Array.isArray(caCertificates) || caCertificates.length === 0) return null;
+  const httpMod = require('node:http');
+  const httpsMod = require('node:https');
+  return (url, options = {}) => new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(String(url));
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const isHttps = parsed.protocol === 'https:';
+    const transport = isHttps ? httpsMod : httpMod;
+    const req = transport.request(
+      parsed,
+      {
+        method: options.method || 'GET',
+        headers: options.headers || {},
+        ...(isHttps ? { ca: caCertificates } : {}),
+      },
+      res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode || 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: {
+              get: key => {
+                const raw = res.headers[String(key || '').toLowerCase()];
+                return Array.isArray(raw) ? raw.join(', ') : (raw || null);
+              },
+            },
+            text: async () => text,
+            json: async () => JSON.parse(text),
+          });
+        });
+      },
+    );
+    const onAbort = () => {
+      req.destroy(new Error('Aborted'));
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.on('error', reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
 const PLAYWRIGHT_MCP_PACKAGE = '@playwright/mcp@0.0.78';
 const TARGET_MCP_WRAPPER_PATH = path.join(__dirname, 'target_mcp_wrapper.cjs');
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
@@ -341,7 +432,7 @@ function spawnService(name, ports, extraArgs = []) {
   assertServiceStartAllowed();
   const { command, args } = serviceCommand(name, extraArgs);
   const env = {
-    ...process.env,
+    ...getGenesisChildEnv(process.env),
     JIUWENSWARM_DESKTOP: '1',
     JIUWENSWARM_ELECTRON: '1',
     ...(name === 'gateway' ? { WORKPAL_UPDATES_ISOLATION: '1' } : {}),
@@ -734,30 +825,38 @@ function desktopWindowPreferencesPath() {
 }
 
 function loadCloseAction() {
-  try {
-    const payload = JSON.parse(fsSync.readFileSync(desktopWindowPreferencesPath(), 'utf8'));
-    return payload?.close_action === CLOSE_ACTION_ASK
-      || payload?.close_action === CLOSE_ACTION_HIDE
-      || payload?.close_action === CLOSE_ACTION_QUIT
-      ? payload.close_action
-      : null;
-  } catch (error) {
-    if (error?.code !== 'ENOENT') console.error('[electron] failed to load window preferences', error);
-    return null;
-  }
+  const payload = readJsonPreferences(desktopWindowPreferencesPath());
+  return payload?.close_action === CLOSE_ACTION_ASK
+    || payload?.close_action === CLOSE_ACTION_HIDE
+    || payload?.close_action === CLOSE_ACTION_QUIT
+    ? payload.close_action
+    : null;
 }
 
 function saveCloseAction(action) {
   if (action !== CLOSE_ACTION_ASK && action !== CLOSE_ACTION_HIDE && action !== CLOSE_ACTION_QUIT) return false;
   try {
-    const target = desktopWindowPreferencesPath();
-    fsSync.mkdirSync(path.dirname(target), { recursive: true });
-    fsSync.writeFileSync(target, `${JSON.stringify({ close_action: action }, null, 2)}\n`, 'utf8');
+    updateJsonPreferences(desktopWindowPreferencesPath(), { close_action: action });
     return true;
   } catch (error) {
     console.error('[electron] failed to save window preferences', error);
     return false;
   }
+}
+
+const autoLaunchManager = createAutoLaunchManager({
+  app,
+  preferencesPath: desktopWindowPreferencesPath,
+  defaultsCandidatePaths: [
+    process.env.WORKPAL_DEFAULTS_PATH || '',
+    path.join(__dirname, 'workpal-defaults.json'),
+    path.join(process.resourcesPath || '', 'workpal-defaults.json'),
+    path.resolve(__dirname, '..', '..', '..', 'resources', 'workpal-defaults.json'),
+  ],
+});
+
+function shouldStartSilentlyInTray() {
+  return process.platform === 'win32' && autoLaunchManager.isAutostartLaunch() && ensureTray();
 }
 
 function isPidAlive(pid) {
@@ -1973,7 +2072,7 @@ async function initializeBrowserView(entry) {
   // 后台加载最后浏览的页面（视图被回收过则还原，否则默认页）：失败（如离线/
   // 代理受限）不影响启动，也不影响浏览器 Agent 的 target 绑定——TargetID 随
   // WebContents 不随导航变化。
-  const restoreUrl = sessionLastUrls.get(key) || DEFAULT_BROWSER_URL;
+  const restoreUrl = sessionLastUrls.get(key) || getDefaultBrowserHomeUrl();
   void view.webContents.loadURL(restoreUrl).catch(error => {
     console.warn('[electron] initial sideview navigation failed', { sessionId: key, error });
   });
@@ -3111,22 +3210,36 @@ async function fetchImplicitAuthorizeUrl(docPage, successOrigin) {
 // startup splash plays once (Gateway S_09).
 const LAUNCH_ID = randomUUID();
 
-function runWorkpalUpdateHelper(args, { detached = false } = {}) {
+let workpalUpdatesInstance = null;
+
+function runWorkpalUpdateHelper(args, { detached = false, stdinJson = null, onProgress = null, captureStdout = false } = {}) {
   const command = app.isPackaged ? backendExecutable() : 'uv';
   const fullArgs = app.isPackaged
     ? ['--workpal-update-helper', ...args]
     : ['run', 'python', '-m', 'jiuwenswarm.genesis_updates.helper_cli', ...args];
+  const helperEnv = {
+    ...getGenesisChildEnv(process.env),
+    JIUWENSWARM_DESKTOP: '1',
+    JIUWENSWARM_ELECTRON: '1',
+  };
   if (detached) {
     try {
+      const hasStdin = stdinJson !== null && stdinJson !== undefined;
       const child = spawn(command, fullArgs, {
         cwd: serviceWorkingDirectory(),
-        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
+        env: helperEnv,
         detached: true,
-        stdio: 'ignore',
+        stdio: hasStdin ? ['pipe', 'ignore', 'ignore'] : 'ignore',
         windowsHide: true,
         shell: false,
       });
       child.once('error', () => {});
+      if (hasStdin && child.stdin) {
+        try {
+          child.stdin.write(`${JSON.stringify(stdinJson)}\n`);
+          child.stdin.end();
+        } catch {}
+      }
       child.unref();
       return Promise.resolve({ ok: true, code: '' });
     } catch {
@@ -3135,17 +3248,50 @@ function runWorkpalUpdateHelper(args, { detached = false } = {}) {
   }
   return new Promise(resolve => {
     try {
+      const hasStdin = stdinJson !== null && stdinJson !== undefined;
+      const needStdout = Boolean(onProgress || captureStdout);
       const child = spawn(command, fullArgs, {
         cwd: serviceWorkingDirectory(),
-        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
-        stdio: 'ignore',
+        env: helperEnv,
+        stdio: [hasStdin ? 'pipe' : 'ignore', needStdout ? 'pipe' : 'ignore', 'ignore'],
         windowsHide: true,
         shell: false,
       });
-      child.once('error', () => resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED' }));
-      child.once('exit', code => resolve({ ok: code === 0, code: code === 0 ? '' : `UPDATE_HELPER_EXIT_${code}` }));
+      if (hasStdin && child.stdin) {
+        try {
+          child.stdin.write(`${JSON.stringify(stdinJson)}\n`);
+          child.stdin.end();
+        } catch {}
+      }
+      let stdoutBuf = '';
+      let lineRemainder = '';
+      if (needStdout && child.stdout) {
+        child.stdout.on('data', chunk => {
+          const text = chunk.toString('utf8');
+          if (captureStdout && stdoutBuf.length < 1024 * 1024) stdoutBuf += text;
+          if (onProgress) {
+            lineRemainder += text;
+            const lines = lineRemainder.split(/\r?\n/);
+            lineRemainder = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('{')) continue;
+              try {
+                const parsed = JSON.parse(trimmed);
+                if (parsed && parsed.event === 'progress') onProgress(parsed);
+              } catch {}
+            }
+          }
+        });
+      }
+      child.once('error', () => resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED', stdout: '' }));
+      child.once('exit', code => resolve({
+        ok: code === 0,
+        code: code === 0 ? '' : `UPDATE_HELPER_EXIT_${code}`,
+        stdout: stdoutBuf,
+      }));
     } catch {
-      resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED' });
+      resolve({ ok: false, code: 'UPDATE_HELPER_SPAWN_FAILED', stdout: '' });
     }
   });
 }
@@ -3159,7 +3305,11 @@ function runWorkpalAptProbe(args) {
     try {
       const child = spawn(command, fullArgs, {
         cwd: serviceWorkingDirectory(),
-        env: { ...process.env, JIUWENSWARM_DESKTOP: '1', JIUWENSWARM_ELECTRON: '1' },
+        env: {
+          ...getGenesisChildEnv(process.env),
+          JIUWENSWARM_DESKTOP: '1',
+          JIUWENSWARM_ELECTRON: '1',
+        },
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
         shell: false,
@@ -3202,22 +3352,26 @@ function runWorkpalAptProbe(args) {
   });
 }
 
-function createPackageManagerVerifier(signedSourceConfig = {}) {
+function createPackageManagerVerifier(signedSourceConfig = {}, resolvedGenesisEnv = null) {
   if (process.platform !== 'linux') return undefined;
   return async ({ destinationRef, identity }) => {
-    const sourceUri = (process.env.WORKPAL_APT_SOURCE_URI || signedSourceConfig.apt_source_uri || '').trim();
+    const envApt = resolvedGenesisEnv?.endpoints?.update_apt_source_uri || '';
+    const sourceUri = (envApt || (resolvedGenesisEnv?.deployment_mode === 'private' ? '' : signedSourceConfig.apt_source_uri) || '').trim();
     if (!sourceUri) return { ok: false, reason: 'SOURCE_NOT_CONFIGURED' };
     if (typeof destinationRef !== 'string' || !destinationRef) {
       return { ok: false, reason: 'PACKAGE_MANAGER_DESTINATION_INVALID' };
     }
     const packageName = process.env.WORKPAL_APT_PACKAGE || 'workpal';
     const currentVersion = typeof identity?.native_version === 'string' ? identity.native_version : '';
+    const archTag = typeof identity?.native_arch_tag === 'string' && identity.native_arch_tag.trim()
+      ? identity.native_arch_tag.trim()
+      : 'loongarch64';
     if (!currentVersion) return { ok: false, reason: 'PACKAGE_MANAGER_VERSION_UNKNOWN' };
     return runWorkpalAptProbe([
       '--destination-uri', sourceUri,
       '--current-version', currentVersion,
       '--package', packageName,
-      '--arch', 'loongarch64',
+      '--arch', archTag,
     ]);
   };
 }
@@ -3247,17 +3401,52 @@ function registerIpcHandlers() {
       ? false
       : Boolean(resolvedPublisher);
 
+  const resolvedGenesisEnv = getResolvedGenesisEnv();
+  const { apiBaseUrl: resolvedApiBaseUrl, portalUrl: resolvedPortalUrl, tufBaseUrl, pinMismatch } =
+    resolveUpdateEndpoints(resolvedGenesisEnv, signedSourceConfig);
+  if (pinMismatch) console.error('[electron] Update source disabled due to managed endpoint mismatch');
+  const allowLocalHttp = !app.isPackaged || process.env.WORKPAL_ALLOW_LOCAL_HTTP_UPDATES === '1';
+  const allowPrivateHttp = Boolean(resolvedGenesisEnv.network?.allow_private_http);
+  let customCaFetch = null;
+  if (resolvedGenesisEnv.network?.ca_bundle_path) {
+    try {
+      const caCerts = loadCaCertificatesForNode(resolvedGenesisEnv, fsSync);
+      customCaFetch = createCaAwareFetch(caCerts);
+    } catch (caErr) {
+      console.error('[electron] private CA bundle load failed (fail-closed):', caErr);
+      customCaFetch = async () => {
+        throw new Error('GENESIS_CA_BUNDLE_INVALID');
+      };
+    }
+  }
+
   const workpalUpdates = createWorkpalUpdates({
     installDir: workpalInstallDir,
     userDataDir: app.getPath('userData'),
     isOnline: () => (typeof net.isOnline === 'function' ? net.isOnline() : null),
-    apiBaseUrl: process.env.WORKPAL_UPDATE_API_BASE_URL || signedSourceConfig.api_base_url || '',
-    portalUrl: process.env.WORKPAL_UPDATE_PORTAL_URL || signedSourceConfig.portal_url || '',
+    ...(customCaFetch ? { fetchImpl: customCaFetch } : {}),
+    apiBaseUrl: resolvedApiBaseUrl,
+    portalUrl: resolvedPortalUrl,
+    allowLocalHttp,
+    allowPrivateHttp,
     autoUpdateEnabled: resolvedAutoUpdate,
+    getAuthToken: async ({ minTtlSeconds = 60 } = {}) => {
+      const res = await runWorkpalUpdateHelper(
+        ['auth-token', '--min-ttl-seconds', String(minTtlSeconds)],
+        { captureStdout: true },
+      );
+      if (!res || res.ok !== true || !res.stdout) return { ok: false, reason: 'AUTH_UNAVAILABLE' };
+      try {
+        const line = res.stdout.trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+        return JSON.parse(line);
+      } catch {
+        return { ok: false, reason: 'AUTH_UNAVAILABLE' };
+      }
+    },
     verificationConfig: {
       tuf: {
         metadata_dir: path.join(app.getPath('userData'), 'workpal-updates', 'tuf-metadata'),
-        metadata_base_url: process.env.WORKPAL_UPDATE_TUF_METADATA_BASE_URL || signedSourceConfig.tuf_metadata_base_url || '',
+        metadata_base_url: tufBaseUrl,
         bootstrap_root_path: process.env.WORKPAL_UPDATE_TUF_BOOTSTRAP_ROOT || defaultTufRoot,
       },
       windows: {
@@ -3265,29 +3454,69 @@ function registerIpcHandlers() {
         require_signature: requireWindowsSignature,
       },
     },
-    packageManagerVerifier: createPackageManagerVerifier(signedSourceConfig),
+    packageManagerVerifier: pinMismatch ? undefined : createPackageManagerVerifier(signedSourceConfig, resolvedGenesisEnv),
     directBridge: {
-      download: ({ stateDir, attemptId, apiBaseUrl }) => runWorkpalUpdateHelper(
-        ['download', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl],
-      ),
-      install: async ({ stateDir, attemptId, apiBaseUrl, installedBuildNo }) => {
-        const result = await runWorkpalUpdateHelper(
-          [
-            'handoff', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl,
-            '--installed-build-no', String(installedBuildNo), '--parent-pid', String(process.pid),
-          ],
-          { detached: true },
-        );
+      download: ({ stateDir, attemptId, apiBaseUrl, authToken, onProgress }) => {
+        const args = ['download', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl];
+        if (authToken) args.push('--auth-stdin');
+        return runWorkpalUpdateHelper(args, {
+          stdinJson: authToken ? { auth_token: authToken } : null,
+          onProgress,
+        });
+      },
+      install: async ({ stateDir, attemptId, apiBaseUrl, installedBuildNo, authToken }) => {
+        const activePorts = [
+          sessionPorts?.gatewayApi,
+          sessionPorts?.gatewayInternal,
+          sessionPorts?.agentServer,
+          sessionPorts?.frontend,
+        ]
+          .filter(value => Number.isInteger(value) && value > 0)
+          .join(',');
+        const args = [
+          'handoff', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl,
+          '--installed-build-no', String(installedBuildNo), '--parent-pid', String(process.pid),
+          '--relaunch-exe', process.execPath,
+        ];
+        if (activePorts) args.push('--ports', activePorts);
+        if (authToken) args.push('--auth-stdin');
+        const result = await runWorkpalUpdateHelper(args, {
+          detached: true,
+          stdinJson: authToken ? { auth_token: authToken } : null,
+        });
         if (result && result.ok === true) {
           // 交给 detached 助手等待本次正常退出、Worker 停机和端口释放后再复核文件/许可并启动安装器。
           setTimeout(() => requestShutdown(0), 300);
         }
         return result;
       },
+      observeHealth: async ({ stateDir, installDir, servicesHealthy, migrationComplete, dataReadable }) => {
+        const res = await runWorkpalUpdateHelper(
+          [
+            'health',
+            '--state-dir', stateDir,
+            '--install-dir', installDir,
+            '--services-healthy', servicesHealthy ? 'true' : 'false',
+            '--migration-complete', migrationComplete ? 'true' : 'false',
+            '--data-readable', dataReadable ? 'true' : 'false',
+          ],
+          { captureStdout: true },
+        );
+        if (!res || res.ok !== true || !res.stdout) return null;
+        try {
+          const line = res.stdout.trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      },
     },
     openExternal: url => shell.openExternal(url),
   });
+  workpalUpdatesInstance = workpalUpdates;
   registerWorkpalUpdatesIpc({ ipcMain, updates: workpalUpdates, getMainWindow: () => mainWindow });
+  // 开启错峰后台检查；重启健康自检延后到后端服务实际就绪后触发，避免服务未启动前误判 healthy
+  workpalUpdates.startBackgroundPolling();
   registerHandler('desktop:open-market-app', appMarketWindows.open);
   registerHandler('desktop:close-market-app', appMarketWindows.close);
   registerHandler('desktop:set-market-app-viewport', appMarketWindows.setViewport);
@@ -3382,9 +3611,16 @@ function registerIpcHandlers() {
   registerHandler('desktop:set-close-action', action => (
     process.platform === 'win32' && saveCloseAction(action)
   ));
+  registerHandler('desktop:get-auto-launch', () => autoLaunchManager.getState());
+  registerHandler('desktop:set-auto-launch', enabled => autoLaunchManager.setEnabled(Boolean(enabled)));
   registerHandler('desktop:open-external-url', async url => {
+    const activeEnv = getResolvedGenesisEnv();
+    if (activeEnv.network?.private_hub_lock || activeEnv.deployment_mode === 'private') {
+      return false;
+    }
     const hubBase = (
       process.env.SKILLHUB_OAUTH_BASE_URL
+      || activeEnv.endpoints?.hub_base_url
       || process.env.TEAM_SKILLS_HUB_BASE_URL
       || 'https://swarmskills.openjiuwen.com'
     ).replace(/\/$/, '');
@@ -3924,8 +4160,9 @@ async function createMainWindow() {
     }
     return { action: 'deny' };
   });
+  const startSilent = shouldStartSilentlyInTray();
   mainWindow.once('ready-to-show', () => {
-    if (!quitRequested) mainWindow.show();
+    if (!quitRequested && !startSilent) mainWindow.show();
   });
   applicationPresentation = createApplicationPresentation({
     BrowserWindow, ipcMain, screen, getMainWindow: () => mainWindow,
@@ -4011,7 +4248,7 @@ async function createMainWindow() {
     void mainWindow
       .loadURL(earlyUrl)
       .then(() => {
-        if (quitRequested) return;
+        if (quitRequested || startSilent) return;
         mainWindow.show();
         mainWindow.focus();
         if (process.platform === 'darwin') app.focus({ steal: true });
@@ -4060,7 +4297,7 @@ async function createMainWindow() {
     currentFrontendUrl = frontendUrl;
     console.log('[electron] loading frontend:', frontendUrl);
     await mainWindow.loadURL(frontendUrl);
-    if (quitRequested) return;
+    if (quitRequested || startSilent) return;
     mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin') app.focus({ steal: true });
@@ -4070,13 +4307,19 @@ async function createMainWindow() {
   console.log('[electron] starting backend services...');
   await startBackendServices(webStartup);
   if (shuttingDown) return;
+  // 后端服务真正就绪后再执行启动健康核验，收敛 handed_off/checking_health/uncertain 尝试
+  void workpalUpdatesInstance?.observeStartupHealth?.({
+    servicesHealthy: true,
+    migrationComplete: true,
+    dataReadable: true,
+  });
   const frontendBase = `http://${FRONTEND_HOST}:${webStartup.ports.frontend}`;
   currentFrontendUrl = frontendBase;
   if (!navigated) {
     const entryUrl = VITE_DEV_MODE ? frontendBase : desktopEntryUrl(frontendBase);
     console.log('[electron] loading frontend:', frontendBase);
     await mainWindow.loadURL(entryUrl);
-    if (quitRequested) return;
+    if (quitRequested || startSilent) return;
     mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin') app.focus({ steal: true });
@@ -4103,6 +4346,11 @@ if (!app.requestSingleInstanceLock()) {
     // 共享浏览器 partition 的 permission handler 在 ensureBrowserView 内按需注册。
     // 先读回上次运行保存的会话页面 URL（重启还原），再进入启动流程。
     Menu.setApplicationMenu(null);
+    try {
+      autoLaunchManager.reconcileOnStartup();
+    } catch (error) {
+      console.error('[electron] failed to reconcile auto-launch on startup', error);
+    }
     loadSessionLastUrls();
     if (VITE_DEV_MODE) {
       await session.defaultSession.clearCache();
@@ -4112,6 +4360,11 @@ if (!app.requestSingleInstanceLock()) {
       await createMainWindow();
     } catch (error) {
       if (shuttingDown) return;
+      void workpalUpdatesInstance?.observeStartupHealth?.({
+        servicesHealthy: false,
+        migrationComplete: false,
+        dataReadable: false,
+      });
       await showStartupFailure(error);
     }
   });
@@ -4131,6 +4384,9 @@ process.on('message', message => {
 
 app.on('before-quit', event => {
   quitRequested = true;
+  try {
+    workpalUpdatesInstance?.stopBackgroundPolling?.();
+  } catch {}
   try {
     applicationPresentation?.close('shutdown', false);
   } catch (error) {

@@ -16,7 +16,7 @@ import { Switch } from '../Switch';
 import { SettingRow } from '../../features/settings/components/SettingRow';
 import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
 import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
-import ModelPicker from '../ModelPicker';
+import { UnifiedModelSelect } from '../../genesis/models/UnifiedModelSelect';
 import { usePersonalContextStore } from '../../stores';
 import { useSessionStore } from '../../stores';
 import {
@@ -67,11 +67,20 @@ export function PersonalContextSettingsPanel({
     authByProvider,
   } = usePersonalContextStore();
   const availableModels = useSessionStore((s) => s.availableModels);
-  // 上下文整理模型只允许选择已配置模型，登录/免费模型由网关按会话注入凭据，
-  // 无法被 personal_context 持久化保存，选中会触发后端下标越界，这里直接过滤掉。
-  const visibleModels = availableModels.filter((m) => m.is_free !== true);
-  const currentModelName =
-    config.model_index != null ? availableModels[config.model_index]?.model_name ?? null : null;
+  // 上下文整理模型只允许选择已配置模型（含启元AI企业/个人模型与本地自定义模型），
+  // 排除临时免费模型（网关按会话注入凭据，无法持久化）。
+  const visibleModels = useMemo(
+    () => availableModels.filter((m) => m.is_free !== true),
+    [availableModels],
+  );
+  const currentModelId = useMemo(() => {
+    if (config.model_id) return config.model_id;
+    if (config.model_index != null) {
+      const byIndex = availableModels[config.model_index];
+      return byIndex?.model_id || byIndex?.model_name || '';
+    }
+    return '';
+  }, [availableModels, config.model_id, config.model_index]);
 
   // 总开关为独立持久化状态；兼容旧配置缺失时按子开关派生兜底。
   const masterEnabled = config.master_enabled ?? (config.collection_enabled || config.agent_use_enabled);
@@ -180,7 +189,7 @@ export function PersonalContextSettingsPanel({
     (profile: 'rules' | 'balanced' | 'agent') => {
       setError(null);
       // balanced/agent 需要模型；未选时前端拦截
-      if (profile !== 'rules' && config.model_index == null) {
+      if (profile !== 'rules' && !config.model_id && config.model_index == null) {
         setError(t('personalContext.settings.modelRequiredFirst'));
         return;
       }
@@ -193,13 +202,14 @@ export function PersonalContextSettingsPanel({
         setError(e instanceof Error ? e.message : String(e));
       });
     },
-    [config.model_index, loadStatus, setStrategyProfile, t],
+    [config.model_id, config.model_index, loadStatus, setStrategyProfile, t],
   );
 
   const handleModel = useCallback(
-    (index: number) => {
+    (modelId: string) => {
+      if (!modelId) return;
       setError(null);
-      void selectModel(index).catch((e: unknown) => {
+      void selectModel(modelId).catch((e: unknown) => {
         if (isFetchTaskRunningError(e)) {
           toast.open({ content: t('personalContext.services.fetchTaskRunning'), variant: 'warning' });
           return;
@@ -407,16 +417,15 @@ export function PersonalContextSettingsPanel({
               title={t('personalContext.settings.model')}
               description={t('personalContext.settings.modelHint')}
             >
-              <ModelPicker
-                testIdPrefix="personal-context-model"
-                excludeFreeModels
-                value={currentModelName}
-                onChange={(modelName) => {
-                  const idx = availableModels.findIndex((m) => m.model_name === modelName);
-                  if (idx >= 0) handleModel(idx);
-                }}
-                includeModelGroups={false}
+              <UnifiedModelSelect
+                testId="personal-context-model"
+                models={visibleModels}
+                capabilityFilter="chat"
+                value={currentModelId}
+                onChange={(modelId) => handleModel(modelId)}
                 disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
+                size="sm"
+                ariaLabel={t('personalContext.settings.model')}
               />
             </SettingRow>
 

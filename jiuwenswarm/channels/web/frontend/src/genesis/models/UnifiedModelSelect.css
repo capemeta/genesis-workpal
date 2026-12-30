@@ -59,17 +59,18 @@
   transform: rotate(180deg);
 }
 
+/* Must sit above FormDrawer/FormDialog (10000) and UI Select (10001). */
 .unified-model-select__menu {
   position: fixed;
-  min-width: 240px;
-  max-height: 300px;
+  min-width: 260px;
+  max-height: 340px;
   overflow-y: auto;
-  z-index: 2600;
+  z-index: 10002;
   padding: 5px;
   border-radius: 10px;
   border: 1px solid var(--border-color, #dbe3f0);
   background: var(--bg-primary, #ffffff);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
 }
 
 .unified-model-select__group + .unified-model-select__group {
@@ -101,13 +102,18 @@
   cursor: pointer;
 }
 
-.unified-model-select__option:hover {
+.unified-model-select__option:hover,
+.unified-model-select__option--focused {
   background: var(--bg-hover, #f1f5f9);
 }
 
 .unified-model-select__option--active {
   background: rgba(37, 99, 235, 0.08);
   color: #1d4ed8;
+}
+
+.unified-model-select__option--muted {
+  opacity: 0.85;
 }
 
 .unified-model-select__option--default {
@@ -127,7 +133,14 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+
+.unified-model-select__option-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
 .unified-model-select__option-name {
@@ -135,6 +148,36 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+}
+
+.unified-model-select__option-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.unified-model-select__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  background: rgba(37, 99, 235, 0.09);
+  color: #1d4ed8;
+}
+
+.unified-model-select__badge--recommended {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.unified-model-select__badge--dedicated {
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
 }
 
 .unified-model-select__option-meta {
@@ -155,6 +198,61 @@
   text-align: center;
   font-size: 12px;
   color: var(--text-muted, #64748b);
+}
+
+.unified-model-select__more-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  margin-top: 4px;
+  border: none;
+  border-top: 1px dashed var(--border-subtle, #e2e8f0);
+  background: transparent;
+  color: var(--text-secondary, #475569);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.unified-model-select__more-toggle:hover {
+  color: var(--primary-color, #2563eb);
+}
+
+.unified-model-select__footer-action {
+  position: sticky;
+  bottom: -5px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle, #eef2f7);
+  background: var(--bg-primary, #ffffff);
+}
+
+.unified-model-select__add-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--primary-color, #2563eb);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.unified-model-select__add-btn:hover {
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.unified-model-select__unverified-hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: #b45309;
 }
 
 .skill-graph-panel__model-field {
@@ -220,4 +318,10 @@
   flex: 1;
   min-width: 0;
   max-width: 340px;
+}
+
+.settings-multimodal-tool-select {
+  min-width: 220px;
+  max-width: 320px;
+  width: 100%;
 }

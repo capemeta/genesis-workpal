@@ -65,8 +65,16 @@ export interface ConnectorSummary {
   updateTime?: number;
   /** True only for form-created local MCPs (edit entry on the detail page). */
   editable?: boolean;
-  /** Hub popularity fields, reserved for future UI use. */
+  /** Hub popularity & provenance fields. */
   publisherName?: string;
+  originType?: string;
+  originLabel?: string;
+  originSourceKey?: string;
+  publisherType?: string;
+  publisherOfficial?: boolean;
+  publisherVerified?: boolean;
+  upstreamAuthor?: string;
+  badges?: string[];
   installCount?: number;
   viewCount?: number;
   likeCount?: number;

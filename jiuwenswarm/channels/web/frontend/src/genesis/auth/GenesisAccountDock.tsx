@@ -15,6 +15,14 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useDeveloperModeEnabled } from '../developerMode';
 import { GenesisDockHoverCard, useGenesisDockHoverCard } from '../GenesisDockHoverCard';
+import { openGovernanceInfoModal, useGovernanceStatus } from '../governance/governanceStatus';
+import { GenesisCreditsCard } from '../models/GenesisCreditsCard';
+import {
+  formatCreditsMicros,
+  formatCurrencyMicros,
+  summarizeCreditAllowancesRemaining,
+} from '../models/genesisBillingHelpers';
+import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
 import { canAccessGenesisAdmin } from './genesisAuthConfigModel';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisAccountDock.css';
@@ -33,6 +41,7 @@ function getUserInitial(name: string): string {
 export function GenesisAccountDock() {
   const { t } = useTranslation();
   const developerModeEnabled = useDeveloperModeEnabled();
+  const governanceStatus = useGovernanceStatus();
   const initialized = useGenesisAuthStore((s) => s.initialized);
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const status = useGenesisAuthStore((s) => s.status);
@@ -46,6 +55,11 @@ export function GenesisAccountDock() {
   const refreshSession = useGenesisAuthStore((s) => s.refreshSession);
   const logout = useGenesisAuthStore((s) => s.logout);
   const openEcosystemApp = useGenesisAuthStore((s) => s.openEcosystemApp);
+  const modelsInitialized = useGenesisModelsStore((s) => s.initialized);
+  const quota = useGenesisModelsStore((s) => s.quota);
+  const modelsSyncing = useGenesisModelsStore((s) => s.syncing);
+  const fetchCatalog = useGenesisModelsStore((s) => s.fetchCatalog);
+  const syncCatalog = useGenesisModelsStore((s) => s.syncCatalog);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords>({ left: 74, bottom: 16 });
@@ -66,6 +80,12 @@ export function GenesisAccountDock() {
       void initialize();
     }
   }, [initialized, initialize]);
+
+  useEffect(() => {
+    if (authenticated && !modelsInitialized) {
+      void fetchCatalog();
+    }
+  }, [authenticated, modelsInitialized, fetchCatalog]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -161,6 +181,54 @@ export function GenesisAccountDock() {
     ? healthMessage
     : signedInDetailParts.join(' · ') || healthMessage;
 
+  const hoverBilling = quota?.billing ?? null;
+  const hoverBillingEnabled = hoverBilling?.billing_enabled !== false;
+  const hoverCreditUnit =
+    hoverBilling?.credit_unit_name || t('genesis.models.billing.defaultCreditUnit');
+  const hoverCreditsParts: string[] = [];
+  if (hoverBillingEnabled && hoverBilling?.show_credits) {
+    if (hoverBilling.today_credit_micros != null && hoverBilling.today_credit_micros > 0) {
+      hoverCreditsParts.push(
+        t('genesis.models.billing.todayCompact', {
+          value: `${formatCreditsMicros(hoverBilling.today_credit_micros)} ${hoverCreditUnit}`,
+        }),
+      );
+    }
+    if (hoverBilling.month_credit_micros != null) {
+      hoverCreditsParts.push(
+        t('genesis.models.billing.hoverCreditsSummary', {
+          used: formatCreditsMicros(hoverBilling.month_credit_micros),
+          unit: hoverCreditUnit,
+        }),
+      );
+    }
+    const hoverFreeCreditsRemaining = summarizeCreditAllowancesRemaining(hoverBilling.allowances);
+    if (hoverFreeCreditsRemaining > 0) {
+      hoverCreditsParts.push(
+        t('genesis.models.billing.hoverAllowancesRemaining', {
+          remaining: formatCreditsMicros(hoverFreeCreditsRemaining),
+          unit: hoverCreditUnit,
+        }),
+      );
+    }
+  } else if (hoverBillingEnabled && hoverBilling?.show_currency) {
+    if (hoverBilling.today_cost_micros != null && hoverBilling.today_cost_micros > 0) {
+      hoverCreditsParts.push(
+        t('genesis.models.billing.todayCompact', {
+          value: formatCurrencyMicros(hoverBilling.today_cost_micros, hoverBilling.base_currency),
+        }),
+      );
+    }
+    if (hoverBilling.month_cost_micros != null) {
+      hoverCreditsParts.push(
+        t('genesis.models.billing.hoverCurrencySummary', {
+          amount: formatCurrencyMicros(hoverBilling.month_cost_micros, hoverBilling.base_currency),
+        }),
+      );
+    }
+  }
+  const hoverCreditsLine = hoverCreditsParts.join(' · ');
+
   return (
     <>
       <button
@@ -219,6 +287,11 @@ export function GenesisAccountDock() {
               </span>
             </div>
             <div className="genesis-dock-hover-card__desc">{signedInHoverDesc}</div>
+            {hoverCreditsLine ? (
+              <div className="genesis-dock-hover-card__credits" data-testid="genesis-account-hover-credits">
+                {hoverCreditsLine}
+              </div>
+            ) : null}
           </>
         ) : (
           <>
@@ -282,6 +355,27 @@ export function GenesisAccountDock() {
                 </div>
               ) : null}
 
+              <GenesisCreditsCard
+                quota={quota}
+                variant="popover"
+                refreshing={modelsSyncing}
+                onRefresh={() => void syncCatalog()}
+                onOpenUsageReport={
+                  studioUrl || adminUrl
+                    ? () => {
+                        setMenuOpen(false);
+                        if (studioUrl) {
+                          const target = `${studioUrl.replace(/\/+$/, '')}/settings/my-usage`;
+                          void openEcosystemApp('genesis-studio', target);
+                        } else if (adminUrl) {
+                          const target = `${adminUrl.replace(/\/+$/, '')}/my-usage`;
+                          void openEcosystemApp('genesis-admin', target);
+                        }
+                      }
+                    : undefined
+                }
+              />
+
               <div className="genesis-account-popover__actions">
                 {authDegraded || statusTone === 'error' ? (
                   <>
@@ -304,27 +398,6 @@ export function GenesisAccountDock() {
                   <div className="genesis-account-popover__section-label">
                     {t('genesis.auth.ecosystemSection')}
                   </div>
-                ) : null}
-
-                {assistantUrl ? (
-                  <button
-                    type="button"
-                    className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
-                    data-testid="genesis-ecosystem-assistant"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void openEcosystemApp('genesis-assistant', assistantUrl);
-                    }}
-                  >
-                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--assistant" aria-hidden>
-                      <Sparkles size={14} strokeWidth={1.9} />
-                    </span>
-                    <div className="genesis-account-popover__item-copy">
-                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openAssistant')}</span>
-                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAssistantDesc')}</span>
-                    </div>
-                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
-                  </button>
                 ) : null}
 
                 {studioUrl ? (
@@ -369,7 +442,48 @@ export function GenesisAccountDock() {
                   </button>
                 ) : null}
 
+                {assistantUrl ? (
+                  <button
+                    type="button"
+                    className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
+                    data-testid="genesis-ecosystem-assistant"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void openEcosystemApp('genesis-assistant', assistantUrl);
+                    }}
+                  >
+                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--assistant" aria-hidden>
+                      <Sparkles size={14} strokeWidth={1.9} />
+                    </span>
+                    <div className="genesis-account-popover__item-copy">
+                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openAssistant')}</span>
+                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAssistantDesc')}</span>
+                    </div>
+                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
+                  </button>
+                ) : null}
+
                 {hasEcosystemEntries ? <div className="genesis-account-popover__divider" /> : null}
+
+                {governanceStatus.managed && governanceStatus.hasManagedNotice ? (
+                  <button
+                    type="button"
+                    className="genesis-account-popover__item genesis-account-popover__item--with-badge"
+                    data-testid="genesis-account-governance-info"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      openGovernanceInfoModal();
+                    }}
+                  >
+                    <span className="genesis-account-popover__item-leading">
+                      <Shield size={15} aria-hidden />
+                      <span>{t('genesisGovernance.managedByOrg')}</span>
+                    </span>
+                    <span className="genesis-account-popover__item-badge">
+                      {t('genesisGovernance.viewNotice')}
+                    </span>
+                  </button>
+                ) : null}
 
                 <button
                   type="button"

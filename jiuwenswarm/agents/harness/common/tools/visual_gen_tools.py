@@ -61,8 +61,11 @@ def _get_visual_gen_api_credentials() -> tuple[str, str, str]:
     VISUAL_GEN_MODEL_NAME). No fallback env vars, no built-in default endpoint
     or model - an empty string means unconfigured.
     """
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
     api_key = os.environ.get("VISUAL_GEN_API_KEY", "").strip()
     api_base = os.environ.get("VISUAL_GEN_API_BASE", "").strip()
+    api_base, api_key = resolve_genesis_proxy_credentials(api_base, api_key)
     model = os.environ.get("VISUAL_GEN_MODEL_NAME", "").strip()
     return api_key, api_base, model
 

@@ -512,7 +512,21 @@ export interface WorkpalUpdatesState {
   network: { online: boolean | null };
   updateService: { available: boolean; reason: string; portal_available?: boolean };
   update?: WorkpalUpdateState;
-  attempt?: { attempt_id: string; stage: string; failure_category: string } | null;
+  attempt?: {
+    attempt_id: string;
+    stage: string;
+    failure_category: string;
+    signature_status?: string;
+    warnings?: string[];
+    progress?: { downloaded: number; total: number; percent: number; speed_bps: number } | null;
+  } | null;
+  startupHealth?: {
+    attempt_id: string;
+    stage: string;
+    failure_category: string;
+    health_blockers: string[];
+    build_no: number;
+  } | null;
   recovery: { recommended: boolean; code: string; guideRef: string };
   localState: {
     last_known_build_no: number;
@@ -532,6 +546,7 @@ export interface WorkpalUpdatesApi {
   install?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
   cancel?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
   setAccountContext?: (subject: string) => Promise<WorkpalUpdatesState>;
+  onStateChanged?: (callback: (state: WorkpalUpdatesState) => void) => () => void;
 }
 
 export interface JiuwenElectronDesktopApi {
@@ -554,6 +569,21 @@ export interface JiuwenElectronDesktopApi {
   closeWindow: () => Promise<boolean>;
   getCloseAction: () => Promise<'ask' | 'hide' | 'quit' | null>;
   setCloseAction: (action: 'ask' | 'hide' | 'quit') => Promise<boolean>;
+  getAutoLaunch?: () => Promise<{
+    supported: boolean;
+    enabled: boolean;
+    systemBlocked?: boolean;
+    devMode?: boolean;
+    platform?: string;
+    arch?: string;
+  }>;
+  setAutoLaunch?: (enabled: boolean) => Promise<{
+    ok: boolean;
+    enabled: boolean;
+    systemBlocked?: boolean;
+    devMode?: boolean;
+    error?: string;
+  }>;
   /** 打开模态授权窗口截取隐式授权（implicit grant）跳转 URL 片段里的 access_token。
    * 授权直链由主进程实时抓取 docPageUrl（厂商文档页）提取——不硬编码，跟随官方密钥
    * 轮换。抓取失败、用户关闭窗口或校验失败时 resolve null，前端保持手动粘贴。

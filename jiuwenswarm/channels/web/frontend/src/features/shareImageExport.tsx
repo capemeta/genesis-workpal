@@ -42,6 +42,8 @@ import {
 import { buildShareImageArtifact, type ShareImageExportArtifact } from './shareImageArchive';
 import { ShareImagePngEncoder } from './shareImagePngEncoder';
 import { PNG_SIGNATURE, buildPngChunk } from './streamingPng';
+import { GENESIS_APP_TITLE } from '../genesis/brandConfig';
+import { useGenesisAuthStore } from '../genesis/auth/useGenesisAuthStore';
 import i18n from '../i18n';
 import './shareImageExport.css';
 
@@ -66,8 +68,6 @@ interface GroupMessage {
   timestampMs: number;
 }
 
-const OPENJIUWEN_WEBSITE_URL = 'https://openjiuwen.com';
-const JIUWENSWARM_REPO_URL = 'https://gitcode.com/openJiuwen/jiuwenswarm';
 const TRANSPARENT_IMAGE_DATA_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
 
 function yieldToBrowser(): Promise<void> {
@@ -808,6 +808,7 @@ function GroupChatMessage({ item }: { item: GroupMessage }) {
 
 export const ShareImageDocument = forwardRef<HTMLDivElement, ShareImageDocumentProps>(function ShareImageDocument({ snapshot }, ref) {
   const { t } = useTranslation();
+  const genesisPortalUrl = useGenesisAuthStore((s) => (s.config?.portal_web_url || s.config?.base_url || '').trim());
   const data = useMemo(() => {
     if (!snapshot) {
       return null;
@@ -893,13 +894,15 @@ export const ShareImageDocument = forwardRef<HTMLDivElement, ShareImageDocumentP
       <footer className="share-image-footer">
         <div className="share-image-footer__note">{aiNotice}</div>
         <div className="share-image-links">
-          <div className="share-image-link">
-            <span>{t('share.website', { url: OPENJIUWEN_WEBSITE_URL })}</span>
-          </div>
-          <div className="share-image-link-divider" />
-          <div className="share-image-link">
-            <span>{t('share.repository', { url: JIUWENSWARM_REPO_URL })}</span>
-          </div>
+          {genesisPortalUrl ? (
+            <div className="share-image-link">
+              <span>{t('share.website', { url: genesisPortalUrl })}</span>
+            </div>
+          ) : (
+            <div className="share-image-link">
+              <span>{GENESIS_APP_TITLE}</span>
+            </div>
+          )}
         </div>
       </footer>
       </div>

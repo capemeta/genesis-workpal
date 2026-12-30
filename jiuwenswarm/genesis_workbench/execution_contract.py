@@ -142,6 +142,7 @@ def permitted_tools(
     permissions: frozenset[str], *, guided: bool, knowledge: bool, route: str | None = None,
     callable_flows: bool = False, has_fill_target: bool = False,
     allow_tab_delegation: bool = False, ceiling: int | None = None,
+    allow_external_data_tools: bool = False,
 ) -> set[str]:
     """Intersect declared local permissions with a route, never with untrusted tool descriptions."""
     if route == "tab_delegate":
@@ -172,6 +173,14 @@ def permitted_tools(
         allowed.update({"workbench_inspect_dataset", "workbench_list_datasets"})
         if allow_tab_delegation:
             allowed.add("workbench_delegate_tab_task")
+    if route == "action" and allow_external_data_tools:
+        if "read_api_data" in permissions:
+            allowed.add("workbench_capture_api_dataset")
+        if "inspect_page" in permissions:
+            allowed.add("workbench_capture_visible_table")
+        allowed.update(name for name, permission in _COMPUTE_AND_DELIVER.items() if permission in permissions)
+        if "export_excel" in permissions:
+            allowed.add("workbench_export_excel")
     if route == "general" and allow_tab_delegation and "inspect_page" in permissions:
         allowed.add("workbench_delegate_tab_task")
     if knowledge:

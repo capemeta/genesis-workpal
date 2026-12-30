@@ -11,6 +11,7 @@ import { Unlink2, Trash2, Wrench, Terminal, AlertCircle, Info, ExternalLink, Pen
 // 用在"删除"上不对，见下方按钮渲染处的 icon 条件。
 import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
 import { Button, DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
 import { ConnectTokenModal } from './ConnectTokenModal';
 import { CliAuthModal } from './CliAuthModal';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -542,6 +543,14 @@ export function McpDetailPage({
             </div>
           }
         />
+
+        {connector.source !== 'customize' && (
+          <AssetProvenanceBar
+            provenance={connector}
+            version={connector.version}
+            testId="connector-market-mcp-detail-provenance"
+          />
+        )}
 
         {/* 尚未连接是普通状态，只有连接失败才使用错误样式。预置连接器无连接态，不展示断联条。 */}
         {!linked && !isPreset && (

@@ -54,19 +54,30 @@ export interface GenesisSsoLaunchResponse {
   message?: string;
 }
 
-export type GenesisAuthConfigFieldSource = 'default' | 'packaged' | 'env' | 'override';
+export type GenesisAuthConfigFieldSource =
+  | 'default'
+  | 'derived'
+  | 'bootstrap'
+  | 'packaged'
+  | 'env'
+  | 'override';
 
 export interface GenesisAuthConfig {
+  base_url?: string;
   auth_issuer: string;
   platform_base_url: string;
   assistant_web_url: string;
   studio_web_url: string;
   admin_web_url?: string;
+  portal_web_url?: string;
+  hub_base_url?: string;
   client_id: string;
   scopes: string;
   redirect_uri: string;
   effective_redirect_uri: string;
   environment_name?: string;
+  deployment_mode?: 'standard' | 'private';
+  environment_fingerprint?: string;
   config_locked?: boolean;
   has_local_overrides?: boolean;
   has_packaged_env?: boolean;
@@ -74,11 +85,13 @@ export interface GenesisAuthConfig {
 }
 
 export type GenesisAuthConfigEditableKey =
+  | 'base_url'
   | 'auth_issuer'
   | 'platform_base_url'
   | 'assistant_web_url'
   | 'studio_web_url'
   | 'admin_web_url'
+  | 'portal_web_url'
   | 'client_id'
   | 'scopes'
   | 'redirect_uri';
@@ -249,7 +262,7 @@ export function resetGenesisAuthConfig(): Promise<{ ok: boolean; config: Genesis
 }
 
 export function probeGenesisAuthConnectivity(
-  overrides?: Partial<Pick<GenesisAuthConfig, 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
+  overrides?: Partial<Pick<GenesisAuthConfig, 'base_url' | 'auth_issuer' | 'platform_base_url' | 'client_id'>>,
 ): Promise<GenesisProbeResult> {
   return requestJson<GenesisProbeResult>('/probe', {
     method: 'POST',

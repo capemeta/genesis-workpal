@@ -46,6 +46,18 @@ def resolve_vision_reference(
         model_id = str(entry.get("model_id") or entry_client.get("model_name") or "").strip()
         if model_id == reference:
             configured.append(entry)
+    if not configured and reference.startswith("genesis_"):
+        try:
+            from jiuwenswarm.genesis_models.catalog import get_genesis_runtime_entry
+
+            genesis_entry = get_genesis_runtime_entry(reference, allow_network=False)
+            if isinstance(genesis_entry, dict):
+                meta = genesis_entry.get("genesis_meta")
+                mtype = str(meta.get("model_type") or "chat") if isinstance(meta, dict) else "chat"
+                if mtype in ("chat", "vision"):
+                    configured.append(genesis_entry)
+        except Exception:  # noqa: BLE001
+            pass
     if configured:
         if len(configured) != 1:
             raise MultimodalError("vision_model_invalid")

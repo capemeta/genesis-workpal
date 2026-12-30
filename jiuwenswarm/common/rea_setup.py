@@ -67,7 +67,6 @@ _CUTTER_PYTHON_RUNTIME_ARTIFACT = {
     "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
     "fallback_urls": [
         "https://registry.npmmirror.com/-/binary/python/3.12.10/python-3.12.10-embed-amd64.zip",
-        "https://mirrors.huaweicloud.com/python/3.12.10/python-3.12.10-embed-amd64.zip",
     ],
     "archive_type": "zip",
     "size_bytes": 11133606,
@@ -1710,7 +1709,6 @@ def _preferred_download_sources(sources: list[str]) -> list[str]:
         ("https://mirror.nju.edu.cn/", 1),
         ("https://mirrors.aliyun.com/", 2),
         ("https://mirrors.cloud.tencent.com/", 3),
-        ("https://mirrors.huaweicloud.com/", 3),
         ("https://registry.npmmirror.com/", 3),
         ("https://gh-proxy.org/", 4),
         ("https://ghfast.top/", 5),

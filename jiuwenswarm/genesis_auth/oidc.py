@@ -10,6 +10,7 @@ import logging
 import secrets
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, TextIO
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -174,6 +175,44 @@ def _verify_jws_signature(
 def _rewrite_for_server(endpoint: str) -> str:
     """Apply IPv4 loopback optimization for backend-to-auth requests."""
     return prefer_ipv4_loopback(endpoint)
+
+
+def _governance_managed() -> bool:
+    try:
+        from jiuwenswarm.genesis_governance.config import is_managed_release
+
+        return bool(is_managed_release())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_GOVERNANCE_WAKEUP_CODES: frozenset[str] = frozenset(
+    {
+        "GOVERNANCE_ENROLLMENT_REQUIRED",
+        "GOVERNANCE_STREAM_REQUIRED",
+        "WORKPAL_GOVERNANCE_REQUIRED",
+        "GOVERNANCE_NOT_READY",
+        "GOVERNANCE_REQUIRED",
+    },
+)
+
+
+def _is_governance_wakeup_403(resp: httpx.Response) -> bool:
+    if resp.status_code != 403:
+        return False
+    if str(resp.headers.get("X-WorkPal-Governance-Required") or "").strip() == "1":
+        return True
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(body, dict):
+        return False
+    candidates: list[Any] = [body.get("code")]
+    err = body.get("error")
+    if isinstance(err, dict):
+        candidates.append(err.get("code"))
+    return any(str(c or "").strip().upper() in _GOVERNANCE_WAKEUP_CODES for c in candidates)
 
 
 def _unpack_platform_probe(result: tuple[Any, ...]) -> tuple[bool, str, bool, bool, str]:
@@ -477,6 +516,11 @@ class GenesisAuthService:
             if not session_generation:
                 session_generation = self._advance_session_generation(lock_file)
         cfg = self.get_config()
+        if cfg.base_url:
+            from jiuwenswarm.genesis_env.bridge import refresh_bootstrap_from_platform
+
+            if refresh_bootstrap_from_platform(timeout=min(cfg.http_timeout_seconds, 3.0)) is not None:
+                cfg = self.get_config()
         metadata = self._fetch_discovery(cfg, force=False)
         auth_endpoint = metadata.get("authorization_endpoint")
         if not isinstance(auth_endpoint, str) or not auth_endpoint:
@@ -508,11 +552,14 @@ class GenesisAuthService:
         self._last_error = None
 
         browser_auth_endpoint = _rewrite_origin_for_browser(auth_endpoint, cfg.auth_issuer)
+        requested_scope = cfg.scopes
+        if _governance_managed() and "platform.workpal.audit.write" not in requested_scope.split():
+            requested_scope = f"{requested_scope} platform.workpal.audit.write".strip()
         params = {
             "response_type": "code",
             "client_id": cfg.client_id,
             "redirect_uri": redirect_uri,
-            "scope": cfg.scopes,
+            "scope": requested_scope,
             "state": state,
             "nonce": nonce,
             "code_challenge": code_challenge,
@@ -603,11 +650,9 @@ class GenesisAuthService:
             tokens = self._exchange_code(cfg, metadata, flow, code)
             id_claims = self._verify_id_token(cfg, metadata, tokens.get("id_token"), flow.nonce)
             profile = self._build_user_profile(cfg, metadata, id_claims, tokens["access_token"])
+            managed = _governance_managed()
             platform_ok, platform_msg, gateway_ready, auth_degraded, auth_msg = _unpack_platform_probe(
-                self._probe_platform_after_login(
-                    cfg,
-                    tokens["access_token"],
-                ),
+                self._probe_platform_for_login(cfg, tokens["access_token"], include_models=not managed),
             )
         except GenesisAuthError as exc:
             self._mark_flow_failed(flow, exc)
@@ -622,6 +667,9 @@ class GenesisAuthService:
         expires_in = self._parse_expires_in(tokens.get("expires_in"))
         raw_auth_time = id_claims.get("auth_time")
         auth_time = float(raw_auth_time) if isinstance(raw_auth_time, (int, float)) and raw_auth_time > 0 else now
+        granted_scope = tokens.get("scope")
+        scope_authoritative = isinstance(granted_scope, str) and bool(granted_scope.strip())
+        managed_login = _governance_managed()
         record = GenesisSessionRecord(
             issuer=cfg.auth_issuer,
             client_id=flow.client_id,
@@ -629,7 +677,7 @@ class GenesisAuthService:
             refresh_token=str(tokens.get("refresh_token") or ""),
             id_token=str(tokens.get("id_token") or ""),
             token_type=str(tokens.get("token_type") or "Bearer"),
-            scope=str(tokens.get("scope") or cfg.scopes),
+            scope=str(granted_scope) if scope_authoritative else ("" if managed_login else cfg.scopes),
             expires_at=now + expires_in if expires_in > 0 else 0.0,
             obtained_at=now,
             auth_time=auth_time,
@@ -640,6 +688,11 @@ class GenesisAuthService:
             platform_auth_degraded=auth_degraded,
             platform_auth_message=auth_msg,
             model_gateway_ready=gateway_ready,
+            governance_scope_authoritative=scope_authoritative,
+            governance_login_ref=str(uuid.uuid4()),
+            governance_login_at=now,
+            governance_pending=True,
+            governance_session_mode="managed" if managed_login else "verifying",
         )
         try:
             with self._session_mutation() as lock_file, self._flows_lock:
@@ -704,6 +757,53 @@ class GenesisAuthService:
         lock_file.write(generation)
         lock_file.flush()
         return generation
+
+    def update_governance_metadata(
+        self,
+        expected_login_generation: str,
+        updates: dict[str, Any],
+        *,
+        expected_identity: AuthSessionIdentity | None = None,
+    ) -> GenesisSessionRecord | None:
+        """Merge governance metadata into the same login generation under the session lock."""
+        allowed = {
+            "governance_login_seq",
+            "governance_login_at",
+            "governance_client_ref",
+            "governance_pending",
+            "governance_verified_tenant_id",
+            "governance_verified_user_id",
+            "governance_verified_at",
+            "governance_scope_authoritative",
+            "governance_session_mode",
+            "governance_deployment_id",
+        }
+        clean = {key: value for key, value in updates.items() if key in allowed}
+        if not clean:
+            return None
+        if not expected_login_generation and expected_identity is None:
+            return None
+        with self._session_mutation() as lock_file:
+            current = self._load_active_session()
+            if current is None:
+                return None
+            if expected_login_generation:
+                if current.login_generation != expected_login_generation:
+                    return None
+            else:
+                # Legacy sessions persisted before login_generation was introduced:
+                # match strictly by auth_identity and only when current.login_generation is empty.
+                if current.login_generation or current.auth_identity != expected_identity:
+                    return None
+                clean = {
+                    **clean,
+                    "login_generation": self._advance_session_generation(lock_file),
+                    "governance_login_ref": current.governance_login_ref or str(uuid.uuid4()),
+                    "governance_login_at": current.governance_login_at or time.time(),
+                }
+            updated = replace(current, **clean)
+            self._store.save(updated)
+            return updated
 
     def refresh_session(
         self,
@@ -868,12 +968,17 @@ class GenesisAuthService:
     ) -> GenesisSessionRecord:
         """Refresh user profile and platform status using an already-valid access token."""
         hydrated_user = self._hydrate_profile_from_platform(cfg, current.access_token, current.user)
+        is_confirmed_managed = _governance_managed() or current.governance_session_mode == "managed"
+        include_models = not is_confirmed_managed
         platform_ok, platform_msg, gateway_ready, auth_degraded, auth_msg = _unpack_platform_probe(
-            self._probe_platform_after_login(
+            self._probe_platform_for_login(
                 cfg,
                 current.access_token,
+                include_models=include_models,
             ),
         )
+        if not include_models and platform_ok:
+            gateway_ready = current.model_gateway_ready
         updated = replace(
             current,
             user=hydrated_user,
@@ -1426,8 +1531,18 @@ class GenesisAuthService:
     def probe_connectivity(self, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         """Check reachability of Genesis Auth (OIDC discovery) and Platform health."""
         cfg = self.get_config()
-        issuer = str((overrides or {}).get("auth_issuer") or cfg.auth_issuer).strip().rstrip("/")
-        platform_url = str((overrides or {}).get("platform_base_url") or cfg.platform_base_url).strip().rstrip("/")
+        override_map = overrides or {}
+        override_base = str(override_map.get("base_url") or "").strip().rstrip("/")
+        raw_issuer = str(override_map.get("auth_issuer") or "").strip().rstrip("/")
+        raw_platform = str(override_map.get("platform_base_url") or "").strip().rstrip("/")
+        if override_base and not raw_issuer:
+            issuer = f"{override_base}/genesis-auth"
+        else:
+            issuer = raw_issuer or cfg.auth_issuer.strip().rstrip("/")
+        if override_base and not raw_platform:
+            platform_url = override_base
+        else:
+            platform_url = raw_platform or cfg.platform_base_url.strip().rstrip("/")
         temp_cfg = GenesisAuthConfig(
             auth_issuer=issuer,
             platform_base_url=platform_url,
@@ -1479,6 +1594,16 @@ class GenesisAuthService:
                         "latency_ms": latency_ms,
                         "message": "启元平台连接正常",
                     }
+                    if (
+                        (not override_base or override_base == cfg.base_url.rstrip("/"))
+                        and platform_url == cfg.platform_base_url.strip().rstrip("/")
+                    ):
+                        try:
+                            from jiuwenswarm.genesis_env.bridge import refresh_bootstrap_from_platform
+
+                            refresh_bootstrap_from_platform(timeout=min(temp_cfg.http_timeout_seconds, 3.0))
+                        except Exception:
+                            logger.debug("Ignoring bootstrap refresh failure during connectivity probe", exc_info=True)
                 else:
                     platform_probe = {
                         "ok": False,
@@ -1894,10 +2019,29 @@ class GenesisAuthService:
             roles=roles,
         )
 
+    def _probe_platform_for_login(
+        self,
+        cfg: GenesisAuthConfig,
+        access_token: str,
+        *,
+        include_models: bool = True,
+    ) -> tuple[bool, str, bool, bool, str]:
+        try:
+            return self._probe_platform_after_login(
+                cfg,
+                access_token,
+                include_models=include_models,
+            )
+        except TypeError:
+            # Compatibility with existing monkeypatched/legacy probe implementations.
+            return self._probe_platform_after_login(cfg, access_token)
+
     def _probe_platform_after_login(
         self,
         cfg: GenesisAuthConfig,
         access_token: str,
+        *,
+        include_models: bool = True,
     ) -> tuple[bool, str, bool, bool, str]:
         """Probe Genesis Platform connectivity and WorkPal model gateway readiness."""
         if not cfg.platform_base_url:
@@ -1921,7 +2065,7 @@ class GenesisAuthService:
                 else:
                     platform_msg = f"启元平台健康检查返回 HTTP {health_resp.status_code}"
 
-                if platform_ok:
+                if platform_ok and include_models:
                     gw_resp = client.get(
                         _rewrite_for_server(f"{cfg.platform_base_url}/api/model-gateway/v1/models"),
                         headers={
@@ -1932,7 +2076,10 @@ class GenesisAuthService:
                     if gw_resp.status_code == 200:
                         gateway_ready = True
                     elif gw_resp.status_code == 403:
-                        platform_msg = "启元平台已连接（企业模型网关权限待开通）"
+                        if _is_governance_wakeup_403(gw_resp):
+                            platform_msg = "启元平台连接正常"
+                        else:
+                            platform_msg = "启元平台已连接（企业模型网关权限待开通）"
                     elif gw_resp.status_code == 401:
                         auth_degraded = True
                         auth_msg = "启元平台已连通，但当前令牌鉴权未通过（HTTP 401），请重新登录"

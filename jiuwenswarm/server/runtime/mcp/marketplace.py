@@ -52,6 +52,7 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
 from jiuwenswarm.server.runtime.marketplace.listing import (
     CATEGORY_ID_TO_LABEL,
     CatalogResult,
+    normalize_market_category_label,
     normalize_source,
     normalize_timestamp,
 )
@@ -196,14 +197,32 @@ def _catalogue_version_id(item: Any) -> str:
 
 
 def _hub_metric_fields(item: Any) -> dict[str, Any]:
-    """Hub popularity fields kept on cards for future UI use."""
+    """Hub popularity and provenance fields kept on cards and detail payloads."""
+    meta = getattr(item, "metadata", None)
+    meta_dict = meta if isinstance(meta, Mapping) else {}
+
+    def _pick(key: str, default: Any) -> Any:
+        value = getattr(item, key, None)
+        if value not in (None, "", ()):
+            return value
+        return meta_dict.get(key, default)
+
+    raw_badges = _pick("badges", ()) or ()
     return {
-        "publisher_name": str(getattr(item, "publisher_name", "") or ""),
-        "install_count": int(getattr(item, "install_count", 0) or 0),
-        "view_count": int(getattr(item, "view_count", 0) or 0),
-        "like_count": int(getattr(item, "like_count", 0) or 0),
-        "star_count": int(getattr(item, "star_count", 0) or 0),
-        "hot_score": float(getattr(item, "hot_score", 0.0) or 0.0),
+        "publisher_name": str(_pick("publisher_name", "") or ""),
+        "origin_type": str(_pick("origin_type", "") or ""),
+        "origin_label": str(_pick("origin_label", "") or ""),
+        "origin_source_key": str(_pick("origin_source_key", "") or ""),
+        "publisher_type": str(_pick("publisher_type", "") or ""),
+        "publisher_official": bool(_pick("publisher_official", False)),
+        "publisher_verified": bool(_pick("publisher_verified", False)),
+        "upstream_author": str(_pick("upstream_author", "") or ""),
+        "badges": [str(b).strip() for b in raw_badges if str(b).strip()],
+        "install_count": int(_pick("install_count", 0) or 0),
+        "view_count": int(_pick("view_count", 0) or 0),
+        "like_count": int(_pick("like_count", 0) or 0),
+        "star_count": int(_pick("star_count", 0) or 0),
+        "hot_score": float(_pick("hot_score", 0.0) or 0.0),
     }
 
 
@@ -225,8 +244,9 @@ def _remote_card(item: Any, *, source_id: str | None = None) -> dict[str, Any]:
         },
         "description": item.short_description,
         "description_i18n": {"zh": item.short_description, "en": item.short_description},
-        "category": item.category_name
-        or CATEGORY_ID_TO_LABEL.get(str(getattr(item, "category_id", "") or ""), ""),
+        "category": normalize_market_category_label(
+            item.category_name or getattr(item, "category_id", "")
+        ),
         "integration_type": "",
         "editable": False,
         "connection_state": "disconnected",
@@ -1147,12 +1167,7 @@ async def show_mcp_from_enterprise(
         "integration_type": "",
         "editable": False,
         "update_time": int(getattr(detail, "update_time", 0) or 0),
-        "publisher_name": str(getattr(detail, "publisher_name", "") or ""),
-        "install_count": int(getattr(detail, "install_count", 0) or 0),
-        "view_count": int(getattr(detail, "view_count", 0) or 0),
-        "like_count": int(getattr(detail, "like_count", 0) or 0),
-        "star_count": int(getattr(detail, "star_count", 0) or 0),
-        "hot_score": float(getattr(detail, "hot_score", 0.0) or 0.0),
+        **_hub_metric_fields(detail),
         "connection_state": "disconnected",
         "has_bundled_skills": False,
         "icon": detail.icon_uri or None,
@@ -1278,6 +1293,7 @@ async def show_mcp_with_hub(
         "installed": False,
         "version": detail.version,
         "update_time": int(detail.update_time or 0),
+        **_hub_metric_fields(detail),
         "tags": list(detail.tags),
         "mcp_spec": None,
         "cli_spec_present": False,

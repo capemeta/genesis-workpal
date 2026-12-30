@@ -94,7 +94,7 @@
 .genesis-account-popover {
   position: fixed;
   z-index: 1150;
-  width: 292px;
+  width: 304px;
   max-height: calc(100vh - 28px);
   overflow-y: auto;
   padding: 12px;

@@ -7,8 +7,8 @@ import { webRequest } from "../../services/webClient";
 import { installSkillWithPlan } from '../../components/SkillPanel/SkillPackInstallPlan';
 import { getSkillAvatar } from "../../utils/skillAvatar";
 
-/** 与后端 TEAM_SKILLS_HUB_BASE_URL 默认值一致（info 请求失败时的回退） */
-const DEFAULT_TEAMSKILLS_HUB_BASE_URL = "https://swarmskills.openjiuwen.com";
+/** 服务端 info 请求失败时不回退到公网默认 Hub 地址，避免私有化环境暴露或误连公网 */
+const DEFAULT_TEAMSKILLS_HUB_BASE_URL = "";
 
 type LoadState = "idle" | "loading" | "success" | "error";
 
@@ -400,18 +400,20 @@ export function TeamSkillsHubModal({
         <div className="flex items-start justify-between gap-3 px-5 py-3 border-b border-border bg-panel flex-shrink-0" data-testid="team-skills-hub-modal-header">
           <div className="min-w-0 flex-1 space-y-1">
             <h3 className="text-base font-semibold text-text" data-testid="team-skills-hub-modal-title">{t("skills.teamskillshub.title")}</h3>
-            <p className="text-[11px] leading-snug text-text-muted">
-              <a
-                href={hubBaseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-accent underline decoration-accent/35 underline-offset-2 hover:text-accent-hover hover:decoration-accent/60"
-                aria-label={t("skills.teamskillshub.titleHubAria")}
-                data-testid="team-skills-hub-modal-hub-link"
-              >
-                {t("skills.teamskillshub.titleHubLinkText")}
-              </a>
-            </p>
+            {hubBaseUrl ? (
+              <p className="text-[11px] leading-snug text-text-muted">
+                <a
+                  href={hubBaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-accent underline decoration-accent/35 underline-offset-2 hover:text-accent-hover hover:decoration-accent/60"
+                  aria-label={t("skills.teamskillshub.titleHubAria")}
+                  data-testid="team-skills-hub-modal-hub-link"
+                >
+                  {t("skills.teamskillshub.titleHubLinkText")}
+                </a>
+              </p>
+            ) : null}
           </div>
           <button
             type="button"

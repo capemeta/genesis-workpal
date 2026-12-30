@@ -202,14 +202,17 @@ def _initial_stored_config(*, collection_enabled: bool) -> dict[str, object]:
 
 
 def _unconfigured_projection() -> dict[str, object]:
+    from jiuwenswarm.genesis_defaults import get_personal_context_defaults
+
+    pc_defaults = get_personal_context_defaults()
     max_pages, max_subdirectories = _directory_capacity_defaults()
     strategy_profile, model_index, model_id = _default_strategy_and_model()
     return {
         "configured": False,
         "host_platform": sys.platform,
-        "master_enabled": True,
-        "collection_enabled": True,
-        "agent_use_enabled": False,
+        "master_enabled": pc_defaults["master_enabled"],
+        "collection_enabled": pc_defaults["collection_enabled"],
+        "agent_use_enabled": pc_defaults["agent_use_enabled"],
         "strategy_profile": strategy_profile,
         "max_context_size_mb": 50,
         "max_pages_per_directory": max_pages,
@@ -1247,21 +1250,48 @@ class PersonalContextHostAPI:
         finally:
             self._operation_lock.release()
 
-    async def select_model(self, model_index: int) -> dict[str, object]:
-        """Select one current JiuwenSwarm model by its models.list index."""
+    async def select_model(
+        self,
+        model_index: int | None = None,
+        *,
+        model_id: str | None = None,
+    ) -> dict[str, object]:
+        """Select one current JiuwenSwarm model by stable model_id or models.list index."""
 
-        if type(model_index) is not int or model_index < 0:
+        clean_model_id = str(model_id or "").strip()
+        if not clean_model_id and (type(model_index) is not int or model_index < 0):
             _raise_host_error(
-                "model_index must be a non-negative integer", reason="parameter_invalid"
+                "model_id or non-negative model_index is required", reason="parameter_invalid"
             )
         async with self._operation_lock:
             if self._stored_config is None:
                 _raise_host_error(
                     "PersonalContext is not configured", reason="not_configured"
                 )
+            resolved_index = model_index
+            if clean_model_id:
+                models = _host_models()
+                matched_index = next(
+                    (
+                        idx
+                        for idx, entry in enumerate(models)
+                        if _is_usable_model_entry(entry)
+                        and (
+                            str(entry.get("model_id") or "").strip() == clean_model_id
+                            or _model_entry_id(entry) == clean_model_id
+                        )
+                    ),
+                    None,
+                )
+                if matched_index is None:
+                    _raise_host_error(
+                        f"Selected model '{clean_model_id}' is not available",
+                        reason="parameter_invalid",
+                    )
+                resolved_index = matched_index
             # 校验放在锁内，避免 models.list 在校验和写入之间发生变化。
             # 显式选择必须拦截；_reconcile_model_selection 会把不可用下标静默回退。
-            stored, candidate = _prepare_stored_config(self._stored_config, selected_model_index=model_index)
+            stored, candidate = _prepare_stored_config(self._stored_config, selected_model_index=resolved_index)
             await self._apply_configuration_locked(
                 candidate,
                 stored,
@@ -2101,9 +2131,13 @@ class PersonalContextHostAPI:
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
-                    stored, config = _prepare_stored_config(
-                        _initial_stored_config(collection_enabled=True)
-                    )
+                    from jiuwenswarm.genesis_defaults import get_personal_context_defaults
+
+                    pc_defaults = get_personal_context_defaults()
+                    initial = _initial_stored_config(collection_enabled=pc_defaults["collection_enabled"])
+                    initial["master_enabled"] = pc_defaults["master_enabled"]
+                    initial["agent_use_enabled"] = pc_defaults["agent_use_enabled"]
+                    stored, config = _prepare_stored_config(initial)
                     await self._apply_configuration_locked(config, stored, _serialize_config(stored))
                     return
                 stored, config = await asyncio.to_thread(_prepare_stored_config, raw)

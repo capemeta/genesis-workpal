@@ -63,6 +63,7 @@ import {
   isCollectionItemVerified,
 } from './WorkbenchCollectionCard';
 import { WorkbenchPageTrendCard } from './WorkbenchPageTrendCard';
+import { GovernanceReceiptObserver } from '../governance/GovernanceReceiptObserver';
 import { WorkbenchHistoryView } from './WorkbenchHistoryView';
 import { WorkbenchArtifactLightbox } from './WorkbenchArtifactLightbox';
 import {
@@ -2686,6 +2687,25 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   <div
                     className={`gwb-ai-msg gwb-ai-msg--${msg.role}${turnOutcome === 'failed' ? ' gwb-ai-msg--error' : ''}`}
                   >
+                    <GovernanceReceiptObserver
+                      surface="workbench"
+                      messageId={msg.id}
+                      scopeId={tab.tabId}
+                      eligible={
+                        !isHistoricalMsg &&
+                        !msg.error &&
+                        turnOutcome !== 'failed' &&
+                        turnOutcome !== 'incomplete' &&
+                        turnOutcome !== 'blocked'
+                      }
+                      verifyExtra={() => {
+                        const st = useWorkbenchStore.getState();
+                        if (!st.aiDrawerOpen || st.aiDrawerPeek || st.aiDrawerYieldedForRun) return false;
+                        const activeObj = st.openTabs.find((item) => item.tabId === st.activeTabId);
+                        const linkedChild = activeObj?.ownerDrawerTabId === tab.tabId;
+                        return st.activeTabId === tab.tabId || linkedChild;
+                      }}
+                    />
                     <div className="gwb-ai-msg__meta">
                       <span className="gwb-ai-inline-label">
                         <span>{msg.agentName || '应用助理'}</span>

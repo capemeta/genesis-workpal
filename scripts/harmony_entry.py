@@ -270,7 +270,7 @@ def main() -> None:
         gateway_args.extend(["--dotenv", args.dotenv])
 
     gateway_proc = start_service(
-        "agent_gateway.app_gateway",
+        "jiuwenswarm.channels.desktop.gateway_entry",
         gateway_args,
         "gateway",
     )

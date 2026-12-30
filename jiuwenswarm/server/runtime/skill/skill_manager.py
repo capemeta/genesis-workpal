@@ -3646,8 +3646,27 @@ class SkillManager:
             normalized["owner_handle"] = owner_handle
             if owner_handle:
                 normalized["matched_sources"][0]["owner_handle"] = owner_handle
-        if source == "teamskillshub" and item.get("skill_type") == "skillpack":
-            normalized["skill_type"] = "skillpack"
+        if source == "teamskillshub":
+            if item.get("skill_type") == "skillpack":
+                normalized["skill_type"] = "skillpack"
+            for prov_key in (
+                "publisher_name",
+                "origin_type",
+                "origin_label",
+                "origin_source_key",
+                "publisher_type",
+                "upstream_author",
+            ):
+                prov_val = str(item.get(prov_key) or "").strip()
+                if prov_val:
+                    normalized[prov_key] = prov_val
+            if "publisher_official" in item:
+                normalized["publisher_official"] = bool(item.get("publisher_official"))
+            if "publisher_verified" in item:
+                normalized["publisher_verified"] = bool(item.get("publisher_verified"))
+            raw_badges = item.get("badges")
+            if isinstance(raw_badges, list) and raw_badges:
+                normalized["badges"] = [str(b).strip() for b in raw_badges if str(b).strip()]
         return normalized
 
     @staticmethod
@@ -3831,7 +3850,9 @@ class SkillManager:
             )
         ]
         source_statuses: list[dict[str, Any]] = []
-        if self._get_clawhub_token():
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if third_party_skill_sources_enabled() and self._get_clawhub_token():
             calls.append(
                 (
                     "clawhub",
@@ -3963,6 +3984,10 @@ class SkillManager:
 
     async def handle_skills_skillnet_search(self, params: dict) -> dict:
         """在线搜索 SkillNet 技能."""
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if not third_party_skill_sources_enabled():
+            return {"success": False, "detail_key": "skills.thirdPartySourceDisabled"}
         query = str(params.get("q", "")).strip()
         if not query:
             return {"success": False, "detail": "缺少参数: q"}
@@ -4047,6 +4072,10 @@ class SkillManager:
 
         前端应轮询 skills.skillnet.install_status 直至 status 为 done/failed。
         """
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if not third_party_skill_sources_enabled():
+            return {"success": False, "detail_key": "skills.thirdPartySourceDisabled"}
         skill_url = str(params.get("url", "")).strip()
         force = bool(params.get("force", False))
         if not skill_url:
@@ -4115,6 +4144,10 @@ class SkillManager:
 
     async def handle_skills_skillnet_evaluate(self, params: dict) -> dict:
         """使用 skillnet-ai 的 evaluate，LLM 配置复用 react.model_client_config + model_name."""
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if not third_party_skill_sources_enabled():
+            return {"success": False, "detail_key": "skills.thirdPartySourceDisabled"}
         skill_url = str(params.get("url", "")).strip()
         if not skill_url:
             return {"success": False, "detail": "缺少参数: url"}
@@ -4164,6 +4197,10 @@ class SkillManager:
             q: 搜索查询字符串 (必需)
             limit: 结果数量限制 (可选)
         """
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if not third_party_skill_sources_enabled():
+            return {"success": False, "detail_key": "skills.thirdPartySourceDisabled"}
         query = str(params.get("q", "")).strip()
         if not query:
             return {"success": False, "detail": "缺少参数: q"}
@@ -4251,6 +4288,10 @@ class SkillManager:
             tag: 标签 (可选，如 latest)
             force: 强制覆盖 (可选，默认 False)
         """
+        from jiuwenswarm.genesis_platform_hub import third_party_skill_sources_enabled
+
+        if not third_party_skill_sources_enabled():
+            return {"success": False, "detail_key": "skills.thirdPartySourceDisabled"}
         slug = str(params.get("slug", "")).strip()
         if not slug:
             return {"success": False, "detail": "缺少参数: slug"}
@@ -4747,12 +4788,14 @@ class SkillManager:
                 query_params["asset_type"] = search_asset_type
             if search_publisher_id:
                 query_params["publisher_id"] = search_publisher_id
+            origin_type_filter = str(params.get("origin_type") or "").strip()
+            if origin_type_filter:
+                query_params["origin_type"] = origin_type_filter
             if params.get("cache_mode") == "prefer_cache" and not search_publisher_id:
                 from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import get_hub_catalog_cache
                 effective = {k: v for k, v in params.items() if k not in {"cache_mode", "refresh"}}
-                # Earlier catalog snapshots stripped skill_type (and search cards
-                # do not retain tags), so they cannot safely identify Pack cards.
-                key = json.dumps([base_url, "skill", "search", query_params, "typed-v1"], sort_keys=True)
+                # Earlier catalog snapshots stripped skill_type and provenance fields.
+                key = json.dumps([base_url, "skill", "search", query_params, "typed-v2"], sort_keys=True)
                 effective["_catalog_load"] = True
 
                 async def load_search():
@@ -4794,6 +4837,17 @@ class SkillManager:
                         "summary": str(item.get("short_desc", "")).strip(),
                         "version": str(item.get("latest_version", "")).strip(),
                         "author": str(item.get("publisher_name", "")).strip(),
+                        "publisher_name": str(
+                            item.get("publisher_name") or item.get("publisher_display_name") or ""
+                        ).strip(),
+                        "origin_type": str(item.get("origin_type") or "").strip(),
+                        "origin_label": str(item.get("origin_label") or "").strip(),
+                        "origin_source_key": str(item.get("origin_source_key") or "").strip(),
+                        "publisher_type": str(item.get("publisher_type") or "").strip(),
+                        "publisher_official": bool(item.get("publisher_official", False)),
+                        "publisher_verified": bool(item.get("publisher_verified", False)),
+                        "upstream_author": str(item.get("upstream_author") or "").strip(),
+                        "badges": self._coerce_str_list(item.get("badges")),
                         "category": str(item.get("category_name", "")).strip(),
                         "native_score": item.get("install_count"),
                         "updated_at": int(item.get("update_time") or 0),
@@ -5078,6 +5132,10 @@ class SkillManager:
                     ERROR_SKILLHUB_INSTALL_FAILED,
                     "marketplace 未返回 download_url",
                 )
+            if download_url.startswith("/"):
+                from jiuwenswarm.genesis_platform_hub import resolve_hub_download_url
+
+                download_url = resolve_hub_download_url(download_url)
             self._assert_team_skills_hub_download_url_allowed(download_url)
             checksum_sha256 = str(artifact_data.get("checksum_sha256", "")).strip()
 
@@ -5571,6 +5629,10 @@ class SkillManager:
             download_url = str(artifact_data.get("download_url", "")).strip()
             if not download_url:
                 return ""
+            if download_url.startswith("/"):
+                from jiuwenswarm.genesis_platform_hub import resolve_hub_download_url
+
+                download_url = resolve_hub_download_url(download_url, base_url=base_url or "")
             self._assert_team_skills_hub_download_url_allowed(download_url)
             checksum_sha256 = str(artifact_data.get("checksum_sha256", "")).strip()
             artifact_bytes = await self._download_zip_and_verify(
@@ -9415,7 +9477,39 @@ class SkillManager:
             "detail_desc": cls._skillhub_required_str(version_detail.get("detail_desc")),
             "icon_uri": cls._skillhub_nullable_str(version_detail.get("icon_uri")),
             "publisher_id": cls._skillhub_nullable_str(version_detail.get("publisher_id")),
-            "publisher_name": cls._skillhub_nullable_str(version_detail.get("publisher_name")),
+            "publisher_name": cls._skillhub_nullable_str(
+                version_detail.get("publisher_name")
+                or version_detail.get("publisher_display_name")
+                or plugin_item.get("publisher_name")
+            ),
+            "origin_type": cls._skillhub_nullable_str(
+                version_detail.get("origin_type") or plugin_item.get("origin_type")
+            ),
+            "origin_label": cls._skillhub_nullable_str(
+                version_detail.get("origin_label") or plugin_item.get("origin_label")
+            ),
+            "origin_source_key": cls._skillhub_nullable_str(
+                version_detail.get("origin_source_key") or plugin_item.get("origin_source_key")
+            ),
+            "publisher_type": cls._skillhub_nullable_str(
+                version_detail.get("publisher_type") or plugin_item.get("publisher_type")
+            ),
+            "publisher_official": bool(
+                version_detail.get("publisher_official")
+                if "publisher_official" in version_detail
+                else plugin_item.get("publisher_official", False)
+            ),
+            "publisher_verified": bool(
+                version_detail.get("publisher_verified")
+                if "publisher_verified" in version_detail
+                else plugin_item.get("publisher_verified", False)
+            ),
+            "upstream_author": cls._skillhub_nullable_str(
+                version_detail.get("upstream_author") or plugin_item.get("upstream_author")
+            ),
+            "badges": cls._skillhub_str_list(
+                version_detail.get("badges") or plugin_item.get("badges")
+            ),
             "tags": cls._skillhub_str_list(version_detail.get("tags")),
             "category_id": cls._skillhub_nullable_str(version_detail.get("category_id")),
             "category_name": cls._skillhub_nullable_str(version_detail.get("category_name")),
@@ -9720,19 +9814,23 @@ class SkillManager:
 
     @staticmethod
     def _get_team_skills_hub_allowed_download_hosts() -> list[str]:
+        from jiuwenswarm.genesis_platform_hub import effective_download_hosts, private_hub_locked
+
+        if private_hub_locked():
+            return list(effective_download_hosts())
         raw = (os.getenv("TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
-        if not raw:
-            return list(_TEAM_SKILLS_HUB_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
-        hosts: list[str] = []
-        for token in raw.split(","):
-            host = token.strip().lower()
-            if not host:
-                continue
-            hosts.append(host)
-        return hosts or list(_TEAM_SKILLS_HUB_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
+        if raw:
+            hosts = [token.strip().lower() for token in raw.split(",") if token.strip()]
+            if hosts:
+                return hosts
+        return list(effective_download_hosts() or _TEAM_SKILLS_HUB_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
 
     @staticmethod
     def _get_import_local_allowed_download_hosts() -> list[str]:
+        from jiuwenswarm.genesis_platform_hub import effective_download_hosts, private_hub_locked
+
+        if private_hub_locked():
+            return list(effective_download_hosts())
         raw = (os.getenv("IMPORT_LOCAL_ALLOWED_DOWNLOAD_HOSTS") or "").strip()
         if not raw:
             return list(_IMPORT_LOCAL_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
@@ -9752,6 +9850,11 @@ class SkillManager:
         host = (parsed.hostname or "").strip().lower()
         if not host:
             raise RuntimeError("Team Skills Hub download_url 缺少主机名")
+        if parsed.scheme == "http":
+            from jiuwenswarm.genesis_platform_hub import allow_private_http, private_hub_locked
+
+            if private_hub_locked() and not allow_private_http() and host not in {"localhost", "127.0.0.1", "::1"}:
+                raise RuntimeError("Private Hub download requires HTTPS")
         for rule in SkillManager._get_team_skills_hub_allowed_download_hosts():
             # 支持 .example.com 后缀匹配与 * 单段通配（如 a.*.c.com）。
             if rule.startswith("."):
@@ -10109,6 +10212,14 @@ class SkillManager:
             "score": score,
             "publisher_name": publisher_name,
             "author": publisher_name,
+            "origin_type": str(item.get("origin_type") or "").strip(),
+            "origin_label": str(item.get("origin_label") or "").strip(),
+            "origin_source_key": str(item.get("origin_source_key") or "").strip(),
+            "publisher_type": str(item.get("publisher_type") or "").strip(),
+            "publisher_official": bool(item.get("publisher_official", False)),
+            "publisher_verified": bool(item.get("publisher_verified", False)),
+            "upstream_author": str(item.get("upstream_author") or "").strip(),
+            "badges": cls._coerce_str_list(item.get("badges")),
             "install_count": _count("install_count"),
             "like_count": _count("like_count"),
             "view_count": _count("view_count"),
@@ -12384,6 +12495,15 @@ class SkillManager:
             "slug",
             "canonical_slug",
             "owner_display_name",
+            "publisher_name",
+            "origin_type",
+            "origin_label",
+            "origin_source_key",
+            "publisher_type",
+            "publisher_official",
+            "publisher_verified",
+            "upstream_author",
+            "badges",
             "homepage",
             "rating_avg",
             "rating_count",

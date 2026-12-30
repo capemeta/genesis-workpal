@@ -45,6 +45,15 @@ type HubRecommendSkill = {
   skill_type?: string;
   tags?: string[];
   publisher_name?: string;
+  origin_type?: string;
+  origin_label?: string;
+  origin_source_key?: string;
+  publisher_type?: string;
+  publisher_official?: boolean;
+  publisher_verified?: boolean;
+  upstream_author?: string;
+  badges?: string[];
+  updated_at?: number;
   install_count?: number;
   like_count?: number;
   view_count?: number;
@@ -58,6 +67,15 @@ function mapRecommendSkill(s: HubRecommendSkill): MarketplacePluginItem {
     display_name: s.display_name || s.name,
     short_desc: s.short_desc || s.summary || '',
     publisher_name: s.publisher_name || '',
+    origin_type: s.origin_type || null,
+    origin_label: s.origin_label || null,
+    origin_source_key: s.origin_source_key || null,
+    publisher_type: s.publisher_type || null,
+    publisher_official: typeof s.publisher_official === 'boolean' ? s.publisher_official : null,
+    publisher_verified: typeof s.publisher_verified === 'boolean' ? s.publisher_verified : null,
+    upstream_author: s.upstream_author || null,
+    badges: s.badges || null,
+    updated_at: s.updated_at || null,
     install_count: s.install_count ?? 0,
     like_count: s.like_count ?? 0,
     view_count: s.view_count ?? 0,
@@ -76,6 +94,10 @@ function mapCuratedSkill(item: CuratedSkillItem, isEnglish: boolean): Marketplac
     display_name: isEnglish ? item.display_name_en || item.display_name : item.display_name,
     short_desc: isEnglish ? item.description_en || item.description : item.description,
     publisher_name: item.author || '',
+    origin_type: 'official',
+    publisher_type: 'platform',
+    publisher_official: true,
+    publisher_verified: true,
     install_count: 0,
     like_count: 0,
     view_count: 0,
@@ -436,6 +458,15 @@ export function useHubMarketplace({
             description: string;
             version: string;
             author: string;
+            publisher_name?: string;
+            origin_type?: string;
+            origin_label?: string;
+            origin_source_key?: string;
+            publisher_type?: string;
+            publisher_official?: boolean;
+            publisher_verified?: boolean;
+            upstream_author?: string;
+            badges?: string[];
             is_team_skill: boolean;
             /** 技能包标记（搜索结果允许返回 skillpack） */
             skill_type?: string;
@@ -499,7 +530,15 @@ export function useHubMarketplace({
           name: s.name,
           display_name: s.display_name || s.name,
           short_desc: s.description || '',
-          publisher_name: s.author || '',
+          publisher_name: s.publisher_name || s.author || '',
+          origin_type: s.origin_type || null,
+          origin_label: s.origin_label || null,
+          origin_source_key: s.origin_source_key || null,
+          publisher_type: s.publisher_type || null,
+          publisher_official: typeof s.publisher_official === 'boolean' ? s.publisher_official : null,
+          publisher_verified: typeof s.publisher_verified === 'boolean' ? s.publisher_verified : null,
+          upstream_author: s.upstream_author || null,
+          badges: s.badges || null,
           install_count: s.native_score ?? 0,
           like_count: 0,
           view_count: 0,

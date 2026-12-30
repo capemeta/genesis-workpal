@@ -373,7 +373,16 @@
     "pausedReadOnly": "Paused. This run can’t be resumed. Check the business page before starting another run.",
     "stepProgress": "Recorded steps {{done}}. Unverified steps {{remaining}}.",
     "evidenceChanged": "Run evidence is missing or changed. Check the business page before trying again.",
-    "catalogUnavailable": "Unable to reach the platform app catalog to verify permissions. Your current session is preserved; please retry shortly."
+    "catalogUnavailable": "Unable to reach the platform app catalog to verify permissions. Your current session is preserved; please retry shortly.",
+    "governanceDeliveryDenied": "This result cannot be displayed right now.",
+    "governanceNotExecuted": "This task was not executed. Please try again later.",
+    "governancePolicyDenied": "This action is not enabled by your organization policy. The task was not executed.",
+    "governanceAuthRequired": "Your sign-in session has expired. Please sign in again.",
+    "governanceApplicationRequired": "Managed mode only supports approved apps from your organization catalog.",
+    "governanceRequestConflict": "The same request identifier was submitted with different content. Please submit a new request.",
+    "governanceRequestClosed": "This request has already been processed. Please do not resubmit.",
+    "governanceUpgradeRequired": "Your client version is below the minimum required build. Please upgrade.",
+    "governanceResultUnknown": "Unable to confirm the execution result right now. Please do not resubmit."
   },
   "workbenchProbe": {
     "checking": "Checking the pager. No suggestion has been applied yet…",
@@ -5955,6 +5964,7 @@
     }
   },
   "skills": {
+    "thirdPartySourceDisabled": "Third-party skill sources are disabled for this deployment.",
     "inventoryBusy": "The skill library is busy. Please try again shortly.",
     "title": "Skills",
     "subtitle": "Manage and install skills available to the agent.",
@@ -6015,7 +6025,9 @@
       "data-science-research": "Data & Research",
       "compliance-legal": "Legal & Compliance",
       "lifestyle-health": "Lifestyle & Health",
-      "finance-wealth": "Finance"
+      "finance-wealth": "Finance",
+      "business-operations": "Business & Operations",
+      "education-training": "Education & Training"
     },
     "enable": "Enable",
     "disable": "Disable",
@@ -6116,7 +6128,6 @@
       "placeholderSha256": "64-digit lowercase hex displayed after packaging",
       "noticeText": "The skill will be published to JiuwenHub.",
       "noticeView": "View",
-      "noticeUrl": "https://swarmskills.openjiuwen.com/?type=swarmskill",
       "errorNameTooLong": "Name cannot exceed {{max}} characters",
       "errorInvalidName": "Name must start with a lowercase letter and contain only lowercase letters, digits, and hyphens",
       "errorInvalidVersion": "Version format should be x.y.z (e.g. 1.0.0)",
@@ -6829,13 +6840,20 @@
       "Custom": "Custom",
       "Other": "Other",
       "Office Productivity": "Office Productivity",
+      "Office & Productivity": "Office Productivity",
       "Software Development": "Software Development",
       "Data Science & Research": "Data Science & Research",
       "Multimodal & Media": "Multimodal & Media",
       "Content Creation": "Content Creation",
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
-      "Compliance & Legal": "Compliance & Legal"
+      "Finance & Wealth": "Finance & Wealth Management",
+      "Compliance & Legal": "Compliance & Legal",
+      "Business & Operations": "Business & Operations",
+      "Education & Training": "Education & Training",
+      "education": "Education & Training",
+      "legal": "Compliance & Legal",
+      "engineering": "Software Development"
     },
     "actions": {
       "working": "Working",
@@ -7576,9 +7594,18 @@
       "openRecovery": "Open same-origin recovery",
       "directNote": "Direct automatic update is approved. Download, verification and handoff are handled by the trusted update module; neither a completed download nor launching the installer proves installation success.",
       "download": "Download update",
+      "downloading": "Downloading installer…",
+      "downloadSpeed": "{{speed}}/s",
+      "verifiedReady": "The installer passed integrity and signature verification. Save your work and hand off to install.",
+      "waitWindow": "Outside the enterprise maintenance window. WorkPal will automatically recheck during the next window.",
+      "contactIt": "Updates for this installation are managed by enterprise IT. Please contact your administrator.",
+      "deadline": "Security deadline: {{deadline}}",
       "install": "Hand off & install",
       "cancel": "Cancel update",
-      "systemNote": "System package-manager update is approved. Confirm and install it in system software updates; WorkPal will not elevate privileges, modify system sources, or replace managed files."
+      "systemNote": "System package-manager update is approved. Confirm and install it in system software updates; WorkPal will not elevate privileges, modify system sources, or replace managed files.",
+      "healthHealthy": "Your recent update (build #{{build}}) passed post-restart health checks.",
+      "healthUncertain": "Your recent update could not be verified ({{blockers}}). Check the running version or use same-origin recovery.",
+      "identitySectionTitle": "Installation identity and update channel"
     }
   },
   "updatePanel": {
@@ -8120,7 +8147,9 @@
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
       "Finance & Wealth": "Finance & Wealth",
-      "Compliance & Legal": "Compliance & Legal"
+      "Compliance & Legal": "Compliance & Legal",
+      "Business & Operations": "Business & Operations",
+      "Education & Training": "Education & Training"
     },
     "search": {
       "plugin": "Search plugins",
@@ -11733,5 +11762,57 @@
     "wpsTooltip": "Open WPS Office",
     "wpsNotInstalled": "WPS Office was not detected on this device",
     "wpsOpenFailed": "Failed to launch WPS Office. Please try again."
+  },
+  "genesisGovernance": {
+    "noticeTitle": "Organization Managed-Access & Audit Notice",
+    "preNoticeTitle": "Pre-Login Data Collection Notice",
+    "purpose": "Purpose",
+    "scope": "Collected scope",
+    "recipients": "Recipients",
+    "retention": "Retention",
+    "controller": "Controller",
+    "contact": "Contact",
+    "rights": "Rights channel",
+    "ack": "I have read and acknowledged this notice",
+    "acking": "Acknowledging…",
+    "ackFailed": "Notice acknowledgement failed. Please try again later.",
+    "preNoticeDismiss": "Understood",
+    "defer": "Later",
+    "declineAndSignOut": "Decline & Sign Out",
+    "managedByOrg": "Managed by organization",
+    "viewNotice": "Details",
+    "closeInfo": "Got it",
+    "backOut": "Cancel",
+    "taskNotExecuted": "This task was not executed. Please try again later.",
+    "taskPolicyDenied": "This action is not enabled by your organization policy. The task was not executed.",
+    "authRequired": "Your sign-in session has expired. Please sign in again.",
+    "requestConflict": "The same request identifier was submitted with different content. Please submit a new request.",
+    "requestDuplicate": "This request has already been processed. Please do not resubmit.",
+    "requestInProgress": "This request is already being processed. Please do not resubmit.",
+    "upgradeRequired": "Your client version is below the minimum required build. Please upgrade.",
+    "surfaceNotCovered": "This channel or task surface is not supported in managed mode.",
+    "deliveryDenied": "This result cannot be displayed right now.",
+    "resultUnknown": "Unable to confirm the execution result right now. Please do not resubmit.",
+    "state": {
+      "verifying": "Verifying account identity…",
+      "login_pending": "Signed in; device info pending sync",
+      "notice_required": "Organization notice acknowledgement required",
+      "paused": "Managed policy is paused; managed tasks are unavailable",
+      "replay_only": "Only closing facts for existing tasks are allowed",
+      "restricted": "Managed configuration is restricted",
+      "blocked": "Managed policy is temporarily unavailable"
+    },
+    "error": {
+      "AUDIT_SCOPE_MISSING": "Current login lacks audit authorization. Please sign in again.",
+      "TENANT_NOT_APPROVED": "Current organization is not in the managed scope",
+      "UPGRADE_REQUIRED": "Current build is below the organization minimum. Please upgrade.",
+      "LOGIN_REQUIRED": "Login expired. Please sign in again.",
+      "PROFILE_CHANGED": "Collection profile changed. Please sign in again.",
+      "LOGIN_WINDOW_EXPIRED": "Login exceeded the device sync window. Please sign in again.",
+      "POLICY_UNAVAILABLE": "Managed policy is unavailable. Please retry later.",
+      "IDENTITY_UNVERIFIED": "Verifying platform account…",
+      "OS_PROTECTION_UNAVAILABLE": "Local credential protection is unavailable; managed mode disabled",
+      "MANAGED_TARGET_MISMATCH": "Managed deployment target does not match login configuration"
+    }
   }
 }

@@ -35,6 +35,9 @@ generated: true
 | [docs](#module-docs) |
 | [gateway](#module-gateway) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
+| [genesis-ai/genesis-ai-platform/api/v1](#module-genesis-ai-genesis-ai-platform-api-v1) |
+| [genesis-ai/genesis-ai-platform/schemas](#module-genesis-ai-genesis-ai-platform-schemas) |
+| [genesis-ai/genesis-ai-platform/services/model_platform](#module-genesis-ai-genesis-ai-platform-services-model_platform) |
 | [jiuwenbox](#module-jiuwenbox) |
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
@@ -95,6 +98,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
 | [jiuwenswarm/channels/web/frontend/src/features/workspace](#module-jiuwenswarm-channels-web-frontend-src-features-workspace) |
 | [jiuwenswarm/channels/web/frontend/src/genesis](#module-jiuwenswarm-channels-web-frontend-src-genesis) |
+| [jiuwenswarm/channels/web/frontend/src/genesis/models](#module-jiuwenswarm-channels-web-frontend-src-genesis-models) |
 | [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/channels/web/frontend/src/i18n/locales](#module-jiuwenswarm-channels-web-frontend-src-i18n-locales) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
@@ -109,6 +113,7 @@ generated: true
 | [jiuwenswarm/enterprise/config](#module-jiuwenswarm-enterprise-config) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
 | [jiuwenswarm/enterprise/tenant](#module-jiuwenswarm-enterprise-tenant) |
+| [jiuwenswarm/extensions](#module-jiuwenswarm-extensions) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/extensions/runtime_management_extension](#module-jiuwenswarm-extensions-runtime_management_extension) |
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
@@ -119,8 +124,11 @@ generated: true
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
 | [jiuwenswarm/genesis_auth](#module-jiuwenswarm-genesis_auth) |
 | [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_defaults](#module-jiuwenswarm-genesis_defaults) |
+| [jiuwenswarm/genesis_env](#module-jiuwenswarm-genesis_env) |
 | [jiuwenswarm/genesis_models](#module-jiuwenswarm-genesis_models) |
 | [jiuwenswarm/genesis_ssas](#module-jiuwenswarm-genesis_ssas) |
+| [jiuwenswarm/genesis_updates](#module-jiuwenswarm-genesis_updates) |
 | [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/genesis_workbench/assistants](#module-jiuwenswarm-genesis_workbench-assistants) |
 | [jiuwenswarm/instance_manager](#module-jiuwenswarm-instance_manager) |
@@ -165,6 +173,7 @@ generated: true
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [packaging/linux](#module-packaging-linux) |
 | [packaging/linux/common](#module-packaging-linux-common) |
 | [scripts](#module-scripts) |
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
@@ -359,6 +368,30 @@ generated: true
 | [B_20261102_1644_cron-web-default-project-id](bugfix/gateway/channel_manager/B_20261102_1644_cron-web-default-project-id.md) | B | 前端未选项目创建定时任务落库 project_id 回退为空串 | kdgmpw | 无独立 D：恢复 4b00671f6（#5713）已实现的行为，属于对该修复在企业版合入后被回退的局部回归修复，无独立设计。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
+<a id="module-genesis-ai-genesis-ai-platform-api-v1"></a>
+
+## genesis-ai/genesis-ai-platform/api/v1
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
+
+<a id="module-genesis-ai-genesis-ai-platform-schemas"></a>
+
+## genesis-ai/genesis-ai-platform/schemas
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
+
+<a id="module-genesis-ai-genesis-ai-platform-services-model_platform"></a>
+
+## genesis-ai/genesis-ai-platform/services/model_platform
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
+
 <a id="module-jiuwenbox"></a>
 
 ## jiuwenbox
@@ -541,6 +574,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [F_20261027_2015_bilingual-progressive-tool-discovery](features/jiuwenswarm/agents/harness/common/tools/F_20261027_2015_bilingual-progressive-tool-discovery.md) | F | 中英文渐进式工具发现 | MengHan18 | 无独立 D：针对 Issue 5615 后续扩展的已确认实现，未建立独立仓内设计编号 |
 | [F_20261103_1124_sdk-web-retrieval](features/F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261116_0500_office-document-reader-tools](features/F_20261116_0500_office-document-reader-tools.md) | F | 补齐结构化办公文档只读工具 (read_docx 与 read_spreadsheet) | zhuxiangju | 无独立 D：补齐办公文档 Word 与 Excel/CSV 结构化只读能力的工程落地。 |
@@ -647,6 +681,7 @@ generated: true
 | [B_20261119_1416_builtin-extension-discovery](bugfix/jiuwenswarm/extensions/app_market/B_20261119_1416_builtin-extension-discovery.md) | B | 本地默认启动未加载 Swarm 内置扩展导致 app_market RPC 不可用 | kdgmpw | 无独立 D：本次为本地启动装配缺陷修复，依据现有应用市场扩展契约与 Gateway 扩展加载实现，无独立设计。 |
 | [B_20261202_2305_desktop-export-zip-mime](bugfix/jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 | [B_20261210_1700_packaged_workbench_runtime_502](bugfix/workbench/B_20261210_1700_packaged_workbench_runtime_502.md) | B | 打包安装版工作台高级运行时 HTTP 502 | caoshouling | 无独立 D：工作台高级运行时既有环回 HTTP 代理契约不变，补齐打包启动链路注入的开关。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 
 <a id="module-jiuwenswarm-channels-desktop-electron"></a>
 
@@ -776,6 +811,7 @@ generated: true
 | [B_20261207_1815_file-project-rail-boundaries](bugfix/jiuwenswarm/B_20261207_1815_file-project-rail-boundaries.md) | B | URL 导入、项目授权根与 Rail 扩展执行边界修复 | wudawei | 无独立 D：本次依据外部 POC F-002、F-003、F-006、F-015、F-016 对现有文件与扩展入口作安全修复，无独立设计文档。 |
 | [B_20261208_1105_mcp-unbind-confirm-wording](bugfix/jiuwenswarm/channels/web/B_20261208_1105_mcp-unbind-confirm-wording.md) | B | 自定义连接器解绑确认弹窗飞行中翻成卸载文案修复 | yuhaiquan | 无独立 D：沿用 2026-08-19 按钮矩阵既定语义（解绑=disconnect 可重连、断联态卸载=delete_custom 不可逆），仅修弹窗语义来源，无独立 D。 |
 | [B_20261208_2038_user-backend-proxy-link-binding](bugfix/jiuwenswarm/B_20261208_2038_user-backend-proxy-link-binding.md) | B | 企业版 user-backend 合入原样转发后转发请求报 NameError | yechenzhen | 无独立 D：两个已合入的改动在同一个函数上的合并缺陷，没有独立设计；原样转发的设计见 F_20261205_1817_user-backend-passthrough。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 | [S_01_workbench_read_only_execution](specs/jiuwenswarm/genesis_workbench/S_01_read_only_execution.md) | S | 工作台本机统一执行契约 | caoshouling | — |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 
@@ -1125,6 +1161,7 @@ generated: true
 |---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](designs/active/D-20261111-1722-team-goal-config/design.md) | D | Swarm 团队 Goal 配置接入方案 | alan_cheng | — |
 | [D-20261202-2112-vllm-omni-duplex-protocol](designs/proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | D | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | chickeyton | — |
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [F_20261110_2026_affinity-settings](features/F_20261110_2026_affinity-settings.md) | F | 实验功能算力亲和开关与自定义模型能力接入 | MengHan18 | 无独立 D：外部初始方案为 docs_HM_kvc/E前端开关打开/01 和 02；全局准入和交互按用户确认的 04 小白版文档替代，无仓库内 D 标识。 |
 | [F_20261111_1755_team-leader-goal](features/F_20261111_1755_team-leader-goal.md) | F | 调度模式领导目标驱动设置实施与验证 | alan_cheng | [D-20261111-1722-team-goal-config](designs/active/D-20261111-1722-team-goal-config/design.md) |
 | [F_20261202_2305_vllm-omni-duplex-protocol](features/F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](designs/proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) |
@@ -1170,6 +1207,14 @@ generated: true
 |---|---|---|---|---|
 | [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-genesis-models"></a>
+
+## jiuwenswarm/channels/web/frontend/src/genesis/models
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
 
@@ -1241,6 +1286,7 @@ generated: true
 | [D-20261204-1016-my-skills-batch-uninstall](designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) | D | 我的技能批量卸载设计方案 | william9200000 | — |
 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) | D | 技能列表分页查询设计方案 | william9200000 | — |
 | [D-20261208-1641-server-memory-optimization](designs/proposals/D-20261208-1641-server-memory-optimization/design.md) | D | Server 内存优化设计 | kdgmpw | — |
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [F_20261103_1149_builtin-skill-catalog](features/builtin-skill-catalog.md) | F | 内置能力总目录实施记录 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) |
 | [F_20261110_1438_opencode-go-provider](features/F_20261110_1438_opencode-go-provider.md) | F | 新增 opencode-go 模型供应商 | wang_njust_608 | 无独立 D：需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。 |
 | [F_20261110_2026_affinity-settings](features/F_20261110_2026_affinity-settings.md) | F | 实验功能算力亲和开关与自定义模型能力接入 | MengHan18 | 无独立 D：外部初始方案为 docs_HM_kvc/E前端开关打开/01 和 02；全局准入和交互按用户确认的 04 小白版文档替代，无仓库内 D 标识。 |
@@ -1415,6 +1461,14 @@ generated: true
 | [B_20261130_2207_agent-pool-aging-limits](bugfix/jiuwenswarm/enterprise/tenant/B_20261130_2207_agent-pool-aging-limits.md) | B | 企业版 AgentManager 池不会老化：补容量/TTL 可配与默认槽 pin | hjh0606 | 无独立 D：对齐 issue |
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
 
+<a id="module-jiuwenswarm-extensions"></a>
+
+## jiuwenswarm/extensions
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
+
 <a id="module-jiuwenswarm-extensions-app_market"></a>
 
 ## jiuwenswarm/extensions/app_market
@@ -1532,6 +1586,7 @@ generated: true
 | [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](features/F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
 | [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](features/F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 
 <a id="module-jiuwenswarm-genesis_automation"></a>
 
@@ -1569,6 +1624,22 @@ generated: true
 | [S_04_workbench_report_handoff_and_skills](specs/jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
 | [S_05_workbench_write_effect_recovery](specs/jiuwenswarm/genesis_workbench/S_05_write_effect_recovery.md) | S | 工作台表单复核与业务操作结果恢复契约 | caoshouling | — |
 
+<a id="module-jiuwenswarm-genesis_defaults"></a>
+
+## jiuwenswarm/genesis_defaults
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
+
+<a id="module-jiuwenswarm-genesis_env"></a>
+
+## jiuwenswarm/genesis_env
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
+
 <a id="module-jiuwenswarm-genesis_models"></a>
 
 ## jiuwenswarm/genesis_models
@@ -1577,6 +1648,7 @@ generated: true
 |---|---|---|---|---|
 | [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
 | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) | D | 应用助手跨系统协同 Phase 3：领域专用助理受限委派与企业出境策略完整交集设计 | caoshouling | — |
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [F_20261226_0639_workbench-delegation-phase3](features/F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
@@ -1587,6 +1659,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261216_2343_workpal-interaction-latency](bugfix/jiuwenswarm/server/B_20261216_2343_workpal-interaction-latency.md) | B | WorkPal 会话切换与模型列表交互卡顿的线程与链路修复 | caoshouling | 无独立 D：基于 2026-12-16 的日志、调用栈与离线复测直接修复；本轮限定在线程内隔离，不引入独立进程。 |
+
+<a id="module-jiuwenswarm-genesis_updates"></a>
+
+## jiuwenswarm/genesis_updates
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 
 <a id="module-jiuwenswarm-genesis_workbench"></a>
 
@@ -1974,6 +2054,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [B_20261124_1943_personal-context-failure-detail](bugfix/jiuwenswarm/server/B_20261124_1943_personal-context-failure-detail.md) | B | 个人知识空间采集失败只显示「采集失败」，无法定位失败阶段与失败文件 | openjiuwen_ai | 无独立 D：只修采集失败诊断信息的透出与展示，不改变采集调度、存储契约和授权流程；无独立设计。 |
 
 <a id="module-jiuwenswarm-server-runtime"></a>
@@ -2124,6 +2205,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](designs/proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | D | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | caoshouling | — |
 | [F_20261207_1816_im-tui-document-memory](features/F_20261207_1816_im-tui-document-memory.md) | F | TUI 与 IM 适配 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据用户确认的 IM/TUI 接入方案；未另建受管 D 文档。IM 保留原能力，不扩展项目管理，TUI 不包含跨机器直连适配。 |
 | [B_20261130_2035_native-image-input-sdk-context](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261202_2305_desktop-export-zip-mime](bugfix/jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
@@ -2141,6 +2223,7 @@ generated: true
 | [B_20261130_1519_app-publish-version-authority](bugfix/jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](bugfix/jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
 | [B_20261211_1721_app-publish-session-offload](bugfix/jiuwenswarm/extensions/app_market/B_20261211_1721_app-publish-session-offload.md) | B | Hub 应用发布预检跳过编辑会话工具结果缓存 | caoshouling | 无独立 D：沿用 Hub 应用分发契约中排除本地运行数据的规则。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 | [S_03_app-hub-distribution](specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-server-runtime-mcp"></a>
@@ -2210,6 +2293,7 @@ generated: true
 | [B_20261201_1627_skill-description-scalar-coercion](bugfix/jiuwenswarm/server/B_20261201_1627_skill-description-scalar-coercion.md) | B | 技能 description 为 YAML 对象时前端渲染崩溃 | gunner_beat | 无独立 D：对 SKILL.md frontmatter 解析契约的坏数据防御补齐，无跨模块契约变化，无独立设计。 |
 | [B_20261207_1111_batch-shared-origin](bugfix/jiuwenswarm/server/runtime/skill/B_20261207_1111_batch-shared-origin.md) | B | 批量卸载把共享 local 来源当成唯一身份 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) |
 | [B_20261207_1715_teamskills-force-remove-failure](bugfix/jiuwenswarm/server/runtime/skill/B_20261207_1715_teamskills-force-remove-failure.md) | B | Team Skills Hub force 初始化删除失败仍返回成功 | liujiayu75 | 无独立 D：无独立 D；在既有 Team Skills Hub init 返回契约内补齐删除失败语义，不改变成功路径。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | [S_02_skill-batch-uninstall](specs/jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
 | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
@@ -2292,6 +2376,14 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [S_01_ptc-runtime-contract](specs/jiuwenswarm/agents/harness/ptc/S_01_ptc-runtime-contract.md) | S | PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约 | yangzequ | — |
 
+<a id="module-packaging-linux"></a>
+
+## packaging/linux
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
+
 <a id="module-packaging-linux-common"></a>
 
 ## packaging/linux/common
@@ -2320,6 +2412,7 @@ generated: true
 | [B_20261202_1713_frozen-management-adapter-imports](bugfix/scripts/B_20261202_1713_frozen-management-adapter-imports.md) | B | 修复冻结包缺失按模块名加载的管理适配器 | jackma547 | 无独立 D：打包配置遗漏动态导入模块的缺陷修复，沿用既有 hidden imports 契约，无独立设计文档。 |
 | [B_20261203_1908_frozen-python-script-import](bugfix/jiuwenswarm/channels/desktop/B_20261203_1908_frozen-python-script-import.md) | B | 桌面 EXE 启动 Python 脚本时恢复同目录导入 | kdgmpw | 无独立 D：局部修复使现有冻结脚本执行入口沿用 Python 的脚本目录搜索行为。 |
 | [B_20261211_0928_electron-frozen-verifier-workspace](bugfix/scripts/B_20261211_0928_electron-frozen-verifier-workspace.md) | B | Windows Electron 打包校验触发工作区迁移 | caoshouling | 无独立 D：沿用启动子进程已有的工作区就绪约定，修复安装包校验对用户工作区迁移的误触发。 |
+| [B_20261229_1512_private_service_isolation](bugfix/jiuwenswarm/genesis_env/B_20261229_1512_private_service_isolation.md) | B | WorkPal 私有发行的服务路由、市场与更新隔离 | caoshouling | 无独立 D：沿用 docs/workpal/WorkPal统一环境配置契约与私有化部署架构设计方案_2026-12-29.md，按本次私有化代码复核修补，无独立 D。 |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
 <a id="module-server-runtime-agent_adapter"></a>

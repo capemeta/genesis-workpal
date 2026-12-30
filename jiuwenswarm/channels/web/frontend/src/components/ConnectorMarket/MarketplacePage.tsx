@@ -42,7 +42,14 @@ import {
 } from './mcpState';
 import { useClickOutside } from './useClickOutside';
 import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
-import { PageToolbarSearch, PageHeader, CategoryTabs, Tabs, EmptyState } from '../ui';
+import { PageToolbarSearch, PageHeader, CategoryTabs, Tabs, EmptyState, type EntityHeaderTag } from '../ui';
+import { createOriginHeaderTag } from '../../genesis/marketplace/AssetOriginBadge';
+import { AssetOriginFilter } from '../../genesis/marketplace/AssetOriginFilter';
+import {
+  countItemsByOrigin,
+  matchesOriginFilter,
+  type AssetOriginFilterValue,
+} from '../../genesis/marketplace/assetProvenance';
 import { OfficeSuiteCard } from '../../features/officeAddins/OfficeSuite';
 import {
   isOfficeSuiteCategory,
@@ -193,6 +200,7 @@ export function MarketplacePage({
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<CatalogSourceFilter>('all');
+  const [originFilter, setOriginFilter] = useState<AssetOriginFilterValue>('all');
   const [sortValue, setSortValue] = useState<CatalogSortValue>(DEFAULT_CATALOG_SORT);
   const effectiveSortValue = useMemo<CatalogSortValue>(() => (
     topTab === 'my' && (sortValue.sort_by === 'hot_score' || sortValue.sort_by === 'install_count')
@@ -481,6 +489,7 @@ export function MarketplacePage({
   // defaults instead of carrying the previous tab's filters or order.
   useEffect(() => {
     setSourceFilter('all');
+    setOriginFilter('all');
     setSortValue(DEFAULT_CATALOG_SORT);
     setCategory('all');
   }, [topTab, myKind, pluginKind]);
@@ -560,10 +569,10 @@ export function MarketplacePage({
         ? filteredConnectors
         : filteredMyPlugins
       : topTab === 'mcp'
-        ? filteredConnectors
+        ? filteredConnectors.filter((c) => matchesOriginFilter(c, originFilter))
         : pluginKind === 'system'
-          ? filteredSystemPlugins
-          : filteredPlugins;
+          ? filteredSystemPlugins.filter((p) => matchesOriginFilter(p, originFilter))
+          : filteredPlugins.filter((p) => matchesOriginFilter(p, originFilter));
   const isEmpty = activeList.length === 0 && officeCards.length === 0;
   const activeCacheItems = topTab === 'my'
     ? myKind === 'mcp'
@@ -1235,6 +1244,25 @@ export function MarketplacePage({
       )}
 
       {/* 应用市场（原 'app' tab）入口见侧边栏 AppMarketPage；这里只渲染插件/MCP 列表 */}
+      {topTab !== 'my' && (() => {
+        const currentTabItems =
+          topTab === 'mcp'
+            ? visibleConnectors
+            : pluginKind === 'system'
+              ? visibleSystemPlugins
+              : visiblePlugins;
+        const tabOriginCounts = countItemsByOrigin(currentTabItems);
+        return (
+          <div className="page-shell mb-2">
+            <AssetOriginFilter
+              value={originFilter}
+              onChange={setOriginFilter}
+              counts={tabOriginCounts}
+              testId="connector-market-origin-filter"
+            />
+          </div>
+        );
+      })()}
           <CatalogCacheNotice cache={catalogCacheOf(activeCacheItems)} />
           <div ref={scrollRef} className="page-scroll min-h-0 flex-1 overflow-y-auto" onScroll={handleListScroll}>
             <div className="card-grid-auto" data-testid="connector-market-card-list">
@@ -1347,13 +1375,21 @@ export function MarketplacePage({
                 );
               })
           : topTab === 'mcp'
-            ? visibleConnectors.map((connector) => {
+            ? visibleConnectors
+                .filter((connector) => matchesOriginFilter(connector, originFilter))
+                .map((connector) => {
                 const cs = mcpCardStates[connector.runtimePackageName];
                 const { installed: mcpInstalled } = deriveMcpAvailability(connector.installed, cs);
+                const originTag = connector.source !== 'customize' ? createOriginHeaderTag(connector, t) : null;
+                const connectorTags: EntityHeaderTag[] = [
+                  ...(originTag ? [originTag] : []),
+                  ...(connector.tags ?? []),
+                ];
                 return (
                   <MarketCard
                     key={connector.id}
                     title={connector.displayName}
+                    tags={connectorTags}
                     description={connector.description ?? ''}
                     iconUrl={connector.icon ?? undefined}
                     state={cs}
@@ -1383,11 +1419,19 @@ export function MarketplacePage({
                 );
               })
             : pluginKind === 'system'
-              ? visibleSystemPlugins.map((pkg) => (
+              ? visibleSystemPlugins
+                  .filter((pkg) => matchesOriginFilter(pkg, originFilter))
+                  .map((pkg) => {
+                    const originTag = pkg.source !== 'local' ? createOriginHeaderTag(pkg, t) : null;
+                    const sysTags: EntityHeaderTag[] = [
+                      ...(originTag ? [originTag] : []),
+                      ...systemPluginTags(pkg),
+                    ];
+                    return (
                 <MarketCard
                   key={pkg.id}
                   title={localizedText(pkg.displayName, i18n.language)}
-                  tags={systemPluginTags(pkg)}
+                  tags={sysTags}
                   description={localizedText(pkg.displayDescription, i18n.language)}
                   iconUrl={pkg.avatar || undefined}
                   // 与 agent 插件卡片一致：安装中显示“安装中…”加载态，而不是仅禁用按钮。
@@ -1410,15 +1454,23 @@ export function MarketplacePage({
                   headerAction={systemPluginHeaderAction(pkg)}
                   hideConnectedAction
                 />
-              ))
-            : visiblePlugins.map((pkg) => {
+                    );
+                  })
+            : visiblePlugins
+                .filter((pkg) => matchesOriginFilter(pkg, originFilter))
+                .map((pkg) => {
                 const pluginInstalled = !!installed[pkg.id];
                 const pluginConnected = (pluginConnectionStateMap[pkg.id] ?? 'disconnected') === 'connected';
+                const originTag = pkg.source !== 'local' ? createOriginHeaderTag(pkg, t) : null;
+                const pluginTags: EntityHeaderTag[] = [
+                  ...(originTag ? [originTag] : []),
+                  ...(pkg.tags ?? []).map((tag) => localizedText(tag, i18n.language)),
+                ];
                 return (
                   <MarketCard
                     key={pkg.id}
                     title={localizedText(pkg.displayName, i18n.language)}
-                    tags={(pkg.tags ?? []).map(tag => localizedText(tag, i18n.language))}
+                    tags={pluginTags}
                     description={localizedText(pkg.displayDescription, i18n.language)}
                     iconUrl={pkg.avatar || undefined}
                     state={pluginInstallingIds[pkg.id] ? 'connecting' : pluginInstalled ? 'connected' : 'idle'}
@@ -1597,10 +1649,29 @@ function buildCategoryTabs(
   otherLabel: string,
   labelFor: (category: string) => string,
 ): Array<{ value: string; label: string }> {
-  const named = facets.filter((entry) => entry.category);
-  const tabs = [{ value: 'all', label: allLabel }];
-  for (const entry of named) tabs.push({ value: entry.category, label: labelFor(entry.category) });
-  if (facets.some((entry) => !entry.category)) tabs.push({ value: 'other', label: otherLabel });
+  const isUncategorized = (raw: string): boolean => {
+    const cleaned = raw.trim().toLowerCase();
+    return !cleaned || cleaned === 'other' || cleaned === 'others' || cleaned === '其他' || cleaned === '未分类';
+  };
+  const tabs: Array<{ value: string; label: string }> = [{ value: 'all', label: allLabel }];
+  const seenValues = new Set<string>(['all']);
+  let hasOther = false;
+  for (const entry of facets) {
+    if (isUncategorized(entry.category)) {
+      hasOther = true;
+      continue;
+    }
+    const label = labelFor(entry.category);
+    if (label === otherLabel) {
+      hasOther = true;
+      continue;
+    }
+    if (!seenValues.has(entry.category)) {
+      seenValues.add(entry.category);
+      tabs.push({ value: entry.category, label });
+    }
+  }
+  if (hasOther) tabs.push({ value: 'other', label: otherLabel });
   return tabs;
 }
 

@@ -18,6 +18,7 @@ from jiuwenswarm.common.utils import SensitiveDataFilter
 from jiuwenswarm.genesis_auth.router import dispatch_genesis_auth_request
 from jiuwenswarm.genesis_automation.router import dispatch_genesis_automation_request
 from jiuwenswarm.genesis_channels.router import dispatch_genesis_channels_request
+from jiuwenswarm.genesis_governance.routes import dispatch_genesis_governance_request
 from jiuwenswarm.genesis_models.proxy_state import register_local_proxy
 from jiuwenswarm.genesis_models.router import dispatch_genesis_models_request
 from jiuwenswarm.genesis_office.router import dispatch_genesis_office_request
@@ -119,6 +120,8 @@ class _GenesisAuthDevHandler(BaseHTTPRequestHandler):
                 self._proxy_workbench_runtime(parsed)
                 return
             if dispatch_genesis_auth_request(self, parsed):
+                return
+            if dispatch_genesis_governance_request(self, parsed):
                 return
             if dispatch_genesis_models_request(self, parsed):
                 return

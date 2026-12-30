@@ -19,6 +19,8 @@ _STATE_LOCK = threading.RLock()
 _DEFAULT_PROXY_BASE_URL = "http://127.0.0.1:19199/api/genesis/model-proxy/v1"
 _IN_MEMORY_URL: str | None = None
 _IN_MEMORY_KEY: str | None = None
+_FILE_CACHE_KEY: tuple[str, int, int, int] | None = None
+_FILE_CACHE_VALUE: tuple[str, str] = ("", "")
 
 
 def _proxy_state_path() -> Path:
@@ -35,19 +37,31 @@ def _restrict_mode(path: Path) -> None:
 
 
 def _read_state_file() -> tuple[str, str]:
+    global _FILE_CACHE_KEY, _FILE_CACHE_VALUE
     path = _proxy_state_path()
-    if not path.exists():
+    try:
+        st = path.stat()
+    except OSError:
+        _FILE_CACHE_KEY = None
+        _FILE_CACHE_VALUE = ("", "")
         return "", ""
+    cache_key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    if _FILE_CACHE_KEY == cache_key:
+        return _FILE_CACHE_VALUE
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return "", ""
     if not isinstance(raw, dict):
         return "", ""
-    return str(raw.get("base_url") or "").strip(), str(raw.get("local_key") or "").strip()
+    result = (str(raw.get("base_url") or "").strip(), str(raw.get("local_key") or "").strip())
+    _FILE_CACHE_KEY = cache_key
+    _FILE_CACHE_VALUE = result
+    return result
 
 
 def _write_state_file(base_url: str, local_key: str) -> None:
+    global _FILE_CACHE_KEY, _FILE_CACHE_VALUE
     path = _proxy_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps({"base_url": base_url, "local_key": local_key}, ensure_ascii=False, indent=2)
@@ -59,6 +73,8 @@ def _write_state_file(base_url: str, local_key: str) -> None:
         _restrict_mode(tmp_path)
         os.replace(tmp_name, path)
         _restrict_mode(path)
+        _FILE_CACHE_KEY = None
+        _FILE_CACHE_VALUE = ("", "")
     except Exception:
         try:
             os.unlink(tmp_name)

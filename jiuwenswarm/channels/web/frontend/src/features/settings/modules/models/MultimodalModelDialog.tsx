@@ -2,7 +2,8 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, FormDialog, useForm, useFormState, type FormItem } from '../../../../components/form';
 import { Select } from '../../../../components/ui';
-import { UnifiedModelSelect } from '../../../../genesis/models/UnifiedModelSelect';
+import { UnifiedModelSelect, type ModelCapabilityFilter } from '../../../../genesis/models/UnifiedModelSelect';
+import { useGenesisModelsStore } from '../../../../genesis/models/useGenesisModelsStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { generateUuidV4 } from '../../../../utils/uuid';
 import { SettingsConfirmDialog } from '../../components';
@@ -25,6 +26,31 @@ type Confirmation = {
   resolve: (enabled: boolean | null) => void;
 };
 
+function resolveDialogCapabilityFilter(
+  purpose: MultimodalPurpose,
+  capabilities: ModelCapability[],
+): ModelCapabilityFilter | undefined {
+  if (purpose === 'understanding') {
+    if (capabilities.includes('audio') && !capabilities.includes('vision') && !capabilities.includes('video')) {
+      return 'audio';
+    }
+    if (capabilities.includes('video') && !capabilities.includes('vision') && !capabilities.includes('audio')) {
+      return 'video';
+    }
+    return 'vision';
+  }
+  if (purpose === 'generation') {
+    if (capabilities.includes('video_gen') && !capabilities.includes('visual_gen')) {
+      return 'video_gen';
+    }
+    if (capabilities.includes('visual_gen') && !capabilities.includes('video_gen')) {
+      return 'visual_gen';
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 export function MultimodalModelDialog({
   model, defaultCapability, defaultPurpose, enableToolOnSave, onClose, onSaved,
 }: {
@@ -38,25 +64,33 @@ export function MultimodalModelDialog({
   const { t } = useTranslation();
   const { store } = useMultimodalSettings();
   const availableModels = useSessionStore((state) => state.availableModels);
-  const usableExistingModels = useMemo(
-    () => availableModels.filter((item) => Boolean(item.model_id?.trim() && item.model_name?.trim())),
-    [availableModels],
+  const genesisCatalogModels = useGenesisModelsStore((state) => state.models);
+  const hasExistingModels = useMemo(
+    () =>
+      availableModels.some((item) => Boolean(item.model_id?.trim() && item.model_name?.trim())) ||
+      genesisCatalogModels.length > 0,
+    [availableModels, genesisCatalogModels],
   );
   const [modelId] = useState(() => model?.model_id ?? `mm_${generateUuidV4()}`);
+  const initialPurpose = model?.purpose ?? defaultPurpose ?? (defaultCapability ? multimodalPurpose(defaultCapability) : 'understanding');
   const form = useForm<Metadata>({ initialValues: {
     display_name: model?.display_name ?? '',
-    purpose: model?.purpose ?? defaultPurpose ?? (defaultCapability ? multimodalPurpose(defaultCapability) : 'understanding'),
-    capabilities: model?.capabilities.length ? model.capabilities : (model?.purpose === 'realtime' || defaultPurpose === 'realtime' ? ['realtime', 'realtime_vision'] : defaultCapability ? [defaultCapability] : []),
+    purpose: initialPurpose,
+    capabilities: model?.capabilities.length ? model.capabilities : (initialPurpose === 'realtime' ? ['realtime', 'realtime_vision'] : defaultCapability ? [defaultCapability] : []),
   } });
   const { hasUnsavedChanges } = useFormState(form);
   const values = form.getValues();
   const nameSyncedFromModel = useRef(typeof model?.connection.model_name === 'string' ? model.connection.model_name : '');
   const connection = useRef<Record<string, unknown>>({ ...model?.connection });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [sourceMode, setSourceMode] = useState<'existing' | 'manual'>(() => (
-    !model && usableExistingModels.length > 0 && values.purpose === 'understanding' ? 'existing' : 'manual'
-  ));
-  const [selectedExistingId, setSelectedExistingId] = useState('');
+  const [sourceMode, setSourceMode] = useState<'existing' | 'manual'>(() => {
+    if (model?.source_model_id) return 'existing';
+    if (!model && hasExistingModels && (initialPurpose === 'understanding' || initialPurpose === 'generation')) {
+      return 'existing';
+    }
+    return 'manual';
+  });
+  const [selectedExistingId, setSelectedExistingId] = useState(() => model?.source_model_id ?? '');
   const [existingSaving, setExistingSaving] = useState(false);
   const [existingError, setExistingError] = useState('');
   const onDraftChange = useCallback((updates: Record<string, string>) => {
@@ -94,7 +128,9 @@ export function MultimodalModelDialog({
         nameSyncedFromModel.current = '';
         setSelectedExistingId('');
         setExistingError('');
-        setSourceMode(purpose === 'understanding' && !model && usableExistingModels.length > 0 ? 'existing' : 'manual');
+        setSourceMode(
+          (purpose === 'understanding' || purpose === 'generation') && !model && hasExistingModels ? 'existing' : 'manual',
+        );
         form.setValues({ capabilities: purpose === 'realtime' ? ['realtime', 'realtime_vision'] : [], display_name: '' });
         form.clearValidate();
       },
@@ -156,10 +192,11 @@ export function MultimodalModelDialog({
     }
     const result = await saveWithConfirmation(params);
     if (defaultCapability && !metadata.capabilities.includes(defaultCapability)) store.announceShortcutChange(defaultCapability);
+    if (onSaved) await onSaved(modelId);
     return result;
   };
 
-  const saveExistingUnderstandingModel = async () => {
+  const saveExistingModel = async () => {
     if (existingSaving) return;
     const validation = form.validate();
     if (!validation.valid) return;
@@ -190,6 +227,7 @@ export function MultimodalModelDialog({
       if (defaultCapability && !metadata.capabilities.includes(defaultCapability)) {
         store.announceShortcutChange(defaultCapability);
       }
+      if (onSaved) await onSaved(modelId);
       onClose();
     } catch (error) {
       if (error instanceof ModelConfigSaveCancelled) return;
@@ -213,9 +251,10 @@ export function MultimodalModelDialog({
         capabilities: [{ validator: (value) => Array.isArray(value) && value.length > 0 ? undefined : t('settingsPanel.multimodal.selectCapabilities') }],
       }} />
   );
-  const showSourceTabs = values.purpose === 'understanding' && usableExistingModels.length > 0;
+  const supportsExistingSource = (values.purpose === 'understanding' || values.purpose === 'generation') && hasExistingModels;
+  const dialogCapabilityFilter = resolveDialogCapabilityFilter(values.purpose, values.capabilities);
   const renderSourceTabs = (disabled: boolean) => (
-    showSourceTabs ? (
+    supportsExistingSource ? (
       <div className="genesis-model-source-tabs" role="tablist">
         <button
           type="button"
@@ -283,7 +322,7 @@ export function MultimodalModelDialog({
             } });
             if (onSaved) await onSaved(modelId);
           }} />
-      ) : values.purpose === 'understanding' && sourceMode === 'existing' && usableExistingModels.length > 0 ? (
+      ) : supportsExistingSource && sourceMode === 'existing' ? (
         <FormDialog
           open
           title={t(model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add')}
@@ -291,7 +330,7 @@ export function MultimodalModelDialog({
           cancelLabel={t('common.cancel')}
           confirmLoading={existingSaving}
           confirmDisabled={existingSaving || !selectedExistingId}
-          onConfirm={() => void saveExistingUnderstandingModel()}
+          onConfirm={() => void saveExistingModel()}
           onCancel={onClose}
           testIdPrefix="settings-multimodal-existing"
         >
@@ -305,12 +344,28 @@ export function MultimodalModelDialog({
             </label>
             <UnifiedModelSelect
               value={selectedExistingId}
+              capabilityFilter={dialogCapabilityFilter}
+              includeGenesisMediaModels
               onChange={(id, picked) => {
                 setSelectedExistingId(id);
                 setExistingError('');
                 if (picked) {
                   const candidateName = (picked.alias || picked.model_name || '').trim();
                   if (candidateName) onModelNameCommit(candidateName);
+                  const currentCaps = form.getValues().capabilities;
+                  if (currentCaps.length === 0) {
+                    const mtype = picked.genesis_meta?.model_type;
+                    if (values.purpose === 'generation') {
+                      if (mtype === 'image') form.setFieldValue('capabilities', ['visual_gen']);
+                      else if (mtype === 'video') form.setFieldValue('capabilities', ['video_gen']);
+                    } else if (values.purpose === 'understanding') {
+                      const inferred: ModelCapability[] = [];
+                      if (mtype === 'vision' || picked.genesis_meta?.supports_vision_input) inferred.push('vision');
+                      if (picked.genesis_meta?.supports_audio_input) inferred.push('audio');
+                      if (picked.genesis_meta?.supports_video_input) inferred.push('video');
+                      if (inferred.length > 0) form.setFieldValue('capabilities', inferred);
+                    }
+                  }
                 }
               }}
               disabled={existingSaving}

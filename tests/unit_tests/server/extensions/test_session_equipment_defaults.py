@@ -302,3 +302,84 @@ class TestSessionEquipmentDefaultsHandlers:
 
         ok, _payload = await _resp_payload(ctx)
         assert ok is True
+
+
+@pytest.mark.parametrize(
+    "req_method",
+    [
+        "SESSION_EQUIPMENT_DEFAULTS_GET",
+        "SESSION_EQUIPMENT_DEFAULTS_SET",
+    ],
+)
+def test_session_equipment_defaults_methods_are_stateless(req_method: str) -> None:
+    """Default equipment RPCs must bypass session preparation on WS/Runtime."""
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.service import AgentRuntime, is_stateless_method_request
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    method = getattr(ReqMethod, req_method)
+    req = AgentRequest(
+        request_id="r-stateless",
+        channel_id="web",
+        session_id="sess_ephemeral_000001",
+        req_method=method,
+        params={},
+    )
+    assert is_stateless_method_request(req) is True
+    assert AgentRuntime._is_stateless_method_request(req) is True
+    assert AgentWebSocketServer._is_stateless_method_request(req) is True
+
+
+async def test_session_equipment_defaults_unary_does_not_create_session_metadata(
+    monkeypatch, tmp_path
+) -> None:
+    """Calling session_equipment.defaults.get with a transient sess_* ID must not persist metadata."""
+    from jiuwenswarm.common import config as cfg_mod
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.service import AgentRuntime
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+    from jiuwenswarm.server.runtime.mcp import state_store as ss
+    from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sm, "get_agent_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr(cfg_mod, "get_default_equipment_mcp_names", lambda: ["live-a"])
+    monkeypatch.setattr(ss, "list_default_flagged_mcps", lambda: ["live-a"])
+
+    runtime = AgentRuntime(
+        agent_manager=SimpleNamespace(get_agent_nowait=lambda **_kwargs: None),
+        initializer=AsyncMock(),
+    )
+    prepare_spy = AsyncMock(
+        side_effect=AssertionError("stateless defaults RPC must not call _prepare_chat_turn")
+    )
+    monkeypatch.setattr(runtime, "_prepare_chat_turn", prepare_spy)
+    monkeypatch.setattr(
+        runtime,
+        "_get_stateless_agent",
+        AsyncMock(return_value=JiuWenSwarm()),
+    )
+
+    ephemeral_sid = "sess_1a2c25619a0_41e99d"
+    req = AgentRequest(
+        request_id="r-defaults-get",
+        channel_id="web",
+        session_id=ephemeral_sid,
+        req_method=ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        params={},
+    )
+    events = await runtime._invoke_started(
+        req,
+        trigger_hook=False,
+        on_control_event=None,
+        agent_execution=None,
+    )
+
+    assert len(events) == 1
+    assert events[0].ok is True
+    assert events[0].payload["type"] == "session_equipment_defaults"
+    assert events[0].payload["mcp"] == ["live-a"]
+    prepare_spy.assert_not_awaited()
+    assert not (sessions_dir / ephemeral_sid / "metadata.json").exists()
+

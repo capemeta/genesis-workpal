@@ -34,8 +34,16 @@ export interface SystemPluginSummary {
   installed: boolean;
   active: boolean;
   enabled: boolean;
-  /** Hub popularity fields, reserved for future UI use. */
+  /** Hub popularity & provenance fields. */
   publisherName?: string;
+  originType?: string;
+  originLabel?: string;
+  originSourceKey?: string;
+  publisherType?: string;
+  publisherOfficial?: boolean;
+  publisherVerified?: boolean;
+  upstreamAuthor?: string;
+  badges?: string[];
   installCount?: number;
   viewCount?: number;
   likeCount?: number;

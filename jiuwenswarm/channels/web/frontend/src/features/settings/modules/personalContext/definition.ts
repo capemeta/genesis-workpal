@@ -1,6 +1,7 @@
 import { settingsNavigationIcons } from '../../../../assets/settings';
 import type { SettingsModuleDefinition } from '../../registry/types';
 import { PersonalContextSettingsModule } from './PersonalContextSettingsModule';
+import { PersonalContextVisionModelSetting } from './PersonalContextVisionModelSetting';
 import { FEATURE_PERSONAL_CONTEXT_UI } from '../../../../featureFlags';
 
 /**
@@ -21,8 +22,7 @@ export const personalContextSettingsModule: SettingsModuleDefinition = {
     ...(FEATURE_PERSONAL_CONTEXT_UI ? [{
       id: 'personalContext-vision',
       items: [
-        { id: 'pcs-vision-model', component: 'select' as const, key: 'vision_model_ref', options: [],
-          optionsFromSource: true, allowReselect: true, interactiveWhileSaving: true },
+        { id: 'pcs-vision-model', component: 'custom' as const, key: 'vision_model_ref', render: PersonalContextVisionModelSetting },
       ],
     }] : []),
   ],

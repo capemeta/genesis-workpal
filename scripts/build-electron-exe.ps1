@@ -777,6 +777,8 @@ New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, launch.cjs, target_mcp_wrapper.cjs)
 Write-Host "  Copying Electron desktop shell..." -ForegroundColor Gray
 Copy-Item -Path (Join-Path $DesktopDir "main.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "genesis_env.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "auto_launch.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "update_shutdown.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "cdp_port.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDir -Force
@@ -830,16 +832,16 @@ if (-not [string]::IsNullOrWhiteSpace($GenesisEnvConfigPath)) {
     if (-not (Test-Path -LiteralPath $GenesisEnvConfigPath -PathType Leaf)) {
         throw "Genesis packaged environment config file not found: $GenesisEnvConfigPath"
     }
-    try {
-        $ParsedGenesisEnv = Get-Content -LiteralPath $GenesisEnvConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -eq $ParsedGenesisEnv -or $ParsedGenesisEnv -is [System.Array] -or $ParsedGenesisEnv -isnot [PSCustomObject]) {
-            throw "Genesis environment config must be a JSON object."
-        }
-    } catch {
-        throw "Invalid Genesis packaged environment config JSON ($GenesisEnvConfigPath): $($_.Exception.Message)"
-    }
-    Copy-Item -Path $GenesisEnvConfigPath -Destination (Join-Path $AppDir "genesis-env.json") -Force
+    & uv run --no-sync python (Join-Path $PSScriptRoot "bundle_genesis_env.py") $GenesisEnvConfigPath $AppDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to bundle genesis-env.json" }
     Write-Host "  Bundled genesis-env.json from $GenesisEnvConfigPath" -ForegroundColor Gray
+}
+
+# Bundle WorkPal standalone installation defaults (override via WORKPAL_DEFAULTS_PATH env)
+$WorkPalDefaultsSrc = if ($env:WORKPAL_DEFAULTS_PATH) { $env:WORKPAL_DEFAULTS_PATH } else { Join-Path $ProjectRoot "jiuwenswarm\resources\workpal-defaults.json" }
+if (Test-Path -LiteralPath $WorkPalDefaultsSrc -PathType Leaf) {
+    Copy-Item -Path $WorkPalDefaultsSrc -Destination (Join-Path $AppDir "workpal-defaults.json") -Force
+    Write-Host "  Bundled workpal-defaults.json from $WorkPalDefaultsSrc" -ForegroundColor Gray
 }
 
 # Copy logo for window icon
@@ -941,6 +943,8 @@ if ($FrontendOnly) {
 $RequiredFiles = @(
     (Join-Path $ElectronAppDir $ShellExeName),
     (Join-Path $AppDir "main.cjs"),
+    (Join-Path $AppDir "genesis_env.cjs"),
+    (Join-Path $AppDir "auto_launch.cjs"),
     (Join-Path $AppDir "update_shutdown.cjs"),
     (Join-Path $AppDir "cdp_port.cjs"),
     (Join-Path $AppDir "workbench_views.cjs"),

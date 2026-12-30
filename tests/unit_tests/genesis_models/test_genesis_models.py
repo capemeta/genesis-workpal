@@ -786,4 +786,259 @@ def test_fast_path_refresh_persists_rotated_token_without_platform_probes(isolat
     assert all("8000" not in u for u in seen_urls)
 
 
+def test_catalog_403_governance_wakeup_triggers_verifying_and_returns_not_ready(
+    isolated_data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+    wakeup_reasons: list[str] = []
+
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_governance.remote.notify_agent_session_changed",
+        lambda reason="": wakeup_reasons.append(reason) or True,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/model-gateway/v1/models":
+            return httpx.Response(
+                403,
+                headers={"X-WorkPal-Governance-Required": "1"},
+                json={"code": "GOVERNANCE_ENROLLMENT_REQUIRED", "detail": "需要完成终端受管流协商"},
+            )
+        return httpx.Response(404)
+
+    catalog_service = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    res = catalog_service.get_catalog(force_refresh=True)
+    assert res["gateway_ready"] is False
+    assert res["error"]["code"] == "GOVERNANCE_NOT_READY"
+    assert wakeup_reasons == ["wakeup"]
+    persisted = auth_service._store.load()
+    assert persisted is not None
+    assert persisted.governance_session_mode == "verifying"
+    assert persisted.governance_pending is True
+
+
+def test_catalog_403_preserves_safe_upstream_reason_and_filters_paths(
+    isolated_data_dir: Path,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+
+    def reason_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={"code": "MODEL_GATEWAY_DISABLED", "detail": "租户未开通企业模型网关"},
+        )
+
+    catalog_service = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(reason_handler), timeout=timeout),
+    )
+    res = catalog_service.get_catalog(force_refresh=True)
+    assert res["error"]["code"] == "GATEWAY_FORBIDDEN"
+    assert "租户未开通企业模型网关" in res["error"]["hint"]
+    assert "MODEL_GATEWAY_DISABLED" in res["error"]["hint"]
+
+    def path_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={"code": "DENIED", "detail": "C:\\Users\\secret\\config.json"},
+        )
+
+    catalog_service2 = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(path_handler), timeout=timeout),
+    )
+    res2 = catalog_service2.get_catalog(force_refresh=True)
+    assert res2["error"]["code"] == "GATEWAY_FORBIDDEN"
+    assert "C:\\Users" not in res2["error"]["hint"]
+    assert "DENIED" in res2["error"]["hint"]
+
+
+def test_oidc_probe_403_governance_wakeup_does_not_claim_gateway_unconfigured(
+    isolated_data_dir: Path,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+    cfg = auth_service.get_config()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/api/model-gateway/v1/models":
+            return httpx.Response(
+                403,
+                headers={"X-WorkPal-Governance-Required": "1"},
+                json={"code": "GOVERNANCE_ENROLLMENT_REQUIRED"},
+            )
+        return httpx.Response(404)
+
+    probe_service = GenesisAuthService(
+        store=auth_service._store,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    ok, msg, gw_ready, degraded, _ = probe_service._probe_platform_after_login(
+        cfg,
+        "workpal-live-token",
+        include_models=True,
+    )
+    assert ok is True
+    assert msg == "启元平台连接正常"
+    assert gw_ready is False
+    assert degraded is False
+
+
+def test_catalog_sanitizes_billing_badge_and_preserves_quota_billing(
+    isolated_data_dir: Path,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/model-gateway/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "ent-ds",
+                            "display_name": "DeepSeek-V3",
+                            "resource_scope": "tenant",
+                            "owned_by": "enterprise",
+                            "billing_badge": {
+                                "pricing_source": "tenant_override",
+                                "billing_mode": "token",
+                                "multiplier_bps": 1800,
+                                "multiplier_label": "0.18x",
+                                "multiplier_source": "auto",
+                                "promo_label": "闲时5折",
+                                "tone": "emerald",
+                                "is_free": False,
+                                "is_priced": True,
+                                "credit_unit_name": "积分",
+                                "base_multiplier_bps": 3500,
+                                "base_multiplier_label": "0.35x",
+                                "price_status": "discounted",
+                                "promo_detail": "生效时段：每日 00:00–08:00",
+                                "schedule_hint": "每日 00:00–08:00 闲时5折（约 0.18x）",
+                                "input_micros": 2_000_000,  # must be stripped by whitelist
+                                "base_currency": "CNY",  # must be stripped by whitelist
+                            },
+                        },
+                        {
+                            "id": "my-gpt",
+                            "display_name": "My Key Model",
+                            "resource_scope": "user",
+                            "owned_by": "user",
+                            "billing_badge": {
+                                "pricing_source": "tenant_override",
+                                "multiplier_bps": 10000,
+                                "multiplier_label": "1x",
+                                "is_priced": True,
+                            },
+                        },
+                    ],
+                },
+            )
+        if request.url.path == "/api/model-gateway/v1/quota":
+            return httpx.Response(
+                200,
+                json={
+                    "period": "2026-12",
+                    "reset_at": "2027-01-01T00:00:00+08:00",
+                    "user_used_tokens": 120_000,
+                    "user_limit_tokens": 1_000_000,
+                    "user_remaining_tokens": 880_000,
+                    "tenant_used_tokens": None,
+                    "tenant_limit_tokens": None,
+                    "tenant_remaining_tokens": None,
+                    "billing": {
+                        "period_key": "2026-12",
+                        "accounting_mode": "credits",
+                        "display_mode": "credits_only",
+                        "credit_unit_name": "积分",
+                        "show_currency": False,
+                        "show_credits": True,
+                        "base_currency": None,
+                        "month_cost_micros": None,
+                        "today_cost_micros": None,
+                        "month_credit_micros": 128_000_000,
+                        "today_credit_micros": 24_000_000,
+                        "allowances": [
+                            {
+                                "id": "allow-1",
+                                "name": "月度体验积分",
+                                "scope_label": "个人独享",
+                                "unit": "credit_micros",
+                                "total_amount": 500_000_000,
+                                "used_amount": 100_000_000,
+                                "remaining_amount": 400_000_000,
+                                "reset_window": "monthly",
+                                "expires_at": None,
+                            }
+                        ],
+                        "top_models": [
+                            {
+                                "tenant_model_id": "ent-ds",
+                                "display_name": "DeepSeek-V3",
+                                "multiplier_label": "0.25x",
+                                "multiplier_bps": 2500,
+                                "credit_micros": 128_000_000,
+                                "cost_micros": None,
+                                "share_pct": 100.0,
+                            }
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    svc = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    catalog = svc.get_catalog(force_refresh=True)
+    assert catalog["gateway_ready"] is True
+    assert len(catalog["models"]) == 2
+
+    ent_model = catalog["models"][0]
+    badge = ent_model["billing_badge"]
+    assert badge["multiplier_label"] == "0.18x"
+    assert badge["multiplier_source"] == "auto"
+    assert badge["promo_label"] == "闲时5折"
+    assert badge["base_multiplier_bps"] == 3500
+    assert badge["base_multiplier_label"] == "0.35x"
+    assert badge["price_status"] == "discounted"
+    assert badge["promo_detail"] == "生效时段：每日 00:00–08:00"
+    assert badge["schedule_hint"] == "每日 00:00–08:00 闲时5折（约 0.18x）"
+    assert "input_micros" not in badge
+    assert "base_currency" not in badge
+
+    # Personal model never carries enterprise billing badge
+    personal_model = catalog["models"][1]
+    assert personal_model["billing_badge"] is None
+
+    # Quota billing summary preserved intact
+    assert catalog["quota"]["billing"]["month_credit_micros"] == 128_000_000
+    assert catalog["quota"]["billing"]["today_credit_micros"] == 24_000_000
+    assert catalog["quota"]["billing"]["base_currency"] is None
+    assert len(catalog["quota"]["billing"]["allowances"]) == 1
+    assert catalog["quota"]["billing"]["top_models"][0]["display_name"] == "DeepSeek-V3"
+
+    # Runtime entry overlays billing_badge into genesis_meta
+    parsed = GenesisEnterpriseModel.from_dict(ent_model)
+    assert parsed is not None
+    runtime_entry = build_genesis_model_entry(
+        parsed,
+        proxy_base_url="http://127.0.0.1:19199/api/genesis/model-proxy/v1",
+        local_proxy_key="k" * 32,
+        tenant_name="Acme Corp",
+    )
+    assert runtime_entry["genesis_meta"]["billing_badge"]["multiplier_label"] == "0.18x"
+    assert runtime_entry["genesis_meta"]["billing_badge"]["base_multiplier_label"] == "0.35x"
+    assert runtime_entry["genesis_meta"]["billing_badge"]["price_status"] == "discounted"
+
+
+
 

@@ -1,4 +1,5 @@
 import { webRequest } from './webClient';
+import { extractRawProvenance } from '../genesis/marketplace/assetProvenance';
 import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
 import {
   attachCatalogPageMeta,
@@ -61,6 +62,7 @@ type RawSystemPluginDetail = SystemPluginDetail & { update_time?: number };
 function normalizeSystemPlugin(raw: RawSystemPluginSummary): SystemPluginSummary {
   return {
     ...raw,
+    ...extractRawProvenance(raw as unknown as Record<string, unknown>),
     ...(raw.category !== undefined ? { category: raw.category } : {}),
     ...(typeof raw.update_time === 'number'
       ? { updateTime: raw.update_time }

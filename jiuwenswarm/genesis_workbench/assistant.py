@@ -203,7 +203,7 @@ def _call_genesis_enterprise_llm(
 
     model_id = ""
     try:
-        catalog_resp = get_genesis_model_catalog_service().list_models(force_refresh=False)
+        catalog_resp = get_genesis_model_catalog_service().get_catalog(force_refresh=False)
         models = catalog_resp.get("models") if isinstance(catalog_resp, dict) else []
         if isinstance(models, list) and models:
             default_item = next((m for m in models if isinstance(m, dict) and m.get("is_default")), None)
@@ -231,6 +231,19 @@ def _call_genesis_enterprise_llm(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    from jiuwenswarm.genesis_governance.model_bridge import claim_task_headers, current_model_handle
+
+    managed, governance_headers, governance_error = claim_task_headers(
+        current_model_handle(target_model=model_id, purpose="workbench_assistant"),
+        target_model=model_id,
+        purpose="workbench_assistant",
+        expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
+        expected_generation=str(getattr(session, "login_generation", "") or ""),
+    )
+    if managed:
+        if governance_error:
+            raise WorkbenchError(403, "GOVERNANCE_MODEL_DENIED", "受管任务当前无模型调用资格")
+        headers.update(governance_headers)
     try:
         with httpx.Client(timeout=max(5.0, float(timeout_s)), follow_redirects=False) as client:
             resp = client.post(url, json=payload, headers=headers)
@@ -276,6 +289,16 @@ def _default_llm_caller(
     enterprise_result = _call_genesis_enterprise_llm(messages, timeout_s=timeout_s)
     if enterprise_result is not None:
         return enterprise_result
+
+    from jiuwenswarm.genesis_governance.config import is_governance_active
+    from jiuwenswarm.genesis_governance.model_bridge import policy_allows_personal_pool
+
+    if is_governance_active() and policy_allows_personal_pool() is not True:
+        raise WorkbenchError(
+            403,
+            "GOVERNANCE_LOCAL_MODEL_BLOCKED",
+            "受管任务不允许使用本机直连模型，请使用获准的企业模型",
+        )
 
     local_cfg = _resolve_local_model_endpoint()
     if local_cfg is None:

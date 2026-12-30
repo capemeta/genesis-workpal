@@ -1651,6 +1651,31 @@ test('temporary sandbox session relaxes generic search submit while keeping ente
     (await verifyLiveDomHighRisk(payBtnPage, 'browser_click', { target: 'e2' }, { temporarySandbox: true }))?.code,
     'REQUIRES_HUMAN_CONFIRMATION',
   );
+
+  // Legacy `ref` compatibility: normalizeTargetArgs and verifyLiveDomHighRisk map `ref` -> `target`
+  // while still enforcing live DOM high-risk and secret-field gates.
+  const { normalizeTargetArgs } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const clickWithRef = { element: '获取凭证', ref: 'e50' };
+  normalizeTargetArgs('browser_click', clickWithRef);
+  assert.deepEqual(clickWithRef, { element: '获取凭证', target: 'e50' });
+
+  const fillFormWithRefs = { fields: [{ name: 'q', ref: 'e12', value: 'abc' }] };
+  normalizeTargetArgs('browser_fill_form', fillFormWithRefs);
+  assert.equal(fillFormWithRefs.fields[0].target, 'e12');
+  assert.equal('ref' in fillFormWithRefs.fields[0], false);
+
+  const safeBtnPage = makeFakePage({
+    tag: 'button', type: 'button', inForm: true, implicitSubmit: false, hasSubmitGuard: false,
+    fieldName: '', ariaLabel: '', innerText: '获取凭证', value: '', title: '', autocomplete: '',
+  });
+  assert.equal(
+    await verifyLiveDomHighRisk(safeBtnPage, 'browser_click', { ref: 'e50', element: '获取凭证' }, { temporarySandbox: true }),
+    null,
+  );
+  assert.equal(
+    (await verifyLiveDomHighRisk(pwdPage, 'browser_type', { ref: 'e44', text: 'abc' }, { temporarySandbox: true }))?.code,
+    'SECRET_FIELD_BLOCKED',
+  );
 });
 
 

@@ -5,9 +5,13 @@ import hashlib
 import json
 import os
 import subprocess
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from jiuwenswarm.genesis_updates.transport import open_update_request, require_update_target
+from jiuwenswarm.genesis_updates.signing import read_trust_file, verify_payload_bytes
 from jiuwenswarm.genesis_updates.tuf_verifier import TufVerificationError, verify_tuf_staged_file
 
 
@@ -127,6 +131,129 @@ def sys_platform() -> str:
     return sys.platform
 
 
+def verify_signed_release_manifest(
+    file_path: Path,
+    manifest_config: Mapping[str, Any],
+    *,
+    expected_sha: str,
+    auth_token: str | None = None,
+    manifest_fetcher: Callable[[str, str | None], Mapping[str, Any]] | None = None,
+    now_fn: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """拉取并验签服务端 SignedReleaseManifest（Ed25519 + manifest_seq 单调防回滚 + 14 天有效期）。"""
+    manifest_url = str(manifest_config.get("manifest_url") or "").strip()
+    trust_path = Path(str(manifest_config.get("trust_path") or ""))
+    seq_state_path = Path(str(manifest_config.get("seq_state_path") or "")) if manifest_config.get("seq_state_path") else None
+    expected = dict(manifest_config.get("expected") or {})
+    if not manifest_url or not trust_path.is_file():
+        raise VerificationError("MANIFEST_CONFIG_MISSING", "缺少签名更新清单地址或信任公钥文件")
+    try:
+        trust_material = read_trust_file(trust_path)
+    except Exception as exc:  # noqa: BLE001
+        raise VerificationError("TRUST_ROOT_MISSING", "无法读取预置信任公钥") from exc
+    from jiuwenswarm.genesis_env.bridge import is_trusted_genesis_endpoint
+
+    try:
+        require_update_target(manifest_url)
+    except ValueError as exc:
+        raise VerificationError("UNTRUSTED_UPDATE_ENDPOINT") from exc
+    if not is_trusted_genesis_endpoint(manifest_url, kind="update"):
+        auth_token = None
+    if manifest_fetcher is not None:
+        envelope = manifest_fetcher(manifest_url, auth_token)
+    else:
+        headers = {"accept": "application/json"}
+        if auth_token:
+            headers["authorization"] = f"Bearer {auth_token}"
+        req = urllib.request.Request(manifest_url, headers=headers, method="GET")
+        try:
+            with open_update_request(req, timeout=20) as resp:
+                envelope = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise VerificationError("MANIFEST_UNAVAILABLE", "无法获取签名更新清单") from exc
+    if not isinstance(envelope, Mapping):
+        raise VerificationError("MANIFEST_INVALID", "签名更新清单响应无效")
+    raw_manifest = envelope.get("manifest_raw")
+    sig_doc = envelope.get("signature")
+    if not isinstance(raw_manifest, str) or not isinstance(sig_doc, Mapping):
+        raise VerificationError("MANIFEST_INVALID", "签名更新清单缺少原始载荷或签名")
+    payload_bytes = raw_manifest.encode("utf-8")
+    verified = verify_payload_bytes(payload_bytes, sig_doc, trust_material)
+    if not verified.ok:
+        raise VerificationError(verified.code or "SIGNATURE_INVALID", "签名更新清单 Ed25519 验签失败")
+    try:
+        manifest = json.loads(raw_manifest)
+    except ValueError as exc:
+        raise VerificationError("MANIFEST_INVALID", "签名更新清单 JSON 无效") from exc
+    if manifest.get("schema_version") != 1 or manifest.get("product") != "workpal":
+        raise VerificationError("MANIFEST_INVALID", "签名更新清单协议版本不支持")
+    manifest_seq = manifest.get("manifest_seq")
+    if not isinstance(manifest_seq, int) or manifest_seq <= 0:
+        raise VerificationError("MANIFEST_INVALID", "清单序号非法")
+    current = (now_fn or (lambda: datetime.now(timezone.utc)))()
+    try:
+        expires_at = datetime.fromisoformat(str(manifest.get("expires_at") or "").replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise VerificationError("MANIFEST_INVALID", "清单过期时间无效") from exc
+    if expires_at + timedelta(minutes=5) < current:
+        raise VerificationError("MANIFEST_EXPIRED", "签名更新清单已过期")
+    trust_domain = str(manifest.get("trust_domain") or "")
+    if expected.get("trust_domain") and trust_domain != expected.get("trust_domain"):
+        raise VerificationError("TRUST_DOMAIN_MISMATCH", "清单信任域与安装身份不匹配")
+
+    # 防回滚：检查并持久化 last_verified_manifest_seq
+    last_seq = 0
+    seq_map: dict[str, int] = {}
+    if seq_state_path is not None and seq_state_path.is_file():
+        try:
+            raw_seq = json.loads(seq_state_path.read_text(encoding="utf-8"))
+            if isinstance(raw_seq, dict):
+                seq_map = {str(k): int(v) for k, v in raw_seq.items() if isinstance(v, int)}
+                last_seq = seq_map.get(trust_domain, 0)
+        except Exception:
+            seq_map = {}
+    if manifest_seq < last_seq:
+        raise VerificationError("MANIFEST_ROLLBACK", "检测到旧代次更新清单，已拒绝回滚")
+
+    target_key = str(expected.get("target_key") or "")
+    build_no = expected.get("build_no")
+    installed_build_no = expected.get("installed_build_no")
+    if isinstance(installed_build_no, int) and isinstance(build_no, int) and build_no <= installed_build_no:
+        raise VerificationError("TARGET_VERSION_NOT_HIGHER", "目标构建号未高于已装构建")
+    matched = next(
+        (
+            item for item in (manifest.get("targets") or [])
+            if isinstance(item, Mapping)
+            and item.get("target_key") == target_key
+            and item.get("build_no") == build_no
+        ),
+        None,
+    )
+    if matched is None:
+        raise VerificationError("TARGET_NOT_FOUND", "签名更新清单未包含目标构建")
+    if str(matched.get("sha256") or "") != expected_sha:
+        raise VerificationError("TARGET_INTEGRITY_MISMATCH", "本地制品摘要与签名清单不一致")
+    actual_size = file_path.stat().st_size
+    if int(matched.get("bytes") or 0) != actual_size:
+        raise VerificationError("TARGET_LENGTH_MISMATCH", "本地制品大小与签名清单不一致")
+    if expected.get("native_version") and matched.get("native_version") != expected.get("native_version"):
+        raise VerificationError("NATIVE_VERSION_MISMATCH", "原生版本与签名清单不一致")
+    if expected.get("app_id") and matched.get("app_id") != expected.get("app_id"):
+        raise VerificationError("TARGET_IDENTITY_MISMATCH", "应用标识与签名清单不一致")
+
+    if seq_state_path is not None and manifest_seq > last_seq:
+        seq_map[trust_domain] = manifest_seq
+        seq_state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = seq_state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(seq_map, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, seq_state_path)
+    return {
+        "sha256": expected_sha,
+        "build_no": int(matched["build_no"]),
+        "manifest_seq": manifest_seq,
+    }
+
+
 def verify_staged_artifact(
     file_path: str | Path,
     attempt: Mapping[str, Any],
@@ -134,8 +261,10 @@ def verify_staged_artifact(
     authenticode_runner: Callable[[str], Mapping[str, Any]] | None = None,
     tuf_verifier: Callable[..., Any] = verify_tuf_staged_file,
     tuf_fetcher: Any | None = None,
+    auth_token: str | None = None,
+    manifest_fetcher: Callable[[str, str | None], Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """安装助手交接前复核：摘要、TUF 签名元数据、原生版本始终强校验；Windows 商业签名按模式严格或告警放行。"""
+    """安装助手交接前复核：支持轻量 SignedReleaseManifest 与既有 TUF 双模，始终强验摘要与原生版本。"""
     path = Path(file_path)
     if not path.is_file() or path.is_symlink():
         raise VerificationError("TARGET_REPLACED", "暂存安装包不存在或为符号链接")
@@ -143,29 +272,49 @@ def verify_staged_artifact(
     if not expected_sha or _sha256_file(path) != expected_sha:
         raise VerificationError("TARGET_REPLACED", "暂存安装包摘要不匹配")
     verification = attempt.get("verification")
-    if not isinstance(verification, Mapping) or not verification.get("tuf") or not verification.get("windows"):
-        raise VerificationError("VERIFICATION_CONFIG_MISSING", "缺少受信 TUF 或 Windows 校验配置")
-    tuf_config = verification["tuf"]
-    if not isinstance(tuf_config, Mapping):
-        raise VerificationError("VERIFICATION_CONFIG_MISSING", "TUF 配置无效")
-    bootstrap_root = Path(str(tuf_config.get("bootstrap_root_path") or ""))
-    try:
-        bootstrap_bytes = bootstrap_root.read_bytes()
-    except OSError as exc:
-        raise VerificationError("TRUST_ROOT_MISSING", "缺少预置 TUF 信任根") from exc
-    expected = dict(tuf_config.get("expected") or {})
-    try:
-        result = tuf_verifier(
-            metadata_dir=str(tuf_config.get("metadata_dir") or ""),
-            metadata_base_url=str(tuf_config.get("metadata_base_url") or ""),
-            target_path=str(tuf_config.get("target_path") or ""),
-            bootstrap_root=bootstrap_bytes,
-            artifact_path=path,
-            expected=expected,
-            fetcher=tuf_fetcher,
+    if not isinstance(verification, Mapping) or not verification.get("windows"):
+        raise VerificationError("VERIFICATION_CONFIG_MISSING", "缺少受信校验配置")
+
+    manifest_config = verification.get("manifest")
+    tuf_config = verification.get("tuf")
+    if isinstance(manifest_config, Mapping) and str(manifest_config.get("manifest_url") or "").strip():
+        manifest_result = verify_signed_release_manifest(
+            path,
+            manifest_config,
+            expected_sha=expected_sha,
+            auth_token=auth_token,
+            manifest_fetcher=manifest_fetcher,
         )
-    except TufVerificationError as exc:
-        raise VerificationError(exc.code, exc.message) from exc
+        verified_sha = manifest_result["sha256"]
+        verified_build_no = manifest_result["build_no"]
+    elif isinstance(tuf_config, Mapping):
+        try:
+            require_update_target(str(tuf_config.get("metadata_base_url") or ""))
+        except ValueError as exc:
+            raise VerificationError("UNTRUSTED_UPDATE_ENDPOINT") from exc
+        bootstrap_root = Path(str(tuf_config.get("bootstrap_root_path") or ""))
+        try:
+            bootstrap_bytes = bootstrap_root.read_bytes()
+        except OSError as exc:
+            raise VerificationError("TRUST_ROOT_MISSING", "缺少预置 TUF 信任根") from exc
+        expected = dict(tuf_config.get("expected") or {})
+        try:
+            result = tuf_verifier(
+                metadata_dir=str(tuf_config.get("metadata_dir") or ""),
+                metadata_base_url=str(tuf_config.get("metadata_base_url") or ""),
+                target_path=str(tuf_config.get("target_path") or ""),
+                bootstrap_root=bootstrap_bytes,
+                artifact_path=path,
+                expected=expected,
+                fetcher=tuf_fetcher,
+            )
+        except TufVerificationError as exc:
+            raise VerificationError(exc.code, exc.message) from exc
+        verified_sha = result.sha256
+        verified_build_no = result.build_no
+    else:
+        raise VerificationError("VERIFICATION_CONFIG_MISSING", "缺少受信 Manifest 或 TUF 校验配置")
+
     warnings: list[str] = []
     signature_status = "not_applicable"
     windows_config = verification["windows"] if attempt.get("package_type") == "exe" else None
@@ -186,8 +335,8 @@ def verify_staged_artifact(
         warnings.extend(str(w) for w in (win_result.get("warnings") or []))
     return {
         "ok": True,
-        "sha256": result.sha256,
-        "build_no": result.build_no,
+        "sha256": verified_sha,
+        "build_no": verified_build_no,
         "signature_status": signature_status,
         "warnings": warnings,
     }

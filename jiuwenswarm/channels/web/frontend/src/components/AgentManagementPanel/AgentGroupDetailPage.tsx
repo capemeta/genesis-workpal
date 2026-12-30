@@ -15,6 +15,7 @@ import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import { DetailPromptChip, DetailSection, EntityAvatar, EntityHeader, MarkdownPane, PageToolbar, Tabs } from '../ui';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
 
 type AgentGroupDetailPageProps = {
   detail: AgentGroupDetail | null;
@@ -255,6 +256,13 @@ export function AgentGroupDetailPage({
             </div>
           }
         />
+        {detail.source !== 'local' ? (
+          <AssetProvenanceBar
+            provenance={detail}
+            version={detail.version}
+            testId="agent-group-detail-provenance"
+          />
+        ) : null}
         {actionNotice ? (
           <div
             className={`agent-management-inline-notice${actionNoticeError ? ' agent-management-inline-notice--error' : ''}`}

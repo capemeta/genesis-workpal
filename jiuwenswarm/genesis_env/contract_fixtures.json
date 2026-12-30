@@ -1,0 +1,354 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "v2_minimal_private_single_base_url",
+      "packaged": {
+        "schema_version": 2,
+        "environment_name": "XX集团私有化生产环境",
+        "deployment_mode": "private",
+        "base_url": "https://ai.corp-a.internal/",
+        "client_id": "genesis-workpal-native",
+        "config_locked": true
+      },
+      "env": {},
+      "local_overrides": {
+        "base_url": "https://attacker.example.com"
+      },
+      "bootstrap": null,
+      "managed": false,
+      "expected": {
+        "deployment_mode": "private",
+        "base_url": "https://ai.corp-a.internal",
+        "config_locked": true,
+        "has_local_overrides": false,
+        "endpoints": {
+          "auth_issuer": "https://ai.corp-a.internal/genesis-auth",
+          "platform_base_url": "https://ai.corp-a.internal",
+          "hub_base_url": "https://ai.corp-a.internal/api/hub-gateway",
+          "update_api_base_url": "https://ai.corp-a.internal",
+          "admin_web_url": "https://ai.corp-a.internal/genesis-admin",
+          "studio_web_url": "https://ai.corp-a.internal/genesis-ai-platform",
+          "assistant_web_url": "https://ai.corp-a.internal/genesis-assistant",
+          "portal_web_url": "https://ai.corp-a.internal/genesis-portal",
+          "update_portal_url": "https://ai.corp-a.internal/genesis-portal/downloads",
+          "update_apt_source_uri": "https://ai.corp-a.internal/apt/workpal",
+          "browser_home_url": "https://ai.corp-a.internal/genesis-portal",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": false,
+          "private_hub_lock": true,
+          "allow_private_http": false,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": false,
+          "third_party_skill_sources": false
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "enterprise"
+        },
+        "effective_download_hosts": [
+          "ai.corp-a.internal",
+          "127.0.0.1",
+          "localhost"
+        ],
+        "validation_errors": []
+      }
+    },
+    {
+      "name": "v2_private_ip_with_port_http_and_extra_hosts",
+      "packaged": {
+        "schema_version": 2,
+        "deployment_mode": "private",
+        "base_url": "http://10.20.30.40:8080",
+        "endpoints": {
+          "admin_web_url": ""
+        },
+        "network": {
+          "allow_private_http": true,
+          "extra_download_hosts": [
+            "minio.corp-a.internal:9000",
+            "*.oss.corp-a.internal"
+          ]
+        }
+      },
+      "env": {},
+      "local_overrides": {},
+      "bootstrap": null,
+      "managed": false,
+      "expected": {
+        "deployment_mode": "private",
+        "base_url": "http://10.20.30.40:8080",
+        "config_locked": true,
+        "has_local_overrides": false,
+        "endpoints": {
+          "auth_issuer": "http://10.20.30.40:8080/genesis-auth",
+          "platform_base_url": "http://10.20.30.40:8080",
+          "hub_base_url": "http://10.20.30.40:8080/api/hub-gateway",
+          "update_api_base_url": "http://10.20.30.40:8080",
+          "admin_web_url": "",
+          "studio_web_url": "http://10.20.30.40:8080/genesis-ai-platform",
+          "assistant_web_url": "http://10.20.30.40:8080/genesis-assistant",
+          "portal_web_url": "http://10.20.30.40:8080/genesis-portal",
+          "update_portal_url": "http://10.20.30.40:8080/genesis-portal/downloads",
+          "update_apt_source_uri": "http://10.20.30.40:8080/apt/workpal",
+          "browser_home_url": "http://10.20.30.40:8080/genesis-portal",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": false,
+          "private_hub_lock": true,
+          "allow_private_http": true,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": false,
+          "third_party_skill_sources": false
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "enterprise"
+        },
+        "effective_download_hosts": [
+          "10.20.30.40",
+          "minio.corp-a.internal",
+          "*.oss.corp-a.internal",
+          "127.0.0.1",
+          "localhost"
+        ],
+        "validation_errors": []
+      }
+    },
+    {
+      "name": "v1_legacy_compat_and_compat_derived_no_loop",
+      "packaged": {
+        "environment_name": "Legacy V1 Env",
+        "auth_issuer": "https://auth.legacy.internal/genesis-auth",
+        "platform_base_url": "https://platform.legacy.internal",
+        "assistant_web_url": "https://assistant.legacy.internal/genesis-assistant",
+        "studio_web_url": "https://studio.legacy.internal/genesis-studio",
+        "admin_web_url": "https://admin.legacy.internal/genesis-admin",
+        "portal_web_url": "https://portal.legacy.internal/genesis-portal",
+        "client_id": "genesis-worker-native",
+        "config_locked": false
+      },
+      "env": {
+        "GENESIS_COMPAT_ENV_DERIVED": "1",
+        "TEAM_SKILLS_HUB_BASE_URL": "https://stale.derived.internal/hub"
+      },
+      "local_overrides": {
+        "portal_web_url": "https://custom-portal.legacy.internal/portal"
+      },
+      "bootstrap": null,
+      "managed": false,
+      "expected": {
+        "deployment_mode": "standard",
+        "base_url": "",
+        "config_locked": false,
+        "has_local_overrides": true,
+        "endpoints": {
+          "auth_issuer": "https://auth.legacy.internal/genesis-auth",
+          "platform_base_url": "https://platform.legacy.internal",
+          "hub_base_url": "https://platform.legacy.internal/api/hub-gateway",
+          "update_api_base_url": "https://platform.legacy.internal",
+          "admin_web_url": "https://admin.legacy.internal/genesis-admin",
+          "studio_web_url": "https://studio.legacy.internal/genesis-studio",
+          "assistant_web_url": "https://assistant.legacy.internal/genesis-assistant",
+          "portal_web_url": "https://custom-portal.legacy.internal/portal",
+          "update_portal_url": "https://custom-portal.legacy.internal/portal/downloads",
+          "update_apt_source_uri": "",
+          "browser_home_url": "https://cn.bing.com/",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": true,
+          "private_hub_lock": false,
+          "allow_private_http": false,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": true,
+          "third_party_skill_sources": true
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "personal"
+        },
+        "effective_download_hosts": [
+          "platform.legacy.internal",
+          "openjiuwen-market.obs.*.myhuaweicloud.com",
+          "openjiuwen-market-test.obs.*.myhuaweicloud.com",
+          "*.obs.*.myhuaweicloud.com",
+          "127.0.0.1",
+          "localhost"
+        ],
+        "validation_errors": []
+      }
+    },
+    {
+      "name": "bootstrap_same_origin_accepted_cross_origin_rejected_and_managed_locks_env",
+      "packaged": {
+        "schema_version": 2,
+        "deployment_mode": "private",
+        "base_url": "https://ai.gov.internal",
+        "config_locked": false
+      },
+      "env": {
+        "GENESIS_BASE_URL": "https://evil-env-override.example.com",
+        "GENESIS_DEPLOYMENT_MODE": "standard"
+      },
+      "local_overrides": {
+        "platform_base_url": "https://evil-local.example.com"
+      },
+      "bootstrap": {
+        "schema_version": 1,
+        "deployment_mode": "standard",
+        "auth": {
+          "issuer": "/custom-auth"
+        },
+        "endpoints": {
+          "studio_web_url": "/genesis-studio",
+          "hub_gateway_base": "https://evil-cross-origin.example.com/api/hub-gateway"
+        }
+      },
+      "managed": true,
+      "expected": {
+        "deployment_mode": "private",
+        "base_url": "https://ai.gov.internal",
+        "config_locked": true,
+        "has_local_overrides": false,
+        "endpoints": {
+          "auth_issuer": "https://ai.gov.internal/custom-auth",
+          "platform_base_url": "https://ai.gov.internal",
+          "hub_base_url": "https://ai.gov.internal/api/hub-gateway",
+          "update_api_base_url": "https://ai.gov.internal",
+          "admin_web_url": "https://ai.gov.internal/genesis-admin",
+          "studio_web_url": "https://ai.gov.internal/genesis-studio",
+          "assistant_web_url": "https://ai.gov.internal/genesis-assistant",
+          "portal_web_url": "https://ai.gov.internal/genesis-portal",
+          "update_portal_url": "https://ai.gov.internal/genesis-portal/downloads",
+          "update_apt_source_uri": "https://ai.gov.internal/apt/workpal",
+          "browser_home_url": "https://ai.gov.internal/genesis-portal",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": false,
+          "private_hub_lock": true,
+          "allow_private_http": false,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": false,
+          "third_party_skill_sources": false
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "enterprise"
+        },
+        "effective_download_hosts": [
+          "ai.gov.internal",
+          "127.0.0.1",
+          "localhost"
+        ],
+        "validation_errors": []
+      }
+    },
+    {
+      "name": "private_mode_missing_base_url_falls_back_to_loopback",
+      "packaged": {
+        "schema_version": 2,
+        "deployment_mode": "private"
+      },
+      "env": {},
+      "local_overrides": {},
+      "bootstrap": null,
+      "managed": false,
+      "expected": {
+        "deployment_mode": "private",
+        "base_url": "",
+        "config_locked": true,
+        "has_local_overrides": false,
+        "endpoints": {
+          "auth_issuer": "http://127.0.0.1:9100/genesis-auth",
+          "platform_base_url": "http://127.0.0.1:8200",
+          "hub_base_url": "http://127.0.0.1:8200/api/hub-gateway",
+          "update_api_base_url": "http://127.0.0.1:8200",
+          "admin_web_url": "http://127.0.0.1:8103/genesis-admin",
+          "studio_web_url": "http://127.0.0.1:8100/genesis-studio",
+          "assistant_web_url": "http://127.0.0.1:8101/genesis-assistant",
+          "portal_web_url": "http://127.0.0.1:8104/genesis-portal",
+          "update_portal_url": "http://127.0.0.1:8104/genesis-portal/downloads",
+          "update_apt_source_uri": "",
+          "browser_home_url": "about:blank",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": false,
+          "private_hub_lock": true,
+          "allow_private_http": false,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": false,
+          "third_party_skill_sources": false
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "enterprise"
+        },
+        "effective_download_hosts": [
+          "127.0.0.1",
+          "localhost"
+        ],
+        "validation_errors": []
+      }
+    },
+    {
+      "name": "private_mode_explicit_public_hub_fails_closed",
+      "packaged": {
+        "schema_version": 2,
+        "deployment_mode": "private",
+        "endpoints": {
+          "hub_base_url": "https://swarmskills.openjiuwen.com"
+        }
+      },
+      "env": {},
+      "local_overrides": {},
+      "bootstrap": null,
+      "managed": false,
+      "expected": {
+        "deployment_mode": "private",
+        "base_url": "",
+        "config_locked": true,
+        "has_local_overrides": false,
+        "endpoints": {
+          "auth_issuer": "http://127.0.0.1:9100/genesis-auth",
+          "platform_base_url": "http://127.0.0.1:8200",
+          "hub_base_url": "https://swarmskills.openjiuwen.com",
+          "update_api_base_url": "http://127.0.0.1:8200",
+          "admin_web_url": "http://127.0.0.1:8103/genesis-admin",
+          "studio_web_url": "http://127.0.0.1:8100/genesis-studio",
+          "assistant_web_url": "http://127.0.0.1:8101/genesis-assistant",
+          "portal_web_url": "http://127.0.0.1:8104/genesis-portal",
+          "update_portal_url": "http://127.0.0.1:8104/genesis-portal/downloads",
+          "update_apt_source_uri": "",
+          "browser_home_url": "about:blank",
+          "redirect_uri": ""
+        },
+        "network": {
+          "allow_public_egress": false,
+          "private_hub_lock": true,
+          "allow_private_http": false,
+          "bypass_proxy_for_genesis": true,
+          "external_diagram_render": false,
+          "third_party_skill_sources": false
+        },
+        "hub": {
+          "source_id": "genesis-platform",
+          "edition": "enterprise"
+        },
+        "effective_download_hosts": [
+          "127.0.0.1",
+          "swarmskills.openjiuwen.com",
+          "localhost"
+        ],
+        "validation_errors": [
+          "PRIVATE_HUB_POINTS_TO_PUBLIC"
+        ]
+      }
+    }
+  ]
+}

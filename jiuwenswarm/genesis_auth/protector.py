@@ -17,8 +17,10 @@ import json
 import logging
 import os
 import secrets
+import stat
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -27,9 +29,13 @@ logger = logging.getLogger(__name__)
 
 SCHEME_WIN_DPAPI = "win_dpapi_v1"
 SCHEME_MACOS_KEYCHAIN_AESGCM = "macos_keychain_aesgcm_v1"
+SCHEME_LINUX_FILE_KEY_AESGCM = "linux_file_key_aesgcm_v1"
 SCHEME_PLAINTEXT_FALLBACK = "plaintext_fallback_v1"
 
 _DPAPI_ENTROPY = b"genesis-workpal-auth-session-v1"
+_LINUX_AUTH_AAD = b"genesis-workpal-auth-cred-v1"
+_LINUX_CRED_KEY_FILE_ENV = "WORKPAL_AUTH_CREDENTIAL_KEY_FILE"
+_LINUX_CRED_KEY_ENV = "WORKPAL_AUTH_CREDENTIAL_KEY"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x01
 _MACOS_KEYCHAIN_SERVICE = "ai.genesis.workpal.auth"
 _MACOS_KEYCHAIN_ACCOUNT = "session-master-key-v1"
@@ -242,12 +248,51 @@ class _MacOsKeychainBackend:
         return proc.returncode == 0
 
 
+class _LinuxFileKeyBackend:
+    """Deployment-approved Linux/Kylin 0600 key-file AES-256-GCM backend for auth credentials.
+
+    Strictly isolated from governance audit seal keys: reads only
+    ``WORKPAL_AUTH_CREDENTIAL_KEY_FILE`` or ``WORKPAL_AUTH_CREDENTIAL_KEY``.
+    """
+
+    def load_key(self) -> bytes | None:
+        raw_b64 = os.environ.get(_LINUX_CRED_KEY_ENV, "").strip()
+        if raw_b64:
+            try:
+                key = base64.urlsafe_b64decode(raw_b64.encode("ascii"))
+            except Exception:
+                return None
+            return key if len(key) == 32 else None
+        key_file = os.environ.get(_LINUX_CRED_KEY_FILE_ENV, "").strip()
+        if not key_file:
+            return None
+        path = Path(key_file)
+        if not path.is_file():
+            return None
+        try:
+            if os.name != "nt":
+                mode = path.stat().st_mode
+                if mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    logger.warning("Linux auth credential key file permissions are too open")
+                    return None
+            raw = path.read_bytes()
+        except OSError:
+            return None
+        if len(raw) != 32:
+            try:
+                raw = base64.urlsafe_b64decode(raw.strip())
+            except Exception:
+                return None
+        return raw if len(raw) == 32 else None
+
+
 class CompositeCredentialProtector:
     """Cross-platform credential protector with automatic OS selection and safe fallback."""
 
     def __init__(self, *, allow_os_crypto: bool = True) -> None:
         self._allow_os_crypto = allow_os_crypto
         self._macos_keychain = _MacOsKeychainBackend()
+        self._linux_file_key = _LinuxFileKeyBackend()
         self._fallback_warned = False
 
     @property
@@ -258,6 +303,8 @@ class CompositeCredentialProtector:
             return SCHEME_WIN_DPAPI
         if sys.platform == "darwin":
             return SCHEME_MACOS_KEYCHAIN_AESGCM
+        if self._linux_file_key.load_key() is not None:
+            return SCHEME_LINUX_FILE_KEY_AESGCM
         return SCHEME_PLAINTEXT_FALLBACK
 
     def protect(self, secrets_payload: dict[str, str]) -> dict[str, str]:
@@ -283,6 +330,19 @@ class CompositeCredentialProtector:
                 }
             except Exception as exc:
                 self._warn_fallback_once("macOS Keychain", exc)
+
+        if self._allow_os_crypto and os.name != "nt" and sys.platform != "darwin":
+            key = self._linux_file_key.load_key()
+            if key is not None:
+                try:
+                    nonce = secrets.token_bytes(_AESGCM_NONCE_BYTES)
+                    ct = AESGCM(key).encrypt(nonce, raw, _LINUX_AUTH_AAD)
+                    return {
+                        "scheme": SCHEME_LINUX_FILE_KEY_AESGCM,
+                        "ciphertext": base64.b64encode(nonce + ct).decode("ascii"),
+                    }
+                except Exception as exc:
+                    self._warn_fallback_once("Linux File Key", exc)
 
         return {
             "scheme": SCHEME_PLAINTEXT_FALLBACK,
@@ -322,6 +382,16 @@ class CompositeCredentialProtector:
                         bypass_cache=True,
                     )
                     plaintext = AESGCM(fresh_key).decrypt(nonce, ct, _DPAPI_ENTROPY)
+                return _deserialize_secrets(plaintext)
+            if scheme == SCHEME_LINUX_FILE_KEY_AESGCM:
+                if len(blob) <= _AESGCM_NONCE_BYTES:
+                    return None
+                key = self._linux_file_key.load_key()
+                if key is None:
+                    return None
+                nonce = blob[:_AESGCM_NONCE_BYTES]
+                ct = blob[_AESGCM_NONCE_BYTES:]
+                plaintext = AESGCM(key).decrypt(nonce, ct, _LINUX_AUTH_AAD)
                 return _deserialize_secrets(plaintext)
             if scheme == SCHEME_PLAINTEXT_FALLBACK:
                 return _deserialize_secrets(blob)

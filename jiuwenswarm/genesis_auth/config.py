@@ -31,12 +31,14 @@ DEFAULT_PLATFORM_BASE_URL = "http://127.0.0.1:8200"
 DEFAULT_ASSISTANT_WEB_URL = "http://127.0.0.1:8101/genesis-assistant"
 DEFAULT_STUDIO_WEB_URL = "http://127.0.0.1:8100/genesis-studio"
 DEFAULT_ADMIN_WEB_URL = "http://127.0.0.1:8103/genesis-admin"
+DEFAULT_PORTAL_WEB_URL = "http://127.0.0.1:8104/genesis-portal"
 DEFAULT_CLIENT_ID = "genesis-workpal-native"
 _LEGACY_WORKPAL_CLIENT_ID = "genesis-worker-native"
 ASSIST_SCOPE = "platform.assist.use"
+AUDIT_WRITE_SCOPE = "platform.workpal.audit.write"
 DEFAULT_SCOPES = (
     "openid profile offline_access platform.models.invoke "
-    "platform.skills.read platform.assist.use"
+    "platform.skills.read platform.assist.use " + AUDIT_WRITE_SCOPE
 )
 DEFAULT_HTTP_TIMEOUT_SECONDS = 10.0
 
@@ -44,11 +46,13 @@ GENESIS_ENV_CONFIG_FILENAME = "genesis-env.json"
 GENESIS_ENV_CONFIG_PATH_ENV = "GENESIS_ENV_CONFIG_PATH"
 
 _EDITABLE_CONFIG_FIELDS: tuple[str, ...] = (
+    "base_url",
     "auth_issuer",
     "platform_base_url",
     "assistant_web_url",
     "studio_web_url",
     "admin_web_url",
+    "portal_web_url",
     "client_id",
     "scopes",
     "redirect_uri",
@@ -221,16 +225,21 @@ def _default_field_sources() -> dict[str, str]:
 class GenesisAuthConfig:
     """Runtime configuration for Genesis AI OIDC authentication."""
 
+    base_url: str = ""
     auth_issuer: str = DEFAULT_AUTH_ISSUER
     platform_base_url: str = DEFAULT_PLATFORM_BASE_URL
     assistant_web_url: str = DEFAULT_ASSISTANT_WEB_URL
     studio_web_url: str = DEFAULT_STUDIO_WEB_URL
     admin_web_url: str = DEFAULT_ADMIN_WEB_URL
+    portal_web_url: str = DEFAULT_PORTAL_WEB_URL
+    hub_base_url: str = ""
     client_id: str = DEFAULT_CLIENT_ID
     scopes: str = DEFAULT_SCOPES
     redirect_uri: str = ""
     http_timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS
     environment_name: str = ""
+    deployment_mode: str = "standard"
+    environment_fingerprint: str = ""
     config_locked: bool = False
     has_local_overrides: bool = False
     has_packaged_env: bool = False
@@ -243,16 +252,21 @@ class GenesisAuthConfig:
             if key in sources and isinstance(value, str):
                 sources[key] = value
         return {
+            "base_url": self.base_url,
             "auth_issuer": self.auth_issuer,
             "platform_base_url": self.platform_base_url,
             "assistant_web_url": self.assistant_web_url,
             "studio_web_url": self.studio_web_url,
             "admin_web_url": self.admin_web_url,
+            "portal_web_url": self.portal_web_url,
+            "hub_base_url": self.hub_base_url,
             "client_id": self.client_id,
             "scopes": self.scopes,
             "redirect_uri": self.redirect_uri,
             "effective_redirect_uri": effective_redirect_uri or self.redirect_uri,
             "environment_name": self.environment_name,
+            "deployment_mode": self.deployment_mode,
+            "environment_fingerprint": self.environment_fingerprint,
             "config_locked": self.config_locked,
             "has_local_overrides": self.has_local_overrides,
             "has_packaged_env": self.has_packaged_env,
@@ -265,128 +279,61 @@ def normalize_client_id(client_id: str) -> str:
     return DEFAULT_CLIENT_ID if client_id == _LEGACY_WORKPAL_CLIENT_ID else client_id
 
 
-def _resolve_base_config() -> GenesisAuthConfig:
-    """Resolve layered defaults: code defaults -> packaged env -> environment variables."""
-    sources = _default_field_sources()
-    values: dict[str, str] = {
-        "auth_issuer": DEFAULT_AUTH_ISSUER,
-        "platform_base_url": DEFAULT_PLATFORM_BASE_URL,
-        "assistant_web_url": DEFAULT_ASSISTANT_WEB_URL,
-        "studio_web_url": DEFAULT_STUDIO_WEB_URL,
-        "admin_web_url": DEFAULT_ADMIN_WEB_URL,
-        "client_id": DEFAULT_CLIENT_ID,
-        "scopes": DEFAULT_SCOPES,
-        "redirect_uri": "",
-    }
-    timeout = DEFAULT_HTTP_TIMEOUT_SECONDS
-    environment_name = ""
-    config_locked = False
-
-    # Layer 1: Packaged read-only environment profile (genesis-env.json).
-    packaged, has_packaged_env = _load_packaged_env_raw()
-    if has_packaged_env:
-        if isinstance(packaged.get("environment_name"), str):
-            environment_name = packaged["environment_name"].strip()
-
-        packaged_lock = _parse_optional_bool(packaged.get("config_locked"))
-        if packaged_lock is not None:
-            config_locked = packaged_lock
-
-        if "http_timeout_seconds" in packaged:
-            try:
-                parsed_timeout = float(packaged["http_timeout_seconds"])
-                if 1.0 <= parsed_timeout <= 60.0:
-                    timeout = parsed_timeout
-            except (TypeError, ValueError):
-                pass
-
-        for url_key, allow_empty in (
-            ("auth_issuer", False),
-            ("platform_base_url", True),
-            ("assistant_web_url", True),
-            ("studio_web_url", True),
-            ("admin_web_url", True),
-            ("redirect_uri", True),
-        ):
-            if url_key in packaged:
-                cleaned = _try_normalize_url(packaged[url_key], allow_empty=allow_empty)
-                if cleaned is not None:
-                    values[url_key] = cleaned
-                    sources[url_key] = "packaged"
-                else:
-                    logger.warning("Ignoring invalid URL for '%s' in packaged genesis-env.json", url_key)
-
-        if isinstance(packaged.get("client_id"), str) and packaged["client_id"].strip():
-            values["client_id"] = normalize_client_id(packaged["client_id"].strip())
-            sources["client_id"] = "packaged"
-
-        if isinstance(packaged.get("scopes"), str):
-            cleaned_scopes = " ".join(packaged["scopes"].split())
-            if "openid" in cleaned_scopes.split():
-                values["scopes"] = cleaned_scopes
-                sources["scopes"] = "packaged"
-
-    # Layer 2: Deployment environment variables (GENESIS_*).
-    env_name_raw = os.environ.get("GENESIS_ENV_NAME", "").strip()
-    if env_name_raw:
-        environment_name = env_name_raw
-
-    env_lock = _parse_optional_bool(os.environ.get("GENESIS_AUTH_CONFIG_LOCKED"))
-    if env_lock is not None:
-        config_locked = env_lock
-
-    timeout_raw = os.environ.get("GENESIS_AUTH_HTTP_TIMEOUT", "").strip()
-    if timeout_raw:
-        try:
-            parsed_timeout = float(timeout_raw)
-            if 1.0 <= parsed_timeout <= 60.0:
-                timeout = parsed_timeout
-        except ValueError:
-            pass
-
-    for env_var, field_name, allow_empty in (
-        ("GENESIS_AUTH_ISSUER", "auth_issuer", False),
-        ("GENESIS_PLATFORM_BASE_URL", "platform_base_url", True),
-        ("GENESIS_ASSISTANT_WEB_URL", "assistant_web_url", True),
-        ("GENESIS_STUDIO_WEB_URL", "studio_web_url", True),
-        ("GENESIS_ADMIN_WEB_URL", "admin_web_url", True),
-        ("GENESIS_AUTH_REDIRECT_URI", "redirect_uri", True),
-    ):
-        raw_val = os.environ.get(env_var, "").strip()
-        if raw_val:
-            cleaned = _try_normalize_url(raw_val, allow_empty=allow_empty)
-            if cleaned is not None:
-                values[field_name] = cleaned
-                sources[field_name] = "env"
-            else:
-                logger.warning("Ignoring invalid URL in environment variable %s", env_var)
-
-    env_client_id = os.environ.get("GENESIS_AUTH_CLIENT_ID", "").strip()
-    if env_client_id:
-        values["client_id"] = normalize_client_id(env_client_id)
-        sources["client_id"] = "env"
-
-    env_scopes = " ".join(os.environ.get("GENESIS_AUTH_SCOPES", "").split())
-    if env_scopes and "openid" in env_scopes.split():
-        values["scopes"] = env_scopes
-        sources["scopes"] = "env"
-
+def _from_genesis_env(env: Any) -> GenesisAuthConfig:
     return GenesisAuthConfig(
-        auth_issuer=values["auth_issuer"],
-        platform_base_url=values["platform_base_url"],
-        assistant_web_url=values["assistant_web_url"],
-        studio_web_url=values["studio_web_url"],
-        admin_web_url=values["admin_web_url"],
-        client_id=values["client_id"],
-        scopes=values["scopes"],
-        redirect_uri=values["redirect_uri"],
-        http_timeout_seconds=timeout,
-        environment_name=environment_name,
-        config_locked=config_locked,
-        has_local_overrides=False,
-        has_packaged_env=has_packaged_env,
-        field_sources=sources,
+        base_url=env.base_url,
+        auth_issuer=env.endpoints.auth_issuer,
+        platform_base_url=env.endpoints.platform_base_url,
+        assistant_web_url=env.endpoints.assistant_web_url,
+        studio_web_url=env.endpoints.studio_web_url,
+        admin_web_url=env.endpoints.admin_web_url,
+        portal_web_url=env.endpoints.portal_web_url,
+        hub_base_url=env.endpoints.hub_base_url,
+        client_id=env.client_id,
+        scopes=env.scopes,
+        redirect_uri=env.endpoints.redirect_uri,
+        http_timeout_seconds=env.http_timeout_seconds,
+        environment_name=env.environment_name,
+        deployment_mode=env.deployment_mode,
+        environment_fingerprint=env.environment_fingerprint,
+        config_locked=env.config_locked,
+        has_local_overrides=env.has_local_overrides,
+        has_packaged_env=env.has_packaged_env,
+        field_sources=dict(env.field_sources),
     )
+
+
+def _invalidate_cross_env_caches() -> None:
+    """Clear derived caches across Genesis modules after an environment switch."""
+    from jiuwenswarm.genesis_env.bridge import apply_compat_env_to_process
+    from jiuwenswarm.genesis_env.loader import reset_genesis_environment_cache
+
+    reset_genesis_environment_cache()
+    try:
+        apply_compat_env_to_process()
+    except Exception:  # noqa: BLE001
+        logger.debug("Failed to re-apply compat env after environment switch", exc_info=True)
+    for module_path, fn_name in (
+        ("jiuwenswarm.genesis_models.catalog", "clear_genesis_models_cache"),
+        ("jiuwenswarm.genesis_skills.client", "clear_genesis_skills_cache"),
+        ("jiuwenswarm.genesis_workbench.platform_client", "clear_workbench_org_cache"),
+    ):
+        try:
+            mod = __import__(module_path, fromlist=[fn_name])
+            fn = getattr(mod, fn_name, None)
+            if callable(fn):
+                fn()
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _resolve_base_config() -> GenesisAuthConfig:
+    """Resolve layered defaults (excluding local overrides) via unified ``genesis_env``."""
+    from jiuwenswarm.genesis_env.loader import resolve_genesis_environment
+
+    env = resolve_genesis_environment(local_overrides={})
+    env.require_valid()
+    return _from_genesis_env(env)
 
 
 def _read_local_overrides_unlocked(path: Path) -> dict[str, Any]:
@@ -424,65 +371,11 @@ def _write_local_overrides_unlocked(path: Path, overrides: dict[str, str]) -> No
 def _merge_config_with_overrides(base: GenesisAuthConfig, raw: dict[str, Any]) -> GenesisAuthConfig:
     if not raw:
         return base
+    from jiuwenswarm.genesis_env.loader import resolve_genesis_environment
 
-    sources = dict(base.field_sources)
-    values: dict[str, str] = {
-        "auth_issuer": base.auth_issuer,
-        "platform_base_url": base.platform_base_url,
-        "assistant_web_url": base.assistant_web_url,
-        "studio_web_url": base.studio_web_url,
-        "admin_web_url": base.admin_web_url,
-        "client_id": base.client_id,
-        "scopes": base.scopes,
-        "redirect_uri": base.redirect_uri,
-    }
-    applied_override = False
-
-    for url_key, allow_empty in (
-        ("auth_issuer", False),
-        ("platform_base_url", True),
-        ("assistant_web_url", True),
-        ("studio_web_url", True),
-        ("admin_web_url", True),
-        ("redirect_uri", True),
-    ):
-        if url_key in raw and isinstance(raw[url_key], str):
-            cleaned = _try_normalize_url(raw[url_key], allow_empty=allow_empty)
-            if cleaned is not None:
-                values[url_key] = cleaned
-                sources[url_key] = "override"
-                applied_override = True
-
-    if "client_id" in raw and isinstance(raw["client_id"], str):
-        cleaned_client = raw["client_id"].strip()
-        if cleaned_client:
-            values["client_id"] = normalize_client_id(cleaned_client)
-            sources["client_id"] = "override"
-            applied_override = True
-
-    if "scopes" in raw and isinstance(raw["scopes"], str):
-        cleaned_scopes = " ".join(raw["scopes"].split())
-        if cleaned_scopes and "openid" in cleaned_scopes.split():
-            values["scopes"] = cleaned_scopes
-            sources["scopes"] = "override"
-            applied_override = True
-
-    return GenesisAuthConfig(
-        auth_issuer=values["auth_issuer"],
-        platform_base_url=values["platform_base_url"],
-        assistant_web_url=values["assistant_web_url"],
-        studio_web_url=values["studio_web_url"],
-        admin_web_url=values["admin_web_url"],
-        client_id=values["client_id"],
-        scopes=values["scopes"],
-        redirect_uri=values["redirect_uri"],
-        http_timeout_seconds=base.http_timeout_seconds,
-        environment_name=base.environment_name,
-        config_locked=base.config_locked,
-        has_local_overrides=applied_override,
-        has_packaged_env=base.has_packaged_env,
-        field_sources=sources,
-    )
+    env = resolve_genesis_environment(local_overrides=raw)
+    env.require_valid()
+    return _from_genesis_env(env)
 
 
 def _assert_not_locked(base: GenesisAuthConfig) -> None:
@@ -531,8 +424,17 @@ def save_genesis_auth_config(updates: dict[str, Any]) -> GenesisAuthConfig:
                 return str(updates[field_name])
             return str(getattr(current, field_name))
 
+        base_url_val = normalize_http_url(
+            _effective_input("base_url"),
+            "启元服务入口地址",
+            allow_empty=True,
+        )
+        raw_auth_issuer = _effective_input("auth_issuer")
+        if not raw_auth_issuer and base_url_val and "auth_issuer" not in updates:
+            raw_auth_issuer = f"{base_url_val}/genesis-auth"
         validated: dict[str, str] = {
-            "auth_issuer": normalize_http_url(_effective_input("auth_issuer"), "认证服务地址"),
+            "base_url": base_url_val,
+            "auth_issuer": normalize_http_url(raw_auth_issuer, "认证服务地址"),
             "platform_base_url": normalize_http_url(
                 _effective_input("platform_base_url"),
                 "平台服务地址",
@@ -551,6 +453,11 @@ def save_genesis_auth_config(updates: dict[str, Any]) -> GenesisAuthConfig:
             "admin_web_url": normalize_http_url(
                 _effective_input("admin_web_url"),
                 "启元 Admin 地址",
+                allow_empty=True,
+            ),
+            "portal_web_url": normalize_http_url(
+                _effective_input("portal_web_url"),
+                "启元 Portal 门户地址",
                 allow_empty=True,
             ),
         }
@@ -587,6 +494,25 @@ def save_genesis_auth_config(updates: dict[str, Any]) -> GenesisAuthConfig:
         next_overrides: dict[str, str] = {
             key: val for key, val in existing_overrides.items() if key not in reset_fields
         }
+        # When base_url changes to a new single-entry origin, clear stale local overrides on
+        # derived endpoints that were not explicitly submitted in the same request so 1-field
+        # switching immediately propagates to Auth, Platform, Hub, and Ecosystem URLs.
+        if (
+            "base_url" in updates
+            and "base_url" not in reset_fields
+            and validated["base_url"]
+            and validated["base_url"] != current.base_url
+        ):
+            for derived_key in (
+                "auth_issuer",
+                "platform_base_url",
+                "assistant_web_url",
+                "studio_web_url",
+                "admin_web_url",
+                "portal_web_url",
+            ):
+                if derived_key not in updates:
+                    next_overrides.pop(derived_key, None)
         for field_name in _EDITABLE_CONFIG_FIELDS:
             if field_name in reset_fields or field_name not in updates:
                 continue
@@ -601,8 +527,16 @@ def save_genesis_auth_config(updates: dict[str, Any]) -> GenesisAuthConfig:
             else:
                 next_overrides.pop(field_name, None)
 
+        prev_fingerprint = current.environment_fingerprint
+        updated = _merge_config_with_overrides(base, next_overrides)
         _write_local_overrides_unlocked(path, next_overrides)
-        return _merge_config_with_overrides(base, next_overrides)
+        if updated.environment_fingerprint != prev_fingerprint:
+            _invalidate_cross_env_caches()
+        else:
+            from jiuwenswarm.genesis_env.loader import reset_genesis_environment_cache
+
+            reset_genesis_environment_cache()
+        return updated
 
 
 def reset_genesis_auth_config() -> GenesisAuthConfig:
@@ -612,4 +546,5 @@ def reset_genesis_auth_config() -> GenesisAuthConfig:
     path = get_genesis_config_path()
     with _CONFIG_LOCK:
         path.unlink(missing_ok=True)
+    _invalidate_cross_env_caches()
     return base

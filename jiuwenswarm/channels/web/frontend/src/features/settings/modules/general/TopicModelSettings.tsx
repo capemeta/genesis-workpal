@@ -153,6 +153,7 @@ export function TopicModelConfiguration({ onSave, onClose, enableOnSave = true }
           </label>
           <UnifiedModelSelect
             value={selectedModelId}
+            capabilityFilter="topic"
             onChange={(id) => {
               setSelectedModelId(id);
               setExistingError('');
@@ -307,7 +308,10 @@ export function TopicModelSummary({ disabled, onEditingChange }: SettingsCustomI
             {usableModels.length > 0 ? (
               <UnifiedModelSelect
                 value={activeSourceModelId || activeModelDisplay}
+                capabilityFilter="topic"
                 onChange={(modelId) => void selectExistingModel(modelId)}
+                onAddCustomModel={() => setEditing(true)}
+                addCustomModelLabel={t('genesis.models.topicModelCustomConfig')}
                 disabled={disabled || !isConnected || busy || testing}
                 size="sm"
                 testId="settings-topic-model-select"

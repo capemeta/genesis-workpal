@@ -121,7 +121,7 @@ def main() -> None:
         recovery_cmd = [python, "--extension-recovery-sidecar"]
     else:
         agent_cmd = [python, "-m", "jiuwenswarm.server.app_agentserver"]
-        gateway_cmd = [python, "-m", "agent_gateway.app_gateway"]
+        gateway_cmd = [python, "-m", "jiuwenswarm.channels.desktop.gateway_entry"]
         recovery_cmd = [python, "-m", "jiuwenswarm.common.system_plugin_recovery_sidecar"]
 
     # Pass --dotenv to subprocesses for multi-instance isolation

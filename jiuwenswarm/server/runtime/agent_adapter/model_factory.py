@@ -415,6 +415,11 @@ class ModelFactory:
         return owner._model
 
 
+def _apply_governance_header(mcc: dict) -> dict:
+    """Deprecated no-op: governance headers are minted per call in model_transport, never baked into cached configs."""
+    return mcc
+
+
 def build_model_from_entry(mcc: dict, mco: dict) -> Any:
     """根据单个模型条目的 model_client_config / model_config_obj 构建 Model 实例。
 

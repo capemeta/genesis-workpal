@@ -8,15 +8,10 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GENESIS_LOGO_URL } from '../brandConfig';
+import { GenesisCreditsCard } from '../models/GenesisCreditsCard';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisAccountModelCard.css';
-
-function formatTokensCompact(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(value);
-}
 
 export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void }) {
   const { t } = useTranslation();
@@ -51,15 +46,6 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
   if (authenticated && session) {
     const authDegraded = Boolean(session.platform_auth_degraded);
     const isOnline = session.platform_connected && !authDegraded;
-    const activeLimit = quota?.user_limit_tokens ?? quota?.tenant_limit_tokens ?? null;
-    const activeUsed =
-      quota?.user_limit_tokens != null
-        ? quota.user_used_tokens
-        : (quota?.tenant_used_tokens ?? quota?.user_used_tokens ?? 0);
-    const usageRatio =
-      activeLimit && activeLimit > 0 ? Math.min(1, Math.max(0, activeUsed / activeLimit)) : null;
-    const usageTone =
-      usageRatio === null ? 'normal' : usageRatio >= 1 ? 'danger' : usageRatio >= 0.8 ? 'warn' : 'normal';
 
     return (
       <article
@@ -100,38 +86,7 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
                 ? ` · ${session.platform_status_message}`
                 : ''}
           </p>
-          {quota ? (
-            <div className="genesis-model-account-card__quota" data-testid="genesis-model-quota">
-              {usageRatio !== null && activeLimit !== null ? (
-                <>
-                  <span className="genesis-model-account-card__quota-label">
-                    {t('genesis.models.monthlyQuotaLabel')}
-                  </span>
-                  <span
-                    className="genesis-model-account-card__quota-track"
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(usageRatio * 100)}
-                  >
-                    <span
-                      className={`genesis-model-account-card__quota-fill genesis-model-account-card__quota-fill--${usageTone}`}
-                      style={{ width: `${Math.round(usageRatio * 100)}%` }}
-                    />
-                  </span>
-                  <span className="genesis-model-account-card__quota-value">
-                    {formatTokensCompact(activeUsed)} / {formatTokensCompact(activeLimit)} Tokens
-                  </span>
-                </>
-              ) : (
-                <span className="genesis-model-account-card__quota-value">
-                  {t('genesis.models.monthlyUsedNoLimit', {
-                    tokens: formatTokensCompact(quota.user_used_tokens),
-                  })}
-                </span>
-              )}
-            </div>
-          ) : null}
+          <GenesisCreditsCard quota={quota} variant="inline" />
         </div>
         <div className="genesis-model-account-card__actions">
           <button

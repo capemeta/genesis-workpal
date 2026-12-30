@@ -33,6 +33,26 @@ from .hub_verify import HubTrustPolicy, verify_hub_connector_artifact
 _DEFAULT_DISPLAY_NAME = "OpenJiuwen Hub"
 
 
+def _provenance_metadata(item: Any) -> dict[str, Any]:
+    """Extract Hub provenance fields into SPI metadata dict."""
+    meta: dict[str, Any] = {}
+    for key in (
+        "publisher_name",
+        "origin_type",
+        "origin_label",
+        "origin_source_key",
+        "publisher_type",
+        "publisher_official",
+        "publisher_verified",
+        "upstream_author",
+        "badges",
+    ):
+        value = getattr(item, key, None)
+        if value not in (None, "", ()):
+            meta[key] = list(value) if isinstance(value, tuple) else value
+    return meta
+
+
 class SwarmConnectorHubProvider(ConnectorSourceProvider):
     """Maps HubAssetPort MCP APIs onto ConnectorSourceProvider."""
 
@@ -84,6 +104,7 @@ class SwarmConnectorHubProvider(ConnectorSourceProvider):
                 icon_uri=item.icon_uri,
                 tags=tuple(item.tags),
                 category_name=item.category_name,
+                metadata=_provenance_metadata(item),
             )
             for item in page.items
             if item.kind == "mcp"
@@ -113,7 +134,7 @@ class SwarmConnectorHubProvider(ConnectorSourceProvider):
         detail = await self._hub.query_asset(
             HubAssetQuery(kind="mcp", asset_id=connector_ref.asset_id)
         )
-        metadata: dict[str, Any] = {}
+        metadata: dict[str, Any] = _provenance_metadata(detail)
         package_profile = getattr(detail, "package_profile", None)
         if isinstance(package_profile, Mapping):
             metadata["package_profile"] = dict(package_profile)

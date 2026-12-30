@@ -544,6 +544,9 @@ class ExecutionRequests:
                 "session.stop", "voice.task.checkpoint.ack", "recommendation.job",
                 # Application config reads remain available with an archived session ID.
                 "config.get",
+                # Global default equipment config is application-scoped, not session-scoped.
+                "session_equipment.defaults.get",
+                "session_equipment.defaults.set",
                 # A released view only cleans up its existing association;
                 # its exact identity is checked even if the Session archived.
                 "session.detach",

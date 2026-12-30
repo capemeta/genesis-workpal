@@ -102,12 +102,42 @@ DEPLOY_PRESERVED_ENV_KEYS = (
     "WORKSPACE_QUOTA_ENABLED",
     "TEAM_SKILLS_HUB_BASE_URL",
     "TEAM_SKILLS_HUB_ALLOWED_DOWNLOAD_HOSTS",
-    # 启元私有 Hub 切换策略（独立模块 genesis_platform_hub 读取）
+    "TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP",
+    # 启元统一环境与私有化隔离策略（避免 ~/.jiuwenswarm/config/.env 历史残留复活公网配置）
+    "IMPORT_LOCAL_ALLOWED_DOWNLOAD_HOSTS",
+    "GENESIS_ENV_CONFIG_PATH",
+    "GENESIS_ALLOW_PRIVATE_HTTP",
+    "GENESIS_ALLOW_PUBLIC_EGRESS",
+    "GENESIS_CA_BUNDLE_PATH",
+    "GENESIS_BYPASS_PROXY",
+    "GENESIS_AUTH_CONFIG_LOCKED",
+    "GENESIS_AUTH_ISSUER",
+    "GENESIS_PLATFORM_BASE_URL",
+    "GENESIS_HUB_BASE_URL",
+    "GENESIS_STUDIO_WEB_URL",
+    "GENESIS_ADMIN_WEB_URL",
+    "GENESIS_ASSISTANT_WEB_URL",
+    "GENESIS_PORTAL_WEB_URL",
+    "GENESIS_BROWSER_HOME_URL",
+    "WORKPAL_UPDATE_API_BASE_URL",
+    "WORKPAL_UPDATE_PORTAL_URL",
+    "WORKPAL_APT_SOURCE_URI",
+    "GENESIS_BASE_URL",
+    "GENESIS_DEPLOYMENT_MODE",
+    "GENESIS_COMPAT_ENV_DERIVED",
     "GENESIS_PRIVATE_HUB_LOCK",
     "GENESIS_HUB_SOURCE_ID",
     "GENESIS_WORKPAL_EDITION",
     "GENESIS_WORKPAL_VERSION",
     "GENESIS_WORKPAL_PLATFORM",
+    "JIUWENSWARM_CONFIG_URL",
+    "WORKPAL_UPDATES_ISOLATION",
+    "WORKPAL_EXTERNAL_DIAGRAM_RENDER",
+    "WORKPAL_THIRD_PARTY_SKILL_SOURCES",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "NO_PROXY",
+    "no_proxy",
 )
 ELECTRON_ENV_FLAG = "JIUWENSWARM_ELECTRON"
 
@@ -202,6 +232,9 @@ def load_dotenv_runtime(dotenv_path: str | Path | None, *, override: bool = True
     if preserve:
         # Prefer remapped AGENT_SERVER_PORT over any URL from .env/parent env.
         os.environ.pop("AGENT_SERVER_URL", None)
+    from jiuwenswarm.genesis_env.bridge import apply_compat_env_to_process
+
+    apply_compat_env_to_process()
     return loaded
 
 

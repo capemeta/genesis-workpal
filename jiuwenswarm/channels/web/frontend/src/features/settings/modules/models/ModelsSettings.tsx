@@ -18,6 +18,10 @@ import {
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { FEATURE_UPSTREAM_FREE_MODELS } from '../../../../featureFlags';
 import { GenesisAccountModelCard } from '../../../../genesis/auth/GenesisAccountModelCard';
+import {
+  shouldHideLocalCustomModels,
+  useGovernanceStatus,
+} from '../../../../genesis/governance/governanceStatus';
 import { GenesisOrgModelsSection } from '../../../../genesis/models/GenesisOrgModelsSection';
 import { GENESIS_MODELS_SYNCED_EVENT } from '../../../../genesis/models/useGenesisModelsStore';
 import { FreeModelsSettings } from './FreeModelsSettings';
@@ -206,6 +210,8 @@ export function parseModelsPayload(payload: unknown): {
 
 export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSettingsProps) {
   const { t } = useTranslation();
+  const governanceStatus = useGovernanceStatus();
+  const hideLocalCustomModels = shouldHideLocalCustomModels(governanceStatus);
   const { isConnected, request, saveQueue, navigationTarget } = useSettingsServices();
   const { refreshStatus, checkRefreshStatus } = useModelRefreshStatus(isConnected, request);
   const setAvailableModels = useSessionStore((state) => state.setAvailableModels);
@@ -243,6 +249,12 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const actionsDisabled = !isConnected || !modelsLoaded || modelsLoading || hasModelsError || saving;
   const addModelDisabled = !isConnected || saving;
   const modelDialogOpen = dialog !== null;
+
+  useEffect(() => {
+    if (hideLocalCustomModels && dialog !== null) {
+      setDialog(null);
+    }
+  }, [dialog, hideLocalCustomModels]);
 
   const applyCatalog = useCallback(
     (parsed: {
@@ -868,66 +880,76 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
               />
             </>
           )}
-          <SettingsSection
-            title={t('settingsPanel.models.customModels')}
-            separatedRows
-            action={
-              <Button
-                variant="primary"
-                disabled={addModelDisabled}
-                onClick={() => void openModelDialog({})}
-                data-testid="settings-models-add-btn"
-              >
-                {t('settingsPanel.models.addModel')}
-              </Button>
-            }
-          >
-            {modelsLoading ? (
-              <p className="text-sm text-text-muted" role="status" data-testid="settings-models-refreshing">
-                {t(displayedModels.length ? 'common.refreshing' : 'common.loading')}
-              </p>
-            ) : null}
-            {modelsError ? (
-              <div className="settings-page__error" role="alert" data-testid="settings-models-error">
-                {modelsError}
-              </div>
-            ) : null}
-            {saveError ? (
-              <div
-                className="settings-page__error settings-models__save-error"
-                role="alert"
-                data-testid="settings-models-save-error"
-              >
-                <span>{saveError}</span>
-                <Button
-                  size="sm"
-                  disabled={!isConnected || modelsLoading || saving}
-                  onClick={() => void reloadModels()}
-                  data-testid="settings-models-reload-btn"
-                >
-                  {t('settingsPanel.models.reloadAfterFailure')}
-                </Button>
-              </div>
-            ) : null}
-            {modelsLoaded && !hasModelsError && !modelsLoading && editableModels.length === 0 ? (
-              <div className="settings-models__empty" data-testid="settings-models-empty">
-                <img src={settingsEmptyBoxIllustration} alt="" aria-hidden />
-                <strong>{t('settingsPanel.models.empty')}</strong>
-                <p>{t('settingsPanel.models.emptyDescription')}</p>
+          {hideLocalCustomModels ? (
+            <div
+              className="settings-models__default-group-notice"
+              role="status"
+              data-testid="settings-models-managed-custom-hidden-notice"
+            >
+              {t('genesis.models.managedCustomModelsHiddenNotice')}
+            </div>
+          ) : (
+            <SettingsSection
+              title={t('settingsPanel.models.customModels')}
+              separatedRows
+              action={
                 <Button
                   variant="primary"
-                  disabled={!isConnected || saving}
+                  disabled={addModelDisabled}
                   onClick={() => void openModelDialog({})}
-                  data-testid="settings-models-empty-add-btn"
+                  data-testid="settings-models-add-btn"
                 >
                   {t('settingsPanel.models.addModel')}
                 </Button>
+              }
+            >
+              {modelsLoading ? (
+                <p className="text-sm text-text-muted" role="status" data-testid="settings-models-refreshing">
+                  {t(displayedModels.length ? 'common.refreshing' : 'common.loading')}
+                </p>
+              ) : null}
+              {modelsError ? (
+                <div className="settings-page__error" role="alert" data-testid="settings-models-error">
+                  {modelsError}
+                </div>
+              ) : null}
+              {saveError ? (
+                <div
+                  className="settings-page__error settings-models__save-error"
+                  role="alert"
+                  data-testid="settings-models-save-error"
+                >
+                  <span>{saveError}</span>
+                  <Button
+                    size="sm"
+                    disabled={!isConnected || modelsLoading || saving}
+                    onClick={() => void reloadModels()}
+                    data-testid="settings-models-reload-btn"
+                  >
+                    {t('settingsPanel.models.reloadAfterFailure')}
+                  </Button>
+                </div>
+              ) : null}
+              {modelsLoaded && !hasModelsError && !modelsLoading && editableModels.length === 0 ? (
+                <div className="settings-models__empty" data-testid="settings-models-empty">
+                  <img src={settingsEmptyBoxIllustration} alt="" aria-hidden />
+                  <strong>{t('settingsPanel.models.empty')}</strong>
+                  <p>{t('settingsPanel.models.emptyDescription')}</p>
+                  <Button
+                    variant="primary"
+                    disabled={!isConnected || saving}
+                    onClick={() => void openModelDialog({})}
+                    data-testid="settings-models-empty-add-btn"
+                  >
+                    {t('settingsPanel.models.addModel')}
+                  </Button>
+                </div>
+              ) : null}
+              <div className="settings-models__list" aria-busy={modelsLoading || saving || undefined} data-testid="settings-models-list">
+                {displayedModels.map((model, index) => renderModelCard(model, index))}
               </div>
-            ) : null}
-            <div className="settings-models__list" aria-busy={modelsLoading || saving || undefined} data-testid="settings-models-list">
-              {displayedModels.map((model, index) => renderModelCard(model, index))}
-            </div>
-          </SettingsSection>
+            </SettingsSection>
+          )}
         </div>
         ) : activeTab === 'jev' ? (
         <JevSettings disabled={disabled} />

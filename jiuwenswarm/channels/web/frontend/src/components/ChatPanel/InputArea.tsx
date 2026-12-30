@@ -85,6 +85,7 @@ import { ENTERPRISE_ATTACHMENT_MAX_BYTES } from '../../services/obsUpload';
 import { designLandingModelProblem } from '../../features/designer/designLandingDraft';
 import { FileIcon } from '../FileIcon';
 import { OfficeAiCollabToggle } from '../../genesis/office/OfficeAiCollabToggle';
+import { GenesisChatMultiplierGuardSlot } from '../../genesis/models/GenesisChatMultiplierGuardSlot';
 import { getEvolutionPillLabel } from './evolution-status';
 import { webRequest } from '../../services/webClient';
 import { GitIdentityOption } from './GitIdentityOption';
@@ -4505,6 +4506,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             )}
           </div>
         )}
+        <GenesisChatMultiplierGuardSlot disabled={isProcessing || composerDisabled} />
         <div
           className={cx(
             'chat-input-container',

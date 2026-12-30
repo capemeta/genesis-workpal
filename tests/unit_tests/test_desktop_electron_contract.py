@@ -321,6 +321,22 @@ def test_pywebview_api_surface_matches_electron_preload() -> None:
     )
 
 
+def test_python_clipboard_matches_desktop_text_limits(monkeypatch) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    from jiuwenswarm.channels.desktop.desktop_app import _WindowApi
+
+    copied = []
+    monkeypatch.setitem(sys.modules, "pyperclip", SimpleNamespace(copy=copied.append))
+    assert _WindowApi.write_clipboard_text("启元 AI")
+    assert not _WindowApi.write_clipboard_text("")
+    assert not _WindowApi.write_clipboard_text("🌐" * (512 * 1024 + 1))
+    assert copied == ["启元 AI"]
+    monkeypatch.setitem(sys.modules, "pyperclip", None)
+    assert not _WindowApi.write_clipboard_text("no backend")
+
+
 def test_preload_pywebview_values_reference_existing_desktop_api() -> None:
     _, referenced = _preload_pywebview_api()
     desktop_keys = _preload_desktop_api_keys()
@@ -1019,9 +1035,7 @@ def test_electron_module_map_matches_python_entry_points() -> None:
     （Python 侧与打包模式都已改 gateway.app_gateway），契约测试不覆盖
     该映射导致 CI 抓不到开发模式启动断链。
 
-    gateway 例外：桌面开发模式有意经 `jiuwenswarm.channels.desktop.gateway_entry`
-    包装 Gateway，在导入 `agent_gateway.app_gateway` 前完成本地配置准备
-    （见 B_20261119_1416）；pyproject 的 `jiuwenswarm-gateway` CLI 入口保持不变。
+    桌面与 CLI 通过同一入口，在导入 Gateway 前应用部署策略。
     """
     import re as _re
 
@@ -1038,8 +1052,7 @@ def test_electron_module_map_matches_python_entry_points() -> None:
     # 对应的 agent / gateway 两项。
     expected = {
         "agent": entry_points["jiuwenswarm-agentserver"].split(":")[0],
-        # 桌面开发模式走 desktop wrapper（内部仍调用 pyproject 的 Gateway 入口）。
-        "gateway": "jiuwenswarm.channels.desktop.gateway_entry",
+        "gateway": entry_points["jiuwenswarm-gateway"].split(":")[0],
     }
     for service, module in expected.items():
         assert electron_map[service] == module, (

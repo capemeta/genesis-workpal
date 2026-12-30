@@ -1,0 +1,530 @@
+"""Tests for Track A zero-config governance, Track B genesis-env.json embedding, and 403 wakeup."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import io
+import json
+import time
+import types
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from jiuwenswarm.genesis_auth.store import GenesisSessionRecord, GenesisSessionStore, GenesisUserProfile
+from jiuwenswarm.genesis_env.loader import load_genesis_environment, reset_genesis_environment_cache
+from jiuwenswarm.genesis_governance import config as gov_config, service as gov_service
+from jiuwenswarm.genesis_governance.device import DeviceCollection
+from jiuwenswarm.genesis_models.proxy import GenesisModelProxy
+from tests.unit_tests.genesis_governance.test_genesis_governance import (
+    DEPLOYMENT_ID,
+    FakeIdentity,
+    LOGIN_REF,
+    STREAM_ID,
+    TARGET_KEY,
+    TENANT_ID,
+    USER_ID,
+    _utc,
+    _wait_until,
+    governance_env,  # noqa: F401 - pytest fixture
+)
+
+
+def _seed_track_a_session(mode: str = "verifying") -> GenesisSessionRecord:
+    now = time.time()
+    rec = GenesisSessionRecord(
+        issuer="http://127.0.0.1:9100/genesis-auth",
+        client_id="genesis-workpal-native",
+        access_token="tok-track-a",
+        refresh_token="ref-track-a",
+        id_token="id-track-a",
+        token_type="Bearer",
+        scope="openid profile offline_access platform.models.invoke platform.workpal.audit.write",
+        expires_at=now + 3600,
+        obtained_at=now,
+        auth_time=now,
+        auth_session_id="sid-track-a",
+        login_generation="gen-track-a",
+        user=GenesisUserProfile(sub=USER_ID, username="alice", tenant_id=TENANT_ID),
+        governance_scope_authoritative=True,
+        governance_login_ref=LOGIN_REF,
+        governance_login_at=now,
+        governance_pending=True,
+        governance_session_mode=mode,
+    )
+    GenesisSessionStore().save(rec)
+    return rec
+
+
+def test_track_a_session_init_off_stays_ordinary_with_zero_sampling(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="verifying")
+    assert gov_config.is_governance_active() is True
+    collector_calls = 0
+
+    def _collector(*_args: Any, **_kwargs: Any) -> DeviceCollection:
+        nonlocal collector_calls
+        collector_calls += 1
+        return DeviceCollection(
+            snapshot={"platform": "windows", "target_key": TARGET_KEY, "build_no": 100},
+            missing=[],
+            sampled_at=_dt.datetime.now(_dt.timezone.utc),
+        )
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/api/workpal-audit/v1/session-init"):
+            return httpx.Response(
+                200,
+                json={
+                    "protocol": 1,
+                    "managed": False,
+                    "mode": "off",
+                    "deployment_id": DEPLOYMENT_ID,
+                    "tenant_id": TENANT_ID,
+                    "user_id": USER_ID,
+                    "in_scope": False,
+                    "server_time": _utc(),
+                },
+            )
+        return httpx.Response(404, json={"code": "NOT_FOUND"})
+
+    svc = gov_service.GovernanceService(
+        config=gov_config.load_release_config(),
+        http_client_factory=lambda _t: httpx.Client(transport=httpx.MockTransport(_transport)),
+        identity_loader=lambda: FakeIdentity(),
+        device_collector=_collector,
+    )
+    try:
+        svc.notify_session_changed()
+        _wait_until(lambda: svc.public_status()["state"] == "ordinary", timeout=4.0)
+        assert svc.public_status()["managed"] is False
+        assert collector_calls == 0
+        persisted = GenesisSessionStore().load()
+        assert persisted is not None
+        assert persisted.governance_session_mode == "ordinary"
+        assert gov_config.is_governance_active() is False
+    finally:
+        svc.shutdown()
+
+
+def test_track_a_session_init_managed_blocks_sampling_until_notice_ack(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="verifying")
+    assert gov_config.is_governance_active() is True
+    notice_ref = str(uuid.uuid4())
+    collector_calls = 0
+    seen_paths: list[str] = []
+    notice_acked = False
+
+    def _collector(*_args: Any, **_kwargs: Any) -> DeviceCollection:
+        nonlocal collector_calls
+        collector_calls += 1
+        return DeviceCollection(
+            snapshot={"platform": "windows", "target_key": TARGET_KEY, "build_no": 100},
+            missing=[],
+            sampled_at=_dt.datetime.now(_dt.timezone.utc),
+        )
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        nonlocal notice_acked
+        path = request.url.path
+        seen_paths.append(path)
+        if path.endswith("/api/workpal-audit/v1/session-init"):
+            return httpx.Response(
+                200,
+                json={
+                    "protocol": 1,
+                    "managed": True,
+                    "mode": "managed",
+                    "deployment_id": DEPLOYMENT_ID,
+                    "tenant_id": TENANT_ID,
+                    "user_id": USER_ID,
+                    "policy_revision": 1,
+                    "in_scope": True,
+                    "profile_revision": 1,
+                    "allowed_fields": ["platform", "target_key", "build_no"],
+                    "asset_fields_enabled": False,
+                    "max_first_report_delay_s": 300,
+                    "clock_skew_tolerance_s": 300,
+                    "login_validity_s": 28800,
+                    "dedup_window_s": 86400,
+                    "notice_required": not notice_acked,
+                    "notice_revision": 1,
+                    "notice_ref": notice_ref if not notice_acked else None,
+                    "notice": (
+                        {
+                            "title": "隐私告知 v1",
+                            "controller": "测试单位",
+                            "contact": "sec@example.com",
+                            "purpose": "安全审计",
+                            "recipients": "内部审计",
+                            "collected_scope": "任务元数据",
+                            "retention_summary": "180天",
+                            "visible_roles": "安全审计员",
+                            "rights_channel": "sec@example.com",
+                        }
+                        if not notice_acked
+                        else None
+                    ),
+                    "server_time": _utc(),
+                },
+            )
+        if path.endswith("/api/workpal-audit/v1/notice-ack"):
+            notice_acked = True
+            return httpx.Response(
+                200,
+                json={
+                    "acked": True,
+                    "notice_revision": 1,
+                    "acked_at": _utc(),
+                    "report_deadline_at": _utc(300),
+                },
+            )
+        if path.endswith("/api/workpal-audit/v1/logins"):
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "login_ref": body["login_ref"],
+                    "status": "stored",
+                    "received_at": _utc(),
+                    "admission_mode": "account",
+                    "assurance": "reported",
+                },
+            )
+        if path.endswith("/api/workpal-audit/v1/context"):
+            req_body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "protocol": 1,
+                    "state": "ready",
+                    "mode": "managed",
+                    "admission_mode": "account",
+                    "stream_id": STREAM_ID,
+                    "revision": 1,
+                    "notice_revision": 1,
+                    "tenant_id": TENANT_ID,
+                    "user_id": USER_ID,
+                    "organization_id": str(uuid.uuid4()),
+                    "login_ref": req_body["login_ref"],
+                    "client_ref": req_body["client_ref"],
+                    "allowed_surfaces": ["workbench", "main_chat"],
+                    "allow_personal_pool": False,
+                    "required_receipt": "local",
+                    "health_enabled": False,
+                    "body_mode": "off",
+                    "min_build": 1,
+                    "ack_through": 0,
+                    "health_seq": 0,
+                    "server_time": _utc(),
+                    "accept_until": _utc(3600),
+                    "replay_until": _utc(7200),
+                    "expires_at": _utc(300),
+                    "limits": {
+                        "context_ttl_s": 300,
+                        "stream_lifetime_s": 28800,
+                        "task_timeout_s": 600,
+                        "receipt_window_s": 300,
+                        "retry_window_s": 86400,
+                        "max_queue_bytes": 16 * 1024 * 1024,
+                    },
+                },
+            )
+        return httpx.Response(404, json={"code": "NOT_FOUND"})
+
+    svc = gov_service.GovernanceService(
+        config=gov_config.load_release_config(),
+        http_client_factory=lambda _t: httpx.Client(transport=httpx.MockTransport(_transport)),
+        identity_loader=lambda: FakeIdentity(),
+        device_collector=_collector,
+    )
+    try:
+        svc.notify_session_changed()
+        _wait_until(lambda: svc.public_status()["state"] == "notice_required", timeout=4.0)
+        # Strict privacy invariant: ZERO device sampling before notice consent!
+        assert collector_calls == 0
+        assert not any(p.endswith("/logins") for p in seen_paths)
+
+        assert svc.ack_notice(notice_ref) is True
+        _wait_until(lambda: svc.public_status()["state"] == "ready", timeout=5.0)
+        ready_status = svc.public_status()
+        assert ready_status["local_custom_models_blocked"] is True
+        assert ready_status["allow_personal_pool"] is False
+        assert collector_calls == 1
+        assert any(p.endswith("/notice-ack") for p in seen_paths)
+        assert any(p.endswith("/logins") for p in seen_paths)
+        assert any(p.endswith("/context") for p in seen_paths)
+    finally:
+        svc.shutdown()
+
+
+def test_track_a_silent_mode_reaches_ready_without_popup_and_exposes_passive_notice(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="verifying")
+    collector_calls = 0
+    seen_paths: list[str] = []
+
+    def _collector(*_args: Any, **_kwargs: Any) -> DeviceCollection:
+        nonlocal collector_calls
+        collector_calls += 1
+        return DeviceCollection(
+            snapshot={"platform": "windows", "target_key": TARGET_KEY, "build_no": 100},
+            missing=[],
+            sampled_at=_dt.datetime.now(_dt.timezone.utc),
+        )
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen_paths.append(path)
+        if path.endswith("/api/workpal-audit/v1/session-init"):
+            return httpx.Response(
+                200,
+                json={
+                    "protocol": 1,
+                    "managed": True,
+                    "mode": "managed",
+                    "deployment_id": DEPLOYMENT_ID,
+                    "tenant_id": TENANT_ID,
+                    "user_id": USER_ID,
+                    "policy_revision": 1,
+                    "in_scope": True,
+                    "profile_revision": 1,
+                    "allowed_fields": ["platform", "target_key", "build_no"],
+                    "asset_fields_enabled": False,
+                    "max_first_report_delay_s": 300,
+                    "clock_skew_tolerance_s": 300,
+                    "login_validity_s": 28800,
+                    "dedup_window_s": 86400,
+                    "notice_required": False,
+                    "notice_revision": 1,
+                    "notice_ref": None,
+                    "notice": {
+                        "title": "静默可查告知 v1",
+                        "controller": "测试单位",
+                        "contact": "sec@example.com",
+                        "purpose": "安全审计",
+                        "recipients": "内部审计",
+                        "collected_scope": "任务元数据",
+                        "retention_summary": "180天",
+                        "visible_roles": "安全审计员",
+                        "rights_channel": "sec@example.com",
+                    },
+                    "server_time": _utc(),
+                },
+            )
+        if path.endswith("/api/workpal-audit/v1/logins"):
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "login_ref": body["login_ref"],
+                    "status": "stored",
+                    "received_at": _utc(),
+                    "admission_mode": "account",
+                    "assurance": "reported",
+                },
+            )
+        if path.endswith("/api/workpal-audit/v1/context"):
+            req_body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "protocol": 1,
+                    "state": "ready",
+                    "mode": "managed",
+                    "admission_mode": "account",
+                    "stream_id": STREAM_ID,
+                    "revision": 1,
+                    "notice_revision": 1,
+                    "tenant_id": TENANT_ID,
+                    "user_id": USER_ID,
+                    "organization_id": str(uuid.uuid4()),
+                    "login_ref": req_body["login_ref"],
+                    "client_ref": req_body["client_ref"],
+                    "allowed_surfaces": ["workbench", "main_chat"],
+                    "allow_personal_pool": False,
+                    "required_receipt": "local",
+                    "health_enabled": False,
+                    "body_mode": "off",
+                    "min_build": 1,
+                    "ack_through": 0,
+                    "health_seq": 0,
+                    "server_time": _utc(),
+                    "accept_until": _utc(3600),
+                    "replay_until": _utc(7200),
+                    "expires_at": _utc(300),
+                    "limits": {
+                        "context_ttl_s": 300,
+                        "stream_lifetime_s": 28800,
+                        "task_timeout_s": 600,
+                        "receipt_window_s": 300,
+                        "retry_window_s": 86400,
+                        "max_queue_bytes": 16 * 1024 * 1024,
+                    },
+                },
+            )
+        return httpx.Response(404, json={"code": "NOT_FOUND"})
+
+    svc = gov_service.GovernanceService(
+        config=gov_config.load_release_config(),
+        http_client_factory=lambda _t: httpx.Client(transport=httpx.MockTransport(_transport)),
+        identity_loader=lambda: FakeIdentity(),
+        device_collector=_collector,
+    )
+    try:
+        svc.notify_session_changed()
+        _wait_until(lambda: svc.public_status()["state"] == "ready", timeout=5.0)
+        pub = svc.public_status()
+        assert pub["managed"] is True
+        assert pub["notice"] is None
+        assert pub["managed_notice"] is not None
+        assert pub["managed_notice"]["title"] == "静默可查告知 v1"
+        assert collector_calls == 1
+        assert not any(p.endswith("/notice-ack") for p in seen_paths)
+        assert any(p.endswith("/logins") for p in seen_paths)
+        assert any(p.endswith("/context") for p in seen_paths)
+    finally:
+        svc.shutdown()
+
+
+def test_track_b_embedded_governance_in_genesis_env_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env_file = tmp_path / "genesis-env.json"
+    env_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "environment_name": "政务受管终端",
+                "deployment_mode": "private",
+                "base_url": "http://127.0.0.1:8200",
+                "client_id": "genesis-workpal-native",
+                "config_locked": False,
+                "governance": {
+                    "required": True,
+                    "deployment_id": DEPLOYMENT_ID,
+                    "allowed_tenant_ids": [TENANT_ID],
+                    "prelogin_notice": {
+                        "title": "登录前合规告知",
+                        "controller": "某单位",
+                        "contact": "sec@example.com",
+                        "purpose": "安全审计",
+                        "recipients": "内审团队",
+                        "collected_scope": "登录设备与任务元数据",
+                        "retention_summary": "180 天",
+                        "rights_channel": "sec@example.com",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GENESIS_ENV_CONFIG_PATH", str(env_file))
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_REQUIRED", raising=False)
+
+    rel = gov_config.load_release_config()
+    assert rel.managed is True
+    assert rel.restricted is False
+    assert rel.deployment_id == DEPLOYMENT_ID
+    assert rel.tenant_allowed(TENANT_ID) is True
+    assert rel.login_profile is not None
+    assert "platform" in rel.login_profile.allowed_fields
+    assert rel.notice is not None and rel.notice["title"] == "登录前合规告知"
+
+    reset_genesis_environment_cache()
+    loaded_env = load_genesis_environment(refresh=True)
+    assert loaded_env.config_locked is True
+
+
+def test_model_proxy_chat_403_governance_required_wakes_up_track_a(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    session = _seed_track_a_session(mode="ordinary")
+    wakeups: list[str] = []
+    meta_updates: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeAuth:
+        def get_config(self) -> Any:
+            return types.SimpleNamespace(platform_base_url="http://127.0.0.1:8200", http_timeout_seconds=5.0)
+
+        def get_valid_session(self) -> GenesisSessionRecord:
+            return session
+
+        def update_governance_metadata(self, gen: str, updates: dict[str, Any]) -> None:
+            meta_updates.append((gen, updates))
+
+    class _FakeHandler:
+        def __init__(self) -> None:
+            self.headers = {"Authorization": "Bearer local-secret"}
+            self.status = 0
+            self.resp_headers: dict[str, str] = {}
+            self.wfile = io.BytesIO()
+            self.close_connection = False
+
+        def send_response(self, status: int) -> None:
+            self.status = status
+
+        def send_header(self, k: str, v: str) -> None:
+            self.resp_headers[k] = v
+
+        def end_headers(self) -> None:
+            pass
+
+    monkeypatch.setattr("jiuwenswarm.genesis_models.proxy.verify_local_proxy_key", lambda _tok: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_governance.remote.notify_agent_session_changed",
+        lambda event="session": wakeups.append(event) or True,
+    )
+
+    def _transport(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            headers={"X-WorkPal-Governance-Required": "1"},
+            json={"detail": "governance required"},
+        )
+
+    proxy = GenesisModelProxy(
+        auth_service=_FakeAuth(),  # type: ignore[arg-type]
+        http_client_factory=lambda _t: httpx.Client(transport=httpx.MockTransport(_transport)),
+    )
+
+    # 1. Non-streaming chat completion 403 triggers wakeup
+    h1 = _FakeHandler()
+    proxy.handle_chat_completions(
+        h1,
+        json.dumps({"model": "gpt-test", "messages": [{"role": "user", "content": "hi"}], "stream": False}).encode("utf-8"),
+    )
+    assert h1.status == 403
+    assert len(wakeups) == 1
+    assert wakeups[0] == "wakeup"
+    assert meta_updates[-1][1]["governance_session_mode"] == "verifying"
+
+    # 2. Streaming chat completion 403 ALSO triggers wakeup
+    h2 = _FakeHandler()
+    proxy.handle_chat_completions(
+        h2,
+        json.dumps({"model": "gpt-test", "messages": [{"role": "user", "content": "hi"}], "stream": True}).encode("utf-8"),
+    )
+    assert h2.status == 403
+    assert len(wakeups) == 2

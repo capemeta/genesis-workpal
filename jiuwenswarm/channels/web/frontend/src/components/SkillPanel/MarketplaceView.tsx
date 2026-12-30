@@ -1,5 +1,5 @@
 import { catalogAwaitingItems, type CatalogCacheMetadata } from '../../features/catalogCache';
-import type { ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 /**
  * 技能广场视图（默认列表 / 「更多」专页）
  *
@@ -9,6 +9,12 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight, Loader2 } from 'lucide-react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { CategoryTabs, EmptyState, LoadingSpinner, type PageCardActionProps } from '../ui';
+import { AssetOriginFilter } from '../../genesis/marketplace/AssetOriginFilter';
+import {
+  countItemsByOrigin,
+  matchesOriginFilter,
+  type AssetOriginFilterValue,
+} from '../../genesis/marketplace/assetProvenance';
 import { MARKETPLACE_CATEGORIES, hubMarketplaceItemKey } from './skillPanelUtils';
 import { HubSkillCard } from './SkillPanelWidgets';
 import type { MarketplaceSubView } from './useHubMarketplace';
@@ -57,11 +63,39 @@ export function MarketplaceView({
   orgSkillsSlot,
 }: MarketplaceViewProps) {
   const { t } = useTranslation();
+  const [originFilter, setOriginFilter] = useState<AssetOriginFilterValue>('all');
 
-  const skillPacks = featuredSkills.filter(skill => skill.skill_type === 'skillpack' || skill.plugin_type === 'skillpack');
+  const skillPacks = useMemo(
+    () => featuredSkills.filter((skill) => skill.skill_type === 'skillpack' || skill.plugin_type === 'skillpack'),
+    [featuredSkills],
+  );
   const packPage = marketplaceSubView === 'packs';
+  const rawMoreItems = packPage ? skillPacks : marketplaceSubView === 'team' ? hubTeamMore : hubSkillMore;
+  const moreOriginCounts = useMemo(() => countItemsByOrigin(rawMoreItems), [rawMoreItems]);
+  const moreItems = useMemo(
+    () => rawMoreItems.filter((skill) => matchesOriginFilter(skill, originFilter)),
+    [rawMoreItems, originFilter],
+  );
+
+  const activeListItems = useMemo(
+    () => (searchKeyword ? hubSkills : [...teamSkills, ...featuredSkills]),
+    [searchKeyword, hubSkills, teamSkills, featuredSkills],
+  );
+  const originCounts = useMemo(() => countItemsByOrigin(activeListItems), [activeListItems]);
+  const filteredHubSkills = useMemo(
+    () => hubSkills.filter((skill) => matchesOriginFilter(skill, originFilter)),
+    [hubSkills, originFilter],
+  );
+  const filteredTeamSkills = useMemo(
+    () => teamSkills.filter((skill) => matchesOriginFilter(skill, originFilter)),
+    [teamSkills, originFilter],
+  );
+  const filteredFeaturedSkills = useMemo(
+    () => featuredSkills.filter((skill) => matchesOriginFilter(skill, originFilter)),
+    [featuredSkills, originFilter],
+  );
+
   if (!searchKeyword && (packPage || marketplaceSubView === 'team' || marketplaceSubView === 'skill')) {
-    const moreItems = packPage ? skillPacks : marketplaceSubView === 'team' ? hubTeamMore : hubSkillMore;
     return (
       <div
         data-testid={
@@ -95,8 +129,16 @@ export function MarketplaceView({
             {t('agentManagement.actions.back')}
           </button>
         </div>
+        <div className="page-shell mb-3">
+          <AssetOriginFilter
+            value={originFilter}
+            onChange={setOriginFilter}
+            counts={moreOriginCounts}
+            testId="skill-panel-more-origin-filter"
+          />
+        </div>
         <div className="page-scroll flex-1 min-h-0 overflow-y-auto">
-          {hubMoreLoading || catalogAwaitingItems(moreItems.length, hubCache) ? (
+          {hubMoreLoading || catalogAwaitingItems(rawMoreItems.length, hubCache) ? (
             <div
               className="flex flex-1 min-h-[200px] items-center justify-center"
               role="status"
@@ -126,8 +168,8 @@ export function MarketplaceView({
 
   return (
     <div className="flex flex-1 flex-col min-h-0">
-      {!searchKeyword ? (
-        <div className="page-shell">
+      <div className="page-shell flex flex-col gap-2">
+        {!searchKeyword ? (
           <CategoryTabs
             items={MARKETPLACE_CATEGORIES.map((cat) => ({
               value: cat,
@@ -136,8 +178,15 @@ export function MarketplaceView({
             value={marketplaceCategory}
             onChange={onCategoryChange}
           />
-        </div>
-      ) : null}
+        ) : null}
+        <AssetOriginFilter
+          value={originFilter}
+          onChange={setOriginFilter}
+          counts={originCounts}
+          className="mb-1"
+          testId="skill-panel-origin-filter"
+        />
+      </div>
 
       {hubLoading ||
       catalogAwaitingItems(
@@ -155,11 +204,11 @@ export function MarketplaceView({
       ) : searchKeyword ? (
         <div className="page-scroll flex-1 min-h-0 overflow-y-auto">
           {orgSkillsSlot}
-          {hubSkills.length === 0 ? (
+          {filteredHubSkills.length === 0 ? (
             <EmptyState id="skill-panel-hub-list-empty" className="page-shell mt-4" text={t('skills.noMatches')} />
           ) : (
             <div className="card-grid-auto">
-              {hubSkills.map((skill) => (
+              {filteredHubSkills.map((skill) => (
                 <HubSkillCard
                   key={hubMarketplaceItemKey(skill)}
                   skill={skill}
@@ -170,12 +219,12 @@ export function MarketplaceView({
             </div>
           )}
         </div>
-      ) : teamSkills.length === 0 && featuredSkills.length === 0 && !orgSkillsSlot ? (
+      ) : filteredTeamSkills.length === 0 && filteredFeaturedSkills.length === 0 && !orgSkillsSlot ? (
         <EmptyState id="skill-panel-hub-list-empty" className="page-shell mt-4" text={t('skills.noMatches')} />
       ) : (
         <div className="page-scroll flex-1 min-h-0 overflow-y-auto">
           {orgSkillsSlot}
-          {teamSkills.length > 0 && (
+          {filteredTeamSkills.length > 0 && (
             <>
               <div className="flex items-center justify-between mb-3">
                 <span
@@ -196,7 +245,7 @@ export function MarketplaceView({
                 </button>
               </div>
               <div className="card-grid-auto mb-6">
-                {teamSkills.map((skill) => (
+                {filteredTeamSkills.map((skill) => (
                   <HubSkillCard
                     key={skill.asset_id}
                     skill={skill}
@@ -208,7 +257,7 @@ export function MarketplaceView({
             </>
           )}
 
-          {featuredSkills.length > 0 && (
+          {filteredFeaturedSkills.length > 0 && (
             <>
               <div className="flex items-center justify-between mb-3">
                 <span className="font-bold text-text-strong" style={{ fontSize: '16px' }}>
@@ -230,7 +279,7 @@ export function MarketplaceView({
                 </button>
               </div>
               <div className="card-grid-auto">
-                {featuredSkills.map((skill) => (
+                {filteredFeaturedSkills.map((skill) => (
                   <HubSkillCard
                     key={skill.asset_id}
                     skill={skill}

@@ -296,11 +296,14 @@ function MultimodalSourceProvider({ children }: { children: ReactNode }) {
   const save = useCallback(async (updates: Record<string, SettingValue>) => {
     // A row writes one tool. Binding and enabled are submitted together when
     // present; the server owns automatic selection, confirmation and projection.
-    const tool = MULTIMODAL_CAPABILITIES.find((id) => `${id}_enabled` in updates || `${id}_model_id` in updates);
+    const tool = MULTIMODAL_CAPABILITIES.find(
+      (id) => `${id}_enabled` in updates || `${id}_model_id` in updates || `${id}_source_model_id` in updates,
+    );
     if (!tool) throw new Error('Unknown multimodal setting');
     const params: Record<string, unknown> = { tool_id: tool };
     if (`${tool}_enabled` in updates) params.enabled = updates[`${tool}_enabled`];
     if (`${tool}_model_id` in updates) params.model_id = updates[`${tool}_model_id`];
+    if (`${tool}_source_model_id` in updates) params.source_model_id = updates[`${tool}_source_model_id`];
     const keys = [`${tool}_enabled`, `${tool}_model_id`];
     setSavingKeys((current) => addSavingKeys(current, keys));
     try {

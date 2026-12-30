@@ -36,8 +36,8 @@ import {
 /** 查询登录状态的退避重试间隔，累计约 60 秒，覆盖 gateway 慢启动。 */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
 
-/** 后端没给时用的华为账号中心地址，与 `account_kit.DEFAULT_ACCOUNT_CENTER_URL` 一致。 */
-const DEFAULT_ACCOUNT_CENTER_URL = 'https://id1.cloud.huawei.com/AMW/portal/userCenter/index.html';
+/** 仅使用后端下发的账号中心地址，默认留空以避免私有化环境硬编码公网华为账号中心。 */
+const DEFAULT_ACCOUNT_CENTER_URL = '';
 
 /**
  * - `idle`      未开始 / 已结束

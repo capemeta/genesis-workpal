@@ -2,7 +2,7 @@ import './ConnectorMarket.css';
 import type { ReactNode } from 'react';
 import { Loader2, AlertCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { PageCard } from '../ui';
+import { PageCard, type EntityHeaderTag } from '../ui';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import type { McpCardState } from './mcpState';
 import { busyLabelKey, canCancelConnect } from './mcpState';
@@ -10,7 +10,7 @@ import type { McpBusyKind } from '../../types/connector';
 
 interface MarketCardProps {
   title: string;
-  tags?: string[];
+  tags?: EntityHeaderTag[];
   description: string;
   iconUrl?: string;
   state: McpCardState;

@@ -250,17 +250,20 @@ def _bool_text(value: Any, default: bool = False) -> str:
 
 def _experimental_entry_flags(raw: dict[str, Any]) -> dict[str, str]:
     """Expose persisted RSI/REA sidebar switches in the browser config payload."""
+    from jiuwenswarm.genesis_defaults import get_config_yaml_default
+
     flags: dict[str, str] = {}
     for key, section_name in (
         ("rsi_enabled", "rsi"),
         ("rea_enabled", "rea"),
     ):
+        default_flag = bool(get_config_yaml_default((section_name, "enabled"), False))
         section = raw.get(section_name)
-        enabled = section.get("enabled", True) if isinstance(section, dict) else True
+        enabled = section.get("enabled", default_flag) if isinstance(section, dict) else default_flag
         if isinstance(enabled, bool):
             flags[key] = "true" if enabled else "false"
         elif enabled is None:
-            flags[key] = "true"
+            flags[key] = "true" if default_flag else "false"
         elif isinstance(enabled, (int, float)):
             flags[key] = "true" if enabled else "false"
         elif str(enabled).strip().lower() in {"0", "false", "no", "off", ""}:
@@ -642,10 +645,12 @@ def get_panel() -> dict[str, Any]:
         payload.update(_flatten_external_cli(raw))
         payload.update(_flatten_symphony(raw))
         payload.update(_flatten_recommendation(raw))
+        from jiuwenswarm.genesis_defaults import get_env_default
+
         if not payload.get("free_search_ddg_enabled"):
-            payload["free_search_ddg_enabled"] = "false"
+            payload["free_search_ddg_enabled"] = get_env_default("FREE_SEARCH_DDG_ENABLED", "true")
         if not payload.get("free_search_bing_enabled"):
-            payload["free_search_bing_enabled"] = "false"
+            payload["free_search_bing_enabled"] = get_env_default("FREE_SEARCH_BING_ENABLED", "true")
         payload.update(_flatten_modes_team(raw))
         models_cfg = raw.get("models") or {}
         payload["enable_free_models"] = _bool_text(
@@ -718,7 +723,16 @@ def get_panel() -> dict[str, Any]:
             "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false",
         )
         payload.setdefault("rsi_enabled", "true")
-        payload.setdefault("rea_enabled", "true")
+        from jiuwenswarm.genesis_defaults import get_config_yaml_default
+
+        payload.setdefault(
+            "rea_enabled",
+            "true" if bool(get_config_yaml_default(("rea", "enabled"), False)) else "false",
+        )
+        payload.setdefault(
+            "rsi_enabled",
+            "true" if bool(get_config_yaml_default(("rsi", "enabled"), False)) else "false",
+        )
         payload.setdefault("setup_guide_enabled", "true")
         payload.setdefault("skill_evolution", "false")
         payload.setdefault("ttse_enabled", "false")

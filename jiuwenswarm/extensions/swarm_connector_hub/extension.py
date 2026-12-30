@@ -92,6 +92,15 @@ def trust_policy_from_config() -> HubTrustPolicy:
 
 
 def default_download_allowed_hosts(endpoint: str) -> tuple[str, ...]:
+    from jiuwenswarm.genesis_platform_hub import (
+        effective_download_hosts,
+        is_private_hub_configured,
+        private_hub_locked,
+    )
+
+    if private_hub_locked() or is_private_hub_configured():
+        return effective_download_hosts(extra_endpoint=endpoint)
+
     hosts: list[str] = []
     endpoint_host = (urlparse(str(endpoint or "").strip()).hostname or "").strip().lower()
     if endpoint_host:
@@ -108,7 +117,10 @@ def default_download_allowed_hosts(endpoint: str) -> tuple[str, ...]:
 
 
 def default_source_config_from_package() -> ConnectorSourceConfig:
-    endpoint = str(_config_value("endpoint") or DEFAULT_HUB_BASE_URL).strip()
+    from jiuwenswarm.genesis_platform_hub import resolve_base_url
+
+    pkg_endpoint = str(_config_value("endpoint") or DEFAULT_HUB_BASE_URL).strip()
+    endpoint = resolve_base_url(pkg_endpoint, default=DEFAULT_HUB_BASE_URL)
     return ConnectorSourceConfig(
         source_id=OPENJIUWEN_HUB_SOURCE_ID,
         provider_type=OPENJIUWEN_HUB_PROVIDER_TYPE,
@@ -135,9 +147,12 @@ class SwarmConnectorHubSourceExtension(ConnectorSourceExtension):
         return None
 
     def create_provider(self, config: ConnectorSourceConfig) -> ConnectorSourceProvider:
+        from jiuwenswarm.genesis_platform_hub import allow_private_http, private_hub_locked, resolve_base_url
+
         endpoint = _resolve_endpoint_ref(config.endpoint_ref)
         if not endpoint:
             endpoint = str(config.endpoint_ref or "").strip() or DEFAULT_HUB_BASE_URL
+        endpoint = resolve_base_url(endpoint, default=DEFAULT_HUB_BASE_URL)
         try:
             timeout = float(_config_value("timeout") or _DEFAULT_TIMEOUT)
         except (TypeError, ValueError):
@@ -159,7 +174,7 @@ class SwarmConnectorHubSourceExtension(ConnectorSourceExtension):
             display_name=display_name,
             hub_port=hub,
             verify_ssl=config.verify_ssl,
-            allow_insecure_http=config.allow_insecure_http,
+            allow_insecure_http=bool(allow_private_http() or (not private_hub_locked() and config.allow_insecure_http)),
             download_allowed_hosts=default_download_allowed_hosts(endpoint),
             trust_policy=trust_policy_from_config(),
         )

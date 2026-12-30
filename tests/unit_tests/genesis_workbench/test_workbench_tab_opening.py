@@ -758,6 +758,7 @@ async def test_same_origin_temporary_tab_reused_across_navigations(tmp_path, mon
                 "https://baidu.com/s?wd=openclaw&pn=10",
                 "https://www.baidu.com/s?wd=openclaw&pn=20",
                 "https://www.baidu.com/s?wd=openclaw&pn=30",
+                "https://www.baidu.com",
             ]
             for url in urls:
                 res = json.loads(
@@ -787,9 +788,10 @@ async def test_same_origin_temporary_tab_reused_across_navigations(tmp_path, mon
                     **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
                     "tab_id": data.get("reuse_tab_id") or opened,
                 }))
-        assert len(open_events) == 5
+        assert len(open_events) == 6
         assert "reuse_tab_id" not in open_events[0]
         assert all(ev.get("reuse_tab_id") == opened for ev in open_events[1:])
+        assert open_events[-1]["target"]["url"] == "https://www.baidu.com"
         assert all(res == {"ok": True, "tab_id": opened, "app_id": None} for res in results)
     finally:
         await bridge._destroy_session(payload["wb_session_id"])
@@ -832,28 +834,29 @@ async def test_temporary_sandbox_typing_and_recovered_error_skip_unverified_gate
             ]
 
         async def call_tool(self, tool_name, arguments, *, timeout=None):
-            if tool_name == "browser_click" and arguments.get("ref") == "transient_fail":
-                return "REQUIRES_HUMAN_CONFIRMATION: transient"
+            if tool_name == "browser_click" and arguments.get("target") == "transient_fail":
+                return json.dumps({"error": "WORKBENCH_TARGET_UNVERIFIED"})
             return f"ok:{self.tab_id}:{tool_name}"
 
     monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
 
     def create_agent(_model, *, tools, rails, **_kwargs):
+        from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
         registered = {tool.card.name: tool for tool in tools}
         hook_rail = next(r for r in rails if hasattr(r, "after_tool_call"))
 
         async def invoke_observed(name, args):
-            res = await registered[name].invoke(args)
-            await hook_rail.after_tool_call(
-                SimpleNamespace(
-                    inputs=SimpleNamespace(
-                        tool_name=name,
-                        tool_args=args,
-                        tool_result=res,
-                        tool_call=SimpleNamespace(id=f"c_{name}_{len(args)}"),
-                    ),
-                )
+            inputs_obj = ToolCallInputs(
+                tool_name=name,
+                tool_args=args,
+                tool_call=SimpleNamespace(id=f"c_{name}_{len(args)}"),
             )
+            ctx = SimpleNamespace(inputs=inputs_obj, extra={})
+            await hook_rail.before_tool_call(ctx)
+            res = await registered[name].invoke(args)
+            inputs_obj.tool_result = res
+            await hook_rail.after_tool_call(ctx)
             return res
 
         async def stream(inputs):
@@ -866,16 +869,16 @@ async def test_temporary_sandbox_typing_and_recovered_error_skip_unverified_gate
                     )
                 )
                 tid = open_res["tab_id"]
-                await invoke_observed("browser_type", {"tab_id": tid, "ref": "kw", "text": "openclaw", "submit": True})
-                await invoke_observed("browser_click", {"tab_id": tid, "ref": "transient_fail"})
+                await invoke_observed("browser_type", {"tab_id": tid, "target": "kw", "text": "openclaw", "submit": True})
+                await invoke_observed("browser_click", {"tab_id": tid, "target": "transient_fail"})
                 await invoke_observed("browser_snapshot", {"tab_id": tid})
                 yield {"type": "answer", "payload": {"content": "已完成百度搜索，以下是 openclaw 前10条搜索结果汇总如下"}}
             elif "未恢复失败" in query:
-                await invoke_observed("browser_click", {"tab_id": opened, "ref": "transient_fail"})
+                await invoke_observed("browser_click", {"tab_id": opened, "target": "transient_fail"})
                 yield {"type": "answer", "payload": {"content": "不应输出未验证结论"}}
             else:
                 # Enterprise primary tab browser_type MUST still record pending_operations and trigger unverified gate.
-                await invoke_observed("browser_type", {"ref": "e1", "text": "123"})
+                await invoke_observed("browser_type", {"target": "e1", "text": "123"})
                 yield {"type": "answer", "payload": {"content": "主应用未核验操作"}}
 
         return SimpleNamespace(stream=stream)
@@ -942,6 +945,7 @@ async def test_temporary_sandbox_typing_and_recovered_error_skip_unverified_gate
         assert incomplete_2[0]["code"] == "WORKBENCH_PAGE_READ_UNVERIFIED"
 
         # Case 3: primary enterprise tab browser_type still triggers pending_operations + WORKBENCH_PAGE_READ_UNVERIFIED.
+        bridge._sessions[base_payload["wb_session_id"]].planner_model = None
         incomplete_3 = []
         async for frame in bridge.stream_turn({**base_payload, "user_prompt": "在当前政务页面输入测试内容"}):
             if frame.startswith("event: turn.incomplete"):
@@ -951,3 +955,223 @@ async def test_temporary_sandbox_typing_and_recovered_error_skip_unverified_gate
         assert incomplete_3[0]["pending_operations"][0]["tool"] == "browser_type"
     finally:
         await bridge._destroy_session(base_payload["wb_session_id"])
+
+
+async def test_canonical_cards_use_target_loop_guard_isolates_buttons_and_handoff_guards(tmp_path, monkeypatch):
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    cards = wb.WorkbenchRuntimeBridge._build_canonical_browser_cards("workbench_browser")
+    assert "target" in cards["browser_click"].input_params["required"]
+    assert "ref" not in cards["browser_click"].input_params["required"]
+    assert "target" in cards["browser_type"].input_params["required"]
+    assert "target" in cards["browser_select_option"].input_params["required"]
+
+    temp_tab = "tab_" + "b" * 32
+    seen_calls: list[tuple[str, dict]] = []
+
+    class FakeClient:
+        async def connect(self, *, timeout=None):
+            return True
+
+        async def disconnect(self, *, timeout=None):
+            return None
+
+        async def call_tool(self, name, arguments, *, timeout=None):
+            seen_calls.append((name, dict(arguments)))
+            if arguments.get("element") == "获取凭证" and len(seen_calls) <= 5:
+                return SimpleNamespace(success=False, content="WORKBENCH_TARGET_UNVERIFIED")
+            return SimpleNamespace(success=True, content=f"clicked:{arguments.get('element')}:{arguments.get('target')}")
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=tmp_path,
+        app_id="gov",
+        app_name="政务数据协同平台",
+        exec_mode="guided_auto",
+        allowed_origins=["https://gov.example.test"],
+    )
+    collector.read_target_tabs[temp_tab] = ""
+    collector.temporary_tab_origins[temp_tab] = ["https://shop.yingdao.com"]
+    pool = WorkbenchBrowserPool(
+        None,
+        collector,
+        lambda tid, app_id, origins: SimpleNamespace(params={"env": {}}),
+        client_factory=lambda _cfg: FakeClient(),
+    )
+
+    # 1) Legacy `ref` is normalized to `target`, and 5 failures on "获取凭证" trip STAGNATION_LIMIT_REACHED.
+    for i in range(5):
+        res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "element": "获取凭证", "ref": f"e{50 + i}"})
+    assert "STAGNATION_LIMIT_REACHED" in str(res)
+    assert all("target" in call_args and "ref" not in call_args for _, call_args in seen_calls)
+
+    # 2) Clicking a DIFFERENT button ("登录按钮") is NOT blocked by "获取凭证" stagnation!
+    login_res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "element": "登录按钮", "ref": "e63"})
+    assert login_res.success is True
+    assert "clicked:登录按钮:e63" in str(login_res.content)
+
+    # 3) Resetting loop guard after human handoff unblocks "获取凭证" too.
+    pool.reset_loop_guard(temp_tab)
+    retry_res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "element": "获取凭证", "target": "e70"})
+    assert retry_res.success is True
+
+
+async def test_external_web_data_pipeline_permissions_handoff_pagination_block_and_temp_dataset_auth(tmp_path, monkeypatch):
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+    from jiuwenswarm.genesis_workbench.runtime_execution import ExecutionSession
+
+    primary, opened = ["tab_" + ch * 32 for ch in ("a", "c")]
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workspace_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "_resolve_read_targets", lambda *_: {"gov": ["https://gov.example.test"]})
+    monkeypatch.setattr(wb, "_list_catalog_apps", lambda *_: ([], {}, {}))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+    monkeypatch.setattr(bridge, "_build_model", object)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://localhost:9222")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://localhost:9000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", "{}")
+    monkeypatch.delenv("JIUWENSWARM_BROWSER_FORCE_MANAGED", raising=False)
+
+    checks: dict[str, object] = {}
+
+    class BrowserClient:
+        def __init__(self, config):
+            self.tab_id = config.params["env"]["PLAYWRIGHT_MCP_SESSION_ID"].removeprefix("workbench:")
+
+        async def connect(self, *, timeout):
+            return True
+
+        async def disconnect(self, *, timeout):
+            return None
+
+        async def list_tools(self, *, timeout):
+            return [
+                McpToolCard(
+                    name=name,
+                    server_name="workbench_browser",
+                    description=name,
+                    input_params={"type": "object", "properties": {}, "additionalProperties": True},
+                )
+                for name in ("browser_snapshot", "browser_click", "workbench_frame_click")
+            ]
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            return f"ok:{self.tab_id}:{tool_name}"
+
+    monkeypatch.setattr(clients, "BrowserMoveStdioClient", BrowserClient)
+
+    def create_agent(_model, *, tools, rails, **_kwargs):
+        registered = {tool.card.name: tool for tool in tools}
+        hook_rail = next(r for r in rails if hasattr(r, "before_tool_call"))
+
+        async def check_allowed(name, args):
+            inputs_obj = ToolCallInputs(tool_name=name, tool_args=args, tool_call=SimpleNamespace(id=f"c_{name}"))
+            ctx = SimpleNamespace(inputs=inputs_obj, extra={})
+            await hook_rail.before_tool_call(ctx)
+            return not ctx.extra.get("_skip_tool", False)
+
+        async def stream(inputs):
+            checks["query"] = inputs["query"]
+            open_res = json.loads(
+                await registered["workbench_open_tab"].invoke(
+                    {"target": {"kind": "url", "url": "https://shop.yingdao.com/"}, "activate": True},
+                )
+            )
+            tid = open_res["tab_id"]
+
+            # 1) Pagination handoff MUST be rejected with USE_AUTO_PAGINATION_COLLECTOR.
+            checks["pagination_handoff"] = json.loads(
+                await registered["workbench_request_human_handoff"].invoke(
+                    {"tab_id": tid, "title": "请点击下一页", "reason": "请帮我点击第2页加载订单列表"},
+                )
+            )
+
+            # 2) External data tools MUST be permitted for temp tab `tid`, NOT for primary enterprise tab `primary`.
+            checks["capture_temp_allowed"] = await check_allowed(
+                "workbench_capture_visible_table", {"tab_id": tid, "dataset_name": "订单", "collect_all_pages": True},
+            )
+            checks["capture_primary_allowed"] = await check_allowed(
+                "workbench_capture_visible_table", {"tab_id": primary, "dataset_name": "政务", "collect_all_pages": True},
+            )
+            checks["chart_allowed"] = await check_allowed("workbench_render_chart", {"dataset_id": "ds_test"})
+
+            # 3) Temporary-tab dataset authorization succeeds for authorized temp origin and fails for foreign origin.
+            entry = bridge._sessions["wb_ext_data_pipeline_session"]
+            temp_meta, _, _ = save_dataset(
+                entry.session_dir,
+                json.dumps([{"order_id": "1", "status": "已付款", "amount": 100}], ensure_ascii=False),
+                name="订单",
+                source_app_id="temporary",
+                source_url="https://shop.yingdao.com/orders",
+                pages_fetched=1,
+                source_tab_id=tid,
+                source_kind="visible_table",
+            )
+            await entry.collector.authorize_dataset_sources([temp_meta["dataset_id"]])
+            checks["temp_ds_authorized"] = True
+
+            evil_meta, _, _ = save_dataset(
+                entry.session_dir,
+                json.dumps([{"order_id": "2"}], ensure_ascii=False),
+                name="非法来源",
+                source_app_id="temporary",
+                source_url="https://unauthorized.example.com/orders",
+                pages_fetched=1,
+                source_tab_id=tid,
+                source_kind="visible_table",
+            )
+            try:
+                await entry.collector.authorize_dataset_sources([evil_meta["dataset_id"]])
+                checks["evil_ds_blocked"] = False
+            except wb.WorkbenchError as exc:
+                checks["evil_ds_blocked"] = exc.code == "WORKBENCH_PERMISSION_CHANGED"
+
+            yield {"type": "answer", "payload": {"content": "已完成分析与图表"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(wb, "create_deep_agent", create_agent)
+    admitted = ExecutionSession(
+        session_id="wb_ext_data_pipeline_session",
+        directory=tmp_path / "profile" / "workbench_sessions" / "wb_ext_data_pipeline_session",
+        binding={
+            "session_instance_id": "inst_ext_data_1",
+            "app_id": "gov",
+            "mode": "guided_auto",
+            "context_tab_id": primary,
+            "agent_id": "general",
+            "owner_key": "local-test",
+        },
+        origins=["https://gov.example.test"],
+    )
+    admitted.directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bridge.execution, "authorize", lambda *_a, **_kw: admitted)
+    payload = {
+        "wb_session_id": "wb_ext_data_pipeline_session",
+        "mode": "guided_auto",
+        "app_id": "gov",
+        "context_tab_id": primary,
+        "_admitted_session": admitted,
+        "user_prompt": "打开 https://shop.yingdao.com/ 打开订单管理菜单，分析下里面的数据，图表展示，保证统计分页的全部数据",
+    }
+    try:
+        async for frame in bridge.stream_turn(payload):
+            if frame.startswith("event: browser.open.requested"):
+                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
+                assert await bridge.complete_tab_open(wb.TabOpenReceipt.model_validate({
+                    **{k: data[k] for k in ("wb_session_id", "turn_id", "opening_id")},
+                    "tab_id": opened,
+                }))
+        assert "collect_all_pages=true" in str(checks["query"])
+        assert checks["pagination_handoff"]["ok"] is False
+        assert checks["pagination_handoff"]["code"] == "USE_AUTO_PAGINATION_COLLECTOR"
+        assert checks["capture_temp_allowed"] is True
+        assert checks["capture_primary_allowed"] is False
+        assert checks["chart_allowed"] is True
+        assert checks["temp_ds_authorized"] is True
+        assert checks["evil_ds_blocked"] is True
+    finally:
+        await bridge._destroy_session(payload["wb_session_id"])

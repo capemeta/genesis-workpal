@@ -11,6 +11,8 @@ const LOCAL_STATE_DIRNAME = 'workpal-updates';
 const LOCAL_STATE_FILENAME = 'state.json';
 const RECOVERY_GUIDE_REF = 'workpal-update-recovery';
 const CHECK_PATH = '/api/v1/client-updates/check';
+const DEFAULT_NEXT_CHECK_SECONDS = 21600;
+const MIN_NEXT_CHECK_SECONDS = 300;
 const ALLOWED_ACTIONS = new Set(['none', 'open_portal', 'show_recovery']);
 const ALLOWED_DIRECT_ACTIONS = new Set([
   'none', 'open_portal', 'show_recovery', 'download', 'use_package_manager', 'wait_window', 'contact_it',
@@ -58,7 +60,28 @@ function writeLocalState(userDataDir, fs, patch) {
   return next;
 }
 
-function normalizeConfiguredUrl(value, { allowLocalHttp = false } = {}) {
+function ensureInstallInstanceId(userDataDir, fs, nodeCrypto) {
+  const dir = path.join(String(userDataDir), LOCAL_STATE_DIRNAME);
+  const filePath = path.join(dir, 'instance-id.txt');
+  try {
+    const existing = String(fs.readFileSync(filePath, 'utf8') || '').trim();
+    if (existing) return existing;
+  } catch {
+    // 首次启动按安装实例生成稳定随机 UUID，不采集硬件序列号
+  }
+  const generated = typeof nodeCrypto.randomUUID === 'function' ? nodeCrypto.randomUUID() : `inst-${Date.now()}`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, generated);
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // ignore
+  }
+  return generated;
+}
+
+function normalizeConfiguredUrl(value, { allowLocalHttp = false, allowPrivateHttp = false } = {}) {
   if (typeof value !== 'string' || !value.trim()) return '';
   let parsed;
   try {
@@ -68,7 +91,8 @@ function normalizeConfiguredUrl(value, { allowLocalHttp = false } = {}) {
   }
   const host = parsed.hostname.toLowerCase();
   const local = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-  if (parsed.protocol !== 'https:' && !(allowLocalHttp && parsed.protocol === 'http:' && local)) return '';
+  const httpAllowed = parsed.protocol === 'http:' && (allowPrivateHttp || (allowLocalHttp && local));
+  if (parsed.protocol !== 'https:' && !httpAllowed) return '';
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return '';
   return parsed.toString().replace(/\/+$/, '');
 }
@@ -93,6 +117,8 @@ function sanitizeTarget(raw) {
       ? raw.required_free_bytes
       : null,
     metadata_ref: typeof raw.metadata_ref === 'string' ? raw.metadata_ref : '',
+    manifest_url: typeof raw.manifest_url === 'string' ? raw.manifest_url : '',
+    tuf_metadata_base_url: typeof raw.tuf_metadata_base_url === 'string' ? raw.tuf_metadata_base_url : '',
     publisher_ref: typeof raw.publisher_ref === 'string' ? raw.publisher_ref : '',
   };
 }
@@ -108,16 +134,26 @@ function createWorkpalUpdates(options = {}) {
   const openExternal = typeof options.openExternal === 'function' ? options.openExternal : null;
   const nowFn = typeof options.now === 'function' ? options.now : () => new Date();
   const timeoutMs = Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 10000;
+  const allowLocalHttp = options.allowLocalHttp === true;
+  const allowPrivateHttp = options.allowPrivateHttp === true;
   // 安全关闭自动更新的默认开关：未显式启用时服务端即使返回 download 也不执行，仅保留手工门户。
   const autoUpdateEnabled = options.autoUpdateEnabled === true;
-  const apiBaseUrl = normalizeConfiguredUrl(options.apiBaseUrl);
-  const portalUrl = normalizeConfiguredUrl(options.portalUrl);
+  const apiBaseUrl = normalizeConfiguredUrl(options.apiBaseUrl, { allowLocalHttp, allowPrivateHttp });
+  const portalUrl = normalizeConfiguredUrl(options.portalUrl, { allowLocalHttp, allowPrivateHttp });
+  const getAuthToken = typeof options.getAuthToken === 'function' ? options.getAuthToken : null;
+  const hasActiveTasks = typeof options.hasActiveTasks === 'function' ? options.hasActiveTasks : null;
 
   let lastCheck = null;
   let checking = false;
   let deferred = false;
   let accountSubject = '';
   let lastAttempt = null;
+  let downloadProgress = null;
+  let startupHealth = null;
+  let pollTimer = null;
+  let backoffMultiplier = 1;
+  const listeners = new Set();
+
   const directBridge = options.directBridge && typeof options.directBridge === 'object' ? options.directBridge : null;
   const verificationConfig = options.verificationConfig && typeof options.verificationConfig === 'object'
     ? options.verificationConfig
@@ -125,6 +161,24 @@ function createWorkpalUpdates(options = {}) {
   const packageManagerVerifier = typeof options.packageManagerVerifier === 'function'
     ? options.packageManagerVerifier
     : null;
+
+  function notify() {
+    if (listeners.size === 0) return;
+    const snapshot = getState();
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // 单个订阅方异常不影响其他监听者
+      }
+    }
+  }
+
+  function subscribe(listener) {
+    if (typeof listener !== 'function') return () => {};
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
 
   function directStateDir() {
     if (!userDataDir) return '';
@@ -180,14 +234,23 @@ function createWorkpalUpdates(options = {}) {
     const persistedWarnings = persisted && Array.isArray(persisted.warnings)
       ? persisted.warnings.filter(item => typeof item === 'string' && item)
       : [];
+    const stage = persisted && typeof persisted.stage === 'string' ? persisted.stage : lastAttempt.stage || 'failed';
     return {
       attempt_id: lastAttempt.attempt_id,
-      stage: persisted && typeof persisted.stage === 'string' ? persisted.stage : lastAttempt.stage || 'failed',
+      stage,
       failure_category: persisted && typeof persisted.failure_category === 'string'
         ? persisted.failure_category
         : lastAttempt.failure_category || '',
       signature_status: persisted && typeof persisted.signature_status === 'string' ? persisted.signature_status : '',
       warnings: persistedWarnings,
+      progress: stage === 'downloading' && downloadProgress && downloadProgress.attempt_id === lastAttempt.attempt_id
+        ? {
+            downloaded: downloadProgress.downloaded,
+            total: downloadProgress.total,
+            percent: downloadProgress.percent,
+            speed_bps: downloadProgress.speed_bps,
+          }
+        : null,
     };
   }
 
@@ -361,6 +424,7 @@ function createWorkpalUpdates(options = {}) {
       localState: readLocalState(userDataDir),
       signing: signingPolicy(),
       attempt: attemptView(),
+      startupHealth,
       capabilities: {
         check: Boolean(apiBaseUrl),
         download: Boolean(apiBaseUrl && autoUpdateEnabled && directBridge && typeof directBridge.download === 'function'),
@@ -377,7 +441,22 @@ function createWorkpalUpdates(options = {}) {
   function finishWith(check) {
     checking = false;
     applyCheck(check);
-    return getState();
+    const snapshot = getState();
+    notify();
+    return snapshot;
+  }
+
+  async function resolveBearerToken(minTtlSeconds = 60) {
+    if (!getAuthToken) return { ok: false, token: '', reason: 'AUTH_UNAVAILABLE' };
+    try {
+      const result = await getAuthToken({ minTtlSeconds });
+      if (result && result.ok === true && typeof result.access_token === 'string' && result.access_token.trim()) {
+        return { ok: true, token: result.access_token.trim(), reason: '' };
+      }
+      return { ok: false, token: '', reason: (result && result.reason) || 'ENTERPRISE_AUTH_REQUIRED' };
+    } catch {
+      return { ok: false, token: '', reason: 'AUTH_UNAVAILABLE' };
+    }
   }
 
   async function check() {
@@ -390,7 +469,9 @@ function createWorkpalUpdates(options = {}) {
     if (online === false) {
       lastCheck = null;
       deferred = false;
-      return getState();
+      const snap = getState();
+      notify();
+      return snap;
     }
     if (!apiBaseUrl || !fetchImpl) {
       return finishWith(recoveryCheck('UPDATE_SERVICE_NOT_CONFIGURED'));
@@ -403,6 +484,14 @@ function createWorkpalUpdates(options = {}) {
     }
     if (!platform || typeof platform !== 'object') {
       return finishWith(recoveryCheck('PLATFORM_UNVERIFIED'));
+    }
+    const instanceId = userDataDir ? ensureInstallInstanceId(userDataDir, fs, nodeCrypto) : '';
+    const headers = { accept: 'application/json', 'content-type': 'application/json' };
+    if (identity.edition === 'enterprise') {
+      const auth = await resolveBearerToken(60);
+      if (auth.ok && auth.token) {
+        headers.authorization = `Bearer ${auth.token}`;
+      }
     }
     const payload = {
       schema_version: 1,
@@ -420,29 +509,38 @@ function createWorkpalUpdates(options = {}) {
       install_scope: identity.install_scope,
       update_method: identity.update_method,
       platform,
+      ...(instanceId ? { device_key: instanceId, install_instance_id: instanceId } : {}),
     };
     checking = true;
+    notify();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetchImpl(`${apiBaseUrl}${CHECK_PATH}`, {
         method: 'POST',
-        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
         redirect: 'error',
       });
       if (!response || typeof response.status !== 'number') {
+        backoffMultiplier = Math.min(backoffMultiplier * 2, 8);
         return finishWith(recoveryCheck('UPDATE_SERVICE_UNREACHABLE'));
       }
       if (!response.ok) {
-        const reason = response.status === 429
-          ? 'RATE_LIMITED'
-          : response.status === 503
-            ? 'SERVICE_UNAVAILABLE'
-            : 'UPDATE_REQUEST_REJECTED';
+        if (response.status === 429 || response.status === 503) {
+          backoffMultiplier = Math.min(backoffMultiplier * 2, 8);
+        }
+        const reason = response.status === 401
+          ? 'ENTERPRISE_AUTH_REQUIRED'
+          : response.status === 429
+            ? 'RATE_LIMITED'
+            : response.status === 503
+              ? 'SERVICE_UNAVAILABLE'
+              : 'UPDATE_REQUEST_REJECTED';
         return finishWith(recoveryCheck(reason));
       }
+      backoffMultiplier = 1;
       let document;
       try {
         document = await response.json();
@@ -464,6 +562,9 @@ function createWorkpalUpdates(options = {}) {
       if (action === 'download' && !autoUpdateEnabled) {
         return finishWith(recoveryCheck('UPDATE_PATH_UNSUPPORTED'));
       }
+      const nextCheckSeconds = Number.isInteger(document.next_check_seconds) && document.next_check_seconds > 0
+        ? document.next_check_seconds
+        : null;
       if (decision === 'current') {
         if (action !== 'none') {
           return finishWith(recoveryCheck('UPDATE_RESPONSE_INVALID'));
@@ -474,6 +575,7 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
+          next_check_seconds: nextCheckSeconds,
           target: null,
         });
       }
@@ -484,6 +586,7 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: typeof document.guide_ref === 'string' ? document.guide_ref : RECOVERY_GUIDE_REF,
           checked_at: nowFn().toISOString(),
+          next_check_seconds: nextCheckSeconds,
           target: null,
         });
       }
@@ -494,7 +597,7 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
-          next_check_seconds: Number.isInteger(document.next_check_seconds) ? document.next_check_seconds : null,
+          next_check_seconds: nextCheckSeconds,
           deadline: typeof document.deadline === 'string' ? document.deadline : null,
           target: null,
         });
@@ -507,6 +610,7 @@ function createWorkpalUpdates(options = {}) {
           guide_ref: typeof document.guide_ref === 'string' ? document.guide_ref : RECOVERY_GUIDE_REF,
           checked_at: nowFn().toISOString(),
           deadline: typeof document.deadline === 'string' ? document.deadline : null,
+          next_check_seconds: nextCheckSeconds,
           target: null,
         });
       }
@@ -518,6 +622,7 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: typeof document.guide_ref === 'string' ? document.guide_ref : RECOVERY_GUIDE_REF,
           checked_at: nowFn().toISOString(),
+          next_check_seconds: nextCheckSeconds,
           target: null,
         });
       }
@@ -557,6 +662,7 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
+          next_check_seconds: nextCheckSeconds,
           target: pmTarget,
         });
       }
@@ -571,6 +677,8 @@ function createWorkpalUpdates(options = {}) {
           reason,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
+          next_check_seconds: nextCheckSeconds,
+          deadline: typeof document.deadline === 'string' ? document.deadline : null,
           target,
           decision_ref: decisionRef,
           expires_at: typeof document.expires_at === 'string' ? document.expires_at : '',
@@ -579,17 +687,19 @@ function createWorkpalUpdates(options = {}) {
       if (action !== 'open_portal' || !target) {
         return finishWith(recoveryCheck('UPDATE_RESPONSE_INVALID'));
       }
-      // handoff_ref 只保存在主进程内部，不暴露给渲染层或 URL。
       return finishWith({
         decision,
         action: 'open_portal',
         reason,
         guide_ref: '',
         checked_at: nowFn().toISOString(),
+        next_check_seconds: nextCheckSeconds,
+        deadline: typeof document.deadline === 'string' ? document.deadline : null,
         target,
         handoff_ref: typeof document.handoff_ref === 'string' ? document.handoff_ref : '',
       });
     } catch {
+      backoffMultiplier = Math.min(backoffMultiplier * 2, 8);
       return finishWith(recoveryCheck(online === false ? 'OFFLINE' : 'UPDATE_SERVICE_UNREACHABLE'));
     } finally {
       clearTimeout(timer);
@@ -603,6 +713,7 @@ function createWorkpalUpdates(options = {}) {
       return { ok: false, reason: 'NO_MANUAL_UPGRADE' };
     }
     try {
+      // 不将本机版本或引用拼接到 URL/浏览器历史，只打开受审门户原始地址
       await openExternal(portalUrl);
       return { ok: true, reason: '' };
     } catch {
@@ -621,11 +732,13 @@ function createWorkpalUpdates(options = {}) {
   }
 
   async function defer() {
-    if (lastCheck && lastCheck.action === 'open_portal') {
+    if (lastCheck && (lastCheck.action === 'open_portal' || lastCheck.action === 'download')) {
       deferred = true;
       writeLocalState(userDataDir, fs, { last_attempt_stage: 'deferred', last_failure_category: '' });
     }
-    return getState();
+    const snap = getState();
+    notify();
+    return snap;
   }
 
   async function download() {
@@ -636,13 +749,18 @@ function createWorkpalUpdates(options = {}) {
       return { ok: false, reason: 'NO_DIRECT_UPDATE', state: getState() };
     }
     if (!userDataDir) return { ok: false, reason: 'ATTEMPT_LOG_UNAVAILABLE', state: getState() };
+    const identity = loadInstallIdentity({ installDir, fsSync: fs, crypto: nodeCrypto }).identity;
+    let authToken = '';
+    if (identity.edition === 'enterprise') {
+      const auth = await resolveBearerToken(120);
+      if (!auth.ok || !auth.token) {
+        return { ok: false, reason: 'ENTERPRISE_AUTH_REQUIRED', state: getState() };
+      }
+      authToken = auth.token;
+    }
     const attemptId = crypto.randomUUID();
     const stateDir = directStateDir();
-    const identity = loadInstallIdentity({ installDir, fsSync: fs, crypto: nodeCrypto }).identity;
     const tufOptions = verificationConfig.tuf && typeof verificationConfig.tuf === 'object' ? verificationConfig.tuf : {};
-    const windowsOptions = verificationConfig.windows && typeof verificationConfig.windows === 'object'
-      ? verificationConfig.windows
-      : {};
     const expected = {
       installed_build_no: identity.build_no,
       target_key: lastCheck.target.target_key,
@@ -662,6 +780,44 @@ function createWorkpalUpdates(options = {}) {
       native_version: lastCheck.target.native_version,
     };
     const windowsPolicy = signingPolicy();
+    const resolvedManifestUrl = lastCheck.target.manifest_url
+      ? (lastCheck.target.manifest_url.startsWith('http')
+          ? lastCheck.target.manifest_url
+          : `${apiBaseUrl}${lastCheck.target.manifest_url}`)
+      : '';
+    const rawTargetTuf = typeof lastCheck.target.tuf_metadata_base_url === 'string'
+      ? lastCheck.target.tuf_metadata_base_url.trim()
+      : '';
+    let resolvedTufBaseUrl = tufOptions.metadata_base_url || '';
+    if (!resolvedTufBaseUrl && rawTargetTuf) {
+      resolvedTufBaseUrl = rawTargetTuf.startsWith('http')
+        ? rawTargetTuf
+        : `${apiBaseUrl}${rawTargetTuf.startsWith('/') ? '' : '/'}${rawTargetTuf}`;
+    }
+    if (!resolvedTufBaseUrl && apiBaseUrl && lastCheck.target.metadata_ref) {
+      resolvedTufBaseUrl = `${apiBaseUrl}/api/v1/client-updates/repositories/${encodeURIComponent(lastCheck.target.metadata_ref)}/metadata`;
+    }
+    const verificationPayload = {
+      tuf: {
+        metadata_dir: tufOptions.metadata_dir || path.join(directStateDir(), 'tuf-metadata'),
+        metadata_base_url: resolvedTufBaseUrl,
+        bootstrap_root_path: tufOptions.bootstrap_root_path || '',
+        target_path: tufOptions.target_path || '',
+        expected,
+      },
+      windows: {
+        publisher: windowsPolicy.expected_publisher,
+        require_signature: windowsPolicy.require_signature,
+      },
+    };
+    if (resolvedManifestUrl) {
+      verificationPayload.manifest = {
+        manifest_url: resolvedManifestUrl,
+        trust_path: path.join(String(installDir), 'trust.json'),
+        seq_state_path: path.join(directStateDir(), 'manifest-seq.json'),
+        expected,
+      };
+    }
     const attempt = {
       schema_version: 1,
       attempt_id: attemptId,
@@ -673,19 +829,7 @@ function createWorkpalUpdates(options = {}) {
       from_build_no: identity.build_no,
       artifact_id: lastCheck.target.artifact_id,
       decision_ref: lastCheck.decision_ref,
-      verification: {
-        tuf: {
-          metadata_dir: tufOptions.metadata_dir || path.join(directStateDir(), 'tuf-metadata'),
-          metadata_base_url: tufOptions.metadata_base_url || '',
-          bootstrap_root_path: tufOptions.bootstrap_root_path || '',
-          target_path: tufOptions.target_path || '',
-          expected,
-        },
-        windows: {
-          publisher: windowsPolicy.expected_publisher,
-          require_signature: windowsPolicy.require_signature,
-        },
-      },
+      verification: verificationPayload,
       signature_status: '',
       warnings: [],
       failure_category: '',
@@ -694,8 +838,27 @@ function createWorkpalUpdates(options = {}) {
     };
     if (!writeAttempt(attempt)) return { ok: false, reason: 'ATTEMPT_LOG_UNAVAILABLE', state: getState() };
     lastAttempt = { attempt_id: attemptId, stage: 'downloading', failure_category: '' };
+    downloadProgress = { attempt_id: attemptId, downloaded: 0, total: 0, percent: 0, speed_bps: 0 };
+    notify();
     try {
-      const result = await directBridge.download({ stateDir, attemptId, apiBaseUrl });
+      const result = await directBridge.download({
+        stateDir,
+        attemptId,
+        apiBaseUrl,
+        authToken,
+        onProgress: progress => {
+          if (!progress || typeof progress !== 'object') return;
+          downloadProgress = {
+            attempt_id: attemptId,
+            downloaded: Number(progress.downloaded) || 0,
+            total: Number(progress.total) || 0,
+            percent: Math.max(0, Math.min(100, Number(progress.percent) || 0)),
+            speed_bps: Number(progress.speed_bps) || 0,
+          };
+          notify();
+        },
+      });
+      downloadProgress = null;
       const persisted = readAttempt(attemptId);
       lastAttempt = {
         attempt_id: attemptId,
@@ -704,10 +867,15 @@ function createWorkpalUpdates(options = {}) {
           ? persisted.failure_category
           : (result && result.code) || '',
       };
-      return { ok: Boolean(result && result.ok !== false && lastAttempt.stage === 'verified'), reason: lastAttempt.failure_category || '', state: getState() };
+      const snap = getState();
+      notify();
+      return { ok: Boolean(result && result.ok !== false && lastAttempt.stage === 'verified'), reason: lastAttempt.failure_category || '', state: snap };
     } catch {
+      downloadProgress = null;
       lastAttempt = { attempt_id: attemptId, stage: 'failed', failure_category: 'UPDATE_HELPER_FAILED' };
-      return { ok: false, reason: 'UPDATE_HELPER_FAILED', state: getState() };
+      const snap = getState();
+      notify();
+      return { ok: false, reason: 'UPDATE_HELPER_FAILED', state: snap };
     }
   }
 
@@ -722,10 +890,33 @@ function createWorkpalUpdates(options = {}) {
     if (!persisted || persisted.stage !== 'verified') {
       return { ok: false, reason: 'ATTEMPT_NOT_READY', state: getState() };
     }
+    // 活跃任务门禁：运行中任务未安全停靠前禁止强制退出交接
+    if (hasActiveTasks) {
+      try {
+        if (await hasActiveTasks()) {
+          return { ok: false, reason: 'TASKS_ACTIVE', state: getState() };
+        }
+      } catch {
+        return { ok: false, reason: 'TASKS_ACTIVE', state: getState() };
+      }
+    }
+    // 企业版交接前 180s Token 寿命门禁：临期必须先静默刷新，失败不关闭应用
+    const identity = loadInstallIdentity({ installDir, fsSync: fs, crypto: nodeCrypto }).identity;
+    let authToken = '';
+    if (identity.edition === 'enterprise') {
+      const auth = await resolveBearerToken(180);
+      if (!auth.ok || !auth.token) {
+        return { ok: false, reason: 'ENTERPRISE_AUTH_REQUIRED', state: getState() };
+      }
+      authToken = auth.token;
+    }
     try {
       const result = await directBridge.install({
-        stateDir: directStateDir(), attemptId, apiBaseUrl,
+        stateDir: directStateDir(),
+        attemptId,
+        apiBaseUrl,
         installedBuildNo: Number(persisted.from_build_no),
+        authToken,
       });
       const updated = readAttempt(attemptId);
       lastAttempt = {
@@ -735,10 +926,14 @@ function createWorkpalUpdates(options = {}) {
           ? updated.failure_category
           : (result && result.code) || '',
       };
-      return { ok: Boolean(result && result.ok !== false), reason: lastAttempt.failure_category || '', state: getState() };
+      const snap = getState();
+      notify();
+      return { ok: Boolean(result && result.ok !== false), reason: lastAttempt.failure_category || '', state: snap };
     } catch {
       lastAttempt = { attempt_id: attemptId, stage: 'failed', failure_category: 'UPDATE_HELPER_FAILED' };
-      return { ok: false, reason: 'UPDATE_HELPER_FAILED', state: getState() };
+      const snap = getState();
+      notify();
+      return { ok: false, reason: 'UPDATE_HELPER_FAILED', state: snap };
     }
   }
 
@@ -752,8 +947,75 @@ function createWorkpalUpdates(options = {}) {
       return { ok: false, reason: 'ATTEMPT_HANDED_OFF', state: getState() };
     }
     writeAttempt({ ...persisted, stage: 'cancelled', failure_category: 'USER_CANCELLED', updated_at: nowFn().toISOString() });
+    downloadProgress = null;
     lastAttempt = { attempt_id: attemptId, stage: 'cancelled', failure_category: 'USER_CANCELLED' };
-    return { ok: true, reason: '', state: getState() };
+    const snap = getState();
+    notify();
+    return { ok: true, reason: '', state: snap };
+  }
+
+  async function observeStartupHealth(healthFlags = {}) {
+    if (!userDataDir || !directBridge || typeof directBridge.observeHealth !== 'function') {
+      return null;
+    }
+    try {
+      const result = await directBridge.observeHealth({
+        stateDir: directStateDir(),
+        installDir,
+        servicesHealthy: healthFlags.servicesHealthy !== false,
+        migrationComplete: healthFlags.migrationComplete !== false,
+        dataReadable: healthFlags.dataReadable !== false,
+      });
+      if (result && Array.isArray(result.evaluated) && result.evaluated.length > 0) {
+        const latest = result.evaluated[result.evaluated.length - 1];
+        startupHealth = {
+          attempt_id: String(latest.attempt_id || ''),
+          stage: String(latest.stage || ''),
+          failure_category: String(latest.failure_category || ''),
+          health_blockers: Array.isArray(latest.health_blockers) ? latest.health_blockers : [],
+          build_no: Number(latest.build_no) || 0,
+        };
+        writeLocalState(userDataDir, fs, {
+          last_known_build_no: startupHealth.stage === 'healthy' ? startupHealth.build_no : undefined,
+          last_attempt_stage: startupHealth.stage,
+          last_failure_category: startupHealth.failure_category,
+        });
+        notify();
+      }
+      return startupHealth;
+    } catch {
+      return null;
+    }
+  }
+
+  function scheduleNextPoll(delayMs) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      await check();
+      const baseSec = (lastCheck && Number.isInteger(lastCheck.next_check_seconds) && lastCheck.next_check_seconds > 0)
+        ? Math.max(MIN_NEXT_CHECK_SECONDS, lastCheck.next_check_seconds)
+        : DEFAULT_NEXT_CHECK_SECONDS;
+      const nextMs = Math.min(baseSec * backoffMultiplier, 86400) * 1000;
+      scheduleNextPoll(nextMs);
+    }, delayMs);
+    if (typeof pollTimer.unref === 'function') pollTimer.unref();
+  }
+
+  function startBackgroundPolling({ initialDelayMs } = {}) {
+    if (!apiBaseUrl) return;
+    stopBackgroundPolling();
+    const jitterMs = Number.isInteger(initialDelayMs) && initialDelayMs >= 0
+      ? initialDelayMs
+      : 30000 + Math.floor(Math.random() * 90000);
+    scheduleNextPoll(jitterMs);
+  }
+
+  function stopBackgroundPolling() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
   }
 
   function setAccountContext(subject) {
@@ -762,13 +1024,29 @@ function createWorkpalUpdates(options = {}) {
     if (accountSubject && accountSubject !== next) {
       lastCheck = null;
       deferred = false;
+      downloadProgress = null;
       writeLocalState(userDataDir, fs, { last_attempt_stage: '', last_failure_category: '' });
+      notify();
     }
     accountSubject = next;
     return getState();
   }
 
-  return Object.freeze({ getState, check, openPortal, openRecovery, defer, download, install, cancel, setAccountContext });
+  return Object.freeze({
+    getState,
+    check,
+    openPortal,
+    openRecovery,
+    defer,
+    download,
+    install,
+    cancel,
+    setAccountContext,
+    subscribe,
+    observeStartupHealth,
+    startBackgroundPolling,
+    stopBackgroundPolling,
+  });
 }
 
 module.exports = {

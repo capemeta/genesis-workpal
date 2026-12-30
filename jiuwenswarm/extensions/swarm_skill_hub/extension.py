@@ -74,8 +74,11 @@ def _config_value(key: str) -> Any:
 
 
 def default_source_config_from_env() -> SourceConfig:
-    """内置默认源配置（endpoint 来自扩展包 config.yaml；信任策略/白名单内聚 Provider）。"""
-    endpoint = str(_config_value("endpoint") or _DEFAULT_BASE_URL).strip()
+    """内置默认源配置（优先接入启元私有 Hub 策略；未配置私有源时回落扩展包 config.yaml）。"""
+    from jiuwenswarm.genesis_platform_hub import resolve_base_url
+
+    pkg_endpoint = str(_config_value("endpoint") or _DEFAULT_BASE_URL).strip()
+    endpoint = resolve_base_url(pkg_endpoint, default=_DEFAULT_BASE_URL)
     return SourceConfig(
         source_id=SWARM_SKILL_HUB_SOURCE_ID,
         provider_type=SWARM_SKILL_HUB_PROVIDER_TYPE,
@@ -113,7 +116,16 @@ def trust_policy_from_env() -> HubTrustPolicy:
 
 
 def default_download_allowed_hosts(endpoint: str, source_id: str) -> tuple[str, ...]:
-    """从扩展包 config.yaml 读下载白名单（内置默认源回落内置默认主机）。"""
+    """解析下载白名单：私有 Hub 模式下统一由 genesis_platform_hub 收口并剔除华为 OBS。"""
+    from jiuwenswarm.genesis_platform_hub import (
+        effective_download_hosts,
+        is_private_hub_configured,
+        private_hub_locked,
+    )
+
+    if private_hub_locked() or is_private_hub_configured():
+        return effective_download_hosts(extra_endpoint=endpoint)
+
     hosts: list[str] = []
     endpoint_host = (urlparse(str(endpoint or "").strip()).hostname or "").strip().lower()
     if endpoint_host:
@@ -151,10 +163,13 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
         return None
 
     def create_provider(self, config: SourceConfig) -> SkillSourceProvider:
+        from jiuwenswarm.genesis_platform_hub import allow_private_http, private_hub_locked, resolve_base_url
+
         endpoint = _resolve_endpoint_ref(config.endpoint_ref)
         if not endpoint:
-            # config.yaml 的 endpoint 是 URL，直接用；否则内置默认地址兜底。
+            # config.yaml 的 endpoint 是 URL，经私有 Hub 策略统一收口，防止回退公网默认地址。
             endpoint = str(config.endpoint_ref or "").strip() or _DEFAULT_BASE_URL
+        endpoint = resolve_base_url(endpoint, default=_DEFAULT_BASE_URL)
         display_name = (
             str(config.options.get("display_name") or "").strip() or "SwarmSkillHub"
         )
@@ -169,7 +184,7 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
             display_name=display_name,
             timeout=timeout,
             verify_ssl=config.verify_ssl,
-            allow_insecure_http=config.allow_insecure_http,
+            allow_insecure_http=bool(allow_private_http() or (not private_hub_locked() and config.allow_insecure_http)),
         )
         # 信任策略内聚 Provider：构造后从 config.yaml 注入验签策略，并显式声明
         # 下载主机白名单（注册时并入来源 download_policy）。

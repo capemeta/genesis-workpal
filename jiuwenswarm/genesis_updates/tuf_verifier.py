@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -17,6 +20,22 @@ from tuf.api.exceptions import (
     UnsignedMetadataError,
 )
 from tuf.ngclient import Updater
+from tuf.ngclient.fetcher import FetcherInterface
+
+from jiuwenswarm.genesis_env.loader import load_genesis_environment
+from jiuwenswarm.genesis_updates.transport import open_update_request
+
+
+class _PrivateUpdateFetcher(FetcherInterface):
+    """Keep TUF metadata and artifact requests on the same private transport."""
+
+    def _fetch(self, url: str) -> Iterator[bytes]:
+        try:
+            with open_update_request(urllib.request.Request(url), timeout=30) as response:
+                yield from iter(lambda: response.read(64 * 1024), b"")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise DownloadHTTPError("Failed to download private update metadata", exc.code) from exc
 
 
 class _NonAdminSafeUpdater(Updater):
@@ -143,6 +162,8 @@ def _refresh_target(
     }
     if fetcher is not None:
         updater_kwargs["fetcher"] = fetcher
+    elif load_genesis_environment(strict=True).is_private:
+        updater_kwargs["fetcher"] = _PrivateUpdateFetcher()
     if config is not None:
         updater_kwargs["config"] = config
     try:
@@ -269,6 +290,8 @@ def verify_tuf_update(
     }
     if fetcher is not None:
         updater_kwargs["fetcher"] = fetcher
+    elif load_genesis_environment(strict=True).is_private:
+        updater_kwargs["fetcher"] = _PrivateUpdateFetcher()
     if config is not None:
         updater_kwargs["config"] = config
     try:

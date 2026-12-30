@@ -167,8 +167,11 @@ def _discard_tempfiles(*paths) -> None:
 
 
 def _create_openai_client_for_audio():
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
     key = os.environ.get("AUDIO_API_KEY") or os.environ.get("API_KEY", "")
     base = os.environ.get("AUDIO_API_BASE") or os.environ.get("API_BASE", "")
+    base, key = resolve_genesis_proxy_credentials(base, key)
     return key, base, OpenAI(api_key=key, base_url=base) if key else None
 
 
@@ -244,6 +247,13 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
             # The download observed the cancellation and removed its own file.
             raise asyncio.CancelledError
 
+        from jiuwenswarm.genesis_models.proxy_headers import build_genesis_proxy_headers, is_genesis_proxy_url
+
+        if is_genesis_proxy_url(api_base) and os.path.getsize(target_path) > 12 * 1024 * 1024:
+            if cleanup_needed:
+                _discard_tempfiles(target_path)
+            return "[ERROR]: Audio file exceeds the 12 MB limit for Genesis Platform audio understanding."
+
         try:
             b64_data, fmt = _load_audio_as_base64(target_path)
             duration = _compute_audio_length_seconds(target_path)
@@ -262,8 +272,11 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
                 "Note: YouTube video URL is not supported."
             )
 
+        # Audio understanding traverses /v1/chat/completions, whose proxy claim purpose is "chat".
+        extra_headers = build_genesis_proxy_headers(api_base, target_model=audio_model, purpose="chat")
+        call_client = OpenAI(api_key=api_key, base_url=api_base, default_headers=extra_headers) if extra_headers else client
         resp = await asyncio.to_thread(
-            client.chat.completions.create,
+            call_client.chat.completions.create,
             model=audio_model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant specializing in audio analysis."},

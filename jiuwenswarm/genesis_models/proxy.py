@@ -68,6 +68,12 @@ def _normalize_content(content: Any) -> str | list[dict[str, Any]] | None:
                         if isinstance(raw_audio.get("format"), str) and raw_audio["format"].strip():
                             audio_payload["format"] = raw_audio["format"].strip()
                         parts.append({"type": "input_audio", "input_audio": audio_payload})
+                elif part_type == "video_url":
+                    raw_video = item.get("video_url")
+                    if isinstance(raw_video, dict) and isinstance(raw_video.get("url"), str) and raw_video["url"].strip():
+                        parts.append({"type": "video_url", "video_url": {"url": raw_video["url"].strip()}})
+                    elif isinstance(raw_video, str) and raw_video.strip():
+                        parts.append({"type": "video_url", "video_url": {"url": raw_video.strip()}})
             elif isinstance(item, str):
                 parts.append({"type": "text", "text": item})
         if parts:
@@ -271,6 +277,38 @@ class GenesisModelProxy:
             return refreshed.access_token
         return None
 
+    def _maybe_wakeup_governance(self, resp: httpx.Response, session: Any) -> None:
+        """Wake up Track A governance when Platform indicates tenant governance is now active."""
+        if resp.status_code != 403:
+            return
+        from jiuwenswarm.genesis_models.catalog import _extract_gateway_403_info
+
+        is_wakeup, _, _ = _extract_gateway_403_info(resp)
+        if not is_wakeup:
+            return
+        try:
+            gen = str(getattr(session, "login_generation", "") or "")
+            if hasattr(self._auth, "update_governance_metadata"):
+                if gen:
+                    self._auth.update_governance_metadata(
+                        gen,
+                        {"governance_session_mode": "verifying", "governance_pending": True},
+                    )
+                else:
+                    self._auth.update_governance_metadata(
+                        "",
+                        {"governance_session_mode": "verifying", "governance_pending": True},
+                        expected_identity=getattr(session, "auth_identity", None),
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from jiuwenswarm.genesis_governance.remote import notify_agent_session_changed
+
+            notify_agent_session_changed("wakeup")
+        except Exception:  # noqa: BLE001
+            pass
+
     def handle_models_list(self, handler: Any) -> None:
         if not self._authorize_local_caller(handler):
             _write_json(handler, 401, _openai_error_payload("unauthorized", "本机代理凭证无效", "authentication_error"))
@@ -284,19 +322,27 @@ class GenesisModelProxy:
 
         access_token = session.access_token
         url = prefer_ipv4_loopback(f"{cfg.platform_base_url.rstrip('/')}/api/model-gateway/v1/models")
+        model_headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+
+        managed, governance_headers, governance_error = managed_stream_headers()
+        if managed and governance_error:
+            _write_json(
+                handler,
+                403,
+                _openai_error_payload("governance_denied", "受管策略未就绪，无法获取模型目录", "permission_error"),
+            )
+            return
+        model_headers.update(governance_headers)
         try:
             with self._http_factory(min(cfg.http_timeout_seconds, 15.0)) as client:
-                resp = client.get(
-                    url,
-                    headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-                )
+                resp = client.get(url, headers=model_headers)
                 if resp.status_code == 401:
                     new_token = self._try_rotate_after_401(access_token, session.auth_identity)
                     if new_token:
-                        resp = client.get(
-                            url,
-                            headers={"Authorization": f"Bearer {new_token}", "Accept": "application/json"},
-                        )
+                        model_headers["Authorization"] = f"Bearer {new_token}"
+                        resp = client.get(url, headers=model_headers)
+            self._maybe_wakeup_governance(resp, session)
             body = resp.content
             handler.send_response(resp.status_code)
             handler.send_header("Content-Type", resp.headers.get("content-type", "application/json; charset=utf-8"))
@@ -345,6 +391,36 @@ class GenesisModelProxy:
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if is_stream else "application/json",
         }
+        from jiuwenswarm.genesis_governance.model_bridge import (
+            HEADER_LOCAL_CALL,
+            HEADER_STREAM,
+            HEADER_TASK,
+            claim_task_headers,
+        )
+
+        # Always drop any caller-supplied governance headers; only the local authority issues them.
+        headers.pop(HEADER_STREAM, None)
+        headers.pop(HEADER_TASK, None)
+        headers.pop(HEADER_LOCAL_CALL, None)
+
+        local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
+        target_model = str(sanitized.get("model") or "").strip()
+        managed, governance_headers, governance_error = claim_task_headers(
+            local_call_handle,
+            target_model=target_model,
+            purpose="chat",
+            expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
+            expected_generation=str(getattr(session, "login_generation", "") or ""),
+        )
+        if managed and governance_error:
+            _write_json(
+                handler,
+                403,
+                _openai_error_payload("governance_denied", "受管任务当前无模型调用资格", "permission_error"),
+            )
+            return
+        if governance_headers:
+            headers.update(governance_headers)
 
         headers_sent = False
         try:
@@ -357,6 +433,7 @@ class GenesisModelProxy:
                             access_token = new_token
                             headers["Authorization"] = f"Bearer {access_token}"
                             resp = client.post(url, json=sanitized, headers=headers)
+                self._maybe_wakeup_governance(resp, session)
                 body = resp.content
                 handler.send_response(resp.status_code)
                 handler.send_header("Content-Type", resp.headers.get("content-type", "application/json; charset=utf-8"))
@@ -381,6 +458,7 @@ class GenesisModelProxy:
                                 continue
                         if resp.status_code != 200:
                             err_body = resp.read()
+                            self._maybe_wakeup_governance(resp, session)
                             handler.send_response(resp.status_code)
                             handler.send_header(
                                 "Content-Type",
@@ -409,11 +487,23 @@ class GenesisModelProxy:
         except GenesisAuthError as exc:
             self._write_auth_error(handler, exc)
         except httpx.TimeoutException:
+            try:
+                from jiuwenswarm.genesis_governance.service import get_governance_service
+
+                get_governance_service().record_health_error("model_proxy", "GATEWAY_UNAVAILABLE")
+            except Exception:  # noqa: BLE001
+                pass
             if headers_sent:
                 _write_sse_error(handler, "upstream_timeout", "启元模型网关响应超时")
             else:
                 _write_json(handler, 504, _openai_error_payload("upstream_timeout", "启元模型网关响应超时"))
         except httpx.HTTPError:
+            try:
+                from jiuwenswarm.genesis_governance.service import get_governance_service
+
+                get_governance_service().record_health_error("model_proxy", "GATEWAY_UNAVAILABLE")
+            except Exception:  # noqa: BLE001
+                pass
             if headers_sent:
                 _write_sse_error(handler, "service_unavailable", "与启元模型网关连接中断")
             else:
@@ -426,6 +516,220 @@ class GenesisModelProxy:
                 _write_sse_error(handler, "upstream_error", "企业模型代理转发中断")
             else:
                 _write_json(handler, 502, _openai_error_payload("upstream_error", "企业模型代理转发失败"))
+
+    def handle_media_post(
+        self,
+        handler: Any,
+        raw_body: bytes,
+        *,
+        upstream_subpath: str,
+        purpose: str,
+        timeout: float,
+        allow_401_retry: bool = True,
+    ) -> None:
+        """Forward POST /images/generations or POST /videos to Genesis Platform."""
+        if not self._authorize_local_caller(handler):
+            _write_json(handler, 401, _openai_error_payload("unauthorized", "本机代理凭证无效", "authentication_error"))
+            return
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            _write_json(handler, 400, _openai_error_payload("invalid_request", "请求体不是有效 JSON", "invalid_request_error"))
+            return
+        if not isinstance(payload, dict):
+            _write_json(handler, 400, _openai_error_payload("invalid_request", "请求体必须为 JSON 对象", "invalid_request_error"))
+            return
+
+        cfg = self._auth.get_config()
+        if not cfg.platform_base_url:
+            _write_json(handler, 503, _openai_error_payload("service_unavailable", "尚未配置启元平台地址"))
+            return
+        try:
+            session = self._auth.get_valid_session()
+        except GenesisAuthError as exc:
+            self._write_auth_error(handler, exc)
+            return
+
+        access_token = session.access_token
+        url = prefer_ipv4_loopback(f"{cfg.platform_base_url.rstrip('/')}/api/model-gateway/v1{upstream_subpath}")
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        from jiuwenswarm.genesis_governance.model_bridge import (
+            HEADER_LOCAL_CALL,
+            HEADER_STREAM,
+            HEADER_TASK,
+            claim_task_headers,
+        )
+
+        headers.pop(HEADER_STREAM, None)
+        headers.pop(HEADER_TASK, None)
+        headers.pop(HEADER_LOCAL_CALL, None)
+        local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
+        target_model = str(payload.get("model") or "").strip()
+        managed, governance_headers, governance_error = claim_task_headers(
+            local_call_handle,
+            target_model=target_model,
+            purpose=purpose,
+            expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
+            expected_generation=str(getattr(session, "login_generation", "") or ""),
+        )
+        if managed and governance_error:
+            _write_json(
+                handler,
+                403,
+                _openai_error_payload("governance_denied", "受管任务当前无模型调用资格", "permission_error"),
+            )
+            return
+        if governance_headers:
+            headers.update(governance_headers)
+
+        try:
+            with self._http_factory(timeout) as client:
+                resp = client.post(url, json=payload, headers=headers)
+                if resp.status_code == 401 and allow_401_retry:
+                    new_token = self._try_rotate_after_401(access_token, session.auth_identity)
+                    if new_token:
+                        headers["Authorization"] = f"Bearer {new_token}"
+                        resp = client.post(url, json=payload, headers=headers)
+            self._maybe_wakeup_governance(resp, session)
+            body = resp.content
+            handler.send_response(resp.status_code)
+            handler.send_header("Content-Type", resp.headers.get("content-type", "application/json; charset=utf-8"))
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+        except GenesisAuthError as exc:
+            self._write_auth_error(handler, exc)
+        except httpx.TimeoutException:
+            _write_json(handler, 504, _openai_error_payload("upstream_timeout", "启元媒体生成网关响应超时"))
+        except httpx.HTTPError:
+            _write_json(handler, 503, _openai_error_payload("service_unavailable", "暂无法连接启元媒体生成网关"))
+        except Exception as exc:
+            logger.warning("Unexpected error in GenesisModelProxy.handle_media_post: %s", type(exc).__name__)
+            _write_json(handler, 502, _openai_error_payload("upstream_error", "企业媒体生成代理转发失败"))
+
+    def handle_media_get(
+        self,
+        handler: Any,
+        *,
+        upstream_subpath: str,
+        query: str = "",
+        stream_binary: bool = False,
+    ) -> None:
+        """Forward GET media task poll or binary asset download from Genesis Platform."""
+        if not self._authorize_local_caller(handler):
+            _write_json(handler, 401, _openai_error_payload("unauthorized", "本机代理凭证无效", "authentication_error"))
+            return
+        cfg = self._auth.get_config()
+        if not cfg.platform_base_url:
+            _write_json(handler, 503, _openai_error_payload("service_unavailable", "尚未配置启元平台地址"))
+            return
+        try:
+            session = self._auth.get_valid_session()
+        except GenesisAuthError as exc:
+            self._write_auth_error(handler, exc)
+            return
+
+        access_token = session.access_token
+        suffix = f"{upstream_subpath}?{query}" if query else upstream_subpath
+        url = prefer_ipv4_loopback(f"{cfg.platform_base_url.rstrip('/')}/api/model-gateway/v1{suffix}")
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "*/*" if stream_binary else "application/json",
+        }
+        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+
+        managed, governance_headers, governance_error = managed_stream_headers()
+        if managed and governance_error:
+            _write_json(
+                handler,
+                403,
+                _openai_error_payload("governance_denied", "受管策略未就绪，无法访问媒体任务", "permission_error"),
+            )
+            return
+        if governance_headers:
+            headers.update(governance_headers)
+
+        headers_sent = False
+        try:
+            timeout = 180.0 if stream_binary else 30.0
+            with self._http_factory(timeout) as client:
+                if not stream_binary:
+                    resp = client.get(url, headers=headers)
+                    if resp.status_code == 401:
+                        new_token = self._try_rotate_after_401(access_token, session.auth_identity)
+                        if new_token:
+                            headers["Authorization"] = f"Bearer {new_token}"
+                            resp = client.get(url, headers=headers)
+                    self._maybe_wakeup_governance(resp, session)
+                    body = resp.content
+                    handler.send_response(resp.status_code)
+                    handler.send_header("Content-Type", resp.headers.get("content-type", "application/json; charset=utf-8"))
+                    handler.send_header("Cache-Control", "no-store")
+                    handler.send_header("Content-Length", str(len(body)))
+                    handler.end_headers()
+                    handler.wfile.write(body)
+                    return
+
+                for attempt in range(2):
+                    with client.stream("GET", url, headers=headers) as resp:
+                        if resp.status_code == 401 and attempt == 0:
+                            resp.read()
+                            new_token = self._try_rotate_after_401(access_token, session.auth_identity)
+                            if new_token:
+                                headers["Authorization"] = f"Bearer {new_token}"
+                                continue
+                        if resp.status_code != 200:
+                            err_body = resp.read()
+                            self._maybe_wakeup_governance(resp, session)
+                            handler.send_response(resp.status_code)
+                            handler.send_header(
+                                "Content-Type",
+                                resp.headers.get("content-type", "application/json; charset=utf-8"),
+                            )
+                            handler.send_header("Cache-Control", "no-store")
+                            handler.send_header("Content-Length", str(len(err_body)))
+                            handler.end_headers()
+                            headers_sent = True
+                            handler.wfile.write(err_body)
+                            return
+
+                        handler.send_response(200)
+                        handler.send_header(
+                            "Content-Type",
+                            resp.headers.get("content-type", "application/octet-stream"),
+                        )
+                        content_len = resp.headers.get("content-length")
+                        if content_len and content_len.isdigit():
+                            handler.send_header("Content-Length", content_len)
+                        handler.send_header("Cache-Control", "no-store")
+                        handler.send_header("Connection", "close")
+                        handler.end_headers()
+                        handler.close_connection = True
+                        headers_sent = True
+                        for chunk in resp.iter_bytes(chunk_size=65536):
+                            if chunk:
+                                handler.wfile.write(chunk)
+                                handler.wfile.flush()
+                        return
+        except GenesisAuthError as exc:
+            self._write_auth_error(handler, exc)
+        except httpx.TimeoutException:
+            if not headers_sent:
+                _write_json(handler, 504, _openai_error_payload("upstream_timeout", "启元媒体服务响应超时"))
+        except httpx.HTTPError:
+            if not headers_sent:
+                _write_json(handler, 503, _openai_error_payload("service_unavailable", "暂无法连接启元媒体服务"))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            logger.debug("Local client closed media download stream early")
+        except Exception as exc:
+            logger.warning("Unexpected error in GenesisModelProxy.handle_media_get: %s", type(exc).__name__)
+            if not headers_sent:
+                _write_json(handler, 502, _openai_error_payload("upstream_error", "企业媒体产物代理下载失败"))
 
     @staticmethod
     def _write_auth_error(handler: Any, error: GenesisAuthError) -> None:

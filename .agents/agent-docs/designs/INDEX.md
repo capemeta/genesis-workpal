@@ -24,8 +24,12 @@ generated: true
 | [channels/web/frontend](#module-channels-web-frontend) |
 | [docs](#module-docs) |
 | [gateway](#module-gateway) |
+| [genesis-ai/genesis-ai-platform/api/v1](#module-genesis-ai-genesis-ai-platform-api-v1) |
+| [genesis-ai/genesis-ai-platform/schemas](#module-genesis-ai-genesis-ai-platform-schemas) |
+| [genesis-ai/genesis-ai-platform/services/model_platform](#module-genesis-ai-genesis-ai-platform-services-model_platform) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
+| [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
@@ -34,6 +38,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/channels/web/frontend/src/genesis](#module-jiuwenswarm-channels-web-frontend-src-genesis) |
+| [jiuwenswarm/channels/web/frontend/src/genesis/models](#module-jiuwenswarm-channels-web-frontend-src-genesis-models) |
 | [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
@@ -42,6 +47,7 @@ generated: true
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
 | [jiuwenswarm/genesis_automation](#module-jiuwenswarm-genesis_automation) |
+| [jiuwenswarm/genesis_defaults](#module-jiuwenswarm-genesis_defaults) |
 | [jiuwenswarm/genesis_models](#module-jiuwenswarm-genesis_models) |
 | [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/genesis_workbench/assistants](#module-jiuwenswarm-genesis_workbench-assistants) |
@@ -52,8 +58,10 @@ generated: true
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
+| [jiuwenswarm/server/personal_context](#module-jiuwenswarm-server-personal_context) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
+| [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
@@ -153,6 +161,36 @@ generated: true
 
 ## gateway
 
+<a id="module-genesis-ai-genesis-ai-platform-api-v1"></a>
+
+## genesis-ai/genesis-ai-platform/api/v1
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
+
+<a id="module-genesis-ai-genesis-ai-platform-schemas"></a>
+
+## genesis-ai/genesis-ai-platform/schemas
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
+
+<a id="module-genesis-ai-genesis-ai-platform-services-model_platform"></a>
+
+## genesis-ai/genesis-ai-platform/services/model_platform
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
+
 <a id="module-jiuwenswarm"></a>
 
 ## jiuwenswarm
@@ -176,6 +214,16 @@ generated: true
 | [D-20261103-1123-builtin-skill-catalog](active/D-20261103-1123-builtin-skill-catalog/design.md) | 内置 Skill 总目录与按需加载设计方案 | in-development | kdgmpw | harness | 2026-11-03 |
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
 | [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
+
+<a id="module-jiuwenswarm-agents-harness-common-tools"></a>
+
+## jiuwenswarm/agents/harness/common/tools
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
@@ -271,6 +319,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 | [D-20261202-2112-vllm-omni-duplex-protocol](proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | in-review | chickeyton | protocol | 2026-12-03 |
 
 ### 开发中 (active)
@@ -288,6 +337,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-genesis-models"></a>
+
+## jiuwenswarm/channels/web/frontend/src/genesis/models
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-workbench"></a>
 
@@ -317,6 +376,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261208-1641-server-memory-optimization](proposals/D-20261208-1641-server-memory-optimization/design.md) | Server 内存优化设计 | draft | kdgmpw | core | 2026-12-08 |
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 
 ### 开发中 (active)
 
@@ -393,6 +453,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 
+<a id="module-jiuwenswarm-genesis_defaults"></a>
+
+## jiuwenswarm/genesis_defaults
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
+
 <a id="module-jiuwenswarm-genesis_models"></a>
 
 ## jiuwenswarm/genesis_models
@@ -401,6 +471,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 | [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
 
 <a id="module-jiuwenswarm-genesis_workbench"></a>
@@ -527,6 +598,16 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 
+<a id="module-jiuwenswarm-server-personal_context"></a>
+
+## jiuwenswarm/server/personal_context
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
+
 <a id="module-jiuwenswarm-server-runtime"></a>
 
 ## jiuwenswarm/server/runtime
@@ -555,6 +636,16 @@ generated: true
 | [D-20261103-1444-app-role-session](active/D-20261103-1444-app-role-session/design.md) | 应用角色会话的最小提示词运行配置 | in-development | kdgmpw | harness | 2026-11-03 |
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
 | [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
+
+<a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
+
+## jiuwenswarm/server/runtime/gateway_adapter
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261229-1100-unified-model-selection-and-workpal-defaults](proposals/D-20261229-1100-unified-model-selection-and-workpal-defaults/design.md) | 统一模型体系与多模态直选、启元平台多模态网关协同及 WorkPal 独立安装默认配置设计方案 | draft | caoshouling | core | 2026-12-29 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 

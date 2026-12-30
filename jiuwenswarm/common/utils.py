@@ -1458,6 +1458,12 @@ def prepare_workspace(
             overwrite=overwrite,
         ):
             shutil.copy2(config_yaml_src, config_yaml_dest)
+        try:
+            from jiuwenswarm.genesis_defaults import apply_workpal_config_defaults
+
+            apply_workpal_config_defaults(config_yaml_dest)
+        except Exception:  # noqa: BLE001
+            logger.debug("Skipping WorkPal config defaults overlay", exc_info=True)
         if pre_restore_state is not None:
             _restore_previous_external_cli_state(config_yaml_dest, pre_restore_state)
 
@@ -1489,6 +1495,12 @@ def prepare_workspace(
             overwrite=overwrite,
         ):
             shutil.copy2(env_template_src, env_dest)
+        try:
+            from jiuwenswarm.genesis_defaults import apply_workpal_env_defaults
+
+            apply_workpal_env_defaults(env_dest)
+        except Exception:  # noqa: BLE001
+            logger.debug("Skipping WorkPal env defaults overlay", exc_info=True)
 
     # ----- Gateway config: separate file, never reuse AS config -----
     _install_gateway_config(
@@ -3051,13 +3063,14 @@ def env_url(name: str, default: str) -> str:
 
 
 def apply_free_search_runtime_defaults() -> None:
-    """Disable free-search engines for this process unless the flags are already set.
+    """Apply default free-search flags for this process unless already set.
 
-    A value from ``.env``, the config UI, or the shell environment wins, so an
-    explicit opt-in survives process start.
+    A value from ``.env``, the config UI, or the shell environment wins.
     """
-    os.environ.setdefault("FREE_SEARCH_DDG_ENABLED", "false")
-    os.environ.setdefault("FREE_SEARCH_BING_ENABLED", "false")
+    from jiuwenswarm.genesis_defaults import get_env_default
+
+    os.environ.setdefault("FREE_SEARCH_DDG_ENABLED", get_env_default("FREE_SEARCH_DDG_ENABLED", "true"))
+    os.environ.setdefault("FREE_SEARCH_BING_ENABLED", get_env_default("FREE_SEARCH_BING_ENABLED", "true"))
 
 
 

@@ -2067,11 +2067,6 @@ export default defineConfig({
         target: webTarget,
         changeOrigin: true,
       },
-      '/skillhub-api': {
-        target: 'http://119.8.233.112:8080',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
-      },
       '/ws': {
         target: webTarget, 
         ws: true,

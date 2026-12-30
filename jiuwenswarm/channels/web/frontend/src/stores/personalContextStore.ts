@@ -23,8 +23,8 @@ export type InfoTab = 'graph' | 'services';
 /** 未配置时的统一投影（与后端 _unconfigured_projection 字段对齐）。 */
 const UNCONFIGURED: PersonalContextConfig = {
   configured: false,
-  master_enabled: true,
-  collection_enabled: true,
+  master_enabled: false,
+  collection_enabled: false,
   agent_use_enabled: false,
   strategy_profile: 'agent',
   max_context_size_mb: 50,
@@ -79,7 +79,7 @@ interface PersonalContextState {
   setMasterEnabled: (enabled: boolean) => Promise<void>;
   setStrategyProfile: (profile: PersonalContextConfig['strategy_profile']) => Promise<void>;
   setMaxContextSize: (sizeMb: number) => Promise<void>;
-  selectModel: (modelIndex: number) => Promise<void>;
+  selectModel: (target: number | string) => Promise<void>;
 
   createService: (service: FetchServiceConfig) => Promise<void>;
   /** 保存（编辑）已有采集任务：只更新参数，名称/来源不可改。 */
@@ -404,13 +404,17 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
     }
   },
 
-  selectModel: async (modelIndex) => {
+  selectModel: async (target) => {
     const capacityGenerationAtStart = get().capacityWriteGeneration;
     set({ pendingWrites: { ...get().pendingWrites, model_index: true } });
     const prev = get().config;
-    set({ config: { ...prev, model_index: modelIndex } });
+    if (typeof target === 'string') {
+      set({ config: { ...prev, model_id: target } });
+    } else {
+      set({ config: { ...prev, model_index: target } });
+    }
     try {
-      const next = await pcApi.selectModel(modelIndex);
+      const next = await pcApi.selectModel(typeof target === 'string' ? { model_id: target } : target);
       set((state) => ({ config: preserveSavedCapacity(next, capacityGenerationAtStart, state) }));
     } catch (e) {
       set((state) => ({ config: preserveSavedCapacity(prev, capacityGenerationAtStart, state) }));

@@ -115,7 +115,7 @@ def _call_enterprise_vision(messages: list[dict[str, Any]], *, required_model: s
 
     model_id = ""
     try:
-        catalog_resp = get_genesis_model_catalog_service().get_catalog(allow_network=False)
+        catalog_resp = get_genesis_model_catalog_service().get_catalog(force_refresh=False)
         models = catalog_resp.get("models") if isinstance(catalog_resp, dict) else []
         if required_model is not None:
             if isinstance(models, list) and any(isinstance(m, dict) and m.get("id") == required_model for m in models):
@@ -143,6 +143,19 @@ def _call_enterprise_vision(messages: list[dict[str, Any]], *, required_model: s
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    from jiuwenswarm.genesis_governance.model_bridge import claim_task_headers, current_model_handle
+
+    managed, governance_headers, governance_error = claim_task_headers(
+        current_model_handle(target_model=model_id, purpose="vision_ocr"),
+        target_model=model_id,
+        purpose="vision_ocr",
+        expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
+        expected_generation=str(getattr(session, "login_generation", "") or ""),
+    )
+    if managed:
+        if governance_error:
+            raise WorkbenchError(403, "GOVERNANCE_MODEL_DENIED", "受管任务当前无模型调用资格")
+        headers.update(governance_headers)
     payload = {
         "model": model_id,
         "messages": messages,
@@ -192,6 +205,14 @@ def _default_vision_caller(messages: list[dict[str, Any]]) -> str:
 
 
 def _call_vision(messages: list[dict[str, Any]], policy: str) -> str:
+    from jiuwenswarm.genesis_governance.config import is_governance_active
+    from jiuwenswarm.genesis_governance.model_bridge import policy_allows_personal_pool
+
+    if is_governance_active() and policy_allows_personal_pool() is not True:
+        if policy in {"local", "configured"}:
+            raise WorkbenchError(403, "GOVERNANCE_LOCAL_MODEL_BLOCKED", "受管任务不允许使用本机直连视觉模型")
+        policy_for_run = "enterprise" if policy == "enterprise" else "enterprise"
+        return _call_vision_enterprise_only(messages, policy_for_run)
     local_cfg = None if policy == "enterprise" else _resolve_local_vision_endpoint(explicit=policy != "attachment")
     if policy == "local" and local_cfg and urlparse(local_cfg[0]).hostname not in {"localhost", "127.0.0.1", "::1"}:
         local_cfg = None
@@ -235,6 +256,23 @@ def _call_vision(messages: list[dict[str, Any]], policy: str) -> str:
         422,
         "VISION_OCR_UNAVAILABLE",
         "当前文件为图片或纯扫描件 PDF，需要多模态视觉模型进行 OCR 识别：请登录启元账号启用企业多模态模型，或在「设置 → 视觉模型 (models.vision)」中配置支持图片识别的模型。",
+    )
+
+
+def _call_vision_enterprise_only(messages: list[dict[str, Any]], policy: str) -> str:
+    if policy == "enterprise":
+        model_id = os.getenv("WORKPAL_PAGE_VISION_MODEL", "").strip()
+        result = model_id and _call_enterprise_vision(messages, required_model=model_id)
+        if not result:
+            raise WorkbenchError(422, "VISION_UNAVAILABLE", "无法使用指定企业视觉模型，未切换其他服务")
+        return result
+    ent = _call_enterprise_vision(messages)
+    if ent:
+        return ent
+    raise WorkbenchError(
+        422,
+        "VISION_OCR_UNAVAILABLE",
+        "受管任务需要使用获准的企业多模态模型进行图片识别",
     )
 
 

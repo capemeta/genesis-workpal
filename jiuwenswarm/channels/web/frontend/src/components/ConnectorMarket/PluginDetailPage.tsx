@@ -7,6 +7,7 @@ import { Wrench, Link2, Plug, X, ExternalLink, Pencil } from 'lucide-react';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
 import { localizedText } from '../../types/pluginPackage';
 import { DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
+import { AssetProvenanceBar } from '../../genesis/marketplace/AssetProvenanceBar';
 import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
@@ -264,6 +265,14 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             </div>
           }
         />
+
+        {detail.source !== 'local' && (
+          <AssetProvenanceBar
+            provenance={detail}
+            version={detail.version}
+            testId="connector-market-plugin-detail-provenance"
+          />
+        )}
 
         {/* "已安装+依赖 connector 未就绪"断联提示（§1.6.4 已装重连）——"连接MCP"直接用
           detail.pendingConnectors 驱动真实连接续跑，不再是空目的地占位。

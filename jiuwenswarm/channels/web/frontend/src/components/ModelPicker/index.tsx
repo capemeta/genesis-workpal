@@ -22,6 +22,7 @@ import { GENESIS_LOGO_URL } from '../../genesis/brandConfig';
 import { useGenesisAuthStore } from '../../genesis/auth/useGenesisAuthStore';
 import { GENESIS_PLATFORM_MODEL_SOURCE } from '../../genesis/models/genesisModelsApi';
 import { useGenesisModelsStore } from '../../genesis/models/useGenesisModelsStore';
+import { formatBillingBadgeTooltip, GenesisBillingPills } from '../../genesis/models/GenesisBillingPills';
 
 export type ModelPickerPresentation = {
   triggerPrefix?: ReactNode;
@@ -542,7 +543,10 @@ export default function ModelPicker({
                 : model === selected && selection?.type !== 'model_group';
               const displayName = getModelDisplayName(model);
               const vendorLabel = getModelVendorLabel(model, t);
-              const metadata = formatModelMetadata(model, t);
+              const billingBadge = model.genesis_meta?.billing_badge;
+              const billingTooltip = formatBillingBadgeTooltip(billingBadge, t);
+              const baseMetadata = formatModelMetadata(model, t);
+              const metadata = billingTooltip ? `${baseMetadata}\n${billingTooltip}` : baseMetadata;
               return (
                 <button
                   key={`${model.model_id ?? model.model_name}-${index}`}
@@ -569,6 +573,9 @@ export default function ModelPicker({
                       {displayName}
                     </span>
                     {model.source === GENESIS_PLATFORM_MODEL_SOURCE ? (
+                      <GenesisBillingPills badge={billingBadge} />
+                    ) : null}
+                    {model.source === GENESIS_PLATFORM_MODEL_SOURCE && !billingBadge?.is_priced ? (
                       <span
                         className="model-select__genesis-tag"
                         title={metadata}
@@ -655,7 +662,11 @@ export default function ModelPicker({
         aria-expanded={open && !disabled}
         data-tooltip={
           selected && selection?.type !== 'model_group'
-            ? formatModelMetadata(selected, t)
+            ? (() => {
+                const baseMeta = formatModelMetadata(selected, t);
+                const billingTip = formatBillingBadgeTooltip(selected.genesis_meta?.billing_badge, t);
+                return billingTip ? `${baseMeta}\n${billingTip}` : baseMeta;
+              })()
             : t('chat.modelSelector.tooltip')
         }
         {...handlers}
@@ -680,7 +691,9 @@ export default function ModelPicker({
           >
             {displayLabel}
           </span>
-          {selectedIsGenesis ? (
+          {selectedIsGenesis && selected?.genesis_meta?.billing_badge?.is_priced ? (
+            <GenesisBillingPills badge={selected.genesis_meta.billing_badge} compact />
+          ) : selectedIsGenesis ? (
             <span className="model-select__trigger-genesis" data-testid={`${testIdPrefix}-genesis-badge`}>
               <img
                 src={GENESIS_LOGO_URL}

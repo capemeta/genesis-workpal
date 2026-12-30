@@ -113,7 +113,8 @@ MINIMAX = "minimax"
 MODELARK = "modelark"
 DASHSCOPE = "dashscope"
 VLLM_OMNI = "vllm-omni"
-NATIVE_BACKENDS = (MINIMAX, MODELARK, DASHSCOPE, VLLM_OMNI)
+GENESIS_PLATFORM = "genesis-platform"
+NATIVE_BACKENDS = (MINIMAX, MODELARK, DASHSCOPE, VLLM_OMNI, GENESIS_PLATFORM)
 # OpenRouter-style API (any non-native endpoint); Design drives it through this module.
 OPENROUTER = "openrouter"
 # Backends that also serve self-deployed endpoints: no API key or model name required.
@@ -283,6 +284,8 @@ def backend_from_protocol(protocol: str, api_base: str) -> str | None:
     saved = (protocol or "").strip().lower()
     if saved in NATIVE_BACKENDS:
         return saved
+    if "/api/genesis/model-proxy/" in (api_base or ""):
+        return GENESIS_PLATFORM
     host = _host_of(api_base)
     if _MINIMAX_HOST.search(host):
         return MINIMAX
@@ -319,6 +322,8 @@ async def generate_image(
         return await _dashscope_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == VLLM_OMNI:
         return await _vllm_omni_generate_image(target, prompt, aspect_ratio, save_dir, opts)
+    if target.backend == GENESIS_PLATFORM:
+        return await _genesis_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == OPENROUTER:
         return await _openrouter_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
@@ -335,6 +340,8 @@ async def submit_video(target: GenerationTarget, request: VideoRequest, save_dir
         return await _dashscope_submit_video(target, request, save_dir)
     if target.backend == VLLM_OMNI:
         return await _vllm_omni_submit_video(target, request, save_dir)
+    if target.backend == GENESIS_PLATFORM:
+        return await _genesis_submit_video(target, request, save_dir)
     if target.backend == OPENROUTER:
         return await _openrouter_submit_video(target, request, save_dir)
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
@@ -349,6 +356,8 @@ async def check_video(target: GenerationTarget, task_id: str, save_dir: str | No
         return await _dashscope_check_video(target, task_id, save_dir)
     if target.backend == VLLM_OMNI:
         return await _vllm_omni_check_video(target, task_id, save_dir)
+    if target.backend == GENESIS_PLATFORM:
+        return await _genesis_check_video(target, task_id, save_dir)
     if target.backend == OPENROUTER:
         return await _openrouter_check_video(target, task_id, save_dir)
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
@@ -1754,3 +1763,336 @@ async def _openrouter_check_video(target: GenerationTarget, task_id: str, save_d
             return await _openrouter_finish(_OpenRouterJob(client, base, headers, task_id), job, save_dir)
     except (httpx.HTTPError, ssl.SSLError) as exc:
         return f"[ERROR]: checking OpenRouter video job {task_id} failed: {exc!r}"
+
+
+# --------------------------------------------------------------------------- #
+# Genesis Platform local proxy generation backend
+# --------------------------------------------------------------------------- #
+
+_GENESIS_IMAGE_POLL_MAX_SECONDS = 120
+_GENESIS_VIDEO_POLL_MAX_SECONDS = 120
+_GENESIS_MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024
+_GENESIS_ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+
+
+async def _genesis_ensure_image_data_uri(client: httpx.AsyncClient, uri: str) -> str:
+    """Convert an http(s) URL or local path into a bounded data:image/... URI for Genesis Platform."""
+    text = (uri or "").strip()
+    if not text:
+        raise ValueError("Reference image URI is empty.")
+    lower = text.lower()
+    if lower.startswith("data:image/"):
+        if len(text) > 14 * 1024 * 1024:
+            raise ValueError("Reference image data URI exceeds the 10 MB limit for Genesis Platform.")
+        return text
+    if lower.startswith(("http://", "https://")):
+        buf = bytearray()
+        mime = "image/png"
+        async with client.stream("GET", text, timeout=60.0, follow_redirects=True) as resp:
+            resp.raise_for_status()
+            raw_ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if raw_ct in _GENESIS_ALLOWED_IMAGE_MIMES:
+                mime = raw_ct
+            elif text.split("?", 1)[0].lower().endswith((".jpg", ".jpeg")):
+                mime = "image/jpeg"
+            elif text.split("?", 1)[0].lower().endswith(".webp"):
+                mime = "image/webp"
+            elif text.split("?", 1)[0].lower().endswith(".gif"):
+                mime = "image/gif"
+            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > _GENESIS_MAX_REF_IMAGE_BYTES:
+                    raise ValueError("Reference image exceeds the 10 MB limit for Genesis Platform.")
+        if not buf:
+            raise ValueError("Reference image response is empty.")
+        return f"data:{mime};base64,{base64.b64encode(bytes(buf)).decode('ascii')}"
+    local_path = Path(text).expanduser()
+    if not local_path.is_file():
+        raise ValueError(f"Unsupported reference image URI: {text[:80]}")
+    if local_path.stat().st_size > _GENESIS_MAX_REF_IMAGE_BYTES:
+        raise ValueError("Reference image file exceeds the 10 MB limit for Genesis Platform.")
+    ext = local_path.suffix.lower()
+    mime = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }.get(ext, "image/png")
+    return f"data:{mime};base64,{base64.b64encode(local_path.read_bytes()).decode('ascii')}"
+
+
+def _genesis_ext_from_mime(mime: str, default_ext: str) -> str:
+    lower = (mime or "").lower()
+    if "png" in lower:
+        return "png"
+    if "jpeg" in lower or "jpg" in lower:
+        return "jpg"
+    if "webp" in lower:
+        return "webp"
+    if "gif" in lower:
+        return "gif"
+    if "webm" in lower:
+        return "webm"
+    if "quicktime" in lower or "mov" in lower:
+        return "mov"
+    if "mp4" in lower:
+        return "mp4"
+    return default_ext
+
+
+async def _genesis_stream_download_asset(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    dest: Path,
+) -> str | None:
+    try:
+        async with client.stream("GET", url, headers=headers) as resp:
+            if resp.status_code != 200:
+                err_text = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                return f"[ERROR]: downloading Genesis media asset failed ({resp.status_code}): {err_text}"
+            with open(dest, "wb") as handle:
+                async for chunk in resp.aiter_bytes(chunk_size=65536):
+                    if chunk:
+                        handle.write(chunk)
+        return None
+    except (httpx.HTTPError, OSError) as exc:
+        return f"[ERROR]: downloading Genesis media asset failed: {exc!r}"
+
+
+def _genesis_format_error(payload: Any, fallback_status: int, fallback_text: str) -> str:
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            msg = str(err.get("message") or "").strip()
+            code = str(err.get("code") or "").strip()
+            if msg:
+                return f"{code}: {msg}" if code else msg
+    return f"HTTP {fallback_status} {fallback_text[:300]}".strip()
+
+
+async def _genesis_generate_image(
+    target: GenerationTarget,
+    prompt: str,
+    aspect_ratio: str,
+    save_dir: str | None,
+    options: ImageOptions,
+) -> str:
+    from jiuwenswarm.genesis_models.proxy_headers import (
+        build_genesis_proxy_headers,
+        resolve_genesis_proxy_credentials,
+    )
+
+    live_base, live_key = resolve_genesis_proxy_credentials(target.api_base, target.api_key)
+    base = live_base.strip().rstrip("/")
+    auth_headers = {"Authorization": f"Bearer {live_key}"}
+    post_headers = {
+        **auth_headers,
+        **build_genesis_proxy_headers(base, target_model=target.model, purpose="image_gen"),
+    }
+    body: dict[str, Any] = {
+        "model": target.model,
+        "prompt": prompt,
+        "n": 1,
+    }
+    if aspect_ratio:
+        body["aspect_ratio"] = aspect_ratio
+    if options.size:
+        body["size"] = options.size
+
+    try:
+        async with httpx.AsyncClient(timeout=180, verify=get_requests_verify()) as client:
+            if options.reference_image_uris:
+                body["reference_images"] = [
+                    await _genesis_ensure_image_data_uri(client, ref)
+                    for ref in list(options.reference_image_uris)[:8]
+                ]
+            resp = await client.post(f"{base}/images/generations", headers=post_headers, json=body)
+            if resp.status_code != 200:
+                try:
+                    err_json = resp.json()
+                except ValueError:
+                    err_json = None
+                return f"[ERROR]: Genesis image generation failed: {_genesis_format_error(err_json, resp.status_code, resp.text)}"
+            task = resp.json()
+            task_id = str(task.get("id") or "").strip()
+            status = str(task.get("status") or "").strip().lower()
+            elapsed = 0
+            while status in _PENDING_STATUSES and task_id and elapsed < _GENESIS_IMAGE_POLL_MAX_SECONDS:
+                await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                elapsed += _POLL_INTERVAL_SECONDS
+                try:
+                    poll = await client.get(f"{base}/media/tasks/{task_id}", headers=auth_headers)
+                except _TRANSIENT_HTTP_ERRORS:
+                    logger.warning("[generate_image] transient error polling Genesis image task %s", task_id)
+                    continue
+                if poll.status_code != 200:
+                    return f"[ERROR]: polling Genesis image task {task_id} failed ({poll.status_code})"
+                task = poll.json()
+                status = str(task.get("status") or "").strip().lower()
+            if status in _PENDING_STATUSES:
+                return f"[ERROR]: Genesis image task {task_id} is still {status} after {elapsed}s."
+            if status != "completed":
+                return f"[ERROR]: Genesis image task {task_id} ended with status {status}: {_genesis_format_error(task, 200, '')}"
+            assets = task.get("assets") or []
+            if not assets:
+                return f"[ERROR]: Genesis image task {task_id} completed without assets."
+            saved_paths: list[str] = []
+            for idx, item in enumerate(assets):
+                if not isinstance(item, dict):
+                    continue
+                raw_download = str(item.get("download_path") or "").strip()
+                if raw_download.startswith("/media/tasks/") and ".." not in raw_download:
+                    download_path = raw_download
+                else:
+                    download_path = f"/media/tasks/{task_id}/assets/{idx}"
+                mime = str(item.get("mime_type") or "image/png")
+                ext = _genesis_ext_from_mime(mime, "png")
+                dest = _save_path(save_dir, "generated_images", f"image_{int(time.time())}_{idx}.{ext}")
+                err = await _genesis_stream_download_asset(client, f"{base}{download_path}", auth_headers, dest)
+                if err:
+                    return err
+                saved_paths.append(str(dest))
+            if not saved_paths:
+                return f"[ERROR]: Genesis image task {task_id} produced no downloadable images."
+            return "Image generated successfully!\nSaved to: " + ", ".join(saved_paths)
+    except (httpx.HTTPError, ValueError) as exc:
+        return f"[ERROR]: Genesis image generation request failed: {exc!r}"
+
+
+async def _genesis_finish_video(
+    client: httpx.AsyncClient,
+    base: str,
+    headers: dict[str, str],
+    task_id: str,
+    task: dict[str, Any],
+    save_dir: str | None,
+) -> str:
+    status = str(task.get("status") or "failed").strip().lower()
+    if status != "completed":
+        detail = _genesis_format_error(task, 200, "")
+        return f"[ERROR]: video job {task_id} ended with status {status}: {detail}"
+    assets = task.get("assets") or []
+    mime = str(assets[0].get("mime_type") or "video/mp4") if assets and isinstance(assets[0], dict) else "video/mp4"
+    ext = _genesis_ext_from_mime(mime, "mp4")
+    dest = _save_path(save_dir, "generated_videos", f"video_{task_id}.{ext}")
+    err = await _genesis_stream_download_asset(
+        client,
+        f"{base}/videos/{task_id}/content?index=0",
+        headers,
+        dest,
+    )
+    if err:
+        return err
+    return (
+        "Video generated successfully!\n"
+        f"Saved to: {dest}\n"
+        f"(job {task_id} saved locally from Genesis Platform.)"
+    )
+
+
+async def _genesis_submit_video(target: GenerationTarget, request: VideoRequest, save_dir: str | None) -> str:
+    from jiuwenswarm.genesis_models.proxy_headers import (
+        build_genesis_proxy_headers,
+        resolve_genesis_proxy_credentials,
+    )
+
+    live_base, live_key = resolve_genesis_proxy_credentials(target.api_base, target.api_key)
+    base = live_base.strip().rstrip("/")
+    auth_headers = {"Authorization": f"Bearer {live_key}"}
+    post_headers = {
+        **auth_headers,
+        **build_genesis_proxy_headers(base, target_model=target.model, purpose="video_gen"),
+    }
+    body: dict[str, Any] = {
+        "model": target.model,
+        "prompt": request.prompt,
+    }
+    if request.aspect_ratio:
+        body["aspect_ratio"] = request.aspect_ratio
+    if request.resolution:
+        body["resolution"] = request.resolution
+    if request.duration_seconds:
+        body["duration"] = int(request.duration_seconds)
+    if request.generate_audio is not None:
+        body["generate_audio"] = bool(request.generate_audio)
+
+    try:
+        async with httpx.AsyncClient(timeout=60, verify=get_requests_verify()) as client:
+            refs = list(request.reference_image_uris)
+            if request.reference_mode:
+                if request.first_frame_data_uri:
+                    refs = [request.first_frame_data_uri, *refs]
+            elif request.first_frame_data_uri:
+                body["first_frame_url"] = await _genesis_ensure_image_data_uri(
+                    client, request.first_frame_data_uri,
+                )
+            if refs:
+                body["reference_images"] = [
+                    await _genesis_ensure_image_data_uri(client, ref) for ref in refs[:8]
+                ]
+            resp = await client.post(f"{base}/videos", headers=post_headers, json=body)
+            if resp.status_code != 200:
+                try:
+                    err_json = resp.json()
+                except ValueError:
+                    err_json = None
+                return f"[ERROR]: Genesis video generation submit failed: {_genesis_format_error(err_json, resp.status_code, resp.text)}"
+            task = resp.json()
+            task_id = str(task.get("id") or "").strip()
+            status = str(task.get("status") or "queued").strip().lower()
+            if not task_id:
+                return f"[ERROR]: Genesis video submit returned no task id: {task}"
+            elapsed = 0
+            while status in _PENDING_STATUSES and elapsed < _GENESIS_VIDEO_POLL_MAX_SECONDS:
+                await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                elapsed += _POLL_INTERVAL_SECONDS
+                try:
+                    poll = await client.get(f"{base}/videos/{task_id}", headers=auth_headers)
+                except _TRANSIENT_HTTP_ERRORS:
+                    logger.warning("[generate_video] transient error polling Genesis video job %s", task_id)
+                    continue
+                if poll.status_code != 200:
+                    return f"[ERROR]: polling Genesis video job {task_id} failed ({poll.status_code})"
+                task = poll.json()
+                status = str(task.get("status") or "queued").strip().lower()
+            if status in _PENDING_STATUSES:
+                return (
+                    f"Video job {task_id} submitted and still {status} after {elapsed}s. "
+                    "Call check_video_status with this job_id to keep waiting (do not use shell sleep)."
+                )
+            return await _genesis_finish_video(client, base, auth_headers, task_id, task, save_dir)
+    except (httpx.HTTPError, ValueError) as exc:
+        return f"[ERROR]: Genesis video generation request failed: {exc!r}"
+
+
+async def _genesis_check_video(target: GenerationTarget, task_id: str, save_dir: str | None) -> str:
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
+    live_base, live_key = resolve_genesis_proxy_credentials(target.api_base, target.api_key)
+    base = live_base.strip().rstrip("/")
+    headers = {"Authorization": f"Bearer {live_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=60, verify=get_requests_verify()) as client:
+            try:
+                poll = await client.get(f"{base}/videos/{task_id}", headers=headers)
+            except _TRANSIENT_HTTP_ERRORS:
+                return (
+                    f"Video job {task_id} status is temporarily unreachable; the job may still be running. "
+                    "Call check_video_status again shortly (do not use shell sleep)."
+                )
+            if poll.status_code != 200:
+                return f"[ERROR]: polling Genesis video job {task_id} failed ({poll.status_code})"
+            task = poll.json()
+            status = str(task.get("status") or "queued").strip().lower()
+            if status in _PENDING_STATUSES:
+                return (
+                    f"Video job {task_id} is still {status}. Call check_video_status again to keep waiting "
+                    "(do not use shell sleep)."
+                )
+            return await _genesis_finish_video(client, base, headers, task_id, task, save_dir)
+    except (httpx.HTTPError, ValueError) as exc:
+        return f"[ERROR]: checking Genesis video job {task_id} failed: {exc!r}"

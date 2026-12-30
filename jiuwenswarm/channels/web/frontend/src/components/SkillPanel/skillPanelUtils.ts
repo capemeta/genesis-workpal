@@ -161,6 +161,8 @@ export const MARKETPLACE_CATEGORIES = [
   'compliance-legal',
   'lifestyle-health',
   'finance-wealth',
+  'business-operations',
+  'education-training',
 ] as const;
 
 /** 预置技能（source_type=prebuilt）。 */

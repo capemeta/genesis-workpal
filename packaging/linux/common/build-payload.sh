@@ -114,6 +114,8 @@ mkdir -p "${APP_DIR}"
 
 ELECTRON_SHELL_FILES=(
     main.cjs
+    genesis_env.cjs
+    auto_launch.cjs
     update_shutdown.cjs
     cdp_port.cjs
     browser_panels.cjs
@@ -169,9 +171,14 @@ if [[ -n "${GENESIS_ENV_CONFIG_PATH:-}" ]]; then
         echo "ERROR: Genesis packaged environment config file not found: ${GENESIS_ENV_CONFIG_PATH}" >&2
         exit 1
     fi
-    "${PYTHON_BIN:-python3}" -c 'import json, sys; data = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(data, dict), "JSON root must be an object"' "${GENESIS_ENV_CONFIG_PATH}"
-    cp "${GENESIS_ENV_CONFIG_PATH}" "${APP_DIR}/genesis-env.json"
+    "${PYTHON_BIN:-python3}" "$PROJECT_ROOT/scripts/bundle_genesis_env.py" "$GENESIS_ENV_CONFIG_PATH" "$APP_DIR"
     echo "  Bundled genesis-env.json from ${GENESIS_ENV_CONFIG_PATH}"
+fi
+
+WORKPAL_DEFAULTS_SRC="${WORKPAL_DEFAULTS_PATH:-${PROJECT_ROOT}/jiuwenswarm/resources/workpal-defaults.json}"
+if [[ -f "${WORKPAL_DEFAULTS_SRC}" ]]; then
+    cp "${WORKPAL_DEFAULTS_SRC}" "${APP_DIR}/workpal-defaults.json"
+    echo "  Bundled workpal-defaults.json from ${WORKPAL_DEFAULTS_SRC}"
 fi
 
 # Copy icons & loading logo
@@ -246,6 +253,8 @@ REQUIRED_PAYLOAD_PATHS=(
     "workpal-launcher.sh"
     "resources/linux-runtime.env"
     "resources/app/main.cjs"
+    "resources/app/genesis_env.cjs"
+    "resources/app/auto_launch.cjs"
     "resources/app/browser_panels.cjs"
     "resources/app/workbench_views.cjs"
     "resources/app/workbench_targets.cjs"

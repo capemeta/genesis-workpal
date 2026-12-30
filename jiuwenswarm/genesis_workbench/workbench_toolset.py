@@ -268,6 +268,7 @@ class WorkbenchTurnEventCollector:
     emit: Callable[[str, dict[str, Any]], None] | None = None
     request_approval: Callable[..., Awaitable[str] | str] | None = None
     request_human_handoff: Callable[[str, str, str], Awaitable[str]] | None = None
+    human_handoff_counts: dict[str, int] = field(default_factory=dict)
     untrusted_content_read: bool = False
     user_turn_prompt: str = ""
     step_counter: int = 0
@@ -2303,6 +2304,15 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             collector.emit_step(tool_op="inspect_page", label="打开页面中的链接", summary=tab_id)
             return json.dumps({"ok": True, "tab_id": tab_id}, ensure_ascii=False)
 
+        _PAGINATION_HANDOFF_RE = re.compile(
+            r"(?:下一页|下一頁|翻页|翻頁|第\s*\d+\s*页|切到第|跳转第|分页|next\s*page|page\s*\d+)",
+            re.IGNORECASE,
+        )
+        _AUTH_BLOCKER_RE = re.compile(
+            r"(?:登录|登陆|密码|凭证|验证码|滑块|扫码|二维码|二次认证|短信|login|sign\s*in|password|captcha|verify|2fa|otp)",
+            re.IGNORECASE,
+        )
+
         async def workbench_request_human_handoff(tab_id: str, reason: str, title: str = "") -> str:
             if collector.request_human_handoff is None:
                 return json.dumps({"ok": False, "code": "HANDOFF_UNAVAILABLE"}, ensure_ascii=False)
@@ -2311,11 +2321,40 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             clean_title = str(title or "").strip()[:100] or "人工协助验证"
             if not clean_reason:
                 return json.dumps({"ok": False, "code": "INVALID_HANDOFF_REASON"}, ensure_ascii=False)
+            combined_handoff_text = f"{clean_title} {clean_reason}"
+            if _PAGINATION_HANDOFF_RE.search(combined_handoff_text) and not _AUTH_BLOCKER_RE.search(combined_handoff_text):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "code": "USE_AUTO_PAGINATION_COLLECTOR",
+                        "error": (
+                            "禁止通过人工协助逐页翻页。请直接调用 workbench_capture_api_dataset(fetch_all_pages=true) "
+                            "或 workbench_capture_visible_table(collect_all_pages=true) 自动完成全部分页采集。"
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
             if clean_tab:
                 target_app = collector.read_target_tabs.get(clean_tab, "")
                 origins = collector.origins_for_tab(target_app, clean_tab)
                 if not origins and clean_tab != collector.context_tab_id:
                     return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED"}, ensure_ascii=False)
+            tab_key = clean_tab or str(collector.context_tab_id or "primary")
+            prev_count = collector.human_handoff_counts.get(tab_key, 0)
+            if prev_count >= 3:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "code": "HANDOFF_LIMIT_REACHED",
+                        "error": (
+                            "本轮该标签页已达到人工协助次数上限，禁止继续重复弹窗。"
+                            "请改用自动采集工具（workbench_capture_api_dataset / workbench_capture_visible_table）"
+                            "或基于当前已获取信息完成任务。"
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+            collector.human_handoff_counts[tab_key] = prev_count + 1
             collector.emit_step(tool_op="inspect_page", label=clean_title, summary=clean_reason)
             decision = await collector.request_human_handoff(clean_tab, clean_title, clean_reason)
             if decision in {"manual_done", "approve_once"}:
@@ -2324,7 +2363,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         "ok": True,
                         "decision": decision,
                         "tab_id": clean_tab or collector.context_tab_id,
-                        "message": "用户已完成协助操作，请重新读取页面快照（browser_snapshot）后继续执行。",
+                        "message": "用户已完成协助操作，请重新读取页面快照（browser_snapshot）或直接调用自动采集工具继续执行。",
                     },
                     ensure_ascii=False,
                 )
@@ -3319,8 +3358,11 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     card=ToolCard(
                         name="workbench_request_human_handoff",
                         description=(
-                            "当网页操作遇到滑块验证码、图形验证、短信验证或登录墙等需要用户亲自完成的步骤时调用。"
+                            "仅当网页操作遇到一次性人工阻断步骤（登录墙、密码输入、滑块/图形验证码、扫码或二次认证）时调用。"
                             "调用后会暂停当前执行并将目标标签页展示给用户，待用户完成并点击继续后恢复执行。"
+                            "严禁用于逐页翻页采集列表数据！进入数据列表页后，请一次性调用 "
+                            "workbench_capture_api_dataset(fetch_all_pages=true) 或 "
+                            "workbench_capture_visible_table(collect_all_pages=true) 自动采集全部页面。"
                         ),
                         input_params={
                             "type": "object",

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { AgentGroupCatalogItem } from '../../features/agentManagement';
-import { PageCard, type PageCardDefaultButton } from '../ui';
+import { PageCard, type EntityHeaderTag, type PageCardDefaultButton } from '../ui';
+import { createOriginHeaderTag } from '../../genesis/marketplace/AssetOriginBadge';
 
 type GroupCardProps = {
   item: AgentGroupCatalogItem;
@@ -15,7 +16,12 @@ export function GroupCard({ item, busy, onOpen, onUse, onInstall }: GroupCardPro
   const canUse = item.installed && item.capabilities.canUse;
   const canInstall = !item.installed && item.capabilities.canInstall;
   const description = item.description || t('agentManagement.unknownDescription');
-  const label = item.tags.length > 0 ? item.tags.map((tag) => tag.label) : undefined;
+  const originTag = item.source !== 'local' ? createOriginHeaderTag(item, t) : null;
+  const tagItems: EntityHeaderTag[] = [
+    ...(originTag ? [originTag] : []),
+    ...item.tags.map((tag) => tag.label),
+  ];
+  const label = tagItems.length > 0 ? tagItems : undefined;
   const avatar = { name: item.displayName, iconUrl: item.avatarUrl, testId: 'agent-management-group-card-avatar' };
   const defaultButton: PageCardDefaultButton | undefined = canUse
     ? {

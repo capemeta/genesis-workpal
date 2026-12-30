@@ -130,6 +130,7 @@ import {
 } from './features/settings/settingsNavigation';
 import { ConnectorMarketPanel } from './components/ConnectorMarket';
 import { LoginDialog } from './components/LoginDialog';
+import { GovernanceNoticeGate } from './genesis/governance/GovernanceNoticeGate';
 import { GenesisLoginDialog } from './genesis/auth/GenesisLoginDialog';
 import { GENESIS_MODELS_SYNCED_EVENT } from './genesis/models/useGenesisModelsStore';
 import { LatestSessionRestoreQueue, type RestoreOutcome } from './genesis/sessionRestore/latestSessionRestoreQueue';
@@ -1585,9 +1586,15 @@ function AppContent({
     [reaPlatformSupported],
   );
   const hiddenNavItems = useMemo<MainNavKey[]>(() => {
+    const hasWorkpalDesktopUpdates = Boolean(window.jiuwenDesktop?.workpalUpdates);
+    const editionHidden = isEnterprise()
+      ? (hasWorkpalDesktopUpdates
+          ? ENTERPRISE_HIDDEN_NAV_ITEMS.filter((item) => item !== 'updatepanel')
+          : ENTERPRISE_HIDDEN_NAV_ITEMS)
+      : PERSONAL_HIDDEN_NAV_ITEMS;
     const base: MainNavKey[] = [
       ...getHiddenNavItemsForPlatform(frontendPlatform),
-      ...(isEnterprise() ? ENTERPRISE_HIDDEN_NAV_ITEMS : PERSONAL_HIDDEN_NAV_ITEMS),
+      ...editionHidden,
     ];
     if (!memoryEnabled) base.push('memory');
     // 用户空间仅企业版 + WORKSPACE_QUOTA_ENABLED；关闭时隐藏工作空间与审批入口。
@@ -1613,13 +1620,18 @@ function AppContent({
     () => [
       ...(FEATURE_PERSONAL_CONTEXT_UI && masterEnabled ? [] : ['personalContext' as const]),
       ...(memoryEnabled ? [] : ['memory' as const]),
-      ...(FEATURE_APP_UPDATER_UI && !isEnterprise() ? [] : ['updatepanel' as const]),
+      ...(FEATURE_APP_UPDATER_UI && (!isEnterprise() || Boolean(window.jiuwenDesktop?.workpalUpdates)) ? [] : ['updatepanel' as const]),
     ],
     [masterEnabled, memoryEnabled],
   );
 
   useEffect(() => {
-    const hidden = isEnterprise() ? ENTERPRISE_HIDDEN_NAV_ITEMS : PERSONAL_HIDDEN_NAV_ITEMS;
+    const hasWorkpalDesktopUpdates = Boolean(window.jiuwenDesktop?.workpalUpdates);
+    const hidden = isEnterprise()
+      ? (hasWorkpalDesktopUpdates
+          ? ENTERPRISE_HIDDEN_NAV_ITEMS.filter((item) => item !== 'updatepanel')
+          : ENTERPRISE_HIDDEN_NAV_ITEMS)
+      : PERSONAL_HIDDEN_NAV_ITEMS;
     if ((hidden as readonly string[]).includes(activeNav)) {
       setActiveNav('chat');
     }
@@ -7113,6 +7125,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       {FEATURE_UPSTREAM_FREE_MODELS && <LoginDialog />}
       <GenesisLoginDialog />
     </div>
+      <GovernanceNoticeGate />
     </WebUISlotProvider>
   );
 }

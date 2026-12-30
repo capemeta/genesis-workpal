@@ -6,6 +6,7 @@ const DEV_AUTH_PORT = Number(process.env.GENESIS_AUTH_DEV_PORT || '19199');
 const AUTH_PREFIX = '/api/genesis/auth';
 const BRIDGED_PREFIXES = [
   '/api/genesis/auth',
+  '/api/genesis/governance',
   '/api/genesis/models',
   '/api/genesis/model-proxy',
   '/api/genesis/skills',

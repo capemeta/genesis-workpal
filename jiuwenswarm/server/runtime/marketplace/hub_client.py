@@ -45,14 +45,12 @@ if TYPE_CHECKING:
 
 DEFAULT_HUB_BASE_URL = "https://swarmskills.openjiuwen.com"
 _DEFAULT_HUB_TIMEOUT = 60.0
-_TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
 
 
 def _allow_insecure_http() -> bool:
-    return (
-        os.getenv("TEAM_SKILLS_HUB_ALLOW_INSECURE_HTTP", "").strip().lower()
-        in _TRUE_VALUES
-    )
+    from jiuwenswarm.genesis_platform_hub import allow_private_http
+
+    return allow_private_http()
 
 
 class HubProtocolError(RuntimeError):
@@ -86,9 +84,6 @@ class HttpHubTransport:
         system_token: str | None = None,
         verify: bool = True,
     ) -> None:
-        configured = (
-            base_url or os.getenv("TEAM_SKILLS_HUB_BASE_URL") or DEFAULT_HUB_BASE_URL
-        )
         from jiuwenswarm.genesis_platform_hub import PrivateHubPolicyError, resolve_base_url
 
         try:
@@ -116,15 +111,19 @@ class HttpHubTransport:
         self.verify = bool(verify)
 
     def _headers(self) -> dict[str, str] | None:
-        from jiuwenswarm.genesis_platform_hub import genesis_access_token, hub_client_headers, is_private_hub_configured
+        from jiuwenswarm.genesis_platform_hub import (
+            genesis_access_token,
+            hub_client_headers,
+            is_trusted_genesis_hub_url,
+        )
 
         headers: dict[str, str] = {}
         if self.system_token:
             headers["X-System-Token"] = self.system_token
         elif self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        elif is_private_hub_configured():
-            # 私有 Hub：未显式配置 Hub Token 时复用启元登录会话令牌（无需 Hub 浏览器 OAuth）
+        elif is_trusted_genesis_hub_url(self.base_url):
+            # 仅在目标 URL 经受信任私有 Hub 同源/前缀校验通过时，才复用启元 OIDC 会话令牌
             token = genesis_access_token()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -226,13 +225,10 @@ class HubClient(HubAssetPort):
             system_token=system_token,
             verify=verify,
         )
-        configured_base_url = (
-            base_url
-            or getattr(self.transport, "base_url", None)
-            or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
-            or DEFAULT_HUB_BASE_URL
-        )
-        self.base_url = str(configured_base_url).strip().rstrip("/")
+        from jiuwenswarm.genesis_platform_hub import resolve_base_url
+
+        # Resolve assets and publication against the same effective market as reads.
+        self.base_url = resolve_base_url(getattr(self.transport, "base_url", None) or base_url)
 
     async def publish(self, request: PublishRequest, *, auth: PublishAuth) -> PublishResult:
         """Publishing always uses caller credentials, never the read client's system token."""
@@ -248,6 +244,24 @@ class HubClient(HubAssetPort):
         icon = str(icon_uri or "").strip()
         if not icon:
             return ""
+        from jiuwenswarm.genesis_platform_hub import private_hub_locked
+
+        if private_hub_locked():
+            from jiuwenswarm.server.runtime.marketplace.hub_package_downloader import (
+                HubDownloadError,
+                HubPackageDownloader,
+            )
+
+            if icon.startswith("data:image/"):
+                return icon
+            if icon.startswith("//") or "\\" in icon:
+                return ""
+            try:
+                target = urljoin(f"{self.base_url}/", icon)
+                HubPackageDownloader().assert_download_url_allowed(target)
+                return target
+            except (HubDownloadError, ValueError):
+                return ""
         parsed = urlparse(icon)
         if parsed.scheme or parsed.netloc:
             return icon
@@ -414,6 +428,17 @@ class HubClient(HubAssetPort):
             raise HubProtocolError("Hub artifact asset_id mismatch")
         if wanted_version and artifact.version != wanted_version:
             raise HubProtocolError("Hub artifact version mismatch")
+        if artifact.download_url and artifact.download_url.startswith("/"):
+            from dataclasses import replace as _dc_replace
+            from jiuwenswarm.genesis_platform_hub import resolve_hub_download_url
+
+            try:
+                resolved_dl = resolve_hub_download_url(
+                    artifact.download_url, base_url=self.base_url,
+                )
+            except ValueError as exc:
+                raise HubProtocolError(str(exc)) from exc
+            artifact = _dc_replace(artifact, download_url=resolved_dl)
         return artifact
 
     @staticmethod
@@ -457,6 +482,14 @@ class HubClient(HubAssetPort):
                     category_id=item.category_id,
                     update_time=item.update_time,
                     publisher_name=item.publisher_name,
+                    origin_type=item.origin_type,
+                    origin_label=item.origin_label,
+                    origin_source_key=item.origin_source_key,
+                    publisher_type=item.publisher_type,
+                    publisher_official=item.publisher_official,
+                    publisher_verified=item.publisher_verified,
+                    upstream_author=item.upstream_author,
+                    badges=item.badges,
                     install_count=item.install_count,
                     view_count=item.view_count,
                     like_count=item.like_count,
@@ -506,6 +539,14 @@ class HubClient(HubAssetPort):
             checksum_sha256=detail.checksum_sha256,
             update_time=detail.update_time or item.update_time,
             publisher_name=detail.publisher_name or item.publisher_name,
+            origin_type=detail.origin_type or item.origin_type,
+            origin_label=detail.origin_label or item.origin_label,
+            origin_source_key=detail.origin_source_key or item.origin_source_key,
+            publisher_type=detail.publisher_type or item.publisher_type,
+            publisher_official=detail.publisher_official or item.publisher_official,
+            publisher_verified=detail.publisher_verified or item.publisher_verified,
+            upstream_author=detail.upstream_author or item.upstream_author,
+            badges=detail.badges or item.badges,
             install_count=detail.install_count or item.install_count,
             view_count=detail.view_count or item.view_count,
             like_count=detail.like_count or item.like_count,

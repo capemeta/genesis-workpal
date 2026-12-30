@@ -51,6 +51,8 @@ const desktopApi = Object.freeze({
   closeWindow: () => invoke('desktop:close-window'),
   getCloseAction: () => invoke('desktop:get-close-action'),
   setCloseAction: action => invoke('desktop:set-close-action', action),
+  getAutoLaunch: () => invoke('desktop:get-auto-launch'),
+  setAutoLaunch: enabled => invoke('desktop:set-auto-launch', Boolean(enabled)),
   openExternalUrl: url => invoke('desktop:open-external-url', url),
   openAppLink: url => invoke('desktop:open-app-link', url),
   openMarketApp: (appId, url, title, embedded) => invoke('desktop:open-market-app', appId, url, title, embedded === true),
@@ -76,6 +78,11 @@ const desktopApi = Object.freeze({
     install: attemptId => invoke('desktop:workpal-updates:install', attemptId),
     cancel: attemptId => invoke('desktop:workpal-updates:cancel', attemptId),
     setAccountContext: subject => invoke('desktop:workpal-updates:set-account', subject),
+    onStateChanged: callback => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('desktop:workpal-updates:state-changed', listener);
+      return () => ipcRenderer.removeListener('desktop:workpal-updates:state-changed', listener);
+    },
   }),
   saveDataUrl: (dataUrl, filename) => invoke('desktop:save-data-url', dataUrl, filename),
   beginBlobSave: (filename, mimeType, totalSize) => invoke('desktop:begin-blob-save', filename, mimeType, totalSize),

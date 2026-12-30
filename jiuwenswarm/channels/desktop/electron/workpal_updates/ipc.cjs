@@ -9,6 +9,7 @@ const DOWNLOAD_CHANNEL = 'desktop:workpal-updates:download';
 const INSTALL_CHANNEL = 'desktop:workpal-updates:install';
 const CANCEL_CHANNEL = 'desktop:workpal-updates:cancel';
 const SET_ACCOUNT_CHANNEL = 'desktop:workpal-updates:set-account';
+const STATE_CHANGED_CHANNEL = 'desktop:workpal-updates:state-changed';
 
 function assertTrustedSender(event, getMainWindow) {
   const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
@@ -69,6 +70,21 @@ function registerWorkpalUpdatesIpc({ ipcMain, updates, getMainWindow }) {
     }
     return updates.setAccountContext(subject);
   });
+
+  if (typeof updates.subscribe === 'function') {
+    return updates.subscribe(snapshot => {
+      const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
+      if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed()) || !win.webContents) {
+        return;
+      }
+      try {
+        win.webContents.send(STATE_CHANGED_CHANNEL, snapshot);
+      } catch {
+        // 忽略窗口关闭瞬间 IPC 广播异常
+      }
+    });
+  }
+  return () => {};
 }
 
 module.exports = {
@@ -81,5 +97,6 @@ module.exports = {
   INSTALL_CHANNEL,
   CANCEL_CHANNEL,
   SET_ACCOUNT_CHANNEL,
+  STATE_CHANGED_CHANNEL,
   registerWorkpalUpdatesIpc,
 };

@@ -83,13 +83,17 @@ _CAPABILITY: dict[Kind, str] = {"image": "visual_gen", "video": "video_gen"}
 
 
 def _env_slot_settings(kind: Kind) -> SlotSettings:
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
     prefix = _ENV_PREFIX[kind]
     api_base = os.environ.get(f"{prefix}_API_BASE", "").strip()
+    api_key = os.environ.get(f"{prefix}_API_KEY", "").strip()
+    api_base, api_key = resolve_genesis_proxy_credentials(api_base, api_key)
     backend = gen_toolkits.detect_backend(f"{prefix}_PROTOCOL", api_base)
     if backend is None and api_base and _is_openrouter(os.environ.get(f"{prefix}_PROTOCOL", ""), api_base):
         backend = gen_toolkits.OPENROUTER
     return SlotSettings(
-        api_key=os.environ.get(f"{prefix}_API_KEY", "").strip(),
+        api_key=api_key,
         api_base=api_base,
         model=os.environ.get(f"{prefix}_MODEL_NAME", "").strip(),
         backend=backend,
@@ -97,14 +101,18 @@ def _env_slot_settings(kind: Kind) -> SlotSettings:
 
 
 def _slot_from_model(model: dict) -> SlotSettings:
+    from jiuwenswarm.genesis_models.proxy_headers import resolve_genesis_proxy_credentials
+
     connection = model.get("connection") if isinstance(model.get("connection"), dict) else {}
     api_base = str(connection.get("api_base") or "").strip()
+    api_key = str(connection.get("api_key") or "").strip()
+    api_base, api_key = resolve_genesis_proxy_credentials(api_base, api_key)
     protocol = str(connection.get("protocol") or "")
     backend = gen_toolkits.backend_from_protocol(protocol, api_base)
     if backend is None and api_base and _is_openrouter(protocol, api_base):
         backend = gen_toolkits.OPENROUTER
     return SlotSettings(
-        api_key=str(connection.get("api_key") or "").strip(),
+        api_key=api_key,
         api_base=api_base,
         model=str(connection.get("model_name") or "").strip(),
         backend=backend,

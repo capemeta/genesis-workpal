@@ -90,17 +90,49 @@ def _guess_video_mime(path: str) -> str:
     return mapping.get(ext, "video/mp4")
 
 
-def _video_path_to_url(video_path: str) -> str:
+_MAX_PROXY_VIDEO_BYTES = 15 * 1024 * 1024
+
+
+def _download_video_as_data_uri(url: str) -> str:
+    buf = bytearray()
+    mime = "video/mp4"
+    with requests.get(
+        url,
+        headers={"User-Agent": _USER_AGENT},
+        verify=get_requests_verify(),
+        timeout=60,
+        stream=True,
+    ) as resp:
+        resp.raise_for_status()
+        raw_ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if raw_ct in {"video/mp4", "video/webm", "video/quicktime"}:
+            mime = raw_ct
+        else:
+            mime = _guess_video_mime(url.split("?", 1)[0])
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > _MAX_PROXY_VIDEO_BYTES:
+                raise ValueError("Remote video exceeds the 15 MB limit for Genesis Platform video understanding.")
+    if not buf:
+        raise ValueError("Remote video response is empty.")
+    return f"data:{mime};base64,{base64.b64encode(bytes(buf)).decode('ascii')}"
+
+
+def _video_path_to_url(video_path: str, *, inline_remote: bool = False) -> str:
     value = (video_path or "").strip()
     if not value:
         raise ValueError("video_path cannot be empty")
     if value.startswith(("http://", "https://")):
-        return value
+        return _download_video_as_data_uri(value) if inline_remote else value
     path = Path(value).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"video file does not exist: {path}")
     if not path.is_file():
         raise ValueError(f"video_path is not a file: {path}")
+    if inline_remote and path.stat().st_size > _MAX_PROXY_VIDEO_BYTES:
+        raise ValueError("Video file exceeds the 15 MB limit for Genesis Platform video understanding.")
     mime = _guess_video_mime(str(path))
     with open(path, "rb") as f:
         encoded = base64.b64encode(f.read()).decode("utf-8")
@@ -155,9 +187,19 @@ def _resolve_chat_completions_url(base: str) -> str:
     return b if b.endswith("/chat/completions") else f"{b}/chat/completions"
 
 
-def _glm_video_understanding_sync(req: VideoUnderstandingRequest) -> str:
+def _glm_video_understanding_sync(
+    req: VideoUnderstandingRequest,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> str:
+    from jiuwenswarm.genesis_models.proxy_headers import (
+        is_genesis_proxy_url,
+        resolve_genesis_proxy_credentials,
+    )
+
     yaml_key = os.environ.get("VIDEO_API_KEY", "").strip()
     yaml_base = os.environ.get("VIDEO_API_BASE", "").strip()
+    yaml_base, yaml_key = resolve_genesis_proxy_credentials(yaml_base, yaml_key)
     
     if yaml_key and yaml_base:
         api_key = yaml_key
@@ -173,7 +215,7 @@ def _glm_video_understanding_sync(req: VideoUnderstandingRequest) -> str:
             )
         api_url = env_url("ZHIPU_API_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
     
-    video_url = _video_path_to_url(req.video_path)
+    video_url = _video_path_to_url(req.video_path, inline_remote=is_genesis_proxy_url(api_url))
     
     payload = {
         "model": req.model,
@@ -192,7 +234,7 @@ def _glm_video_understanding_sync(req: VideoUnderstandingRequest) -> str:
     if req.thinking_enabled:
         payload["thinking"] = {"type": "enabled"}
     
-    headers = {**_REQUEST_HEADERS, "Authorization": f"Bearer {api_key}"}
+    headers = {**_REQUEST_HEADERS, "Authorization": f"Bearer {api_key}", **(extra_headers or {})}
     response = _http_post(api_url, headers=headers, json=payload, timeout=req.timeout_seconds)
     
     if not response.ok:
@@ -230,6 +272,14 @@ async def video_understanding(inputs: dict[str, Any], **kwargs) -> str:
             req.model, 
             os.environ.get("VIDEO_API_BASE", "")
         )
-        return await asyncio.to_thread(_glm_video_understanding_sync, req)
+        from jiuwenswarm.genesis_models.proxy_headers import build_genesis_proxy_headers
+
+        # Video understanding traverses /v1/chat/completions, whose proxy claim purpose is "chat".
+        extra_headers = build_genesis_proxy_headers(
+            os.environ.get("VIDEO_API_BASE", ""),
+            target_model=req.model,
+            purpose="chat",
+        )
+        return await asyncio.to_thread(_glm_video_understanding_sync, req, extra_headers=extra_headers)
     except Exception as exc:
         return f"[ERROR]: glm video understanding failed: {exc}"
