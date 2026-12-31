@@ -23,6 +23,7 @@ import re
 import sqlite3
 import sys
 from typing import Any
+import zlib
 
 _DIAG_HEADER_RE = re.compile(r"workpal-diag\s+v\d+", re.IGNORECASE)
 _DIAG_KV_RE = re.compile(r"\b(scope|session|turn|req|run|code|detail)=([A-Za-z0-9_.:-]+)")
@@ -38,7 +39,24 @@ _ANOMALY_RE = re.compile(
     r"|HTTP[^\n]{0,20}\b(?:502|503|504)\b|\bstatus[=: ]+(?:502|503|504)\b)",
     re.IGNORECASE,
 )
+_PERF_SIGNAL_RE = re.compile(
+    r"(?:\[RailChain\]\s+slow callback:"
+    r"|\[RailChain\]\s+\S+_AgentCallbackEvent\.(?:BEFORE_INVOKE|BEFORE_MODEL_CALL|AFTER_MODEL_CALL|AFTER_INVOKE)\s+callbacks="
+    r"|runner streaming first chunk:"
+    r"|runtime config applied\b"
+    r"|\belapsed_ms=(?:[1-9]\d{3,}|[5-9]\d{2})(?:\.\d+)?\b)",
+)
 _SAFE_STATE_KEYS = frozenset({"model", "language", "lang", "mode", "work_mode", "provider", "session_id"})
+_SAFE_OTLP_ATTR_KEYS = frozenset({
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.usage.cache_read_input_tokens",
+    "llm.model_name",
+    "llm.ttft_ms",
+    "ttft_ms",
+})
 _MAX_LOG_SCAN_BYTES = 4 * 1024 * 1024
 
 
@@ -278,7 +296,7 @@ def _iter_agent_session_dirs(data_root: Path, tracker: _AccessTracker | None = N
 
 def _dir_mtime(path: Path) -> float:
     candidates = [path]
-    for name in ("turns.jsonl", "messages.json", "session_meta.json", "history.jsonl", "metadata.json"):
+    for name in ("turns.jsonl", "messages.jsonl", "messages.json", "session_meta.json", "history.jsonl", "metadata.json"):
         p = path / name
         if p.is_file():
             candidates.append(p)
@@ -339,6 +357,35 @@ def list_recent_sessions(
     return out
 
 
+def _read_workbench_messages_safe(
+    session_dir: Path,
+    tracker: _AccessTracker | None = None,
+) -> list[dict[str, Any]]:
+    """Read Workbench messages with Dual-Read (folded messages.jsonl preferred, legacy messages.json fallback)."""
+    jsonl_path = session_dir / "messages.jsonl"
+    if jsonl_path.is_file():
+        records = _read_jsonl_safe(jsonl_path, max_lines=2000, tracker=tracker)
+        ordered: dict[str, dict[str, Any]] = {}
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            op = rec.get("op")
+            if op == "msg" and isinstance(rec.get("message"), dict):
+                msg = dict(rec["message"])
+                mid = str(msg.get("id") or "").strip()
+                if mid:
+                    ordered[mid] = msg
+            elif op == "patch" and isinstance(rec.get("fields"), dict):
+                mid = str(rec.get("msg_id") or "").strip()
+                if mid and mid in ordered:
+                    merged = dict(ordered[mid])
+                    merged.update(rec["fields"])
+                    ordered[mid] = merged
+        return list(ordered.values())
+    raw = _read_json_safe(session_dir / "messages.json", tracker)
+    return [m for m in raw if isinstance(m, dict)] if isinstance(raw, list) else []
+
+
 def _find_workbench_dir(
     data_root: Path,
     query: dict[str, str],
@@ -359,24 +406,17 @@ def _find_workbench_dir(
             for item in _read_jsonl_safe(d / "turns.jsonl", max_lines=500, tracker=tracker):
                 if item.get("turn_id") == target_turn:
                     return d
-            msgs = _read_json_safe(d / "messages.json", tracker)
-            if isinstance(msgs, list) and any(
-                isinstance(m, dict) and m.get("runtimeTurnId") == target_turn for m in msgs
-            ):
+            msgs = _read_workbench_messages_safe(d, tracker)
+            if any(m.get("runtimeTurnId") == target_turn for m in msgs):
                 return d
         if target_req:
-            msgs = _read_json_safe(d / "messages.json", tracker)
-            if isinstance(msgs, list) and any(
-                isinstance(m, dict) and (m.get("runtimeRequestId") == target_req or m.get("id") == target_req)
-                for m in msgs
-            ):
+            msgs = _read_workbench_messages_safe(d, tracker)
+            if any(m.get("runtimeRequestId") == target_req or m.get("id") == target_req for m in msgs):
                 return d
         if target_run:
-            msgs = _read_json_safe(d / "messages.json", tracker)
-            if isinstance(msgs, list) and any(
-                isinstance(m, dict)
-                and isinstance(m.get("runtimeRun"), dict)
-                and m["runtimeRun"].get("runId") == target_run
+            msgs = _read_workbench_messages_safe(d, tracker)
+            if any(
+                isinstance(m.get("runtimeRun"), dict) and m["runtimeRun"].get("runId") == target_run
                 for m in msgs
             ):
                 return d
@@ -386,7 +426,9 @@ def _find_workbench_dir(
 def _log_candidate_files(data_root: Path) -> list[Path]:
     dirs_and_names: list[tuple[Path, tuple[str, ...]]] = [
         (data_root / "logs" / "agent", ("ws-dev.log", "agent_server.log", "full.log", "gateway.log")),
-        (data_root / "logs", ("gateway.log", "agent_server.log", "full.log")),
+        (data_root / "logs", ("gateway.log", "agent_server.log", "full.log", "runner.log", "server.log", "llm.log")),
+        (data_root / "logs" / "runtime", ("openjiuwen_runtime_worker.log", "openjiuwen_runtime.log")),
+        (data_root / "logs" / "run", ("jiuwen.log",)),
         (data_root / "logs" / "core", ("jiuwen.log",)),
     ]
     gw_dir = os.environ.get("AGENTOS_GATEWAY_LOG_DIR", "").strip()
@@ -471,6 +513,7 @@ def _search_logs(
     primary_matches: list[dict[str, str]] = []
     fallback_matches: list[dict[str, str]] = []
     window_anomalies_raw: list[dict[str, Any]] = []
+    perf_signals_raw: list[dict[str, Any]] = []
     anchor_epochs: list[float] = []
 
     candidates = _log_candidate_files(data_root)
@@ -513,6 +556,13 @@ def _search_logs(
                 ep = _parse_log_line_epoch(line)
                 if ep is None or ep < w_start or ep > w_end:
                     continue
+                if _PERF_SIGNAL_RE.search(line):
+                    perf_signals_raw.append({
+                        "file": label,
+                        "epoch": ep,
+                        "at": _iso_time(ep),
+                        "line": _sanitize_text(line, max_len=360),
+                    })
                 if not _ANOMALY_RE.search(line):
                     continue
                 # Avoid duplicating lines already shown in primary_matches.
@@ -525,6 +575,7 @@ def _search_logs(
                     "line": _sanitize_text(line, max_len=320),
                 })
         window_anomalies_raw.sort(key=lambda item: item["epoch"])
+        perf_signals_raw.sort(key=lambda item: item["epoch"])
 
     if primary:
         matches = primary_matches[-capped_lines:] if primary_matches else fallback_matches[-capped_lines:]
@@ -532,10 +583,12 @@ def _search_logs(
         matches = fallback_matches[-capped_lines:]
 
     anomalies = _fold_window_anomalies(window_anomalies_raw, cap=capped_lines)
+    perf_signals = _fold_window_anomalies(perf_signals_raw, cap=capped_lines)
     hint = None if matches else "no_matching_log_lines (may be rotated, stdout-only, or pre-instrumentation)"
     result: dict[str, Any] = {
         "matched_lines": matches,
         "window_anomalies": anomalies,
+        "performance_signals": perf_signals,
         "scanned_files": scanned,
         "file_freshness": freshness,
     }
@@ -568,6 +621,15 @@ def _inspect_browser_mcp_window(
             "pid": rec.get("pid"),
             "event": rec.get("event"),
         }
+        if rec.get("event") in ("pager_target_unverified", "pager_target_recovered", "pager_end"):
+            reason = rec.get("category") or rec.get("subReason")
+            if reason in (
+                "NEXT_TARGET_NOT_FOUND", "NEXT_TARGET_NO_ACTIONABLE_CHILD", "NEXT_TARGET_CONFLICT",
+                "NEXT_TARGET_DISABLED", "NEXT_TARGET_OCCLUDED", "PAGINATION_END_CONFIRMED",
+            ):
+                out["pager_reason"] = reason
+            if type(rec.get("page")) is int and 1 <= rec["page"] <= 200:
+                out["page"] = rec["page"]
         if rec.get("url"):
             out["url"] = _sanitize_text(rec.get("url"), max_len=160)
         if rec.get("error") or rec.get("message"):
@@ -701,7 +763,7 @@ def _inspect_workbench(
             for item in turns
         ]
 
-        raw_messages = _read_json_safe(session_dir / "messages.json", tracker)
+        raw_messages = _read_workbench_messages_safe(session_dir, tracker)
         sanitized_msgs: list[dict[str, Any]] = []
         if isinstance(raw_messages, list):
             selected = raw_messages
@@ -846,6 +908,228 @@ def _inspect_team_db_ro(
     return None
 
 
+def _inspect_trace_sqlite_ro(
+    data_root: Path,
+    session_id: str,
+    tracker: _AccessTracker | None = None,
+) -> dict[str, Any] | None:
+    """Read-only OTLP span latency waterfall from `.trace/sessions/<h[:2]>/<h>.sqlite3`."""
+    if not session_id:
+        return None
+    digest = sha256(session_id.encode("utf-8")).hexdigest()
+    db_path = data_root / ".trace" / "sessions" / digest[:2] / f"{digest}.sqlite3"
+    try:
+        if not db_path.is_file():
+            return None
+    except PermissionError:
+        if tracker:
+            tracker.record_denied(db_path)
+        return None
+    except OSError:
+        return None
+
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    spans: list[dict[str, Any]] = []
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        try:
+            rows = conn.execute(
+                "SELECT span_id, parent_span_id, start_time_unix_nano, end_time_unix_nano, raw_json "
+                "FROM otlp_span_records ORDER BY start_time_unix_nano DESC LIMIT 500"
+            ).fetchall()
+        finally:
+            conn.close()
+    except PermissionError:
+        if tracker:
+            tracker.record_denied(db_path)
+        return None
+    except sqlite3.Error as exc:
+        return {"db_found": True, "read_error": type(exc).__name__}
+
+    rows.reverse()
+    for span_id, parent_id, st_ns, et_ns, raw in rows:
+        name = ""
+        trace_id = ""
+        attrs: dict[str, Any] = {}
+        try:
+            if isinstance(raw, (bytes, bytearray)):
+                try:
+                    decoded = zlib.decompress(raw).decode("utf-8", errors="replace")
+                except zlib.error:
+                    decoded = raw.decode("utf-8", errors="replace")
+            else:
+                decoded = str(raw or "")
+            payload = json.loads(decoded)
+            for rs in payload.get("resourceSpans") or []:
+                for ss in rs.get("scopeSpans") or []:
+                    for sp in ss.get("spans") or []:
+                        name = str(sp.get("name") or "")
+                        trace_id = str(sp.get("traceId") or "")
+                        for attr in sp.get("attributes") or []:
+                            key = str(attr.get("key") or "")
+                            if key not in _SAFE_OTLP_ATTR_KEYS:
+                                continue
+                            val_obj = attr.get("value")
+                            val = next(iter(val_obj.values())) if isinstance(val_obj, dict) and val_obj else val_obj
+                            attrs[key] = val
+        except (ValueError, TypeError):
+            pass
+        dur_ms = round((et_ns - st_ns) / 1e6, 1) if (st_ns and et_ns and et_ns >= st_ns) else None
+        spans.append({
+            "span_id": str(span_id or "")[:16],
+            "parent_span_id": str(parent_id or "")[:16] or None,
+            "trace_id": trace_id,
+            "name": _sanitize_text(name, max_len=120) or "unknown",
+            "start_ns": int(st_ns or 0),
+            "end_ns": int(et_ns or 0),
+            "start_at": _iso_time(st_ns / 1e9) if st_ns else None,
+            "end_at": _iso_time(et_ns / 1e9) if et_ns else None,
+            "duration_ms": dur_ms,
+            **({"attrs": attrs} if attrs else {}),
+        })
+
+    if not spans:
+        return {"db_found": True, "span_count": 0}
+
+    # Scope waterfall metrics to the latest turn (by trace_id or latest root span)
+    # so multi-turn sessions do not mix idle gaps from earlier turns into latency.
+    root_spans = [s for s in spans if not s["parent_span_id"]]
+    latest_root = root_spans[-1] if root_spans else spans[-1]
+    latest_trace_id = latest_root.get("trace_id") or ""
+    if latest_trace_id:
+        turn_spans = [s for s in spans if s.get("trace_id") == latest_trace_id]
+    else:
+        turn_spans = [s for s in spans if s["start_ns"] >= latest_root["start_ns"]]
+    if not turn_spans:
+        turn_spans = spans
+
+    valid_starts = [s["start_ns"] for s in turn_spans if s["start_ns"] > 0]
+    valid_ends = [s["end_ns"] for s in turn_spans if s["end_ns"] > 0]
+    root_start = min(valid_starts) if valid_starts else 0
+    root_end = max(valid_ends) if valid_ends else 0
+    total_ms = round((root_end - root_start) / 1e6, 1) if (root_start and root_end >= root_start) else None
+
+    llm_spans = [
+        s for s in turn_spans
+        if (
+            bool((s.get("attrs") or {}).get("gen_ai.request.model"))
+            or s["name"].lower().startswith("chat ")
+            or any(tok in s["name"].lower() for tok in ("llm", "chat.completions", "model_call", "gen_ai"))
+        )
+        and "reasoning" not in s["name"].lower()
+    ]
+    first_llm = llm_spans[0] if llm_spans else None
+    pre_llm_wait_ms = (
+        round((first_llm["start_ns"] - root_start) / 1e6, 1)
+        if (first_llm and root_start and first_llm["start_ns"] >= root_start)
+        else None
+    )
+
+    def _public_span(item: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in item.items() if k not in ("start_ns", "end_ns", "trace_id")}
+
+    slowest = sorted(
+        (s for s in turn_spans if s.get("duration_ms") is not None),
+        key=lambda item: float(item["duration_ms"]),
+        reverse=True,
+    )[:8]
+
+    return {
+        "db_found": True,
+        "span_count": len(spans),
+        "latest_turn_span_count": len(turn_spans),
+        "total_ms": total_ms,
+        "pre_llm_wait_ms": pre_llm_wait_ms,
+        "first_llm_span": _public_span(first_llm) if first_llm else None,
+        "slowest_spans": [_public_span(s) for s in slowest],
+    }
+
+
+def _parse_yaml_nested_bool(raw: str, key_path: tuple[str, ...]) -> bool | None:
+    """Extract one allowlisted scalar bool/null along *key_path* without external YAML libs."""
+    stack: list[tuple[int, str]] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        if ":" not in stripped:
+            continue
+        key, _, rest = stripped.partition(":")
+        key = key.strip().strip("'\"")
+        val = rest.split("#", 1)[0].strip().strip("'\"").lower()
+        cur_path = tuple(k for _, k in stack) + (key,)
+        if cur_path == key_path:
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+            return None
+        if not val:
+            stack.append((indent, key))
+    return None
+
+
+def _inspect_agent_env_facts(
+    data_root: Path,
+    session_dir: Path | None = None,
+    tracker: _AccessTracker | None = None,
+) -> dict[str, Any]:
+    """Collect allowlisted non-secret Agent environment facts (config switches & skill counts)."""
+    facts: dict[str, Any] = {}
+    skills_dir = (
+        session_dir.parent.parent / "workspace" / "skills"
+        if session_dir is not None
+        else data_root / "profile" / "agent" / "workspace" / "skills"
+    )
+    if not skills_dir.is_dir():
+        skills_dir = data_root / "profile" / "agent" / "workspace" / "skills"
+    try:
+        if skills_dir.is_dir():
+            total_skills = 0
+            skillpack_count = 0
+            for child in skills_dir.iterdir():
+                if child.name.startswith((".", "_")) or not child.is_dir():
+                    continue
+                skill_md = child / "SKILL.md"
+                if not skill_md.is_file():
+                    continue
+                total_skills += 1
+                try:
+                    head = skill_md.read_text(encoding="utf-8", errors="replace")[:1024]
+                    if re.search(r"(?im)^\s*kind\s*:\s*['\"]?skillpack['\"]?\s*$", head):
+                        skillpack_count += 1
+                except OSError:
+                    pass
+            facts["installed_skills_count"] = total_skills
+            facts["installed_skillpacks_count"] = skillpack_count
+    except PermissionError:
+        if tracker:
+            tracker.record_denied(skills_dir)
+    except OSError:
+        pass
+
+    cfg_path = data_root / "config" / "config.yaml"
+    try:
+        if cfg_path.is_file():
+            raw = cfg_path.read_text(encoding="utf-8", errors="replace")
+            exp_val = _parse_yaml_nested_bool(raw, ("symphony", "orchestration", "experience", "enabled"))
+            if exp_val is not None:
+                facts["symphony_experience_enabled"] = exp_val
+            orch_val = _parse_yaml_nested_bool(raw, ("symphony", "orchestration", "enabled"))
+            if orch_val is not None:
+                facts["symphony_orchestration_enabled"] = orch_val
+    except PermissionError:
+        if tracker:
+            tracker.record_denied(cfg_path)
+    except OSError:
+        pass
+
+    return facts
+
+
 def _inspect_agent_session(
     data_root: Path,
     query: dict[str, str],
@@ -869,6 +1153,7 @@ def _inspect_agent_session(
     }
 
     epochs: list[float] = []
+    last_user_epoch: float | None = None
     if session_dir is not None:
         meta = _read_json_safe(session_dir / "metadata.json", tracker) or {}
         summary["metadata"] = {
@@ -885,13 +1170,15 @@ def _inspect_agent_session(
         event_counts: dict[str, int] = {}
         recent_events: list[dict[str, Any]] = []
         for ev in events:
-            ev_type = str(ev.get("type") or ev.get("event") or "unknown")
+            ev_type = str(ev.get("event_type") or ev.get("type") or ev.get("event") or ev.get("role") or "unknown")
             event_counts[ev_type] = event_counts.get(ev_type, 0) + 1
         for ev in events[-25:]:
-            ev_type = str(ev.get("type") or ev.get("event") or "unknown")
+            ev_type = str(ev.get("event_type") or ev.get("type") or ev.get("event") or ev.get("role") or "unknown")
             ep = _to_epoch_seconds(ev.get("timestamp") or ev.get("created_at"))
             if ep is not None:
                 epochs.append(ep)
+                if ev_type in ("user", "chat.user"):
+                    last_user_epoch = ep
             compact: dict[str, Any] = {
                 "type": ev_type,
                 "timestamp": _iso_time(ep),
@@ -921,10 +1208,17 @@ def _inspect_agent_session(
         if meta.get("team_name"):
             summary["team_db"] = _inspect_team_db_ro(data_root, str(meta["team_name"]), tracker=tracker)
 
+    trace_summary = _inspect_trace_sqlite_ro(data_root, target_session, tracker=tracker)
+    if trace_summary is not None:
+        summary["trace_summary"] = trace_summary
+
     window: tuple[float, float] | None = None
     if epochs:
         pad_before = max(5, min(int(window_sec), 600))
-        window = (min(epochs) - pad_before, max(epochs) + 5.0)
+        window_start = min(epochs)
+        if last_user_epoch is not None and (max(epochs) - window_start) > 600.0:
+            window_start = last_user_epoch
+        window = (window_start - pad_before, max(epochs) + 5.0)
 
     summary["logs"] = _search_logs(
         data_root,
@@ -933,6 +1227,7 @@ def _inspect_agent_session(
         max_lines=log_lines,
         tracker=tracker,
     )
+    summary["environment_facts"] = _inspect_agent_env_facts(data_root, session_dir=session_dir, tracker=tracker)
     if tracker:
         warn = tracker.summary()
         if warn:

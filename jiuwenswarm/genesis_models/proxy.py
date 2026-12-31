@@ -287,8 +287,13 @@ class GenesisModelProxy:
         if not is_wakeup:
             return
         try:
+            already_confirmed_managed = (
+                str(getattr(session, "governance_session_mode", "") or "").strip().lower() == "managed"
+                and not bool(getattr(session, "governance_pending", False))
+                and int(getattr(session, "governance_login_seq", 0) or 0) > 0
+            )
             gen = str(getattr(session, "login_generation", "") or "")
-            if hasattr(self._auth, "update_governance_metadata"):
+            if not already_confirmed_managed and hasattr(self._auth, "update_governance_metadata"):
                 if gen:
                     self._auth.update_governance_metadata(
                         gen,
@@ -323,17 +328,10 @@ class GenesisModelProxy:
         access_token = session.access_token
         url = prefer_ipv4_loopback(f"{cfg.platform_base_url.rstrip('/')}/api/model-gateway/v1/models")
         model_headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
-        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+        from jiuwenswarm.genesis_governance.model_bridge import lightweight_gateway_headers
 
-        managed, governance_headers, governance_error = managed_stream_headers()
-        if managed and governance_error:
-            _write_json(
-                handler,
-                403,
-                _openai_error_payload("governance_denied", "受管策略未就绪，无法获取模型目录", "permission_error"),
-            )
-            return
-        model_headers.update(governance_headers)
+        cache_key = f"{getattr(session, 'governance_login_ref', '')}:{getattr(session, 'login_generation', '')}"
+        model_headers.update(lightweight_gateway_headers(include_task=False, cache_key=cache_key))
         try:
             with self._http_factory(min(cfg.http_timeout_seconds, 15.0)) as client:
                 resp = client.get(url, headers=model_headers)
@@ -397,34 +395,17 @@ class GenesisModelProxy:
             HEADER_STREAM,
             HEADER_SURFACE,
             HEADER_TASK,
-            claim_task_headers,
+            lightweight_gateway_headers,
         )
 
-        # Always drop any caller-supplied governance headers; only the local authority issues them.
+        # Strip untrusted caller governance headers; attach lightweight stream/task metadata when ready.
         headers.pop(HEADER_STREAM, None)
         headers.pop(HEADER_TASK, None)
         headers.pop(HEADER_SURFACE, None)
         headers.pop(HEADER_APP, None)
         headers.pop(HEADER_LOCAL_CALL, None)
-
-        local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
-        target_model = str(sanitized.get("model") or "").strip()
-        managed, governance_headers, governance_error = claim_task_headers(
-            local_call_handle,
-            target_model=target_model,
-            purpose="chat",
-            expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
-            expected_generation=str(getattr(session, "login_generation", "") or ""),
-        )
-        if managed and governance_error:
-            _write_json(
-                handler,
-                403,
-                _openai_error_payload("governance_denied", "受管任务当前无模型调用资格", "permission_error"),
-            )
-            return
-        if governance_headers:
-            headers.update(governance_headers)
+        cache_key = f"{getattr(session, 'governance_login_ref', '')}:{getattr(session, 'login_generation', '')}"
+        headers.update(lightweight_gateway_headers(include_task=True, surface="main_chat", cache_key=cache_key))
 
         headers_sent = False
         try:
@@ -567,7 +548,7 @@ class GenesisModelProxy:
             HEADER_STREAM,
             HEADER_SURFACE,
             HEADER_TASK,
-            claim_task_headers,
+            lightweight_gateway_headers,
         )
 
         headers.pop(HEADER_STREAM, None)
@@ -575,24 +556,8 @@ class GenesisModelProxy:
         headers.pop(HEADER_SURFACE, None)
         headers.pop(HEADER_APP, None)
         headers.pop(HEADER_LOCAL_CALL, None)
-        local_call_handle = str(handler.headers.get(HEADER_LOCAL_CALL) or "").strip()
-        target_model = str(payload.get("model") or "").strip()
-        managed, governance_headers, governance_error = claim_task_headers(
-            local_call_handle,
-            target_model=target_model,
-            purpose=purpose,
-            expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
-            expected_generation=str(getattr(session, "login_generation", "") or ""),
-        )
-        if managed and governance_error:
-            _write_json(
-                handler,
-                403,
-                _openai_error_payload("governance_denied", "受管任务当前无模型调用资格", "permission_error"),
-            )
-            return
-        if governance_headers:
-            headers.update(governance_headers)
+        cache_key = f"{getattr(session, 'governance_login_ref', '')}:{getattr(session, 'login_generation', '')}"
+        headers.update(lightweight_gateway_headers(include_task=True, surface="main_chat", cache_key=cache_key))
 
         try:
             with self._http_factory(timeout) as client:
@@ -649,18 +614,10 @@ class GenesisModelProxy:
             "Authorization": f"Bearer {access_token}",
             "Accept": "*/*" if stream_binary else "application/json",
         }
-        from jiuwenswarm.genesis_governance.model_bridge import managed_stream_headers
+        from jiuwenswarm.genesis_governance.model_bridge import lightweight_gateway_headers
 
-        managed, governance_headers, governance_error = managed_stream_headers()
-        if managed and governance_error:
-            _write_json(
-                handler,
-                403,
-                _openai_error_payload("governance_denied", "受管策略未就绪，无法访问媒体任务", "permission_error"),
-            )
-            return
-        if governance_headers:
-            headers.update(governance_headers)
+        cache_key = f"{getattr(session, 'governance_login_ref', '')}:{getattr(session, 'login_generation', '')}"
+        headers.update(lightweight_gateway_headers(include_task=False, cache_key=cache_key))
 
         headers_sent = False
         try:

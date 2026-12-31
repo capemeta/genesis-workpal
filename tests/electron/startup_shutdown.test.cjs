@@ -34,7 +34,13 @@ function fixture(platform, frontendOnly = false) {
   app.getPath = () => '.';
   app.exit = code => exits.push(code);
   const context = vm.createContext({
-    app, path, fs: { mkdir: async () => {}, unlink: async () => {} }, mainWindow: null, applicationPresentation: null, isFrontendOnly: frontendOnly, VITE_DEV_MODE: false, hasCdp: false,
+    app, path, __dirname, fs: { mkdir: async () => {}, unlink: async () => {} }, fsSync: { existsSync: () => false },
+    getGenesisChildEnv: (baseEnv = {}) => ({ ...baseEnv }),
+    workpalUpdatesInstance: null,
+    workbenchViews: { flushSessionPersistence: async () => {} },
+    session: { fromPartition: () => ({ cookies: { flushStore: async () => {} }, flushStorageData() {} }) },
+    SHARED_BROWSER_PARTITION: 'persist:shared',
+    mainWindow: null, applicationPresentation: null, isFrontendOnly: frontendOnly, VITE_DEV_MODE: false, hasCdp: false,
     browserTargetResolver: null, forceManagedBrowser: false, startupDiagnosticsDir: null,
     desktopLockToken: 'isolated', BACKEND_HOST: '127.0.0.1', FRONTEND_HOST: '127.0.0.1',
     process: { platform, argv: ['workswarm'], execPath: 'workswarm',

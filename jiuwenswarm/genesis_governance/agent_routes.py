@@ -24,6 +24,9 @@ _MAX_BODY = 8192
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _OPEN_RESULTS = frozenset({"host_opened", "handed_off", "denied", "failed", "unknown"})
 _RECEIPT_RESULTS = frozenset({"rendered", "failed"})
+_LIGHTWEIGHT_SURFACES = frozenset({"main_chat", "workbench", "digital_employee"})
+_LIGHTWEIGHT_RESULTS = frozenset({"generated", "blocked", "failed", "cancelled", "unknown"})
+_MAX_DURATION_MS = 86_400_000
 
 
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
@@ -96,6 +99,10 @@ def _parse_error_response(status: int) -> JSONResponse:
     return _error(status, code)
 
 
+def _is_non_negative_int(value: Any, *, maximum: int = _MAX_DURATION_MS) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= maximum
+
+
 def build_governance_router() -> APIRouter:
     router = APIRouter(
         prefix=AGENT_GOVERNANCE_PREFIX,
@@ -165,7 +172,11 @@ def build_governance_router() -> APIRouter:
             return _parse_error_response(pstatus)
         if set(body.keys()) - {"action"}:
             return _error(400, "INVALID_REQUEST")
-        await asyncio.to_thread(get_governance_service().notify_session_changed)
+        action = str(body.get("action") or "").strip().lower()
+        await asyncio.to_thread(
+            get_governance_service().notify_session_changed,
+            force_context_refresh=(action == "wakeup"),
+        )
         return JSONResponse({"ok": True})
 
     @router.post("/internal/claim-model-call")
@@ -190,6 +201,42 @@ def build_governance_router() -> APIRouter:
         if not claim:
             return JSONResponse({"allowed": False})
         return JSONResponse({"allowed": True, **claim})
+
+    @router.post("/internal/record-task-audit")
+    async def governance_internal_record_task_audit(request: Request) -> JSONResponse:
+        pstatus, body = await _read_json_object(request)
+        if pstatus != 200 or body is None:
+            return _parse_error_response(pstatus)
+        if set(body.keys()) - {"surface", "local_key", "result", "duration_ms", "app_key", "reason_code"}:
+            return _error(400, "INVALID_REQUEST")
+        surface = body.get("surface")
+        local_key = body.get("local_key")
+        result = body.get("result", "generated")
+        duration_ms = body.get("duration_ms", 0)
+        app_key = body.get("app_key")
+        reason_code = body.get("reason_code")
+        if (
+            not isinstance(surface, str)
+            or surface not in _LIGHTWEIGHT_SURFACES
+            or not isinstance(local_key, str)
+            or not (1 <= len(local_key) <= 256)
+            or not isinstance(result, str)
+            or result not in _LIGHTWEIGHT_RESULTS
+            or not _is_non_negative_int(duration_ms)
+            or (app_key is not None and (not isinstance(app_key, str) or len(app_key) > 64))
+            or (reason_code is not None and (not isinstance(reason_code, str) or len(reason_code) > 64))
+        ):
+            return _error(400, "INVALID_REQUEST")
+        recorded = await asyncio.to_thread(
+            get_governance_service().record_lightweight_task,
+            surface=surface,
+            local_key=local_key,
+            result=result,
+            duration_ms=duration_ms,
+            app_key=app_key,
+            reason_code=reason_code,
+        )
+        return JSONResponse({"ok": True, "recorded": bool(recorded)})
 
     @router.get("/internal/stream")
     async def governance_internal_stream() -> JSONResponse:

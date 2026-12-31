@@ -496,9 +496,14 @@ export interface WorkpalUpdateState {
   current: boolean;
   checked_at: string | null;
   deferred: boolean;
+  allow_skip?: boolean;
+  auto_download?: boolean;
+  deadline?: string | null;
+  next_check_seconds?: number | null;
   target: WorkpalUpdateTarget | null;
   manual_portal_available: boolean;
   download_available?: boolean;
+  system_update_available?: boolean;
   recovery_guide_ref: string;
 }
 
@@ -512,6 +517,7 @@ export interface WorkpalUpdatesState {
   network: { online: boolean | null };
   updateService: { available: boolean; reason: string; portal_available?: boolean };
   update?: WorkpalUpdateState;
+  signing?: { mode?: string; require_signature?: boolean; expected_publisher?: string } | null;
   attempt?: {
     attempt_id: string;
     stage: string;
@@ -532,6 +538,11 @@ export interface WorkpalUpdatesState {
     last_known_build_no: number;
     last_attempt_stage: string;
     last_failure_category: string;
+    skipped_build_no?: number;
+    snooze_until?: string;
+    auto_download_enabled?: boolean;
+    install_on_quit_attempt_id?: string;
+    last_seen_changelog_build_no?: number;
   } | null;
   capabilities: { check: boolean; download: boolean; install: boolean };
 }
@@ -542,6 +553,14 @@ export interface WorkpalUpdatesApi {
   openPortal?: () => Promise<{ ok: boolean; reason: string }>;
   openRecovery?: () => Promise<{ ok: boolean; reason: string }>;
   defer?: () => Promise<WorkpalUpdatesState>;
+  skipVersion?: (buildNo: number) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  snooze?: (durationMs?: number) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  setPreferences?: (prefs: {
+    autoDownload?: boolean;
+    installOnQuitAttemptId?: string;
+    clearSkipped?: boolean;
+  }) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
+  markChangelogSeen?: (buildNo: number) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
   download?: () => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
   install?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;
   cancel?: (attemptId: string) => Promise<{ ok: boolean; reason: string; state?: WorkpalUpdatesState }>;

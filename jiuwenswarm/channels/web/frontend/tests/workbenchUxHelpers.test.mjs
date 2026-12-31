@@ -7,6 +7,8 @@ import {
   isCompatibleTabOrigin,
   isImageFilename,
   isPdfFilename,
+  collectionResumeOptions,
+  mergeCollectionCoverage,
   parseWorkbenchTurnRecovery,
   resolveActiveMicroStep,
   resolveLiveStageRail,
@@ -20,6 +22,16 @@ import {
   shouldShowEmbeddedLiveBar,
   shouldShowLiveStageRail,
 } from '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs';
+
+test('a late conflict supersedes a richer calculation preview and resets the observed badge', () => {
+  const prior = { status: 'unknown', reason: 'CALCULATION_UNVERIFIED', observed_calculation: true,
+    preview: { count: 1, items: [] }, total: '45' };
+  const conflict = { status: 'unknown', reason: 'CALCULATION_CONFLICT' };
+  assert.deepEqual(mergeCollectionCoverage(prior, conflict), conflict);
+  const updated = mergeCollectionCoverage(prior, { status: prior.status, reason: prior.reason });
+  assert.equal(updated.total, '45');
+  assert.equal(updated.observed_calculation, undefined);
+});
 
 test('turn outcome uses the terminal result and supports historical messages', () => {
   assert.equal(resolveWorkbenchTurnOutcome({ turnOutcome: 'incomplete', error: false }), 'incomplete');
@@ -354,8 +366,13 @@ test('resolveWorkbenchReviewNotice elevates caution tier for objective uncertain
       { id: '2', kind: 'tool', status: 'done', toolName: 'read_api_data' },
     ],
   });
-  assert.equal(stepErr?.level, 'caution');
-  assert.equal(stepErr?.primaryReason, 'step_error');
+  assert.equal(stepErr, null);
+  for (const timeline of [[], [{ status: 'error' }, { status: 'done' }]]) {
+    const result = resolveWorkbenchReviewNotice({
+      role: 'assistant', content: '', turnOutcome: 'observed', timeline, collections: [{ dataset_id: 'source' }],
+    });
+    assert.deepEqual(result, { level: 'caution', primaryReason: 'data_deliverable', reasons: ['data_deliverable'] });
+  }
 
   const uiExcel = resolveWorkbenchReviewNotice({
     role: 'assistant',
@@ -375,16 +392,39 @@ test('resolveWorkbenchReviewNotice elevates caution tier for objective uncertain
   });
   assert.equal(uiExcel?.level, 'caution');
   assert.equal(uiExcel?.primaryReason, 'ui_table_extract');
+
+  // Login/filter browser_type during a UI-paginated chart turn must NOT override ui_table_extract with form_written.
+  const uiChartWithLoginType = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已统计 45 条订单趋势',
+    timeline: [{ id: 'login-1', kind: 'tool', status: 'done', toolName: 'browser_type' }],
+    pageTrend: {
+      rowCount: 45,
+      excludedCount: 0,
+      coverage: {
+        status: 'unknown',
+        channel: 'ui_pagination',
+        sourceKind: 'dom',
+        capturedPages: 5,
+        capturedRows: 45,
+      },
+    },
+  });
+  assert.deepEqual(uiChartWithLoginType, {
+    level: 'caution',
+    primaryReason: 'ui_table_extract',
+    reasons: ['ui_table_extract'],
+  });
 });
 
-test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliverables, and key numeric summaries without duplicating fill-plan notices', () => {
+test('resolveWorkbenchReviewNotice uses caution tier for direct writes, API deliverables, and key numeric summaries without duplicating fill-plan notices', () => {
   const directFill = resolveWorkbenchReviewNotice({
     role: 'assistant',
     content: '已为您填写报销单金额与事由。',
     timeline: [{ id: '1', kind: 'tool', status: 'done', toolName: 'browser_fill' }],
   });
   assert.deepEqual(directFill, {
-    level: 'subtle',
+    level: 'caution',
     primaryReason: 'form_written',
     reasons: ['form_written'],
   });
@@ -416,9 +456,33 @@ test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliv
     },
   });
   assert.deepEqual(apiExcel, {
-    level: 'subtle',
+    level: 'caution',
     primaryReason: 'data_deliverable',
     reasons: ['data_deliverable'],
+  });
+
+  // API deliverable alongside incidental filter/login typing prioritizes data_deliverable and records form_written second.
+  const apiExcelWithFilterType = resolveWorkbenchReviewNotice({
+    role: 'assistant',
+    content: '已完成筛选并导出数据。',
+    timeline: [{ id: '1', kind: 'tool', status: 'done', toolName: 'browser_type' }],
+    excelArtifact: {
+      run_id: 'r3',
+      filename: 'filtered.xlsx',
+      file_path: '/tmp/filtered.xlsx',
+      raw_json_path: '/tmp/filtered.json',
+      checksum: 'ghi',
+      source_channel: 'api',
+      pages_fetched: 2,
+      columns: ['单号'],
+      summary: { total_records: 30, group_by: null, groups: [], sums: {}, avgs: {} },
+      preview_rows: [],
+    },
+  });
+  assert.deepEqual(apiExcelWithFilterType, {
+    level: 'caution',
+    primaryReason: 'data_deliverable',
+    reasons: ['data_deliverable', 'form_written'],
   });
 
   const amountSummary = resolveWorkbenchReviewNotice({
@@ -426,7 +490,7 @@ test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliv
     content: '本月差旅报销共计 14 笔，合计金额 38,420.50 元，较上月环比增长 12.4%。',
   });
   assert.deepEqual(amountSummary, {
-    level: 'subtle',
+    level: 'caution',
     primaryReason: 'numeric_summary',
     reasons: ['numeric_summary'],
   });
@@ -435,7 +499,7 @@ test('resolveWorkbenchReviewNotice uses subtle tier for direct writes, API deliv
     role: 'assistant',
     content: '| 部门 | 报销金额 |\n| --- | --- |\n| 研发部 | 12000 |\n| 市场部 | 8500 |',
   });
-  assert.equal(markdownTableSummary?.level, 'subtle');
+  assert.equal(markdownTableSummary?.level, 'caution');
   assert.equal(markdownTableSummary?.primaryReason, 'numeric_summary');
 });
 
@@ -544,6 +608,17 @@ test('shouldAppendRecoveryExtraHint includes workbenchPlan.policyBlocked', async
     '../node_modules/.cache/workbench-ux-helpers/workbenchUxHelpers.mjs'
   );
   assert.equal(shouldAppendRecoveryExtraHint('workbenchPlan.policyBlocked'), true);
+});
+
+test('collection resume keeps the owning tab and requires a live source and a valid dataset', () => {
+  const rec = { action: 'resume_collection', resume_dataset_id: 'ds_' + '1'.repeat(32), target_tab_id: 'source' };
+  const tabs = [{ tabId: 'owner' }, { tabId: 'source' }];
+  assert.deepEqual(collectionResumeOptions(rec, 'owner', tabs), {
+    resumeDatasetId: rec.resume_dataset_id, resumeOnCurrentPage: true, mentionTabIds: ['source'],
+  });
+  assert.deepEqual(collectionResumeOptions(rec, 'source', tabs).mentionTabIds, []);
+  assert.equal(collectionResumeOptions(rec, 'owner', tabs.slice(0, 1)), null);
+  assert.equal(collectionResumeOptions({ ...rec, resume_dataset_id: '../invalid' }, 'owner', tabs), null);
 });
 
 test('parseWorkbenchTurnRecovery validates resume_collection dataset id and progress counts', () => {

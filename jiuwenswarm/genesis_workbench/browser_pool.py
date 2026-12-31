@@ -10,6 +10,7 @@ already hold ``collector.browser_read_lock`` never deadlock on non-reentrant loc
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 from hashlib import sha256
@@ -302,6 +303,8 @@ class WorkbenchBrowserPool:
         self._slots: OrderedDict[str, BrowserPoolSlot] = OrderedDict()
         self._last_tool_result_digest: dict[tuple[str, str, str], str] = {}
         self._blocked_loop_reason: dict[str, str] = {}
+        self._prewarm_tasks: dict[str, asyncio.Task[None]] = {}
+        self._pool_generation: int = 0
 
     @property
     def active_secondary_tab_ids(self) -> tuple[str, ...]:
@@ -372,7 +375,16 @@ class WorkbenchBrowserPool:
             return await self.evict_idle_unlocked()
 
     async def close_all_secondary(self) -> None:
-        """Disconnect every secondary browser slot without propagating individual errors."""
+        """Cancel pending prewarms and disconnect every secondary browser slot safely."""
+        self._pool_generation += 1
+        pending = list(self._prewarm_tasks.values())
+        self._prewarm_tasks.clear()
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            with CancelScope(shield=True):
+                await asyncio.gather(*pending, return_exceptions=True)
         if not self._slots:
             return
         slots = list(self._slots.values())
@@ -381,11 +393,68 @@ class WorkbenchBrowserPool:
         for slot in slots:
             await self._disconnect_client(slot.client)
 
+    def prewarm_tab(self, tab_id: str, app_id: str, origins: list[str]) -> asyncio.Task[None] | None:
+        """Best-effort async pre-warm of a secondary tab MCP connection to overlap with LLM latency."""
+        clean_tab = str(tab_id or "").strip()
+        if not clean_tab or clean_tab == self.collector.context_tab_id or not origins:
+            return None
+        if clean_tab in self._slots:
+            return None
+        existing_task = self._prewarm_tasks.get(clean_tab)
+        if existing_task is not None and not existing_task.done():
+            return existing_task
+        expected_gen = self._pool_generation
+
+        async def _run() -> None:
+            try:
+                async with self.collector.browser_read_lock:
+                    if self._pool_generation != expected_gen or clean_tab in self._slots:
+                        return
+                    if self.collector.check_runtime_access is not None:
+                        await self.collector.check_runtime_access()
+                    live_app = self.collector.read_target_tabs.get(clean_tab, app_id)
+                    live_origins = self.collector.origins_for_tab(live_app, clean_tab)
+                    if not live_origins:
+                        return
+                    await self._acquire_slot_unlocked(
+                        clean_tab,
+                        live_app,
+                        list(live_origins),
+                        reason="prewarm",
+                    )
+                    if self._pool_generation != expected_gen:
+                        await self.evict_tab_unlocked(clean_tab, reason="closed_during_prewarm")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "[workbench_pool] Best-effort prewarm skipped for %s (%s)",
+                    clean_tab,
+                    type(exc).__name__,
+                )
+
+        task = asyncio.create_task(_run())
+        self._prewarm_tasks[clean_tab] = task
+
+        def _cleanup(done_task: asyncio.Task[None]) -> None:
+            if self._prewarm_tasks.get(clean_tab) is done_task:
+                self._prewarm_tasks.pop(clean_tab, None)
+
+        task.add_done_callback(_cleanup)
+        return task
+
     async def close_secondary(self) -> None:
         """Compatibility alias for ``close_all_secondary``."""
         await self.close_all_secondary()
 
-    async def _acquire_slot_unlocked(self, tab_id: str, app_id: str, origins: list[str]) -> BrowserPoolSlot:
+    async def _acquire_slot_unlocked(
+        self,
+        tab_id: str,
+        app_id: str,
+        origins: list[str],
+        *,
+        reason: str = "lazy_acquire",
+    ) -> BrowserPoolSlot:
         """Return a healthy secondary slot for ``tab_id`` (caller must hold browser_read_lock)."""
         await self.evict_idle_unlocked()
         config = self.build_config(tab_id, app_id, origins)
@@ -439,7 +508,7 @@ class WorkbenchBrowserPool:
             last_used_at=now,
         )
         self._slots[tab_id] = slot
-        self._log_diag("connect", tab_id=tab_id, reason="lazy_acquire")
+        self._log_diag("connect", tab_id=tab_id, reason=reason)
         return slot
 
     async def _invoke_read_unlocked(
@@ -595,6 +664,14 @@ class WorkbenchBrowserPool:
                 elem_label = " ".join(str(args.get("element") or "").strip().lower().split())[:60]
                 if elem_label:
                     stable_args["_element"] = elem_label
+                else:
+                    # Playwright MCP 0.0.78 passes `target` without `element`; include it so
+                    # one failing element ref cannot globally lock out all other clicks on the tab.
+                    target_label = " ".join(
+                        str(args.get("target") or args.get("ref") or args.get("element_ref") or "").strip().split()
+                    )[:80]
+                    if target_label:
+                        stable_args["_target"] = target_label
             query_digest = str(stable_args.get("query_digest") or "")
             page_pos = (
                 args.get("page")
@@ -658,36 +735,39 @@ class WorkbenchBrowserPool:
 
             if guard is not None:
                 res_ok = bool(getattr(result, "success", True))
-                raw_text = _extract_error_text(result)
-                res_hash = sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()[:16]
-                digest_key = (business_object, tool_name, intent_sig)
-                prev_hash = self._last_tool_result_digest.get(digest_key)
-                self._last_tool_result_digest[digest_key] = res_hash
-                # Distinct logical arguments that succeed always count as progress;
-                # only failures or identical (tab, tool, args) yielding an unchanged result count as stagnant.
-                progressed = bool(res_ok and (prev_hash is None or res_hash != prev_hash))
-                verdict = guard.check_and_record(
-                    action=tool_name,
-                    business_object=business_object,
-                    query_digest=query_digest,
-                    page_pos=page_pos,
-                    intent=intent_sig,
-                    progressed=progressed,
-                    ref=str(args.get("target") or args.get("ref") or args.get("element_ref") or ""),
-                )
-                if verdict.get("action") == "block":
-                    reason = str(verdict.get("reason") or "STAGNATION_LIMIT_REACHED")
-                    if reason in {"OSCILLATION_DETECTED", "CYCLE_DETECTED_3"}:
-                        self._blocked_loop_reason[osc_key] = reason
-                    else:
-                        self._blocked_loop_reason[stagnation_key] = reason
-                    return self._error(
-                        reason,
-                        "检测到重复无进展操作或页面状态振荡，已停止继续重试。",
+                if tool_name == "browser_navigate" and res_ok:
+                    self.reset_loop_guard(business_object)
+                else:
+                    raw_text = _extract_error_text(result)
+                    res_hash = sha256(raw_text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                    digest_key = (business_object, tool_name, intent_sig)
+                    prev_hash = self._last_tool_result_digest.get(digest_key)
+                    self._last_tool_result_digest[digest_key] = res_hash
+                    # Distinct logical arguments that succeed always count as progress;
+                    # only failures or identical (tab, tool, args) yielding an unchanged result count as stagnant.
+                    progressed = bool(res_ok and (prev_hash is None or res_hash != prev_hash))
+                    verdict = guard.check_and_record(
+                        action=tool_name,
+                        business_object=business_object,
+                        query_digest=query_digest,
+                        page_pos=page_pos,
+                        intent=intent_sig,
+                        progressed=progressed,
+                        ref=str(args.get("target") or args.get("ref") or args.get("element_ref") or ""),
                     )
-                if progressed:
-                    self._blocked_loop_reason.pop(stagnation_key, None)
-                    self._blocked_loop_reason.pop(osc_key, None)
+                    if verdict.get("action") == "block":
+                        reason = str(verdict.get("reason") or "STAGNATION_LIMIT_REACHED")
+                        if reason in {"OSCILLATION_DETECTED", "CYCLE_DETECTED_3"}:
+                            self._blocked_loop_reason[osc_key] = reason
+                        else:
+                            self._blocked_loop_reason[stagnation_key] = reason
+                        return self._error(
+                            reason,
+                            "检测到重复无进展操作或页面状态振荡，已停止继续重试。",
+                        )
+                    if progressed:
+                        self._blocked_loop_reason.pop(stagnation_key, None)
+                        self._blocked_loop_reason.pop(osc_key, None)
 
             return result
 

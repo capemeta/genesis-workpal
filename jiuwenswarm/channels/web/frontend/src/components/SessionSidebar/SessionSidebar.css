@@ -93,11 +93,54 @@
 }
 
 .icon-rail-nav-item__icon {
+  position: relative;
   width: 18px;
   height: 18px;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.icon-rail-nav-item__badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--color-sidebar-surface);
+  pointer-events: none;
+}
+
+.icon-rail-nav-item__badge--accent {
+  background: var(--color-action-primary);
+}
+
+.icon-rail-nav-item__badge--success {
+  background: var(--color-feedback-success);
+}
+
+.icon-rail-nav-item__badge--warn {
+  background: var(--color-feedback-warning);
+}
+
+.icon-rail-nav-item__badge--danger {
+  background: var(--color-feedback-danger);
+}
+
+.icon-rail-nav-item__badge--pulsing {
+  animation: icon-rail-badge-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes icon-rail-badge-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.72;
+  }
 }
 
 .icon-rail-nav-item__icon img,

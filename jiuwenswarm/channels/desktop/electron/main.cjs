@@ -443,7 +443,7 @@ function spawnService(name, ports, extraArgs = []) {
   }
   if (!String(env.GENESIS_ENV_CONFIG_PATH || '').trim()) {
     const packagedGenesisEnv = path.join(__dirname, 'genesis-env.json');
-    if (fs.existsSync(packagedGenesisEnv)) {
+    if (fsSync.existsSync(packagedGenesisEnv)) {
       env.GENESIS_ENV_CONFIG_PATH = packagedGenesisEnv;
     }
   }
@@ -3464,7 +3464,7 @@ function registerIpcHandlers() {
           onProgress,
         });
       },
-      install: async ({ stateDir, attemptId, apiBaseUrl, installedBuildNo, authToken }) => {
+      install: async ({ stateDir, attemptId, apiBaseUrl, installedBuildNo, authToken, onQuit = false }) => {
         const activePorts = [
           sessionPorts?.gatewayApi,
           sessionPorts?.gatewayInternal,
@@ -3476,15 +3476,17 @@ function registerIpcHandlers() {
         const args = [
           'handoff', '--state-dir', stateDir, '--attempt-id', attemptId, '--api-base', apiBaseUrl,
           '--installed-build-no', String(installedBuildNo), '--parent-pid', String(process.pid),
-          '--relaunch-exe', process.execPath,
         ];
+        if (!onQuit) {
+          args.push('--relaunch-exe', process.execPath);
+        }
         if (activePorts) args.push('--ports', activePorts);
         if (authToken) args.push('--auth-stdin');
         const result = await runWorkpalUpdateHelper(args, {
           detached: true,
           stdinJson: authToken ? { auth_token: authToken } : null,
         });
-        if (result && result.ok === true) {
+        if (!onQuit && result && result.ok === true) {
           // 交给 detached 助手等待本次正常退出、Worker 停机和端口释放后再复核文件/许可并启动安装器。
           setTimeout(() => requestShutdown(0), 300);
         }
@@ -4424,7 +4426,13 @@ app.on('before-quit', event => {
   ]);
   finalShutdownPromise = recordShutdownOutcome(
     updateShutdownReceipt,
-    () => Promise.all([abortAllBlobSaves(), flushDesktopSessionStores(), stopServices()]),
+    async () => {
+      // 顺序优先在停止子服务前交接已预约的「退出时安装」（限时 5s，不阻塞退出）
+      if (workpalUpdatesInstance?.tryInstallOnQuit) {
+        await workpalUpdatesInstance.tryInstallOnQuit({ timeoutMs: 5000 }).catch(() => ({ attempted: false, ok: false }));
+      }
+      await Promise.all([abortAllBlobSaves(), flushDesktopSessionStores(), stopServices()]);
+    },
   )
     .catch(error => {
       requestedExitCode = Math.max(1, requestedExitCode);

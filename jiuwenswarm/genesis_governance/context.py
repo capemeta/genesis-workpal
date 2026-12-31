@@ -1,4 +1,4 @@
-"""Task-local governance context propagated to model clients via contextvars."""
+"""Task-local governance context (retained as lightweight no-op compatibility helper)."""
 
 from __future__ import annotations
 

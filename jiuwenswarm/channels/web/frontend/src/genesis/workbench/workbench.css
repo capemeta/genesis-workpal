@@ -7607,19 +7607,6 @@
   color: var(--color-text-placeholder);
 }
 
-.gwb-review-notice--advisory {
-  padding: 6px 10px;
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-border-default);
-  border-radius: 6px;
-  color: var(--color-text-secondary);
-  font-weight: 500;
-}
-
-.gwb-review-notice--advisory .gwb-review-notice__icon {
-  color: var(--color-text-meta);
-}
-
 .gwb-review-notice--history {
   padding: 6px 9px;
   background: var(--color-surface-muted, #f8fafc);
@@ -7632,10 +7619,11 @@
 }
 
 .gwb-review-notice--caution {
-  padding: 6px 8px;
+  padding: 6px 9px;
   background: var(--color-feedback-warning-subtle);
   border: 1px solid var(--color-chat-warning-border);
-  color: var(--color-text-primary);
+  color: var(--color-feedback-warning);
+  font-weight: 500;
 }
 
 .gwb-review-notice--caution .gwb-review-notice__icon {

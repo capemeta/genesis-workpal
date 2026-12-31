@@ -126,6 +126,17 @@ def test_counts_without_empty_state_evidence_cannot_report_zero_or_hide_duplicat
         assert error.value.code == "CAPTURE_METADATA_CONFLICT"
 
 
+def test_resume_byte_limit_includes_prior_rows_only_when_merged():
+    from jiuwenswarm.genesis_workbench.workbench_toolset import _dom_limit_notice
+
+    args = {"mode": "detail", "max_pages": 4, "max_records": 8}
+    prior = [{"id": "1", "text": "a" * (2 * 1024 * 1024)}]
+    receipt = {"records": [{"id": "2", "text": "b" * (1024 * 1024)}], "pages_fetched": 2}
+    assert _dom_limit_notice(receipt, args, prior) is None
+    receipt["resumed_from_pages"] = 1
+    assert _dom_limit_notice(receipt, args, prior)["reason"] == "API_CAPTURE_LIMIT"
+
+
 def test_collection_scope_mismatch_is_surfaced_and_safe_pager_env_is_guided_auto_only(monkeypatch):
     from dataclasses import dataclass
 
@@ -228,6 +239,7 @@ async def test_l2_dialog_flag_and_l3_resume_merge_and_recovery_payload(tmp_path)
                     "captured_rows": 2,
                     "expected_rows": 4,
                     "canonical_url": origin + "/list",
+                    "scope_digest": "c" * 64,
                     "last_page_fingerprint": "a" * 64,
                     "seen_fingerprints": ["a" * 64],
                 },
@@ -351,6 +363,7 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
                     "captured_rows": 1,
                     "expected_rows": 2,
                     "canonical_url": origin + "/list-a",
+                    "scope_digest": "c" * 64,
                     "last_page_fingerprint": "b" * 64,
                 },
                 "coverage": {
@@ -457,7 +470,7 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
     assert r_bad["ok"] is False
     assert r_bad["code"] == "COLLECTION_SCOPE_MISMATCH"
 
-    # 3. Revoked old partial dataset falls back cleanly without poisoning collector.dataset_access_denied
+    # 3. A revoked checkpoint must not silently issue a fresh read on the current tab.
     async def deny_old_ds(ids):
         raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "denied")
 
@@ -470,5 +483,5 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
         "record_key": "单号",
         "collect_all_pages": True,
     }))
-    assert r_fresh["ok"] is True
+    assert r_fresh["code"] == "COLLECTION_SCOPE_MISMATCH"
     assert collector.dataset_access_denied is False

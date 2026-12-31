@@ -63,7 +63,6 @@ import {
   isCollectionItemVerified,
 } from './WorkbenchCollectionCard';
 import { WorkbenchPageTrendCard } from './WorkbenchPageTrendCard';
-import { GovernanceReceiptObserver } from '../governance/GovernanceReceiptObserver';
 import { WorkbenchHistoryView } from './WorkbenchHistoryView';
 import { WorkbenchArtifactLightbox } from './WorkbenchArtifactLightbox';
 import {
@@ -92,6 +91,7 @@ import {
   formatWorkbenchSessionDiagnosticCode,
   shouldOfferUserDiagnosticCopy,
 } from './workbenchDiagnostics';
+import { FEATURE_WORKBENCH_GENERAL_AGENT_GROUPS } from '../../featureFlags';
 import { getApiBase } from '../../utils/env';
 import {
   DEFAULT_WORKBENCH_BROWSER_SKILL_ID,
@@ -119,6 +119,7 @@ import type {
 } from './types';
 import { resolveWorkbenchTraceDisplayChannel } from './stepChannel';
 import {
+  collectionResumeOptions,
   resolveActiveMicroStep,
   resolvePendingAttachmentStatusText,
   resolveWorkbenchReviewNotice,
@@ -1887,6 +1888,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
       : '浏览器预览模式（完整操控需桌面端）';
 
   const agentGroups = useMemo(() => {
+    if (!FEATURE_WORKBENCH_GENERAL_AGENT_GROUPS) return [];
     const groups: Array<{ label: string; items: typeof agents }> = [];
     const experts = agents.filter((a) => a.kind === 'expert');
     const expertGroups = agents.filter((a) => a.kind === 'group');
@@ -2646,7 +2648,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     rawReviewNotice &&
                     hasVisibleVerdict &&
                     turnOutcome === 'incomplete' &&
-                    rawReviewNotice.reasons.every((reason) => reason === 'incomplete_turn' || reason === 'step_error')
+                    rawReviewNotice.reasons.every((reason) => reason === 'incomplete_turn')
                       ? null
                       : rawReviewNotice;
                   const collections = msg.collections || [];
@@ -2666,6 +2668,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           isHistorical,
                           unverifiedCount,
                           issueCount,
+                          observed: !isHistorical && !issueCount && unverifiedCount > 0 &&
+                            (turnOutcome === 'observed' || turnOutcome === 'completed'),
                         };
                       })()
                     : null;
@@ -2687,25 +2691,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                   <div
                     className={`gwb-ai-msg gwb-ai-msg--${msg.role}${turnOutcome === 'failed' ? ' gwb-ai-msg--error' : ''}`}
                   >
-                    <GovernanceReceiptObserver
-                      surface="workbench"
-                      messageId={msg.id}
-                      scopeId={tab.tabId}
-                      eligible={
-                        !isHistoricalMsg &&
-                        !msg.error &&
-                        turnOutcome !== 'failed' &&
-                        turnOutcome !== 'incomplete' &&
-                        turnOutcome !== 'blocked'
-                      }
-                      verifyExtra={() => {
-                        const st = useWorkbenchStore.getState();
-                        if (!st.aiDrawerOpen || st.aiDrawerPeek || st.aiDrawerYieldedForRun) return false;
-                        const activeObj = st.openTabs.find((item) => item.tabId === st.activeTabId);
-                        const linkedChild = activeObj?.ownerDrawerTabId === tab.tabId;
-                        return st.activeTabId === tab.tabId || linkedChild;
-                      }}
-                    />
                     <div className="gwb-ai-msg__meta">
                       <span className="gwb-ai-inline-label">
                         <span>{msg.agentName || '应用助理'}</span>
@@ -2857,7 +2842,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                               return (
                                 <div className="gwb-verdict__title-row">
                                   <strong>{t(outcomeTitleKey)}</strong>
-                                  {isDataObserved && !isPendingPlan ? (
+                                  {isDataObserved && !isPendingPlan && !evidenceSummary?.observed ? (
                                     <span className="gwb-verdict__badge gwb-verdict__badge--advisory">
                                       {t('workbenchVerification.outcome.observedBadge')}
                                     </span>
@@ -2997,6 +2982,8 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           <button
                             type="button"
                             className="gwb-btn-primary gwb-btn-sm"
+                            data-testid={`genesis-resume-collection-${msg.id}`}
+                            disabled={analyzing}
                             title={
                               msg.recovery.captured_pages && msg.recovery.captured_rows
                                 ? t('workbenchPlan.resumeCollectionHint', {
@@ -3008,10 +2995,12 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             onClick={() => {
                               const rec = msg.recovery;
                               if (!rec?.original_prompt) return;
-                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, {
-                                resumeOnCurrentPage: true,
-                                ...(rec.resume_dataset_id ? { resumeDatasetId: rec.resume_dataset_id } : {}),
-                              });
+                              const options = collectionResumeOptions(rec, tab.tabId, openTabs);
+                              if (!options) {
+                                toast.open({ content: t('workbenchPlan.resumeSourceUnavailable'), variant: 'warning' });
+                                return;
+                              }
+                              void runAiAnalysis(tab.tabId, app, rec.original_prompt, options);
                             }}
                           >
                             {msg.recovery.captured_pages && msg.recovery.captured_rows
@@ -3328,6 +3317,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             ) : evidenceSummary.issueCount > 0 ? (
                               <span className="gwb-evidence-group__pill gwb-evidence-group__pill--caution">
                                 {t('workbenchCollection.evidencePendingCount', { count: evidenceSummary.issueCount })}
+                              </span>
+                            ) : evidenceSummary.observed ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--verified">
+                                {t('workbenchCollection.processed')}
                               </span>
                             ) : evidenceSummary.unverifiedCount > 0 ? (
                               <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
@@ -3856,7 +3849,6 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     {reviewNotice ? (
                       <WorkbenchReviewNotice
                         notice={reviewNotice}
-                        outcome={turnOutcome}
                         historical={isHistoricalMsg}
                       />
                     ) : null}

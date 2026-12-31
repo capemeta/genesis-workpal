@@ -1054,6 +1054,8 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
         table_index: { type: 'integer', minimum: 1 },
         required_headers: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 120 } },
         next_target: nextTargetSchema,
+        resume_state: { type: 'object' },
+        allow_notice_dialog_dismiss: { type: 'boolean' },
         record_layout: recordLayoutSchema,
         mode: { enum: ['detail', 'page_total', 'count', 'project'] },
         columns: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 120 } },
@@ -1461,7 +1463,6 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         break;
       }
     }
-    if (nominated?.ambiguous) return { ambiguous: true };
     const scoped = nominated?.root && nominated.root !== document ? nominated.root : panel;
     if (scoped !== panel && (!panel.contains(scoped) || inRow(scoped))) return { ambiguous: true };
     const current = [...new Set(
@@ -1499,16 +1500,22 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     const rowOnlyMatches = [...new Set([...bodyText.matchAll(
       /(?:共(?:计|有)?\s*(\d+)\s*条(?:记录|结果|数据)?|\bTotal\s+(\d+)(?![\d,.])\s*(?:records|results|items)?)/gi,
     )].map(match => Number(match[1] || match[2])).filter(n => Number.isSafeInteger(n) && n >= 0))];
-    const eligible = el => visible(el) && !el.disabled && !el.closest(
-      '[aria-disabled="true"],[inert], .disabled, .is-disabled, .ant-pagination-disabled, .layui-disabled',
-    ) && !inRow(el);
+    const pageCounts = new Set([...bodyText.matchAll(
+      /(?:共(?:有)?\s*(\d+)\s*页|第\s*\d+\s*\/\s*(\d+)\s*页|Page\s+\d+\s+of\s+(\d+)\b)/gi,
+    )].map(match => Number(match[1] || match[2] || match[3])).filter(Number.isSafeInteger));
+    const disabled = el => el.disabled || el.closest(
+      '[aria-disabled="true"],.disabled,.is-disabled,.ant-pagination-disabled,.layui-disabled,.ivu-page-disabled',
+    );
+    const eligible = el => visible(el) && !disabled(el) && !el.closest('[inert]') && !inRow(el);
     const direct = [...scoped.querySelectorAll([
       '.el-pagination .btn-next', '.ant-pagination-next button', '.ant-pagination-next a',
       '.layui-laypage-next', '.ivu-page-next a', 'a[rel~="next"]',
-    ].join(', '))].filter(eligible);
-    const candidates = [...scoped.querySelectorAll(actions)].filter(el => eligible(el) && nextName(el))
+    ].join(', '))];
+    const candidates = [...scoped.querySelectorAll(actions)].filter(nextName)
       .map(el => el.closest('a[href],button') || el);
-    const next = [...new Set([...direct, ...candidates])];
+    const controls = [...new Set([...direct, ...candidates])].filter(el => visible(el) && !inRow(el));
+    const next = controls.filter(eligible);
+    const inactive = controls.filter(el => disabled(el) && !el.closest('[inert]'));
     if (!next.length && current.length === 1) {
       next.push(...[...scoped.querySelectorAll(
         '.pagination a, .el-pagination .number, .ant-pagination-item a, .layui-laypage a',
@@ -1526,22 +1533,67 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       });
       if (numericNext.length === 1) next.push(numericNext[0]);
     }
-    if (next.length > 1) return { ambiguous: true };
-    if (scoped === panel && [...panel.querySelectorAll('nav,[role="navigation"],.pagination,.pager')]
+    // Keep independently verified page and filter evidence when only the controls conflict.
+    const conflictingControls = nominated?.ambiguous || next.length > 1 || inactive.length > 1 ||
+      (inactive.length && next.length);
+    const zones = 'nav,[role="navigation"],.pagination,.pager,.el-pagination,.ant-pagination,.layui-laypage,.ivu-page';
+    if (scoped === panel && [...panel.querySelectorAll(zones)]
       .filter(zone => visible(zone) && !inRow(zone) && zone.querySelector(actions) &&
-        !zone.querySelector('nav,[role="navigation"],.pagination,.pager')).length > 1) return { ambiguous:true };
-    const target = nominated ? nominated.target : next[0];
-    const invalid = nominated && (!target || !scoped.contains(target) || !eligible(target) ||
-      (next.length && target !== next[0]));
-    const pageCounts = new Set([...bodyText.matchAll(
-      /(?:共(?:有)?\s*(\d+)\s*页|第\s*\d+\s*\/\s*(\d+)\s*页|Page\s+\d+\s+of\s+(\d+)\b)/gi,
-    )].map(match => Number(match[1] || match[2] || match[3])).filter(Number.isSafeInteger));
-    const known = { hasNext: !!next.length || !!target, ...(invalid && { invalid:true }), numbered: current.length === 1,
-      ...(pageCounts.size === 1 ? { declaredPages: [...pageCounts][0] } : {}) };
+        !zone.querySelector(zones)).length > 1) return { ambiguous:true };
+    const rawTarget = nominated ? nominated.target : next[0];
+    const sameNextControl = Boolean(
+      next.length && rawTarget && (
+        rawTarget === next[0] ||
+        (typeof rawTarget.contains === 'function' && rawTarget.contains(next[0])) ||
+        (typeof next[0].contains === 'function' && next[0].contains(rawTarget))
+      ),
+    );
+    const target = nominated ? (sameNextControl ? next[0] : rawTarget) : next[0];
+    const invalid = nominated && (!rawTarget || !scoped.contains(rawTarget) ||
+      (!sameNextControl && !eligible(rawTarget)) ||
+      (next.length && !sameNextControl));
+    const visiblePageNums = current.length === 1
+      ? [...new Set(
+        [...scoped.querySelectorAll(
+          '.pagination a, .pagination li, .el-pagination .number, .ant-pagination-item, .ant-pagination-item a, .layui-laypage a, .ivu-page-item',
+        )]
+          .filter(el => visible(el) && !inRow(el))
+          .map(el => (el.textContent || '').trim())
+          .filter(txt => /^\d{1,5}$/.test(txt))
+          .map(Number)
+          .filter(n => Number.isSafeInteger(n) && n >= 1 && n <= 100000),
+      )]
+      : [];
+    const visibleMaxPage = (
+      current.length === 1 &&
+      visiblePageNums.length >= 2 &&
+      visiblePageNums.includes(current[0])
+    ) ? Math.max(...visiblePageNums) : null;
+    // A disabled next control is terminal only with a matching page marker.
+    // Never reinterpret a missing or unrelated nominated control as the end.
+    const atEnd = inactive.length === 1 && current.length === 1 &&
+      (!nominated || rawTarget === inactive[0] || rawTarget?.contains?.(inactive[0])) &&
+      !(visibleMaxPage > current[0]) && (!pageCounts.size || pageCounts.has(current[0]));
+    const diagnostic = atEnd ? 'PAGINATION_END_CONFIRMED'
+      : nominated?.missing ? 'NEXT_TARGET_NOT_FOUND'
+      : nominated?.noControl ? 'NEXT_TARGET_NO_ACTIONABLE_CHILD'
+      : inactive.length ? 'NEXT_TARGET_DISABLED'
+      : invalid ? 'NEXT_TARGET_CONFLICT' : '';
+    const hostNext = next.length === 1 && next[0].closest?.(zones);
+    const known = { hasNext: !atEnd && (!!next.length || !!target),
+      ...(!atEnd && (invalid || inactive.length || (!next.length && visibleMaxPage > current[0])) && { invalid:true }),
+      ...(diagnostic && { diagnostic }),
+      ...(nominated?.missing && hostNext && current.length === 1 && hostNext.querySelector(activeSelectors)
+        && { canRefresh:true }),
+      numbered: current.length === 1,
+      ...(pageCounts.size === 1 ? { declaredPages: [...pageCounts][0] } : {}),
+      ...(visibleMaxPage !== null ? { visibleMaxPage } : {}) };
     if (current.length > 1 || pageCounts.size > 1 || fullMatches.length > 1 || rowOnlyMatches.length > 1 ||
         (fullMatches.length && rowOnlyMatches.length && Number(fullMatches[0].split(':')[1]) !== rowOnlyMatches[0]) ||
         (next.length && target && next[0] !== target)) return { ambiguous: true };
-    if (target && !invalid) {
+    if (conflictingControls) {
+      Object.assign(known, { ambiguous: true, diagnostic: 'NEXT_TARGET_CONFLICT', canRefresh: false });
+    } else if (target && !invalid && !atEnd) {
       const link = target.matches('a[href]') && target;
       const rawHref = link ? (link.getAttribute('href') || '').trim() : '';
       const isJsOrHashHref = Boolean(link && (/^(?:javascript:|#)/i.test(rawHref) || !/^https?:/i.test(link.href || '')));
@@ -2017,7 +2069,7 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
   let result;
   if (pager?.handles && targetFrame.evaluateHandle && !pager.totalOnly) {
     const nominated = pager.nextTarget && await targetFrame.evaluateHandle(inspectTargets, {
-      action: 'resolve', spec: pager.nextTarget,
+      action: 'resolve', spec: pager.nextTarget, pager: true,
     });
     try {
       const snapshot = await targetFrame.evaluateHandle(extractVisibleTable, { ...input, nominated, pin: true });
@@ -2096,6 +2148,11 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
         ? [scopePath, binding, scopeParams, table.columns]
         : [start.origin, start.pathname, binding, scopeParams, table.columns],
     )).digest('hex');
+    if (pager) {
+      // Persist only a digest of the non-page query, frame, table and filter state.
+      const filters = Object.entries(pagination.queryFormValues || {}).filter(([key]) => !isPageParam(key)).sort();
+      pager.scopeDigest = createHash('sha256').update(JSON.stringify([scope, filters, pagination.queryGen, pagination.numbered])).digest('hex');
+    }
     if (pagination.totals) {
       const [totalPages, totalRows] = pagination.totals.split(':').map(Number);
       const urlMatches = pageParams.length <= 1 && (pageParams.length
@@ -4692,6 +4749,7 @@ async function advanceDocument(page, current, stopped, read, options = {}) {
         writeDiagnostic('pager_target_unverified', {
           phase: 'advance_document',
           subReason: verify?.subReason || 'unverified',
+          ...(verify?.subReason?.includes('occluded') && { category: 'NEXT_TARGET_OCCLUDED' }),
           ...(verify?.meta || {}),
         });
         return 'WORKBENCH_TARGET_UNVERIFIED';
@@ -4810,7 +4868,8 @@ async function advanceInteractivePager(page, current, stopped, read, options = {
     const hasProgressEvidence = Boolean(
       nav.numbered && (
         (Number.isSafeInteger(nav.declaredPages) && nav.page < nav.declaredPages) ||
-        (expectedRows != null && capturedRows < expectedRows)
+        (expectedRows != null && capturedRows < expectedRows) ||
+        (Number.isSafeInteger(nav.visibleMaxPage) && nav.page < nav.visibleMaxPage && !nav.inForm)
       ),
     );
     if (!hasProgressEvidence) {
@@ -4831,6 +4890,7 @@ async function advanceInteractivePager(page, current, stopped, read, options = {
       const prep = await pager.nodes.evaluate(preparePagerTargetDom);
       const check = await read();
       if (stopped()) return stopped();
+      if (check.pager.scopeDigest && check.pager.scopeDigest !== pager.scopeDigest) return 'COLLECTION_SCOPE_MISMATCH';
       if (check.view.page_fingerprint !== view.page_fingerprint || check.pager.url !== pager.url ||
           !check.pager.nodes || check.pager.next?.page !== nav.page) {
         const subReason = check.view.page_fingerprint !== view.page_fingerprint ? 'fingerprint_changed'
@@ -4858,6 +4918,7 @@ async function advanceInteractivePager(page, current, stopped, read, options = {
         writeDiagnostic('pager_target_unverified', {
           phase: 'advance_interactive',
           subReason: verify?.subReason || 'unverified',
+          ...(verify?.subReason?.includes('occluded') && { category: 'NEXT_TARGET_OCCLUDED' }),
           ...(verify?.meta || {}),
         });
         return 'WORKBENCH_TARGET_UNVERIFIED';
@@ -5185,7 +5246,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   const requiredHeaders = Array.isArray(args.required_headers)
     ? args.required_headers.slice(0, 40).filter(h => typeof h === 'string' && h.length <= 120)
     : [];
-  const nextTarget = args.next_target;
+  let nextTarget = args.next_target;
   const budget = domBudget(args);
   const { maxPages, maxRecords } = budget;
   if (!maxPages || !maxRecords || !budget.bytes) return {error:'DOM_LIMIT_PREDICTED'};
@@ -5227,6 +5288,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     const hexRe = /^[0-9a-f]{64}$/;
     const lastFp = typeof rawResume.last_page_fingerprint === 'string' && hexRe.test(rawResume.last_page_fingerprint)
       ? rawResume.last_page_fingerprint : '';
+    if (!lastFp || !hexRe.test(rawResume.scope_digest)) return null;
     const seenFps = Array.isArray(rawResume.seen_fingerprints)
       ? rawResume.seen_fingerprints.slice(0, 200).filter(fp => typeof fp === 'string' && hexRe.test(fp)) : [];
     const seenKs = Array.isArray(rawResume.seen_keys)
@@ -5236,8 +5298,10 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     return {
       capturedPages: cp, capturedRows: cr, expectedRows: er, columns: cols,
       canonicalUrl, lastPageFingerprint: lastFp, seenFingerprints: seenFps, seenKeys: seenKs,
+      scopeDigest: rawResume.scope_digest,
     };
   })();
+  if (rawResume && !resumeState) return { error: 'COLLECTION_SCOPE_MISMATCH' };
   let subframeReplaced = false;
   const onSubframeNav = (fr) => {
     if (target.frameId !== 'main' && fr === target.frame) subframeReplaced = true;
@@ -5270,6 +5334,8 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   let resumedFromPages = 0;
   let resumeHandled = false;
   let lastPageFingerprint = '';
+  let lastScopeDigest = '';
+  let refreshedPager = false;
 
   let reason = '';
   try {
@@ -5277,6 +5343,33 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     reason = stopped();
     if (reason) break;
     current ||= await read();
+    // Drop a missing semantic hint once, never a scoped selector or a conflicting match.
+    // Re-read before the first click and retain all normal guards and pinned-node checks.
+    const hint = nextTarget?.locator;
+    const observed = current.pager.next;
+    const missedHint = observed?.canRefresh && !nextTarget?.within && hint?.by === 'role' &&
+      ['button', 'link', 'listitem'].includes(hint.role) && /^(下一页|下一頁|下页|next(?:\s*page)?)$/iu.test(hint.name);
+    const missingNext = !nextTarget && observed?.numbered && !observed.hasNext && !observed.diagnostic &&
+      (observed.visibleMaxPage > observed.page || observed.declaredPages > observed.page ||
+       current.view.page_evidence?.total_rows > captured + (current.view.records?.length || 0));
+    if (!refreshedPager && (missedHint || missingNext) && allowInteractive &&
+        args.interactive_pager_policy === 'auto_safe' && !stopped()) {
+      refreshedPager = true;
+      const before = current;
+      nextTarget = undefined;
+      current = await read();
+      if (stopped() || current.view.error || current.pager.url !== before.pager.url ||
+          current.view.page_fingerprint !== before.view.page_fingerprint ||
+          current.pager.scopeDigest !== before.pager.scopeDigest ||
+          current.pager.next?.page !== before.pager.next.page || !current.pager.next?.hasNext ||
+          !current.pager.nodes || current.pager.next?.invalid || current.pager.next?.ambiguous) {
+        current = before;
+      } else {
+        writeDiagnostic('pager_target_recovered', {
+          page: observed.page, subReason: observed.diagnostic || 'NEXT_TARGET_NOT_FOUND',
+        });
+      }
+    }
     const { view, pager } = current;
     const nav = pager.next;
     reason = stopped() || view.error;
@@ -5320,10 +5413,13 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       const onLastCapturedPage = (nav?.numbered && nav.page === resumeState.capturedPages) ||
         (!nav?.numbered && resumeState.lastPageFingerprint && curFingerprint === resumeState.lastPageFingerprint);
       const onNextExpectedPage = Boolean(nav?.numbered && nav.page === resumeState.capturedPages + 1);
+      if (!sameExpected) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
+      if (!sameResource || (resumeState.scopeDigest && resumeState.scopeDigest !== pager.scopeDigest)) {
+        reason = 'COLLECTION_SCOPE_MISMATCH';
+        break;
+      }
       if (onLastCapturedPage) {
-        if (!sameResource) { reason = 'COLLECTION_SCOPE_MISMATCH'; break; }
         if (!sameColumns) { reason = 'COLUMNS_CHANGED'; break; }
-        if (!sameExpected) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
         if (resumeState.lastPageFingerprint && curFingerprint !== resumeState.lastPageFingerprint) {
           if (resumeState.capturedPages > 1) {
             reason = 'COLLECTION_SNAPSHOT_CHANGED';
@@ -5342,9 +5438,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
           skipIngestCurrentPage = true;
         }
       } else if (onNextExpectedPage) {
-        if (!sameResource) { reason = 'COLLECTION_SCOPE_MISMATCH'; break; }
         if (!sameColumns) { reason = 'COLUMNS_CHANGED'; break; }
-        if (!sameExpected) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
         pages = resumeState.capturedPages;
         captured = resumeState.capturedRows;
         resumedFromPages = resumeState.capturedPages;
@@ -5352,7 +5446,11 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         for (const fp of resumeState.seenFingerprints) fingerprints.add(fp);
         for (const k of resumeState.seenKeys) keys.add(k);
       }
-      // If user navigated back to page 1 (when capturedPages > 1), leave resumedFromPages=0 for clean fresh full read.
+      // Only an explicit first page can restart without merging stored rows.
+      if (!onLastCapturedPage && !onNextExpectedPage && !nav?.numbered) {
+        reason = 'COLLECTION_SCOPE_MISMATCH';
+        break;
+      }
     }
     first ||= current;
     const initial = first.view.page_evidence;
@@ -5380,6 +5478,10 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       if (expectedRows !== (evidence?.total_rows ?? nav?.declared) ||
           nav?.declaredPages !== first.pager.next?.declaredPages) {
         reason = 'COLLECTION_SNAPSHOT_CHANGED';
+        break;
+      }
+      if (pager.url === first.pager.url && pager.scopeDigest !== first.pager.scopeDigest) {
+        reason = 'COLLECTION_SCOPE_MISMATCH';
         break;
       }
       if (fingerprints.has(curFingerprint)) {
@@ -5418,19 +5520,43 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         for (const name of Object.keys(tally)) tally[name] += view.record_evidence[name];
       }
     }
+    lastScopeDigest = pager.scopeDigest;
     if (view.virtual) { reason = 'VIRTUAL_VIEWPORT_ONLY'; break; }
     if (selected.length < view.records.length) { reason = 'ROW_LIMIT_REACHED'; break; }
-    if (nav?.ambiguous) { reason = 'COLLECTION_NEXT_AMBIGUOUS'; break; }
+    if (nav?.ambiguous) {
+      writeDiagnostic('pager_target_unverified', { phase: 'resolve', page: pages, subReason: 'NEXT_TARGET_CONFLICT' });
+      reason = 'COLLECTION_NEXT_AMBIGUOUS';
+      break;
+    }
     if (captured >= maxRecords) { reason = 'ROW_LIMIT_REACHED'; break; }
     if (pages >= maxPages) { reason = 'PAGE_LIMIT_REACHED'; break; }
     const declaredPages = first.pager.next?.declaredPages;
     if ((expectedRows != null && captured >= expectedRows) || (declaredPages != null && pages >= declaredPages)) {
-      reason = nav?.hasNext || expectedRows != null && captured !== expectedRows || declaredPages !== undefined && pages !== declaredPages
+      reason = nav?.hasNext || nav?.visibleMaxPage > pages || expectedRows != null && captured !== expectedRows ||
+        declaredPages !== undefined && pages !== declaredPages
         ? 'COLLECTION_TOTAL_CONFLICT' : '';
+      if (!reason) writeDiagnostic('pager_end', { page: pages, subReason: 'PAGINATION_END_CONFIRMED' });
       break;
     }
-    if (nav?.invalid) { reason = 'WORKBENCH_TARGET_UNVERIFIED'; break; }
-    if (!nav?.hasNext) { reason = expectedRows != null || declaredPages != null ? 'PAGES_MISSING' : ''; break; }
+    if (nav?.invalid) {
+      writeDiagnostic('pager_target_unverified', {
+        phase: 'resolve', page: pages, subReason: nav.diagnostic || 'NEXT_TARGET_NOT_FOUND',
+      });
+      reason = 'WORKBENCH_TARGET_UNVERIFIED';
+      break;
+    }
+    if (!nav?.hasNext) {
+      const disabledEnd = nav?.diagnostic === 'PAGINATION_END_CONFIRMED';
+      if (expectedRows != null || declaredPages != null || (first.pager.next?.numbered && !disabledEnd)) {
+        reason = 'PAGES_MISSING';
+        writeDiagnostic('pager_target_unverified', {
+          phase: 'resolve', page: pages, subReason: disabledEnd ? 'NEXT_TARGET_DISABLED' : 'NEXT_TARGET_NOT_FOUND',
+        });
+      } else if (disabledEnd) {
+        writeDiagnostic('pager_end', { page: pages, subReason: nav.diagnostic });
+      }
+      break;
+    }
     if (!selected.length) { reason = 'NO_PAGE_PROGRESS'; break; }
     if (!nav.href || nav.manual) {
       if (!allowInteractive) { reason = 'REQUIRES_HUMAN_CONFIRMATION'; break; }
@@ -5670,6 +5796,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     ...(expected != null ? { expected_rows: expected } : {}),
     ...(canonicalUrl ? { canonical_url: canonicalUrl } : {}),
     ...(lastPageFingerprint ? { last_page_fingerprint: lastPageFingerprint } : {}),
+    ...(lastScopeDigest ? { scope_digest: lastScopeDigest } : {}),
     seen_fingerprints: [...fingerprints].slice(0, 200),
   } : null;
   return {
@@ -5682,6 +5809,8 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     coverage: {
       ...(reason ? {status:'partial', reason} : classifyObservedCoverage(captured, expected, reason)),
       channel: parameter ? 'url_pagination' : 'ui_pagination',
+      // A sample-derived layout cannot establish that every matching card was identified.
+      traversal: reason ? 'interrupted' : args.record_layout ? 'unknown' : 'exhausted',
       captured_pages: pages, captured_rows: captured,
       ...(keyColumns.length ? { distinct_keys: keys.size, missing_keys: missing, duplicate_keys: duplicates } : {}),
       ...(expected != null ? { expected_rows: expected } : {}),

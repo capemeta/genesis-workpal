@@ -20,6 +20,7 @@ import {
   isImageFilename,
   isPdfFilename,
   parseWorkbenchFieldClarification,
+  mergeCollectionCoverage,
   parseWorkbenchTurnRecovery,
   shouldAppendRecoveryExtraHint,
 } from './workbenchUxHelpers';
@@ -47,6 +48,7 @@ import type {
   WorkbenchFillPlanItem,
   WorkbenchGenericArtifact,
   WorkbenchHubTab,
+  WorkbenchMessagePatchOperation,
   WorkbenchOpenMode,
   WorkbenchOpenTab,
   WorkbenchParsedAttachment,
@@ -68,7 +70,6 @@ import {
   isGovernanceManaged,
   notifyGovernanceRefreshNeeded,
 } from '../governance/governanceStatus';
-import { registerPendingGovernanceReceipt } from '../governance/receiptTracker';
 import {
   archiveWorkbenchDownloadToLibrary,
   bindWorkbenchExecution,
@@ -86,9 +87,9 @@ import {
   importWorkbenchBookmarks,
   parseWorkbenchLocalFile,
   parseWorkbenchUploadedFile,
+  patchWorkbenchSessionMessagesApi,
   recordWorkbenchAuditLog,
   reportGovernanceAppOpen,
-  reportGovernanceReceipt,
   refreshWorkbenchPlatformCatalog,
   requestWorkbenchSsoBootstrap,
   saveWorkbenchSessionSnapshotApi,
@@ -127,8 +128,22 @@ const historyListRequests = new Map<string, {
 }>();
 let inFlightCatalogRequest: { generation: number; promise: ReturnType<typeof fetchWorkbenchCatalog> } | null = null;
 const explicitNewSessionTabs = new Set<string>();
-const historySaveQueue = new Map<string, ReturnType<typeof saveWorkbenchSessionSnapshotApi>>();
+const historySaveQueue = new Map<string, Promise<unknown>>();
 let historyOwnerGeneration = 0;
+
+function sanitizeMessageForPersistence(
+  message: WorkbenchAssistantMessage,
+): Partial<WorkbenchAssistantMessage> & { id: string; role: 'user' | 'assistant' } {
+  const {
+    taskPlan: _plan,
+    verifiedInput: _input,
+    verificationCandidate: _candidate,
+    fillPlanGuard: _fillGuard,
+    clarification: _clarification,
+    ...rest
+  } = message;
+  return rest;
+}
 const RUNTIME_SESSION_STORAGE_PREFIX = 'workpal.workbench.last-session.';
 export const WORKBENCH_HISTORY_LIMIT = 20;
 const WORKBENCH_SESSION_DETAIL_CACHE_MAX = 12;
@@ -663,6 +678,11 @@ interface WorkbenchStoreState {
   startNewAppSession: (tabId: string) => void;
   deleteAppSession: (tabId: string, wbSessionId: string) => Promise<void>;
   persistTabSession: (tabId: string, app?: WorkbenchApp | null) => Promise<void>;
+  patchTabMessages: (
+    tabId: string,
+    operations: WorkbenchMessagePatchOperation[],
+    app?: WorkbenchApp | null,
+  ) => Promise<void>;
   runAiAnalysis: (
     tabId: string,
     app: WorkbenchApp | null,
@@ -887,7 +907,7 @@ export function reconcileLoadedSessionClarification(
   pendingClarification: unknown,
   options: { isHistoryPreview: boolean },
 ): WorkbenchAssistantMessage[] {
-  const stripped = messages.map(({ clarification: _stale, ...rest }) => rest);
+  const stripped: WorkbenchAssistantMessage[] = messages.map(({ clarification: _stale, ...rest }) => rest);
   if (options.isHistoryPreview) return stripped;
   const parsed = parseWorkbenchFieldClarification(pendingClarification);
   if (!parsed) return stripped;
@@ -3317,14 +3337,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         agent_id: agentId,
         agent_name: agentName,
         referenced_apps: referencedApps,
-        messages: messages.map(({
-          taskPlan: _plan,
-          verifiedInput: _input,
-          verificationCandidate: _candidate,
-          fillPlanGuard: _fillGuard,
-          clarification: _clarification,
-          ...message
-        }) => message),
+        messages: messages.map((message) => sanitizeMessageForPersistence(message) as WorkbenchAssistantMessage),
         session_instance_id: sessionInstanceId,
       });
     });
@@ -3361,6 +3374,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                       taskPlan: original?.taskPlan,
                       verifiedInput: original?.verifiedInput,
                       verificationCandidate: original?.verificationCandidate,
+                      fillPlanGuard: original?.fillPlanGuard,
+                      clarification: original?.clarification,
                       recipeCandidate: message.recipeCandidate ?? original?.recipeCandidate,
                     };
                   }),
@@ -3373,6 +3388,113 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       // Keep in-memory messages intact even if history persistence fails transiently.
     } finally {
       if (historySaveQueue.get(currentSessionId) === save) historySaveQueue.delete(currentSessionId);
+    }
+  },
+
+  patchTabMessages: async (tabId, operations, app = null) => {
+    if (!operations.length) return;
+    const state = get();
+    let wbSessionId =
+      state.activeSessionIdByTab[tabId] ||
+      runtimeSessionByTab.get(tabId)?.sessionId ||
+      null;
+    if (!wbSessionId) {
+      wbSessionId = generateWorkbenchSessionId();
+      set((prev) => ({
+        activeSessionIdByTab: { ...prev.activeSessionIdByTab, [tabId]: wbSessionId },
+      }));
+    }
+    const tab = state.openTabs.find((t) => t.tabId === tabId);
+    const agentId =
+      state.selectedAgentByTab[tabId] ||
+      (app ? resolveEffectiveAgentId(app, state.preferences) : null) ||
+      DEFAULT_WORKBENCH_AGENT_ID;
+    const agentName =
+      state.agents.find((a) => a.agent_id === agentId)?.name || '通用 AI 助手 · WorkPal';
+    const refIds = state.referencedTabsByTab[tabId] || [];
+    const referencedApps = refIds
+      .map((id) => {
+        const refTab = state.openTabs.find((t) => t.tabId === id);
+        return refTab?.appId ? { app_id: refTab.appId, title: refTab.title } : null;
+      })
+      .filter((item): item is { app_id: string; title: string } => Boolean(item));
+    const currentSessionId = wbSessionId;
+    const ownerGeneration = historyOwnerGeneration;
+    const previousSave = historySaveQueue.get(currentSessionId);
+    const sessionInstanceId = runtimeSessionByTab.get(tabId)?.instanceId;
+    let shouldFallbackSnapshot = false;
+
+    const patchPromise = Promise.resolve(previousSave).catch(() => undefined).then(() => {
+      if (ownerGeneration !== historyOwnerGeneration) throw new Error('Workbench history owner changed');
+      return patchWorkbenchSessionMessagesApi(currentSessionId, {
+        app_id: historyAppId(get().openTabs, tabId),
+        app_name: app?.name || tab?.title || tabId,
+        agent_id: agentId,
+        agent_name: agentName,
+        referenced_apps: referencedApps,
+        operations,
+        session_instance_id: sessionInstanceId,
+      });
+    });
+    historySaveQueue.set(currentSessionId, patchPromise);
+    try {
+      const patched = await patchPromise;
+      if (ownerGeneration === historyOwnerGeneration) recentSessionDetails.delete(currentSessionId);
+      const isLatestQueuedSave = historySaveQueue.get(currentSessionId) === patchPromise;
+      const updatedById = new Map(patched.updated_messages.map((item) => [item.id, item]));
+      set((prev) => {
+        if (ownerGeneration !== historyOwnerGeneration || !prev.openTabs.some((openTab) => openTab.tabId === tabId)) {
+          return prev;
+        }
+        const prevList = prev.sessionHistoryByApp[tabId] || [];
+        const isExisting = prevList.some((s) => s.wb_session_id === patched.session.wb_session_id);
+        const nextHistory = sortWorkbenchSessions([
+          patched.session,
+          ...prevList.filter((s) => s.wb_session_id !== patched.session.wb_session_id),
+        ]);
+        const prevTotal = prev.sessionHistoryTotalByApp[tabId] ?? prevList.length;
+        const nextTotal = isExisting ? Math.max(prevTotal, nextHistory.length) : prevTotal + 1;
+        const currentMessages = prev.messagesByTab[tabId] || [];
+        const canMergeMessages =
+          isLatestQueuedSave &&
+          prev.activeSessionIdByTab[tabId] === currentSessionId &&
+          updatedById.size > 0 &&
+          currentMessages.length > 0;
+        return {
+          sessionHistoryByApp: { ...prev.sessionHistoryByApp, [tabId]: nextHistory },
+          sessionHistoryTotalByApp: { ...prev.sessionHistoryTotalByApp, [tabId]: nextTotal },
+          ...(canMergeMessages
+            ? {
+                messagesByTab: {
+                  ...prev.messagesByTab,
+                  [tabId]: currentMessages.map((original) => {
+                    const updated = updatedById.get(original.id);
+                    if (!updated) return original;
+                    return {
+                      ...updated,
+                      taskPlan: original.taskPlan,
+                      verifiedInput: original.verifiedInput,
+                      verificationCandidate: original.verificationCandidate,
+                      fillPlanGuard: original.fillPlanGuard,
+                      clarification: original.clarification,
+                      recipeCandidate: updated.recipeCandidate ?? original.recipeCandidate,
+                    };
+                  }),
+                },
+              }
+            : {}),
+        };
+      });
+    } catch (err) {
+      if (err instanceof WorkbenchApiError && err.status === 404 && err.code === 'WORKBENCH_MESSAGE_NOT_FOUND') {
+        shouldFallbackSnapshot = true;
+      }
+      // Keep in-memory messages intact even if history persistence fails transiently.
+    } finally {
+      if (historySaveQueue.get(currentSessionId) === patchPromise) historySaveQueue.delete(currentSessionId);
+    }
+    if (shouldFallbackSnapshot && ownerGeneration === historyOwnerGeneration) {
+      await get().persistTabSession(tabId, app);
     }
   },
 
@@ -3416,7 +3538,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           : {}),
       }));
       toast.open({ content: i18n.t('workbenchSkills.trace'), variant: 'success' });
-      void get().persistTabSession(tabId, app);
+      if (sourceMessageId) {
+        void get().patchTabMessages(
+          tabId,
+          [{ op: 'patch', msg_id: sourceMessageId, fields: { compiledSkillSlug: slug } }],
+          app,
+        );
+      } else {
+        void get().persistTabSession(tabId, app);
+      }
       return slug;
     } catch {
       toast.open({
@@ -3463,8 +3593,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const mentionedOpenTabs = extractMentionedOpenTabs(effectivePrompt, get().openTabs, tabId);
     const refIds = Array.from(new Set([
       ...(options?.mentionTabIds ?? []),
-      ...(options?.taskContract ? [] : get().referencedTabsByTab[tabId] ?? []),
-      ...mentionedOpenTabs.map((item) => item.tabId),
+      ...(options?.taskContract || options?.resumeDatasetId ? [] : get().referencedTabsByTab[tabId] ?? []),
+      ...(options?.resumeDatasetId ? [] : mentionedOpenTabs.map((item) => item.tabId)),
     ])).slice(0, 4);
     if ([tabId, ...refIds].some((id) => state.recordingByTab[id]?.live || state.recordingByTab[id]?.busy)) {
       toast.open({ content: i18n.t('workbenchTeaching.stopFirst'), variant: 'warning' });
@@ -3610,7 +3740,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     for (const refId of refIds) {
       if (controller.signal.aborted) return;
       const refTab = get().openTabs.find((t) => t.tabId === refId);
-      if (!refTab?.appId) continue;
+      if (!refTab?.appId || refTab.authStatus === 'sandbox') continue;
       const reference: (typeof referencedTabs)[number] = { app_id: refTab.appId, title: refTab.title };
       if (refTab.tabId.startsWith('tab_')) reference.tab_id = refTab.tabId;
       try {
@@ -3635,7 +3765,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     let pendingReply = '';
     let usedVisualFallback = false;
     let receiptCheck: Promise<boolean> | undefined;
-    let governanceReceiptHandle = '';
     const checkedFiles = new Map<string, string>();
     let artifactCount = 0;
     let streamStarted = false;
@@ -3738,12 +3867,18 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       const openSandboxTabsPayload = get()
         .openTabs
         .filter((t) => t.authStatus === 'sandbox' && Boolean(t.tabId))
+        .sort((a, b) => Number(refIds.includes(b.tabId)) - Number(refIds.includes(a.tabId)))
         .slice(0, 8)
         .map((t) => ({
           tab_id: t.tabId,
           title: (t.title || t.url || t.tabId).slice(0, 120),
           ...(t.url ? { url: t.url } : {}),
         }));
+      const currentActiveTabId = get().activeTabId;
+      const activeTabIdPayload =
+        typeof currentActiveTabId === 'string' && /^tab_[a-f0-9]{32}$/.test(currentActiveTabId)
+          ? currentActiveTabId
+          : undefined;
       await streamWorkbenchRuntimeTurnApi(
         {
           ...context,
@@ -3770,6 +3905,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           mentioned_apps: mentionedApps,
           ...(openTabsPayload.length > 0 ? { open_tabs: openTabsPayload } : {}),
           ...(openSandboxTabsPayload.length > 0 ? { open_sandbox_tabs: openSandboxTabsPayload } : {}),
+          ...(activeTabIdPayload ? { active_tab_id: activeTabIdPayload } : {}),
           attachments,
         },
         (frame) => {
@@ -3805,7 +3941,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                   : rawStatus === 'blocked'
                     ? 'skipped'
                     : 'running';
-            const label = String(frame.data.label || stageId);
+            const label = frame.data.label === 'workbenchPlan.resumingCollection'
+              ? i18n.t('workbenchPlan.resumingCollection')
+              : String(frame.data.label || stageId);
             const detail = typeof frame.data.detail === 'string' ? frame.data.detail : undefined;
             const durationMs = typeof frame.data.duration_ms === 'number' ? frame.data.duration_ms : undefined;
             const existing = [...streamTimeline].reverse().find(
@@ -3904,16 +4042,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               const existingIdx = incomingId ? collections.findIndex((item) => item.dataset_id === incomingId) : -1;
               if (existingIdx >= 0) {
                 const existing = collections[existingIdx];
-                // Keep richer preview card if a later notification for the same dataset omits preview.
-                if (existing.coverage?.preview && !coverage.preview) {
-                  // No-op: preserve the richer preview card without duplicating.
-                } else {
-                  collections.splice(existingIdx, 1, {
-                    coverage,
-                    ...(incomingId ? { dataset_id: incomingId } : {}),
-                    ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
-                  });
-                }
+                collections.splice(existingIdx, 1, {
+                  ...existing,
+                  coverage: mergeCollectionCoverage(existing.coverage, coverage),
+                  ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
+                });
               } else {
                 collections.push({
                   coverage,
@@ -4619,9 +4752,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             }
             const sameTurn = frame.data.turn_id === streamEntry.turnId && frame.data.wb_session_id === wbSessionId &&
               frame.data.artifact_count === artifactCount && !streamTimeline.some((span) => span.kind !== 'stage' && span.status === 'running');
-            if (typeof (frame.data as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string') {
-              governanceReceiptHandle = String((frame.data as { governance_receipt_handle?: unknown }).governance_receipt_handle);
-            }
             const receipt = frame.data.verification;
             const bound = sameTurn && receipt && typeof receipt === 'object' && 'request_id' in receipt &&
               receipt.request_id === userMsg.id;
@@ -4734,7 +4864,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         verdict = undefined;
         streamedText = '';
         incompleteNotice = i18n.t('workbenchVerification.unmet');
-        if (governanceReceiptHandle) void reportGovernanceReceipt(governanceReceiptHandle, 'failed');
       }
       if (activeRuntimeStreams.get(tabId)?.controller === controller) activeRuntimeStreams.delete(tabId);
     }
@@ -4772,7 +4901,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       };
     });
     const assistantMsg: WorkbenchAssistantMessage = {
-      id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: streamEntry.turnId
+        ? `a-${streamEntry.turnId}`
+        : `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'assistant',
       runtimeTurnId: streamEntry.turnId || undefined,
       runtimeRequestId: userMsg.id,
@@ -4823,14 +4954,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (streamErrorCode && streamErrorCode.startsWith('GOVERNANCE_')) {
       notifyGovernanceRefreshNeeded();
     }
-    // Register transient receipt handle BEFORE updating messagesByTab so the newly mounted
-    // bubble sees the pending handle on its very first render (§6.2).
-    if (governanceReceiptHandle && !failure && !incompleteNotice && turnOutcome !== 'failed' && turnOutcome !== 'incomplete' && turnOutcome !== 'blocked') {
-      registerPendingGovernanceReceipt('workbench', assistantMsg.id, governanceReceiptHandle, {
-        scopeId: tabId,
-        selectionGen: turnSelectionGen,
-      });
-    }
     set((state) => {
       const nextRuns = { ...state.automationRunByTab };
       delete nextRuns[tabId];
@@ -4846,7 +4969,31 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         },
       };
     });
-    if (!sessionUnavailable) void get().persistTabSession(tabId, app);
+    if (!sessionUnavailable) {
+      if (get().continuedFromSessionIdByTab[tabId]) {
+        // First turn of a Plan A forked session persists the read-only continued divider once.
+        void get().persistTabSession(tabId, app);
+      } else {
+        const cleanAssistant = sanitizeMessageForPersistence(assistantMsg);
+        const turnOps: WorkbenchMessagePatchOperation[] = [];
+        if (streamEntry.turnId) {
+          const userPatchFields: Record<string, unknown> = {};
+          if (userMsg.explicitSkill) userPatchFields.explicitSkill = userMsg.explicitSkill;
+          if (userMsg.observedRecipeRun) userPatchFields.observedRecipeRun = userMsg.observedRecipeRun;
+          if (Object.keys(userPatchFields).length > 0) {
+            turnOps.push({ op: 'patch', msg_id: userMsg.id, fields: userPatchFields });
+          }
+          const { id: _aid, role: _arole, ...assistantFields } = cleanAssistant;
+          turnOps.push({ op: 'patch', msg_id: assistantMsg.id, fields: assistantFields });
+        } else {
+          turnOps.push(
+            { op: 'msg', message: sanitizeMessageForPersistence(userMsg) },
+            { op: 'msg', message: cleanAssistant },
+          );
+        }
+        void get().patchTabMessages(tabId, turnOps, app);
+      }
+    }
     if (resultHidden) {
       toast.open({
         content: i18n.t(pendingReview ? 'workbenchPlan.pending' : `workbenchTrace.completion.${turnOutcome}`),
@@ -4909,7 +5056,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
 
     const delivery = stream.getDelivery?.();
+    const abortedTurnId = stream.turnId;
     stopRuntimeStream(tabId);
+    const cancelMsg: WorkbenchAssistantMessage = {
+      id: abortedTurnId
+        ? `a-${abortedTurnId}`
+        : `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'assistant',
+      ...(abortedTurnId ? { runtimeTurnId: abortedTurnId } : {}),
+      content: run.trace.length > 0 ? '已中止当前协同执行。' : '已停止本次回复。',
+      createdAt: Date.now(),
+      canCompileSkill: false,
+      turnOutcome: 'cancelled',
+      stepTrace: run.trace,
+      ...delivery,
+    };
     set((state) => {
       const nextRuns = { ...state.automationRunByTab };
       delete nextRuns[tabId];
@@ -4918,20 +5079,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         automationRunByTab: nextRuns,
         messagesByTab: {
           ...state.messagesByTab,
-          [tabId]: [...(state.messagesByTab[tabId] || []), {
-            id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            role: 'assistant',
-            content: run.trace.length > 0 ? '已中止当前协同执行。' : '已停止本次回复。',
-            createdAt: Date.now(),
-            canCompileSkill: false,
-            turnOutcome: 'cancelled',
-            stepTrace: run.trace,
-            ...delivery,
-          }],
+          [tabId]: [...(state.messagesByTab[tabId] || []), cancelMsg],
         },
       };
     });
-    void get().persistTabSession(tabId);
+    void get().patchTabMessages(tabId, [{ op: 'msg', message: sanitizeMessageForPersistence(cancelMsg) }]);
   },
 
   handleAutomationInterrupt: (payload) => {
@@ -5046,6 +5198,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         mode,
         message.fillPlanGuard,
       );
+      const nextOaReview = message.oaReview ? reviewOaReadback(message.oaReview, plan, result) : undefined;
       set((state) => ({
         undoAvailableByTab: { ...state.undoAvailableByTab, [targetTabId]: result.undoAvailable },
         ...(isCrossTab && result.appliedCount > 0
@@ -5068,12 +5221,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             msg.id === messageId ? {
               ...msg,
               fillAppliedCount: result.appliedCount,
-              ...(msg.oaReview ? { oaReview: reviewOaReadback(msg.oaReview, plan, result) } : {}),
+              ...(nextOaReview ? { oaReview: nextOaReview } : {}),
             } : msg,
           ),
         },
       }));
-      void get().persistTabSession(tabId, app);
+      void get().patchTabMessages(
+        tabId,
+        [
+          {
+            op: 'patch',
+            msg_id: messageId,
+            fields: {
+              fillAppliedCount: result.appliedCount,
+              ...(nextOaReview ? { oaReview: nextOaReview } : {}),
+            },
+          },
+        ],
+        app,
+      );
       const agentId =
         get().selectedAgentByTab[tabId] ||
         (app ? resolveEffectiveAgentId(app, get().preferences) : null) ||

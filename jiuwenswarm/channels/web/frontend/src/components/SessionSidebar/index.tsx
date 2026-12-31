@@ -27,6 +27,10 @@ import { GenesisModeSwitcher } from '../../genesis/GenesisModeSwitcher';
 import { GenesisMoreMenu, type GenesisMoreMenuItem } from '../../genesis/GenesisMoreMenu';
 import { isCapabilityNavKey, type CapabilityNavKey } from '../../genesis/CapabilityHubBar';
 import { useDeveloperModeEnabled } from '../../genesis/developerMode';
+import {
+  deriveUpdateUiState,
+  useWorkpalUpdatesStore,
+} from '../../genesis/updates/useWorkpalUpdatesStore';
 import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
 import { SidebarBrandLogo } from './SidebarBrandLogo';
 
@@ -281,8 +285,30 @@ export function SessionSidebar({
     handleNavClick(target);
   };
 
+  const updatePayload = useWorkpalUpdatesStore((s) => s.payload);
+  const derivedUpdate = useMemo(() => deriveUpdateUiState(updatePayload), [updatePayload]);
+  const updateBadgeTooltip = useMemo(() => {
+    const version = updatePayload?.update?.target?.display_version;
+    if (derivedUpdate.tier === 'ready' && version) {
+      return t('workpalUpdates.prompts.readyTitle', { version });
+    }
+    if (derivedUpdate.tier === 'downloading' && version) {
+      const pct = Math.max(0, Math.min(100, Number(updatePayload?.attempt?.progress?.percent) || 0));
+      return `${t('workpalUpdates.prompts.downloadingVersion', { version })} (${pct}%)`;
+    }
+    if ((derivedUpdate.tier === 'required_grace' || derivedUpdate.tier === 'required_blocking') && version) {
+      return t('workpalUpdates.prompts.requiredBannerTitle', { version });
+    }
+    if ((derivedUpdate.tier === 'optional' || derivedUpdate.tier === 'recommended') && version) {
+      return t('workpalUpdates.prompts.availableTitle', { version });
+    }
+    return undefined;
+  }, [derivedUpdate.tier, t, updatePayload]);
+
   const renderNavButton = (item: NavItem & { isCapabilityHub?: boolean }) => {
     const targetKey = item.isCapabilityHub ? (capabilityNavKeys[0] ?? 'agents') : item.key;
+    const isUpdateItem = !item.isCapabilityHub && item.key === 'updatepanel';
+    const showUpdateDot = isUpdateItem && derivedUpdate.badgeVariant !== 'none';
     return (
       <button
         key={item.isCapabilityHub ? 'capabilityHub' : item.key}
@@ -291,11 +317,22 @@ export function SessionSidebar({
         onPointerDownCapture={() => onNavItemPointerDownCapture?.(targetKey)}
         onMouseEnter={() => onNavItemHover?.(targetKey)}
         onMouseLeave={() => onNavItemHover?.(null)}
+        title={isUpdateItem ? updateBadgeTooltip : undefined}
         data-testid="session-sidebar-nav-item"
         data-variant={item.isCapabilityHub ? 'capabilityHub' : item.key}
+        data-update-badge={showUpdateDot ? derivedUpdate.badgeVariant : undefined}
         data-model-setup-guide-target={item.key === 'settings' ? 'settings' : undefined}
       >
-        <span className="icon-rail-nav-item__icon">{item.icon}</span>
+        <span className="icon-rail-nav-item__icon">
+          {item.icon}
+          {showUpdateDot && (
+            <span
+              className={`icon-rail-nav-item__badge icon-rail-nav-item__badge--${derivedUpdate.badgeVariant}${derivedUpdate.badgePulsing ? ' icon-rail-nav-item__badge--pulsing' : ''}`}
+              aria-hidden="true"
+              data-testid="session-sidebar-update-badge"
+            />
+          )}
+        </span>
         <span
           className={`icon-rail-nav-item__label${item.key === 'personalContext' ? ' icon-rail-nav-item__label--multiline' : ''}`}
         >

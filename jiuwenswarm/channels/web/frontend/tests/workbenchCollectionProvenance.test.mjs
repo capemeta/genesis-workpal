@@ -27,6 +27,34 @@ function makeT(dict) {
   };
 }
 
+test('host-paged tables and their computations stay distinct from snapshots and genuine failures', () => {
+  const source = {
+    channel: 'ui_pagination', traversal: 'exhausted', observed_source: true, captured_rows: 45,
+    captured_pages: 5, status: 'unknown', reason: 'FULL_SCOPE_UNVERIFIED', recovery: 'export',
+  };
+  const calculated = {
+    status: 'unknown', observed_calculation: true, reason: 'CALCULATION_UNVERIFIED', recovery: 'compare',
+  };
+  const render = (coverage, history = false) => renderToStaticMarkup(React.createElement(WorkbenchCollectionCard, {
+    item: { coverage }, t: makeT(zh), history, onDraft() {},
+  }));
+  const clean = (coverage) => isCollectionItemCleanObserved({ coverage }, false);
+  assert.match(render(source), /已读取 5 页，共保存 45 条记录/);
+  assert.equal(clean({ ...source, channel: 'url_pagination' }), true);
+  assert.match(render(calculated), /已完成计算/);
+  assert.doesNotMatch(render(source) + render(calculated), /起草|alert|完整范围未核验/);
+  assert.doesNotMatch(render(source, true), /已完成分页采集/);
+  assert.equal(isCollectionItemVerified({ coverage: source }, false), false);
+  for (const change of [{ status: 'partial' }, { expected_rows: 50 }, { duplicate_keys: 1 },
+    { traversal: 'unknown' }, { issues: ['COLLECTION_PAGE_GAP'] }, { missing_keys: 1 },
+    { consistency: 'changed' }, { observed_source: false }, { captured_pages: 0 }]) {
+    assert.equal(clean({ ...source, ...change }), false, JSON.stringify(change));
+  }
+  assert.equal(clean({ ...calculated, observed_calculation: false }), false);
+  assert.equal(clean({ ...calculated, reason: 'CALCULATION_CONFLICT' }), false);
+  assert.match(render({ ...source, expected_rows: 50 }), /role="alert"/);
+});
+
 const sampleObservedItem = {
   dataset_id: 'ds_0123456789abcdef0123456789abcdef',
   name: '政务数据协同平台（列表数据）',
@@ -83,7 +111,7 @@ test('WorkbenchCollectionCard renders two-layer progressive provenance disclosur
   assert.ok(!businessMatch[0].includes('/cloudcertify/cert/application/list'));
 
   // Layer 2: sanitized endpoint and exact field mapping inside single collapsible details
-  assert.ok(htmlZh.includes('核验与取数技术细节（供研发/实施核对）'));
+  assert.ok(htmlZh.includes('查看采集明细'));
   assert.ok(htmlZh.includes('GET /cloudcertify/cert/application/list'));
   assert.ok(htmlZh.includes('certification.dept.deptName'));
   assert.ok(htmlZh.includes('已按系统字典译名'));
@@ -97,7 +125,7 @@ test('WorkbenchCollectionCard renders two-layer progressive provenance disclosur
     }),
   );
   assert.ok(htmlEn.includes('Statistical scope'));
-  assert.ok(htmlEn.includes('Verification &amp; technical field mapping'));
+  assert.ok(htmlEn.includes('View collection details'));
   assert.ok(htmlEn.includes('Dictionary translated'));
 });
 
@@ -130,7 +158,7 @@ test('WorkbenchCollectionCard preserves history provenance without live adjust h
     }),
   );
   assert.ok(!htmlPlain.includes('data-testid="workbench-provenance-business"'));
-  assert.ok(htmlPlain.includes('查看核验明细'));
+  assert.ok(htmlPlain.includes('查看采集明细'));
 
   // Count-only provenance (endpoint present, dimensions empty) omits Layer 1 block and keeps Layer 2 endpoint
   const endpointOnlyItem = {
@@ -153,7 +181,7 @@ test('WorkbenchCollectionCard preserves history provenance without live adjust h
   );
   assert.ok(!htmlEndpointOnly.includes('data-testid="workbench-provenance-business"'));
   assert.ok(htmlEndpointOnly.includes('data-testid="workbench-provenance-endpoint"'));
-  assert.ok(htmlEndpointOnly.includes('核验与取数技术细节（供研发/实施核对）'));
+  assert.ok(htmlEndpointOnly.includes('查看采集明细'));
 });
 
 test('WorkbenchCollectionCard renders Turn ID inside technical details and warns on all_empty dimensions', () => {

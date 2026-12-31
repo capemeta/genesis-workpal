@@ -10360,8 +10360,12 @@ class JiuWenSwarmDeepAdapter:
                 retrieval_enabled=self._skill_retrieval_tools_enabled_for_runtime(config_base),
             )
             logger.info("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
+            from jiuwenswarm.agents.harness.common.rails.cached_skill_use_rail import (
+                CachedSkillUseRail,
+            )
+
             skills_dirs = self._skill_scan_dirs()
-            skill_rail = SkillUseRail(
+            skill_rail = CachedSkillUseRail(
                 skills_dir=skills_dirs,
                 skill_mode=skill_mode,
                 include_tools=include_tools,
@@ -11610,6 +11614,11 @@ class JiuWenSwarmDeepAdapter:
         对 agent 可见。
         """
         manager = self._skill_manager
+        from jiuwenswarm.server.runtime.skill.skillpack_inventory import (
+            clear_skillpack_presence_cache,
+        )
+
+        clear_skillpack_presence_cache()
         # Another manager may have written the state during an MCP change.
         reload_state = getattr(manager, "reload_state", None)
         if reload_state is not None:

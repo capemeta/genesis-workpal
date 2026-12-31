@@ -47,15 +47,6 @@
   font-weight: 500;
 }
 
-.genesis-origin-badge--community,
-.entity-header__tag[data-variant='origin-community'] {
-  box-sizing: border-box;
-  background: var(--color-feedback-warning-subtle);
-  color: var(--color-feedback-warning);
-  border: 1px solid var(--color-border-warning);
-  font-weight: 500;
-}
-
 .genesis-origin-badge--synced,
 .entity-header__tag[data-variant='origin-synced'] {
   box-sizing: border-box;
@@ -155,10 +146,6 @@
   margin-top: 2px;
   flex-shrink: 0;
   color: var(--color-text-tertiary);
-}
-
-.genesis-provenance-bar__notice--community .genesis-provenance-bar__notice-icon {
-  color: var(--color-feedback-warning);
 }
 
 /* Lightweight segmented origin filter */

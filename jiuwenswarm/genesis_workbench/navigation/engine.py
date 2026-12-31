@@ -669,7 +669,10 @@ class NavigationEngine:
             if str(res.get("error") or "") == "NAVIGATION_NO_EFFECT" and not res.get("unsafe_effect"):
                 pre_verify = await self._prim.verify(expected)
                 pre_grade, _ = grade_landing(pre_verify, res.get("effect"))
-                if pre_grade in {"strong", "medium"}:
+                # When the leaf carries a concrete href_path, only a URL match ("strong") proves we are
+                # already on the target; a bare active_menu ("medium") CSS class on another URL is not enough.
+                accept_already = pre_grade == "strong" if leaf.href_path else pre_grade in {"strong", "medium"}
+                if accept_already:
                     already_on_target = True
                     verify = pre_verify
                     res = {
@@ -687,6 +690,47 @@ class NavigationEngine:
         if verify is None:
             verify = await self._prim.verify(expected)
         grade, contradiction = grade_landing(verify, res.get("effect"))
+
+        # Guard against false-positive medium landing when a click on a link with known href_path
+        # only toggled a sidebar active class without any actual URL/DOM/API transition.
+        effect_dict = res.get("effect") if isinstance(res.get("effect"), dict) else None
+        explicitly_no_transition = (
+            effect_dict is not None
+            and not already_on_target
+            and not effect_dict.get("url_changed")
+            and not effect_dict.get("doc_replaced")
+            and int(effect_dict.get("new_list_api_count") or 0) == 0
+        )
+        if leaf.href_path and grade in {"medium", "weak"} and explicitly_no_transition:
+            if (
+                actual_via == "click"
+                and leaf.kind == "link"
+                and time.monotonic() < run.deadline
+            ):
+                goto_res = await self._prim.act(
+                    scan, leaf, via="goto", label=f"进入「{leaf.label}」", expect_list_api=True,
+                )
+                if goto_res["ok"]:
+                    res = goto_res
+                    actual_via = "goto"
+                    run.leaf_via_click = False
+                    verify = await self._prim.verify(expected)
+                    grade, contradiction = grade_landing(verify, res.get("effect"))
+                    goto_effect = res.get("effect") if isinstance(res.get("effect"), dict) else None
+                    goto_no_transition = (
+                        goto_effect is not None
+                        and not goto_effect.get("url_changed")
+                        and not goto_effect.get("doc_replaced")
+                        and int(goto_effect.get("new_list_api_count") or 0) == 0
+                    )
+                    if grade in {"medium", "weak"} and goto_no_transition:
+                        await self._record_memory_landing_failure(run)
+                        return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED")
+                else:
+                    return self._act_failure(goto_res, scan, target)
+            else:
+                await self._record_memory_landing_failure(run)
+                return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED")
         if grade == "verify_error":
             err_code = contradiction or "VERIFY_FAILED"
             klass = (

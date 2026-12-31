@@ -56,11 +56,7 @@ export function AssetProvenanceBar({
     (updatedAtLabel ?? '').trim() || formatDateFromMs(resolved.updateTime, i18n.language || 'zh');
 
   const trustNoticeKey =
-    resolved.originType === 'community'
-      ? 'genesis.marketplace.trustNotice.community'
-      : resolved.originType === 'synced'
-        ? 'genesis.marketplace.trustNotice.synced'
-        : null;
+    resolved.originType === 'synced' ? 'genesis.marketplace.trustNotice.synced' : null;
 
   return (
     <section

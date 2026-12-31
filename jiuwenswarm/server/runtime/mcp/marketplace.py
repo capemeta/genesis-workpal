@@ -208,14 +208,16 @@ def _hub_metric_fields(item: Any) -> dict[str, Any]:
         return meta_dict.get(key, default)
 
     raw_badges = _pick("badges", ()) or ()
+    raw_official = _pick("publisher_official", None)
+    raw_verified = _pick("publisher_verified", None)
     return {
         "publisher_name": str(_pick("publisher_name", "") or ""),
         "origin_type": str(_pick("origin_type", "") or ""),
         "origin_label": str(_pick("origin_label", "") or ""),
         "origin_source_key": str(_pick("origin_source_key", "") or ""),
         "publisher_type": str(_pick("publisher_type", "") or ""),
-        "publisher_official": bool(_pick("publisher_official", False)),
-        "publisher_verified": bool(_pick("publisher_verified", False)),
+        "publisher_official": raw_official if isinstance(raw_official, bool) else None,
+        "publisher_verified": raw_verified if isinstance(raw_verified, bool) else None,
         "upstream_author": str(_pick("upstream_author", "") or ""),
         "badges": [str(b).strip() for b in raw_badges if str(b).strip()],
         "install_count": int(_pick("install_count", 0) or 0),

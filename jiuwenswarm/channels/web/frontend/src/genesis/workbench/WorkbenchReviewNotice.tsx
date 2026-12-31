@@ -1,11 +1,9 @@
-import { AlertTriangle, Clock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Clock, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { WorkbenchTurnOutcome } from './types';
 import type { WorkbenchReviewNotice as WorkbenchReviewNoticeData, WorkbenchReviewNoticeReason } from './workbenchUxHelpers';
 
 interface WorkbenchReviewNoticeProps {
   notice: WorkbenchReviewNoticeData;
-  outcome?: WorkbenchTurnOutcome;
   historical?: boolean;
 }
 
@@ -29,38 +27,22 @@ function formatReviewReason(
       });
     case 'visual_extract':
       return t('workbenchReview.reason.visualExtract');
-    case 'step_error':
-      return t('workbenchReview.reason.stepError');
     case 'ui_table_extract':
       return t('workbenchReview.reason.uiTableExtract');
     case 'form_written':
       return t('workbenchReview.reason.formWritten');
     case 'data_deliverable':
-      return t('workbenchReview.reason.dataDeliverable');
     case 'numeric_summary':
-      return t('workbenchReview.reason.numericSummary');
+      return t('workbenchCollection.reviewReminder');
   }
 }
 
-export function WorkbenchReviewNotice({ notice, outcome, historical = false }: WorkbenchReviewNoticeProps) {
+export function WorkbenchReviewNotice({ notice, historical = false }: WorkbenchReviewNoticeProps) {
   const { t } = useTranslation();
-  const isObservedLive =
-    !historical &&
-    notice.level === 'subtle' &&
-    outcome === 'observed' &&
-    (notice.primaryReason === 'data_deliverable' || notice.primaryReason === 'numeric_summary');
-  const visualTone = historical
-    ? 'history'
-    : notice.level === 'caution'
-      ? 'caution'
-      : isObservedLive
-        ? 'advisory'
-        : 'subtle';
+  const visualTone = historical ? 'history' : notice.level;
   const primaryText = historical
     ? t('workbenchReview.reason.historySnapshot')
-    : isObservedLive
-      ? t('workbenchReview.reason.observedLiveDeliverable')
-      : formatReviewReason(t, notice.primaryReason, notice.partialCoverage);
+    : formatReviewReason(t, notice.primaryReason, notice.partialCoverage);
   const secondaryReason = notice.reasons[1];
   const secondaryText = secondaryReason
     ? formatReviewReason(t, secondaryReason, notice.partialCoverage)
@@ -82,7 +64,7 @@ export function WorkbenchReviewNotice({ notice, outcome, historical = false }: W
         ) : visualTone === 'caution' ? (
           <AlertTriangle size={12} />
         ) : (
-          <ShieldCheck size={12} />
+          <Info size={12} />
         )}
       </span>
       <span className="gwb-review-notice__text">{primaryText}</span>

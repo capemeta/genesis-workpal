@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { getGenesisProviderIconUrl } from '../../components/ModelProviderIcon';
 import { GENESIS_LOGO_URL } from '../brandConfig';
 import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
+import { notifyGovernanceRefreshNeeded } from '../governance/governanceStatus';
 import { isGenesisPersonalModel, type GenesisEnterpriseModel } from './genesisModelsApi';
 import { useGenesisModelsStore } from './useGenesisModelsStore';
 import './GenesisOrgModelsSection.css';
@@ -79,6 +80,7 @@ export function GenesisOrgModelsSection({
   const showOrgSection = orgModels.length > 0 || personalModels.length === 0;
 
   const handleSync = async () => {
+    notifyGovernanceRefreshNeeded();
     await syncCatalog();
     onSynced?.();
   };

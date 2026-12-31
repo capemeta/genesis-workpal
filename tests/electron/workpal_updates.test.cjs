@@ -134,7 +134,112 @@ test('local trusted state is read safely', t => {
     last_known_build_no: 230,
     last_attempt_stage: 'verified',
     last_failure_category: '',
+    skipped_build_no: 0,
+    snooze_until: '',
+    auto_download_enabled: false,
+    install_on_quit_attempt_id: '',
+    last_seen_changelog_build_no: 0,
   });
+});
+
+test('skipVersion, snooze, setPreferences and markChangelogSeen persist and respect allow_skip', async t => {
+  const userDataDir = tmpdir(t);
+  let allowSkipResponse = true;
+  let decisionResponse = 'optional';
+  const svc = updates.createWorkpalUpdates({
+    installDir: path.join(FIXTURES, 'valid-personal-win-x64-user-exe-230'),
+    userDataDir,
+    isOnline: () => true,
+    apiBaseUrl: 'https://updates.example.com',
+    portalUrl: 'https://portal.example.com/downloads',
+    platformDetector: () => ({ os: 'windows', device_type: 'desktop', native_arch: 'x86_64', process_arch: 'x86_64', os_build: 22631 }),
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        schema_version: 1,
+        decision: decisionResponse,
+        action: 'open_portal',
+        reason: decisionResponse === 'required' ? 'MINIMUM_REQUIRED' : 'UPDATE_AVAILABLE',
+        allow_skip: allowSkipResponse,
+        target: {
+          target_key: 'wp-personal-win-x64-user-exe',
+          artifact_id: 'art-231',
+          build_no: 231,
+          display_version: '0.2.11',
+          native_version: '0.2.11.231',
+          release_notes: '### New\n- Fast update',
+        },
+      }),
+    }),
+  });
+
+  const s1 = await svc.check();
+  assert.equal(s1.update.allow_skip, true);
+  const skipOk = await svc.skipVersion(231);
+  assert.equal(skipOk.ok, true);
+  assert.equal(skipOk.state.localState.skipped_build_no, 231);
+
+  const snoozeOk = await svc.snooze(3600 * 1000);
+  assert.equal(snoozeOk.ok, true);
+  assert.ok(snoozeOk.state.localState.snooze_until);
+
+  const prefsOk = await svc.setPreferences({ autoDownload: true, clearSkipped: true });
+  assert.equal(prefsOk.ok, true);
+  assert.equal(prefsOk.state.localState.auto_download_enabled, true);
+  assert.equal(prefsOk.state.localState.skipped_build_no, 0);
+
+  const seenOk = await svc.markChangelogSeen(230);
+  assert.equal(seenOk.ok, true);
+  assert.equal(seenOk.state.localState.last_seen_changelog_build_no, 230);
+
+  // When server sets allow_skip=false (recommended), skipVersion must be rejected.
+  allowSkipResponse = false;
+  const s2 = await svc.check();
+  assert.equal(s2.update.allow_skip, false);
+  const skipBlocked = await svc.skipVersion(231);
+  assert.equal(skipBlocked.ok, false);
+  assert.equal(skipBlocked.reason, 'SKIP_NOT_ALLOWED');
+
+  // When server sets decision=required, allow_skip is always false.
+  decisionResponse = 'required';
+  allowSkipResponse = true;
+  const s3 = await svc.check();
+  assert.equal(s3.update.allow_skip, false);
+  const skipRequiredBlocked = await svc.skipVersion(231);
+  assert.equal(skipRequiredBlocked.ok, false);
+});
+
+test('tryInstallOnQuit passes onQuit=true and clears pending flag without blocking', async t => {
+  const userDataDir = tmpdir(t);
+  const attemptsDir = path.join(userDataDir, 'workpal-updates', 'direct', 'attempts');
+  fs.mkdirSync(attemptsDir, { recursive: true });
+  fs.writeFileSync(path.join(attemptsDir, 'att-quit-1.json'), JSON.stringify({
+    attempt_id: 'att-quit-1',
+    stage: 'verified',
+    from_build_no: 230,
+  }));
+  let receivedOnQuit = null;
+  const svc = updates.createWorkpalUpdates({
+    installDir: path.join(FIXTURES, 'valid-personal-win-x64-user-exe-230'),
+    userDataDir,
+    isOnline: () => true,
+    apiBaseUrl: 'https://updates.example.com',
+    autoUpdateEnabled: true,
+    directBridge: {
+      download: async () => ({ ok: true }),
+      install: async opts => {
+        receivedOnQuit = opts.onQuit;
+        return { ok: true };
+      },
+    },
+  });
+  await svc.setPreferences({ installOnQuitAttemptId: 'att-quit-1' });
+  const res = await svc.tryInstallOnQuit({ timeoutMs: 2000 });
+  assert.equal(res.attempted, true);
+  assert.equal(res.ok, true);
+  assert.equal(receivedOnQuit, true);
+  assert.equal(svc.getState().localState.install_on_quit_attempt_id, '');
 });
 
 test('IPC accepts only the trusted main window top-level frame', async t => {

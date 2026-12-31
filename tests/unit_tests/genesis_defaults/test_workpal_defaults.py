@@ -49,9 +49,9 @@ def test_workpal_defaults_json_covers_all_required_keys():
     }
     # 10. A2UI on
     assert cfg["a2ui"]["enabled"] is True
-    # 11. Trajectory & diagnosis on
-    assert cfg["trajectory_ui"]["enabled"] is True
-    assert cfg["trajectory_ui"]["diagnosis_enabled"] is True
+    # 11. Trajectory & diagnosis off by default
+    assert cfg["trajectory_ui"]["enabled"] is False
+    assert cfg["trajectory_ui"]["diagnosis_enabled"] is False
     # 12. Swarm Organization UI on
     assert cfg["experimental"]["team_organization_ui_enabled"] is True
     # 13. Computer Use (CUA) on
@@ -61,8 +61,11 @@ def test_workpal_defaults_json_covers_all_required_keys():
     assert cfg["progressive_tool_optimize"] is True
     # 15. Team scheduled dispatch mode off (autonomous)
     assert cfg["modes"]["team"]["jiuwen_team"]["dispatch_mode"] == "autonomous"
-    # 16. Discover skill packs on
+    # 16. Discover skill packs on by default (both JSON file and built-in fallback)
+    from jiuwenswarm.genesis_defaults.loader import _FALLBACK_DEFAULTS
+
     assert cfg["symphony"]["orchestration"]["experience"]["enabled"] is True
+    assert _FALLBACK_DEFAULTS["config_yaml"]["symphony"]["orchestration"]["experience"]["enabled"] is True
     # 17. REA off
     assert cfg["rea"]["enabled"] is False
     # 18. RSI off
@@ -91,6 +94,9 @@ def test_apply_workpal_config_defaults_deep_merges_into_fresh_config(tmp_path: P
     assert merged["browser"]["decision"]["mode"] == "llm"
     assert merged["rea"]["enabled"] is False
     assert merged["rsi"]["enabled"] is False
+    assert merged["symphony"]["orchestration"]["experience"]["enabled"] is True
+    assert merged["trajectory_ui"]["enabled"] is False
+    assert merged["trajectory_ui"]["diagnosis_enabled"] is False
     assert merged["a2ui"]["enabled"] is True
     assert merged["memory"]["builtin"]["jiuwen"]["portal"]["enabled"] is False
     assert merged["custom_section"]["keep"] == 42

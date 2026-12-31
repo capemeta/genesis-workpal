@@ -11,7 +11,10 @@ import traceback
 from pathlib import Path
 
 from jiuwenswarm.common._build_config import DISPLAY_NAME, ERROR_LOG_NAME
-from jiuwenswarm.common.windows_upgrade_config import RESTORE_CONFIG_FLAG, is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    RESTORE_CONFIG_FLAG,
+    is_windows_installer_helper,
+)
 
 _DESKTOP_STOP_BUNDLED_EMAIL_MCP = "--desktop-stop-bundled-email-mcp"
 
@@ -109,7 +112,7 @@ _CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main
 # 让 openjiuwen 的相对日志路径落到 <data>/logs/，与项目其它运行时数据同根。
 _CONFIGURE_FROZEN_RUNTIME = (
     getattr(sys, "frozen", False)
-    and not is_windows_installer_restore()
+    and not is_windows_installer_helper()
     and not _IS_EMAIL_MCP_CLEANUP
 )
 if _CONFIGURE_FROZEN_RUNTIME and _CORE_POSIX_HELPER_ERROR is None:

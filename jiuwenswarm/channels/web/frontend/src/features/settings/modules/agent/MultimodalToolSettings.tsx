@@ -54,7 +54,7 @@ function createToolModelPicker(tool: MultimodalCapability) {
     const boundModelId = snapshot?.tools[tool].model_id ?? '';
     const extraOptions = useMemo<UnifiedModelExtraOption[]>(() => {
       if (!snapshot) return [];
-      const items = snapshot.models
+      const items: UnifiedModelExtraOption[] = snapshot.models
         .filter((model) => !model.auto_managed && model.capabilities.includes(tool))
         .map((model) => ({
           id: model.model_id,

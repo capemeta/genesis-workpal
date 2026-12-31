@@ -1,11 +1,11 @@
 ---
 name: jw-session-debug
-description: "JiuwenSwarm 会话只读根因调试技能（覆盖应用助手 Workbench 与任务 Agent/Team）。Use when 用户粘贴 workpal-diag 排查码，提及 wb_*/wbt_*/run_req_*/web_*/u-*/workbenchPlan.*/WORKBENCH_*/[workbench.diag]，或询问「仍然失败」「报错了帮我分析」「为什么没执行/卡住/超时/导航失败/找不到数据源」「查一下刚才的会话」等任意会话异常排查场景。遇到上述场景必须先加载本技能，禁止绕过采集直接凭单条报错或源码猜测下结论。"
+description: "JiuwenSwarm 会话只读根因调试技能（覆盖应用助手 Workbench 与任务 Agent/Team 的故障排查与慢响应/首 Token 延迟分析）。Use when 用户粘贴 workpal-diag 排查码，提及 wb_*/wbt_*/run_req_*/web_*/u-*/workbenchPlan.*/WORKBENCH_*/[workbench.diag]，或询问「仍然失败」「报错了帮我分析」「为什么这么慢/首token慢/没执行/卡住/超时/导航失败/找不到数据源」「查一下刚才的会话」等任意会话异常或性能排障场景。遇到上述场景必须先加载本技能，禁止绕过采集直接凭单条报错或源码猜测下结论。"
 ---
 
 # JiuwenSwarm 会话只读根因调试（第一性原理 + 全链路）
 
-本技能用于对 **应用助手（Genesis Workbench）** 与 **任务（主对话 / 团队 Agent）** 会话执行**严格只读、白名单脱敏、第一性原理驱动的全链路根因分析**。
+本技能用于对 **应用助手（Genesis Workbench）** 与 **任务（主对话 Agent / 团队 Team）** 会话执行**严格只读、白名单脱敏、第一性原理驱动的全链路故障与性能根因分析**（覆盖报错、卡死、未执行，以及慢响应 / 首 Token 延迟 TTFT 排查）。
 
 ---
 
@@ -80,10 +80,13 @@ python -B .agents/skills/jw-session-debug/scripts/inspect_session.py "<ID>" --in
   7. **SSE 透传与前端呈现/恢复**：`useWorkbenchStore.ts`、`WorkbenchAiDrawer.tsx`、恢复动作与错误文案。
 
 - **任务会话（Agent / Team）全链路**：
-  1. **入口与路由**：渠道消息 / Web RPC → Gateway 分发（`gateway.log`）。
-  2. **会话恢复与运行态**：`metadata.json`、`runtime_state/<id>.yaml`、模型与技能装配。
-  3. **Agent / Team 执行**：`history.jsonl` 工具调用与返回、`.agent_teams/team.db` 任务与成员协作、沙箱执行、`core/jiuwen.log`。
-  4. **上下文管理与结算**：压缩/预算、`chat.final` / `chat.error` 落盘与前端展示。
+  1. **入口与路由**：渠道消息 / Web RPC → Gateway 分发（`gateway.log`、`ws-dev.log`）。
+  2. **会话恢复与运行态**：`metadata.json`、`runtime_state/<id>.yaml`、模型与技能装配（`agent_server.log`、`environment_facts`）。
+  3. **Rail 前置链路与模型调用（首 Token 延迟关键路径）**：
+     - 先看 `trace_summary` 的 `pre_llm_wait_ms`（根 Span 到首次 LLM 调用前等待）与 `first_llm_span.duration_ms`，一刀切分「**模型前准备慢**」还是「**大模型推理慢**」；
+     - 若 `pre_llm_wait_ms` 占大头，立即核对 `logs.performance_signals` 中的 `[RailChain] slow callback`、`BEFORE_INVOKE` / `BEFORE_MODEL_CALL` 逐 Rail 耗时拆解与 `runner streaming first chunk`（来自 `logs/runner.log` 与 `logs/runtime/openjiuwen_runtime_worker.log`），不要只看 `window_anomalies`（慢回调是 `INFO` 级别，不会出现在 `ERROR/WARNING` 中！）。
+  4. **Agent / Team 执行**：`history.jsonl` 工具调用与返回、`.agent_teams/team.db` 任务与成员协作、沙箱执行、`logs/run/jiuwen.log` / `logs/core/jiuwen.log`。
+  5. **上下文管理与结算**：压缩/预算、`chat.final` / `chat.error` 落盘与前端展示。
 
 ### 2.3 竞争假设证伪（防确认偏误）
 

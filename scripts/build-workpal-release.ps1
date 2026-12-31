@@ -28,7 +28,8 @@ param(
     [switch]$AutoUpdateEnabled,
     [string]$SourceRef = "",
     [string]$OutDir = "",
-    [string]$GenesisEnvConfigPath = ""
+    [string]$GenesisEnvConfigPath = "",
+    [switch]$ReuseBackend
 )
 
 $ErrorActionPreference = "Stop"
@@ -167,10 +168,14 @@ $NativeVersion = [string]$Description.native_version
 $BuildArgs = @(
     "-NoProfile", "-ExecutionPolicy", "Bypass",
     "-File", (Join-Path $ProjectRoot "scripts\build-electron-exe.ps1"),
+    "-WorkpalDisplayVersion", $DisplayVersion,
     "-WorkpalNativeVersion", $NativeVersion,
     "-WorkpalInstallDescriptionDir", $ReleaseDir,
     "-WorkpalAppId", $AppId
 )
+if ($ReuseBackend) {
+    $BuildArgs += "-ReuseBackend"
+}
 $ResolvedGenesisEnvConfig = $GenesisEnvConfigPath
 if ([string]::IsNullOrWhiteSpace($ResolvedGenesisEnvConfig)) {
     $ResolvedGenesisEnvConfig = $env:GENESIS_ENV_CONFIG_PATH
@@ -197,7 +202,8 @@ if ($LASTEXITCODE -ne 0) {
 
 $BuildConfigJson = & $Python -B (Join-Path $ProjectRoot "scripts\build_config.py") --emit-json
 $BuildConfig = $BuildConfigJson | ConvertFrom-Json
-$InstallerPath = Join-Path $ProjectRoot ("dist\" + [string]$BuildConfig.setup_filename)
+$ExpectedSetupFilename = [string]$BuildConfig.display_name + "-" + $DisplayVersion + "-windows.exe"
+$InstallerPath = Join-Path $ProjectRoot ("dist\" + $ExpectedSetupFilename)
 if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
     throw "Expected installer was not produced: $InstallerPath"
 }

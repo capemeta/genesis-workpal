@@ -304,7 +304,7 @@ class WorkbenchExecution:
         )
         if any(payload.get(key) != session.binding[key] for key in ("app_id", "context_tab_id", "agent_id", "mode")):
             raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话已绑定其他页面、助理或执行模式")
-        for v2_key in ("binding_source", "binding_id", "app_instance_id", "scene_key"):
+        for v2_key in ("binding_source", "binding_id", "app_instance_id", "environment", "scene_key"):
             incoming = payload.get(v2_key)
             existing = session.binding.get(v2_key)
             if incoming is not None:
@@ -314,6 +314,25 @@ class WorkbenchExecution:
                     raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定来源或目标场景已变化，请新建对话")
                 if existing is None and incoming_str:
                     raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定来源或目标场景已变化，请新建对话")
+        if payload.get("assistant_ref") is not None:
+            raw_ref = payload.get("assistant_ref")
+            existing_ref = session.binding.get("assistant_ref")
+            if not isinstance(raw_ref, dict) or not isinstance(existing_ref, dict):
+                raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定的助理版本已变化，请新建对话")
+            raw_rev = raw_ref.get("revision_no")
+            if isinstance(raw_rev, bool):
+                raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定的助理版本已变化，请新建对话")
+            try:
+                parsed_rev = int(raw_rev or 0)
+            except (TypeError, ValueError) as exc:
+                raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定的助理版本已变化，请新建对话") from exc
+            normalized_incoming_ref = {
+                "package_key": str(raw_ref.get("package_key") or ""),
+                "revision_no": parsed_rev,
+                "content_digest": str(raw_ref.get("content_digest") or ""),
+            }
+            if normalized_incoming_ref != existing_ref:
+                raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定的助理版本已变化，请新建对话")
         return session
 
     def authorize_history(self, session_id: str, owner: str) -> ExecutionSession:

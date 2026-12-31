@@ -1326,7 +1326,7 @@ async def test_runtime_bridge_continuation_stream_turn(
             },
         ],
     )
-    source_bytes_before = (sessions_root / source_sid / "messages.json").read_bytes()
+    source_bytes_before = (sessions_root / source_sid / "messages.jsonl").read_bytes()
 
     save_session_snapshot(
         wb_session_id=other_owner_sid,
@@ -1421,7 +1421,7 @@ async def test_runtime_bridge_continuation_stream_turn(
     assert "[历史参考]" in seeded[1][1] and "产物:统计报告.docx" in seeded[1][1]
     assert "/secret/source/" not in str(seeded)
     assert "历史续聊实时核验铁律" in str(observed[0]["rail"])
-    assert (sessions_root / source_sid / "messages.json").read_bytes() == source_bytes_before
+    assert (sessions_root / source_sid / "messages.jsonl").read_bytes() == source_bytes_before
 
     # 2. Invalid continue_from_session_id is rejected at admission before agent build.
     bad_ctx = _bind("wb_c_bad")

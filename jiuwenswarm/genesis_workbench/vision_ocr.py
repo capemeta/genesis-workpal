@@ -143,19 +143,10 @@ def _call_enterprise_vision(messages: list[dict[str, Any]], *, required_model: s
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    from jiuwenswarm.genesis_governance.model_bridge import claim_task_headers, current_model_handle
+    from jiuwenswarm.genesis_governance.model_bridge import lightweight_gateway_headers
 
-    managed, governance_headers, governance_error = claim_task_headers(
-        current_model_handle(target_model=model_id, purpose="vision_ocr"),
-        target_model=model_id,
-        purpose="vision_ocr",
-        expected_login_ref=str(getattr(session, "governance_login_ref", "") or ""),
-        expected_generation=str(getattr(session, "login_generation", "") or ""),
-    )
-    if managed:
-        if governance_error:
-            raise WorkbenchError(403, "GOVERNANCE_MODEL_DENIED", "受管任务当前无模型调用资格")
-        headers.update(governance_headers)
+    cache_key = f"{getattr(session, 'governance_login_ref', '')}:{getattr(session, 'login_generation', '')}"
+    headers.update(lightweight_gateway_headers(include_task=True, surface="workbench", cache_key=cache_key))
     payload = {
         "model": model_id,
         "messages": messages,

@@ -329,19 +329,9 @@
   flex-shrink: 0;
 }
 
-.genesis-account-popover__eco-icon--assistant {
+.genesis-account-popover__eco-icon--portal {
   background: var(--color-action-primary-subtle);
   color: var(--color-action-primary);
-}
-
-.genesis-account-popover__eco-icon--studio {
-  background: var(--color-tag-team-surface);
-  color: var(--color-tag-team-text);
-}
-
-.genesis-account-popover__eco-icon--admin {
-  background: var(--color-tag-info-surface);
-  color: var(--color-tag-info-text);
 }
 
 .genesis-account-popover__item-copy {

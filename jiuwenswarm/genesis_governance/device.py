@@ -137,6 +137,35 @@ class DeviceCollection:
     duration_ms: int = 0
 
 
+def snapshot_field_present(snapshot: dict[str, Any], field: str) -> bool:
+    """Return True if a top-level or nested ``parent[].sub`` field has a present value."""
+    if "[]." in field:
+        parent, _, sub = field.partition("[].")
+        items = snapshot.get(parent)
+        if not isinstance(items, list):
+            return False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw = item.get(sub)
+            if raw is None:
+                continue
+            if isinstance(raw, str) and not raw.strip():
+                continue
+            if isinstance(raw, list) and not raw:
+                continue
+            return True
+        return False
+    if field not in snapshot:
+        return False
+    raw = snapshot.get(field)
+    if raw is None:
+        return False
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    return True
+
+
 def _now_utc() -> _dt.datetime:
     return _dt.datetime.now(_dt.timezone.utc)
 
@@ -693,10 +722,8 @@ def _collect_network(c: _Collector) -> None:
         return
 
     include_mac = c.profile.asset_fields_enabled and c.wants("interfaces")
-    collected_ifaces: list[dict[str, Any]] = []
-    loopback_ifaces: list[dict[str, Any]] = []
-    saw_speed = False
-    saw_unparseable_prefix = False
+    collected_ifaces: list[tuple[dict[str, Any], bool]] = []
+    loopback_ifaces: list[tuple[dict[str, Any], bool]] = []
     local_ip: str | None = None
     af_link = getattr(psutil, "AF_LINK", object())
 
@@ -707,10 +734,10 @@ def _collect_network(c: _Collector) -> None:
         kind = _classify_interface(name)
         up = bool(getattr(stat, "isup", False))
         iface: dict[str, Any] = {"type": kind, "up": up, "addresses": []}
+        iface_unparseable_prefix = False
         speed = getattr(stat, "speed", 0)
         if type(speed) is int and speed > 0:
             iface["speed_mbps"] = min(speed, 9007199254740991)
-            saw_speed = True
         for entry in addrs.get(name, []) or []:
             if len(iface["addresses"]) >= _MAX_ADDRESSES:
                 break
@@ -729,7 +756,7 @@ def _collect_network(c: _Collector) -> None:
                 continue
             prefix = _parse_prefix_len(parsed, getattr(entry, "netmask", None))
             if prefix is None:
-                saw_unparseable_prefix = True
+                iface_unparseable_prefix = True
                 continue
             iface["addresses"].append({"address": str(parsed), "prefix_len": prefix})
             if local_ip is None and up and kind != "loopback" and not parsed.is_loopback and not parsed.is_link_local:
@@ -746,11 +773,15 @@ def _collect_network(c: _Collector) -> None:
                 pass
         if up and kind != "loopback":
             if len(collected_ifaces) < _MAX_INTERFACES:
-                collected_ifaces.append(iface)
+                collected_ifaces.append((iface, iface_unparseable_prefix))
         elif kind == "loopback" and len(loopback_ifaces) < 2:
-            loopback_ifaces.append(iface)
+            loopback_ifaces.append((iface, iface_unparseable_prefix))
 
-    final_ifaces = collected_ifaces if collected_ifaces else loopback_ifaces
+    final_pairs = (collected_ifaces if collected_ifaces else loopback_ifaces)[:_MAX_INTERFACES]
+    final_ifaces = [pair[0] for pair in final_pairs]
+    kept_has_speed = any("speed_mbps" in item for item in final_ifaces)
+    kept_has_address = any(bool(item.get("addresses")) for item in final_ifaces)
+    kept_unparseable_prefix = any(pair[1] for pair in final_pairs)
     if c.wants("local_ip"):
         if local_ip:
             c.snapshot["local_ip"] = local_ip
@@ -758,13 +789,18 @@ def _collect_network(c: _Collector) -> None:
             c.mark_missing("local_ip", "unavailable")
     if c.wants("interfaces"):
         if final_ifaces:
-            c.snapshot["interfaces"] = final_ifaces[:_MAX_INTERFACES]
+            c.snapshot["interfaces"] = final_ifaces
         else:
             c.mark_missing("interfaces", "unavailable")
-        if final_ifaces and not saw_speed:
+        if final_ifaces and not kept_has_speed:
             c.mark_missing("interfaces[].speed_mbps", "unavailable")
-        if saw_unparseable_prefix:
-            c.mark_missing("interfaces[].addresses", "unavailable")
+        if final_ifaces and kept_unparseable_prefix:
+            # Partial addresses retained (e.g. Windows IPv4 kept while IPv6 lacks netmask)
+            # must use "truncated" rather than "unavailable" to match platform validation.
+            c.mark_missing(
+                "interfaces[].addresses",
+                "truncated" if kept_has_address else "unavailable",
+            )
 
 
 def _read_text_files(paths: list[Path], *, max_bytes: int = 256) -> str | None:
@@ -1148,7 +1184,7 @@ def collect_device_snapshot(
     missing = [
         item
         for item in collector.missing
-        if not (item["field"] in snapshot and item["reason"] != "truncated")
+        if not (snapshot_field_present(snapshot, item["field"]) and item["reason"] != "truncated")
     ][:_MAX_MISSING]
     duration_ms = int((time.monotonic() - started) * 1000)
     return DeviceCollection(

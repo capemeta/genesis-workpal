@@ -47,6 +47,7 @@ from jiuwenswarm.genesis_workbench.datasets import (
     discover_nested_scalar_paths,
     inspect_dataset,
     is_clean_observed_aggregation,
+    is_clean_observed_sql_query,
     is_exhausted_observed_api_capture,
     list_datasets,
     load_dataset,
@@ -76,6 +77,11 @@ _WRITE_PRIMITIVES = frozenset({
 DOM_COLLECTION_TIMEOUT_S = 300.0
 DOM_MAX_PAGES = 200
 DOM_MAX_ROWS = 10_000
+RESUMABLE_COLLECTION_REASONS = frozenset({
+    "WORKBENCH_TARGET_UNVERIFIED", "COLLECTION_NEXT_AMBIGUOUS", "PAGES_MISSING",
+    "REQUIRES_HUMAN_CONFIRMATION", "COLLECTION_TIMEOUT", "COLLECTION_INTERRUPTED",
+    "NO_PAGE_PROGRESS", "NEXT_CLICK_FAILED", "COLLECTION_AUTH_EXPIRED",
+})
 
 # M3 -> M1 step trace normalization table (keeps M3 traces directly compilable by compiler.py).
 MCP_TOOL_TO_PRIMITIVE: dict[str, str] = {
@@ -111,7 +117,7 @@ def normalize_tool_to_trace_op(tool_name: str) -> str:
     return MCP_TOOL_TO_PRIMITIVE.get(clean, clean)
 
 
-def _dom_limit_notice(response: dict, args: dict) -> dict | None:
+def _dom_limit_notice(response: dict, args: dict, prior_rows: list[dict] | None = None) -> dict | None:
     """Recheck the actual job budget, even for clients reporting complete coverage."""
     if args["mode"] == "page_total":
         return None
@@ -125,6 +131,8 @@ def _dom_limit_notice(response: dict, args: dict) -> dict | None:
               if type(expected.get(key)) is int and 0 <= expected[key] <= 2**53 - 1}
     if not predicted:
         rows = response.get("records")
+        if prior_rows and isinstance(rows, list) and response.get("resumed_from_pages") is not None:
+            rows = [*prior_rows, *rows]
         if (isinstance(rows, list) and rows
                 and len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) >= 3 * 1024 * 1024):
             reason = "API_CAPTURE_LIMIT"
@@ -281,6 +289,7 @@ class WorkbenchTurnEventCollector:
     fatal_full_capture: bool = False
     hard_collection_failure: bool = False
     collection_failure_reason: str = ""
+    failed_collection_targets: set[tuple[str, str | None]] = field(default_factory=set)
     requested_full_scope: bool = False
     verified_source_capture: bool = False
     calculation_issues: dict[str, str] = field(default_factory=dict)
@@ -301,6 +310,7 @@ class WorkbenchTurnEventCollector:
     loop_guard: ActionLoopGuard = field(default_factory=ActionLoopGuard)
     allow_notice_dialog_dismiss: bool = False
     resume_dom_dataset_id: str | None = None
+    paused_pager: tuple[str, str | None] | None = None
     _emitted_collections: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def origins_for_tab(self, target: str, tab_id: str | None) -> list[str]:
@@ -330,26 +340,68 @@ class WorkbenchTurnEventCollector:
         elif self.check_runtime_access is not None:
             await self.check_runtime_access()
 
+    @staticmethod
+    def _collection_target_key(dataset: dict[str, Any]) -> tuple[str, str | None]:
+        return (str(dataset.get("source_app_id") or ""), dataset.get("source_tab_id"))
+
+    def _referenced_source_ids(self) -> set[str]:
+        """Collect leaf source dataset IDs consumed by any result (transitively)."""
+        referenced: set[str] = set()
+        queue: list[str] = []
+        for meta in self.evidence.results.values():
+            raw_inputs = meta.get("input_dataset_ids")
+            if isinstance(raw_inputs, list):
+                queue.extend(item for item in raw_inputs if isinstance(item, str) and item)
+        visited: set[str] = set()
+        while queue:
+            ds_id = queue.pop(0)
+            if ds_id in visited:
+                continue
+            visited.add(ds_id)
+            if ds_id in self.evidence.sources:
+                referenced.add(ds_id)
+                continue
+            upstream = self.evidence.results.get(ds_id)
+            if isinstance(upstream, dict):
+                up_inputs = upstream.get("input_dataset_ids")
+                if isinstance(up_inputs, list):
+                    queue.extend(item for item in up_inputs if isinstance(item, str) and item)
+        return referenced
+
     def emit_collection(self, dataset: dict[str, Any], *, required_full: bool = False, projected: list[str] | None = None) -> None:
         self.evidence.sources[dataset["dataset_id"]] = dataset
         coverage = dataset.get("coverage") or {}
         result = ReadResult.from_dataset(dataset)
-        if result.scope == "snapshot":
-            self.verified_source_capture = True
-            coverage = {**coverage, "snapshot_verified": True}
+        target_key = self._collection_target_key(dataset)
+        exhausted_observed = is_exhausted_observed_api_capture(dataset)
+        if result.scope == "snapshot" or exhausted_observed:
+            if result.scope == "snapshot":
+                self.verified_source_capture = True
+                coverage = {**coverage, "snapshot_verified": True}
+            elif required_full or self.requested_full_scope:
+                self.unverified_full_capture = True
+            self.failed_collection_targets.discard(target_key)
+            self.failed_collection_targets.discard(("*", None))
+            if not self.failed_collection_targets:
+                self.fatal_full_capture = False
+                self.hard_collection_failure = False
+                self.collection_failure_reason = ""
+                if result.scope == "snapshot":
+                    self.unverified_full_capture = False
         elif required_full or self.requested_full_scope:
             self.unverified_full_capture = True
-            if not is_exhausted_observed_api_capture(dataset):
-                self.fatal_full_capture = True
-                reason = str(coverage.get("reason") or "").strip()
-                if reason and not self.collection_failure_reason:
-                    self.collection_failure_reason = reason
-                if reason not in {"", "VISIBLE_VIEW_ONLY", "VIRTUAL_VIEWPORT_ONLY", "FULL_SCOPE_UNVERIFIED", "PAGE_COUNTS_ONLY"}:
-                    self.hard_collection_failure = True
+            self.fatal_full_capture = True
+            self.failed_collection_targets.add(target_key)
+            reason = str(coverage.get("reason") or "").strip()
+            if reason and not self.collection_failure_reason:
+                self.collection_failure_reason = reason
+            if reason not in {"", "VISIBLE_VIEW_ONLY", "VIRTUAL_VIEWPORT_ONLY", "FULL_SCOPE_UNVERIFIED", "PAGE_COUNTS_ONLY"}:
+                self.hard_collection_failure = True
         payload = {
             "dataset_id": result.dataset_id, "name": dataset["name"], "read_scope": result.scope,
             "coverage": {
                 **coverage, "fields": dataset.get("field_coverage"),
+                **({"observed_source": True} if exhausted_observed else {}),
                 **({"projected": projected} if projected else {}),
                 "recovery": _recovery(coverage.get("reason", ""), coverage.get("channel", "")),
             },
@@ -378,21 +430,32 @@ class WorkbenchTurnEventCollector:
 
     @property
     def can_deliver_observed_review(self) -> bool:
-        """Allow clearly-labeled review delivery for exhausted real API reads (never for partial/fabricated/contract runs)."""
+        """Allow clearly-labeled review delivery for exhausted real API or DOM table reads."""
         if self.evidence.contract or self.requested_reconciliation or self.fatal_full_capture:
             return False
         if not self.evidence.sources:
             return False
-        if not all(
-            ReadResult.from_dataset(meta).scope == "snapshot" or is_exhausted_observed_api_capture(meta)
+        clean_targets = {
+            self._collection_target_key(meta)
             for meta in self.evidence.sources.values()
-        ):
+            if ReadResult.from_dataset(meta).scope == "snapshot" or is_exhausted_observed_api_capture(meta)
+        }
+        if not clean_targets:
+            return False
+        referenced_sources = self._referenced_source_ids()
+        for ds_id, meta in self.evidence.sources.items():
+            if ReadResult.from_dataset(meta).scope == "snapshot" or is_exhausted_observed_api_capture(meta):
+                continue
+            # Ignore an earlier superseded partial/single-page retry on the same target if never consumed by results.
+            if self._collection_target_key(meta) in clean_targets and ds_id not in referenced_sources:
+                continue
             return False
         if any(issue == "CALCULATION_CONFLICT" for issue in self.calculation_issues.values()):
             return False
         return all(
             (meta.get("derivation") or {}).get("status") == "verified"
-            or is_clean_observed_aggregation(meta, self.evidence.sources)
+            or is_clean_observed_aggregation(meta, self.evidence.sources, self.evidence.results)
+            or is_clean_observed_sql_query(meta, self.evidence.sources, self.evidence.results)
             for meta in self.evidence.results.values()
         )
 
@@ -423,12 +486,19 @@ class WorkbenchTurnEventCollector:
         return self.can_deliver_observed_review or self.can_deliver_multi_source_observed
 
     def fail_collection(
-        self, code: str, *, required_full: bool, channel: str = "", detail: dict[str, Any] | None = None,
+        self,
+        code: str,
+        *,
+        required_full: bool,
+        channel: str = "",
+        detail: dict[str, Any] | None = None,
+        target_key: tuple[str, str | None] | None = None,
     ) -> None:
         if required_full or self.requested_full_scope:
             self.unverified_full_capture = True
             self.fatal_full_capture = True
             self.hard_collection_failure = True
+            self.failed_collection_targets.add(target_key if target_key is not None else ("*", None))
             if code and not self.collection_failure_reason:
                 self.collection_failure_reason = str(code).strip()
         counts = {key: detail[key] for key in ("expected_rows", "conflicting_rows", "conflicting_page", "captured_rows")
@@ -440,6 +510,13 @@ class WorkbenchTurnEventCollector:
         self.emit_event("ui.collection", {
             "coverage": {"status": "unknown", "reason": code, "recovery": _recovery(code, channel), **counts},
         })
+
+    def _observed_calculation(self, result: dict[str, Any]) -> bool:
+        if (result.get("derivation") or {}).get("status") == "conflict":
+            return False
+        return is_clean_observed_sql_query(result, self.evidence.sources, self.evidence.results) or (
+            is_clean_observed_aggregation(result, self.evidence.sources, self.evidence.results)
+        )
 
     def note_calculation(self, result: dict[str, Any], *, terminal: bool, emit_card: bool = True) -> None:
         self.evidence.results[result["dataset_id"]] = result
@@ -462,7 +539,11 @@ class WorkbenchTurnEventCollector:
             self.calculation_issues[dataset_id] = reason
         if emit_card:
             self.emit_event("ui.collection", {
-                "dataset_id": dataset_id, "name": result["name"], "coverage": {"status": "unknown", "reason": reason, "recovery": _recovery(reason)},
+                "dataset_id": dataset_id, "name": result["name"],
+                "coverage": {
+                    "status": "unknown", "reason": reason, "recovery": _recovery(reason),
+                    "observed_calculation": self._observed_calculation(result),
+                },
             })
 
     @property
@@ -575,6 +656,47 @@ def _search_local_knowledge(query: str, kb_ids: list[str], top_k: int = 5) -> li
             )
     hits.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in hits[: max(1, min(int(top_k or 5), 10))]]
+
+
+async def resume_paginated_capture(collector: WorkbenchTurnEventCollector) -> dict[str, Any]:
+    """Resume a server-owned table plan on its original, currently authorized tab."""
+    dataset_id = collector.resume_dom_dataset_id
+    mismatch = {"ok": False, "code": "COLLECTION_SCOPE_MISMATCH"}
+    if not dataset_id or collector.exec_mode != "guided_auto" or not {
+        "inspect_page", "fetch_paginated",
+    }.issubset(collector.runtime_permissions):
+        return mismatch
+    try:
+        await collector.require_dataset_sources([dataset_id])
+        meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, dataset_id)
+        cp = meta.get("resume_checkpoint") or {}
+        tab_id = meta.get("source_tab_id")
+        target = collector.read_target_tabs.get(tab_id)
+        if (
+            not tab_id or target is None or (target or "temporary") != meta.get("source_app_id")
+            or meta.get("source_kind") != "visible_table" or (meta.get("coverage") or {}).get("status") != "partial"
+            or (meta.get("coverage") or {}).get("reason") not in RESUMABLE_COLLECTION_REASONS
+            or not cp.get("read_plan") or not cp.get("last_page_fingerprint") or not cp.get("scope_digest")
+        ):
+            return mismatch
+        source = urlparse(meta["source_url"])
+        if f"{source.scheme}://{source.netloc}".lower() not in collector.origins_for_tab(target, tab_id):
+            return mismatch
+        plan = DomReadPlan.model_validate(cp["read_plan"])
+        args = plan.model_dump(exclude_none=True)
+        args.update(
+            tab_id=tab_id, dataset_name=meta["name"],
+            max_pages=cp["max_pages"], max_records=cp["max_records"],
+        )
+        if cp.get("project_columns"):
+            args.update(mode="project", columns=cp["project_columns"])
+        tool = next((item for item in build_workbench_host_tools(collector)
+                     if item.card.name == "workbench_capture_visible_table"), None)
+        if tool is None:
+            return mismatch
+        return json.loads(await tool.invoke(args))
+    except (WorkbenchError, ValueError, OSError):
+        return mismatch
 
 
 def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[LocalFunction]:
@@ -989,6 +1111,27 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             return json.dumps({"ok": False, "code": "DATASET_READ_FAILED", "error": "无法读取指定数据集"}, ensure_ascii=False)
         return json.dumps({"ok": True, **result}, ensure_ascii=False)
 
+    async def _register_reused_source_lineage(ids: list[str]) -> None:
+        """Attach already-authorized session datasets consumed from prior turns into TurnEvidence."""
+        queue = [item for item in ids if isinstance(item, str) and item]
+        seen: set[str] = set()
+        while queue:
+            ds_id = queue.pop(0)
+            if ds_id in seen or ds_id in collector.evidence.sources or ds_id in collector.evidence.results:
+                continue
+            seen.add(ds_id)
+            try:
+                meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, ds_id)
+            except WorkbenchError:
+                continue
+            src_kind = str(meta.get("source_kind") or "")
+            raw_inputs = meta.get("input_dataset_ids")
+            if src_kind in {"sql_query", "aggregation", "reconciliation"} and isinstance(raw_inputs, list) and raw_inputs:
+                collector.evidence.results[ds_id] = meta
+                queue.extend(item for item in raw_inputs if isinstance(item, str) and item)
+            else:
+                collector.evidence.sources[ds_id] = meta
+
     async def workbench_query_datasets(
         datasets: dict[str, str] | list[str],
         sql: str,
@@ -1000,6 +1143,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             ids = list(datasets.values()) if isinstance(datasets, dict) else datasets
             if isinstance(ids, list) and all(isinstance(item, str) for item in ids):
                 await collector.require_dataset_sources(ids)
+                await _register_reused_source_lineage(ids)
             is_multi_source = bool(
                 collector.evidence.intent is not None and collector.evidence.intent.route == "multi_source"
             )
@@ -1068,6 +1212,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
     ) -> str:
         try:
             await collector.require_dataset_sources([dataset_id])
+            await _register_reused_source_lineage([dataset_id])
             with guard([dataset_id]):
                 result = await asyncio.to_thread(
                     analyze_dataset,
@@ -1091,7 +1236,10 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         except WorkbenchError as exc:
             if exc.status == 413 or exc.code in {"AMBIGUOUS_FIELD_PATH", "AMBIGUOUS_GROUP_LABEL"}:
                 collector.fail_collection(exc.code, required_full=False)
-            collector.calculation_issues[f"aggregation:{dataset_id}"] = "CALCULATION_UNVERIFIED"
+            # Lookup errors for nonexistent/invalid dataset IDs happen before any calculation runs
+            # and must not permanently poison calculation_issues with an un-clearable bogus key.
+            if exc.code not in {"INVALID_DATASET_ID", "DATASET_UNAVAILABLE"}:
+                collector.calculation_issues[f"aggregation:{dataset_id}"] = "CALCULATION_UNVERIFIED"
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except OSError:
             return json.dumps({"ok": False, "code": "AGGREGATION_SAVE_FAILED", "error": "无法保存统计结果"}, ensure_ascii=False)
@@ -1105,6 +1253,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             collector.emit_event("ui.collection", {
                 "dataset_id": result["dataset_id"], "name": result["name"],
                 "coverage": {"status": "unknown", "reason": "CALCULATION_UNVERIFIED", "recovery": "compare",
+                             "observed_calculation": collector._observed_calculation(result),
                              "preview": group_preview(rows), "unit": evidence.get("measure_unit"),
                              "total": str(evidence.get("total")), "metric": details["metric"]},
             })
@@ -1327,7 +1476,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
         except WorkbenchError as exc:
             if exc.status == 413 or exc.code in {"AMBIGUOUS_FIELD_PATH", "AMBIGUOUS_GROUP_LABEL"}:
                 collector.fail_collection(exc.code, required_full=False)
-            collector.calculation_issues[f"reconciliation:{left_id}:{right_id}"] = "CALCULATION_UNVERIFIED"
+            if exc.code not in {"INVALID_DATASET_ID", "DATASET_UNAVAILABLE"}:
+                collector.calculation_issues[f"reconciliation:{left_id}:{right_id}"] = "CALCULATION_UNVERIFIED"
             return json.dumps({"ok": False, "code": exc.code, "error": exc.message}, ensure_ascii=False)
         except (OSError, ValueError):
             return json.dumps({"ok": False, "error": "无法保存核对结果"}, ensure_ascii=False)
@@ -2850,7 +3000,12 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
             ) or (mode != "project" and columns is not None):
                 return json.dumps({"ok": False, "code": "TABLE_HEADERS_UNSUPPORTED"})
             if next_target is not None and (not collect_all_pages or mode == "page_total" or not valid_next_target(next_target)):
-                collector.fail_collection("WORKBENCH_TARGET_UNVERIFIED", required_full=collect_all_pages)
+                exact_tab = tab_id or (collector.context_tab_id if target == collector.app_id else None)
+                collector.fail_collection(
+                    "WORKBENCH_TARGET_UNVERIFIED",
+                    required_full=collect_all_pages,
+                    target_key=(target or "temporary", exact_tab),
+                )
                 return json.dumps({"ok": False, "code": "WORKBENCH_TARGET_UNVERIFIED"})
             if mode == "page_total":
                 collect_all_pages = True
@@ -2913,6 +3068,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 return json.dumps({"ok": False, "code": "TARGET_NOT_AUTHORIZED", "error": "目标未获授权"}, ensure_ascii=False)
             exact_tab = tab_id or (collector.context_tab_id if target_app_id == collector.app_id else None)
             pager = (target_app_id, exact_tab)
+            if collector.paused_pager is not None and not collector.resume_dom_dataset_id:
+                return json.dumps({"ok": False, "code": collector.collection_failure_reason, "retryable": False})
             if mode != "page_total" and pager in collector.stopped_pagers:
                 return json.dumps({"ok": False, "code": "DOM_LIMIT_ALREADY_REPORTED", "retryable": False})
             call_args: dict[str, Any] = {
@@ -2954,9 +3111,17 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                         and p_meta.get("source_kind") == "visible_table"
                         and p_cov.get("status") == "partial"
                         and p_meta.get("source_app_id") == (target_app_id or "temporary")
+                        and exact_tab and p_meta.get("source_tab_id") == exact_tab
+                        and p_cp.get("captured_pages") == p_pages == p_meta.get("pages_fetched")
+                        and p_cp.get("captured_rows") == len(p_rows)
+                        and p_cp.get("read_plan") == plan.model_dump(exclude_none=True)
+                        and p_cp.get("project_columns") == (columns if mode == "project" else None)
+                        and p_cp.get("scope_digest") and p_cp.get("last_page_fingerprint")
                         and p_pages >= 1
                         and p_rows
                     ):
+                        for limit in ("max_pages", "max_records"):
+                            call_args[limit] = min(call_args[limit], p_cp[limit])
                         resume_prev_meta = p_meta
                         resume_prev_rows = p_rows
                         resume_prev_pages = p_pages
@@ -2976,12 +3141,17 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                             **({"last_page_fingerprint": p_cp["last_page_fingerprint"]} if isinstance(p_cp.get("last_page_fingerprint"), str) else {}),
                             **({"seen_fingerprints": list(p_cp["seen_fingerprints"])} if isinstance(p_cp.get("seen_fingerprints"), list) else {}),
                             **({"seen_keys": seen_keys} if seen_keys else {}),
+                            **({"scope_digest": p_cp["scope_digest"]} if p_cp.get("scope_digest") else {}),
                         }
+                        if mode == "project":
+                            resume_state.pop("columns", None)  # The digest binds the original, unprojected schema.
                         call_args["resume_state"] = resume_state
                 except (WorkbenchError, ValueError, OSError):
                     resume_prev_meta = None
-                    resume_prev_rows = []
-                    resume_prev_pages = 0
+                if resume_prev_meta is None:
+                    collector.fail_collection("COLLECTION_SCOPE_MISMATCH", required_full=True)
+                    return json.dumps({"ok": False, "code": "COLLECTION_SCOPE_MISMATCH", "retryable": False})
+                collector.paused_pager = None
             if mode == "page_total":
                 read_args = {k: v for k, v in call_args.items() if k in {"table_index", "frame_id", "required_headers"}}
                 ok, text = await _read_browser(
@@ -3017,7 +3187,7 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 if not allowed_origin:
                     collector.fail_collection("DATASET_SOURCE_NOT_ALLOWED", required_full=True)
                     return json.dumps({"ok": False, "code": "DATASET_SOURCE_NOT_ALLOWED", "error": "来源超出授权范围"}, ensure_ascii=False)
-            notice = _dom_limit_notice(response, call_args)
+            notice = _dom_limit_notice(response, call_args, resume_prev_rows)
             if notice is not None:
                 collector.stopped_pagers.add(pager)
                 collector.unverified_full_capture = True
@@ -3030,7 +3200,12 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 code = str(response.get("error") or "PAGINATED_TABLE_COLLECT_FAILED")
                 if not re.fullmatch(r"[A-Z_]{1,80}", code):
                     code = "PAGINATED_TABLE_COLLECT_FAILED"
-                collector.fail_collection(code, required_full=True, detail={"issue": response.get("issue")})
+                collector.fail_collection(
+                    code,
+                    required_full=True,
+                    detail={"issue": response.get("issue")},
+                    target_key=(target_app_id or "temporary", exact_tab),
+                )
                 return json.dumps(
                     {"ok": False, "code": code, "error": "多页表格自动采集未能完成，可检查分页控件或改用接口采集。"},
                     ensure_ascii=False,
@@ -3100,7 +3275,13 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                     source_app_name=eff_app_name or None,
                     source_menu_path=source_menu_path or None,
                     coverage=response.get("coverage"),
-                    resume_checkpoint=response.get("resume_checkpoint") if isinstance(response.get("resume_checkpoint"), dict) else None,
+                    resume_checkpoint={
+                        **response["resume_checkpoint"],
+                        "read_plan": plan.model_dump(exclude_none=True),
+                        "max_pages": call_args["max_pages"],
+                        "max_records": call_args["max_records"],
+                        **({"project_columns": columns} if mode == "project" else {}),
+                    } if isinstance(response.get("resume_checkpoint"), dict) and not plan.record_layout else None,
                 )
             except WorkbenchError as exc:
                 collector.fail_collection(exc.code, required_full=True)
@@ -3110,6 +3291,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 return json.dumps({"ok": False, "code": "DATASET_SAVE_FAILED", "error": "无法保存多页表格数据集"}, ensure_ascii=False)
             cov = metadata.get("coverage") or {}
             collector.emit_collection(metadata, required_full=True, projected=sorted(allowed) if mode == "project" else None)
+            if cov.get("status") == "partial" and cov.get("reason") in RESUMABLE_COLLECTION_REASONS:
+                collector.paused_pager = pager
             status_label = "全量" if cov.get("status") == "complete" else "部分"
             collector.emit_step(
                 tool_op="inspect_page",
@@ -3117,6 +3300,8 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                 summary=f"共 {metadata['pages_fetched']} 页 · {status_label} {metadata['total_records']} 条记录 · ID：{metadata['dataset_id']}",
             )
             preview = plan.preview(response, sample) if plan.record_layout else {"sample_records": sample}
+            if collector.paused_pager == pager:
+                return json.dumps({"ok": True, **metadata, "retryable": False, "code": cov["reason"]}, ensure_ascii=False)
             return json.dumps({"ok": True, **metadata, **preview}, ensure_ascii=False)
 
         async def _capture_visible_table(
@@ -3437,7 +3622,10 @@ def build_workbench_host_tools(collector: WorkbenchTurnEventCollector) -> list[L
                                  "items": {"type": "string", "maxLength": 120}},
                             ]},
                             "max_records": {"type": "integer", "minimum": 1, "maximum": DOM_MAX_ROWS},
-                            "next_target": NEXT_TARGET_SCHEMA,
+                            "next_target": {
+                                **NEXT_TARGET_SCHEMA,
+                                "description": "标准分页省略此参数，由宿主自动识别。仅非标准控件提供可唯一验证的定位。",
+                            },
                             "record_layout": layout_schema(),
                             "max_pages": {"type": "integer", "minimum": 1, "maximum": DOM_MAX_PAGES, "default": DOM_MAX_PAGES},
                             "mode": {"type": "string", "enum": ["page_total", "count", "project", "detail"], "default": "detail",

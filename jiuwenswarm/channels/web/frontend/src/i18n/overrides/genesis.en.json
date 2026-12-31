@@ -230,19 +230,15 @@
     "reviewOriginalVersion": "The skill changed. Check the outcome of the original action first."
   },
   "workbenchReview": {
-    "composerDisclaimer": "AI-generated content is for reference only.",
+    "composerDisclaimer": "AI-generated content is for reference only; verify important data manually.",
     "reason": {
-      "incompleteTurn": "This turn did not fully finish — verify data completeness in the business system.",
-      "partialCoverage": "Partial data only ({{captured}} rows captured) — check the full list before relying on totals.",
-      "partialCoverageTotal": "Partial data only ({{captured}} / {{expected}} rows captured) — check the full list before relying on totals.",
-      "visualExtract": "Uses visual recognition — verify key amounts, IDs, and dates manually.",
-      "stepError": "Some steps encountered errors — cross-check results against the business page.",
-      "uiTableExtract": "Extracted from the page view — verify row counts and key fields before use.",
-      "formWritten": "Form fields were updated — review key values before submitting.",
-      "dataDeliverable": "Contains business data or deliverables — review as needed before sharing.",
-      "observedLiveDeliverable": "Calculated from the live page — please verify key figures before formal use.",
-      "historySnapshot": "Historical snapshot — business data may have changed; verify latest figures before use.",
-      "numericSummary": "Contains key numeric totals — confirm figures against the business system."
+      "incompleteTurn": "Turn incomplete — please verify important data in the system.",
+      "partialCoverage": "Partial data ({{captured}} rows) — please verify totals manually.",
+      "partialCoverageTotal": "Partial data ({{captured}} / {{expected}} rows) — please verify totals manually.",
+      "visualExtract": "Extracted via vision — please verify important data manually.",
+      "uiTableExtract": "Extracted from page view — please verify important data manually.",
+      "formWritten": "Form fields updated — please verify manually before submitting.",
+      "historySnapshot": "Historical snapshot — please verify the latest data before use."
     },
     "fillAppliedNote": "Prefilled into the page on the left — verify key fields before submitting.",
     "approval": {
@@ -432,23 +428,20 @@
       "verifiedPublisher": "Verified publisher",
       "origin": {
         "official": "Official",
+        "synced": "Ecosystem Picks",
         "org": "Organization",
-        "community": "Community",
-        "synced": "Ecosystem Sync",
         "vendor": "Verified Partner"
       },
       "originDesc": {
         "official": "Published by Genesis Official",
+        "synced": "Ecosystem Picks · OpenJiuwen",
         "org": "Published by your organization",
-        "community": "Submitted by a community member",
-        "synced": "Synced from OpenJiuwen ecosystem",
         "vendor": "Provided by a verified partner"
       },
       "defaultPublisher": {
         "official": "Genesis Official",
-        "org": "Organization",
-        "community": "Community Member",
         "synced": "Genesis Official",
+        "org": "Organization",
         "vendor": "Verified Partner"
       },
       "fields": {
@@ -459,8 +452,7 @@
         "updatedAt": "Updated"
       },
       "trustNotice": {
-        "community": "Submitted by a member. Review its contents and permissions before installing.",
-        "synced": "Synced and mirrored internally by Genesis AI. Runs locally once installed."
+        "synced": "Curated and mirrored internally by Genesis AI from the OpenJiuwen ecosystem. Runs locally once installed."
       },
       "filter": {
         "ariaLabel": "Filter by source",
@@ -590,6 +582,9 @@
       "platformDegraded": "Signed in (Platform unreachable)",
       "refreshSession": "Refresh profile & connectivity",
       "ecosystemSection": "Genesis Ecosystem",
+      "openPortal": "Genesis AI Portal",
+      "openPortalDesc": "Open the web portal, app launcher & workspaces",
+      "openPortalShort": "Portal",
       "openAssistant": "Genesis Assistant",
       "openAssistantDesc": "Cloud chat & enterprise knowledge workspace",
       "openStudio": "Genesis Studio",

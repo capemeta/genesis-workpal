@@ -56,7 +56,10 @@ from e2a.logging_config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_exception import format_log_exception
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
-from jiuwenswarm.common.windows_upgrade_config import is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    is_windows_installer_helper,
+    is_windows_installer_restore,
+)
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.paths import (
     logger,
@@ -766,7 +769,7 @@ def cleanup_team_files(workspace_dir: Path) -> None:
 
     # 清理 {workspace_dir}/workspace/ (旧版本 team workspace)
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
+    if not _is_migration_link(legacy_workspace) and legacy_workspace.exists():
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -3867,9 +3870,10 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
     seed_tenant_agent_workspace,
 )
 
-# Setup reports restore failures itself. Application logs may live behind
-# a Windows junction that the installer process is not permitted to traverse.
-if not is_windows_installer_restore():
+# Setup/Uninstall helpers report failures themselves. Application logs and
+# legacy paths may live behind Windows junctions that the installer/uninstaller
+# process is not permitted to traverse (WinError 448 under RedirectionGuard).
+if not is_windows_installer_helper():
     # Migrate the legacy layout before logging creates any new directories.
     #
     # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置

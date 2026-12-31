@@ -26,6 +26,7 @@ export interface GovernancePublicStatus {
 }
 
 const MANAGED_FALLBACK_POLL_MS = 180000;
+const BOOTSTRAP_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
 
 export function buildPreNoticeDismissKey(deploymentId?: string, version?: string): string {
   const dep = String(deploymentId || 'default').trim();
@@ -54,6 +55,7 @@ function writeDismissedFlag(key: string): void {
 export function GovernanceNoticeGate() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<GovernancePublicStatus | null>(null);
+  const [bootstrapRetryCount, setBootstrapRetryCount] = useState(0);
   const [acking, setAcking] = useState(false);
   const [ackFailed, setAckFailed] = useState(false);
   const [dismissedPreKey, setDismissedPreKey] = useState<string>('');
@@ -104,13 +106,18 @@ export function GovernanceNoticeGate() {
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        setBootstrapRetryCount((count) => (count < BOOTSTRAP_RETRY_DELAYS_MS.length ? count + 1 : count));
+        return;
+      }
       const data = (await resp.json()) as GovernancePublicStatus;
       if (data && typeof data === 'object') {
+        setBootstrapRetryCount(0);
         applyStatusUpdate(data);
       }
     } catch {
-      // Status refresh is best-effort and silent for ordinary users.
+      // Status refresh is best-effort and silent for ordinary users; retry bounded times on startup 503/network race.
+      setBootstrapRetryCount((count) => (count < BOOTSTRAP_RETRY_DELAYS_MS.length ? count + 1 : count));
     } finally {
       inflightRef.current = false;
       if (abortRef.current === controller) {
@@ -118,6 +125,18 @@ export function GovernanceNoticeGate() {
       }
     }
   }, [applyStatusUpdate]);
+
+  // Bounded bootstrap recovery when AgentServer is still starting up (503) and status is still unknown.
+  useEffect(() => {
+    if (status !== null || bootstrapRetryCount <= 0 || bootstrapRetryCount > BOOTSTRAP_RETRY_DELAYS_MS.length) {
+      return;
+    }
+    const delay = BOOTSTRAP_RETRY_DELAYS_MS[bootstrapRetryCount - 1];
+    const timer = window.setTimeout(() => {
+      void refresh();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [bootstrapRetryCount, refresh, status]);
 
   // Single initial fetch on mount + always subscribe to auth login/logout refresh events (zero timers for ordinary mode).
   useEffect(() => {

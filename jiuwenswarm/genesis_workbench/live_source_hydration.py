@@ -160,21 +160,54 @@ def _match_cdp_candidate(
     return candidates[0]
 
 
+async def _read_target_tab_browser(
+    collector: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    context_tab_id: str | None = None,
+    target_tab_id: str | None = None,
+) -> tuple[bool, str]:
+    """Read browser state from the primary tab or an authorized secondary/temporary tab."""
+    eff_tab = target_tab_id or context_tab_id
+    is_secondary = bool(eff_tab and context_tab_id and eff_tab != context_tab_id)
+    if is_secondary:
+        read_sec = getattr(collector, "read_secondary_browser", None)
+        if read_sec is None:
+            return False, ""
+        res = await read_sec(eff_tab, tool_name, args)
+        return res if isinstance(res, tuple) and len(res) == 2 else (False, "")
+    if collector.read_registered_browser is None:
+        return False, ""
+    return await collector.read_registered_browser(tool_name, args)
+
+
 async def _safe_reload_current_page(
     collector: Any,
     *,
     allowed_origins: set[str] | list[str],
+    context_tab_id: str | None = None,
+    target_tab_id: str | None = None,
 ) -> tuple[bool, int, str, bool]:
     """Perform a single bounded read-only reload via `workbench_reload_current_page`.
 
     Returns ``(ok, reload_seq, reloaded_url, unsafe_effect)``.
     """
-    if collector.read_registered_browser is None:
+    is_secondary = bool(target_tab_id and context_tab_id and target_tab_id != context_tab_id)
+    if is_secondary and getattr(collector, "read_secondary_browser", None) is None:
+        return False, 0, "", False
+    if not is_secondary and collector.read_registered_browser is None:
         return False, 0, "", False
     try:
         async with collector.browser_read_lock:
             raw_ok, raw_txt = await asyncio.wait_for(
-                collector.read_registered_browser("workbench_reload_current_page", {"wait_ms": 4500}),
+                _read_target_tab_browser(
+                    collector,
+                    "workbench_reload_current_page",
+                    {"wait_ms": 4500},
+                    context_tab_id=context_tab_id,
+                    target_tab_id=target_tab_id,
+                ),
                 timeout=25.0,
             )
     except Exception:
@@ -185,8 +218,8 @@ async def _safe_reload_current_page(
     ok = bool(raw_ok and payload.get("ok") is True and not payload.get("error"))
     reload_seq = int(payload.get("nav_start_seq") or 0)
     reloaded_url = str(payload.get("url") or "").strip()
-    origin_set = set(allowed_origins or [])
-    if reloaded_url and origin_set and _origin_of(reloaded_url) not in origin_set:
+    origin_set = {str(o).lower() for o in (allowed_origins or []) if o}
+    if reloaded_url and origin_set and _origin_of(reloaded_url).lower() not in origin_set:
         return False, reload_seq, reloaded_url, False
     return ok, reload_seq, reloaded_url, False
 
@@ -195,6 +228,7 @@ async def recover_current_page_cdp_apis(
     collector: Any,
     *,
     context_tab_id: str,
+    target_tab_id: str | None = None,
     referenced_tabs: list[dict[str, Any]],
     allowed_origins: set[str] | list[str],
     live_url: str,
@@ -212,7 +246,11 @@ async def recover_current_page_cdp_apis(
 
     Returns ``(profile, apis_raw, tables, api_choices, did_reload, unsafe_effect)``.
     """
-    if collector.read_registered_browser is None:
+    eff_tab_id = target_tab_id or context_tab_id
+    is_secondary = bool(eff_tab_id and context_tab_id and eff_tab_id != context_tab_id)
+    if is_secondary and getattr(collector, "read_secondary_browser", None) is None:
+        return {}, [], [], [], False, False
+    if not is_secondary and collector.read_registered_browser is None:
         return {}, [], [], [], False, False
 
     async def _probe(since_seq: int = 0) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool]:
@@ -222,13 +260,25 @@ async def recover_current_page_cdp_apis(
         ok_a = False
         async with collector.browser_read_lock:
             ok_p, p_txt = await asyncio.wait_for(
-                collector.read_registered_browser("workbench_page_profile", args),
+                _read_target_tab_browser(
+                    collector,
+                    "workbench_page_profile",
+                    args,
+                    context_tab_id=context_tab_id,
+                    target_tab_id=eff_tab_id,
+                ),
                 timeout=12.0,
             )
             if ok_p:
                 prof = _parse_json_obj(p_txt)
             ok_a, a_txt = await asyncio.wait_for(
-                collector.read_registered_browser("workbench_list_apis", args),
+                _read_target_tab_browser(
+                    collector,
+                    "workbench_list_apis",
+                    args,
+                    context_tab_id=context_tab_id,
+                    target_tab_id=eff_tab_id,
+                ),
                 timeout=12.0,
             )
             if ok_a:
@@ -247,7 +297,7 @@ async def recover_current_page_cdp_apis(
             and _same_live_route(item.get("documentUrl") or item.get("document_url"), eff_url)
         ]
         merged = merge_alignments(cdp_only, prof_apis)
-        choices = api_catalog(context_tab_id, merged, referenced_tabs, trial=trial_requested)
+        choices = api_catalog(eff_tab_id, merged, referenced_tabs, trial=trial_requested)
         return prof, cdp_only, tbls, choices, ok_a
 
     # Phase 1: Zero-reload reuse of warm current-route CDP captures.
@@ -265,7 +315,10 @@ async def recover_current_page_cdp_apis(
     if on_status is not None:
         on_status("当前已在目标页，正在刷新页面以获取实时数据接口")
     reload_ok, reload_seq, _reloaded_url, unsafe_effect = await _safe_reload_current_page(
-        collector, allowed_origins=allowed_origins,
+        collector,
+        allowed_origins=allowed_origins,
+        context_tab_id=context_tab_id,
+        target_tab_id=eff_tab_id,
     )
     if unsafe_effect:
         return prof, apis_raw, tbls, choices, True, True

@@ -1,90 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { SafeMarkdownNotes } from './SafeMarkdownNotes';
+import { deriveUpdateUiState, useWorkpalUpdatesStore } from './useWorkpalUpdatesStore';
 
-interface WorkpalIdentityPayload {
-  status?: unknown;
-  product?: unknown;
-  is_workpal?: unknown;
-  reason?: unknown;
-  edition?: unknown;
-  series?: unknown;
-  target_key?: unknown;
-  app_id?: unknown;
-  build_no?: unknown;
-  display_version?: unknown;
-  native_version?: unknown;
-  package_type?: unknown;
-  package_arch?: unknown;
-  native_arch_tag?: unknown;
-  install_scope?: unknown;
-  update_method?: unknown;
-  source_id?: unknown;
-  trust_domain?: unknown;
-  fixture?: unknown;
-}
-
-interface WorkpalUpdateTargetPayload {
-  target_key?: unknown;
-  build_no?: unknown;
-  display_version?: unknown;
-  native_version?: unknown;
-  release_notes?: unknown;
-  required_free_bytes?: unknown;
-}
-
-interface WorkpalUpdatePayload {
-  status?: unknown;
-  decision?: unknown;
-  action?: unknown;
-  reason?: unknown;
-  current?: unknown;
-  checked_at?: unknown;
-  deferred?: unknown;
-  deadline?: unknown;
-  next_check_seconds?: unknown;
-  target?: WorkpalUpdateTargetPayload | null;
-  manual_portal_available?: unknown;
-  download_available?: unknown;
-  system_update_available?: unknown;
-}
-
-interface WorkpalProgressPayload {
-  downloaded?: unknown;
-  total?: unknown;
-  percent?: unknown;
-  speed_bps?: unknown;
-}
-
-interface WorkpalStartupHealthPayload {
-  attempt_id?: unknown;
-  stage?: unknown;
-  failure_category?: unknown;
-  health_blockers?: unknown;
-  build_no?: unknown;
-}
-
-interface WorkpalUpdatesStatePayload {
-  schemaVersion?: unknown;
-  product?: unknown;
-  state?: unknown;
-  isWorkpal?: unknown;
-  identity?: WorkpalIdentityPayload;
-  network?: { online?: unknown };
-  updateService?: { available?: unknown; reason?: unknown; portal_available?: unknown };
-  update?: WorkpalUpdatePayload;
-  signing?: { mode?: unknown; require_signature?: unknown; expected_publisher?: unknown } | null;
-  attempt?: {
-    attempt_id?: unknown;
-    stage?: unknown;
-    failure_category?: unknown;
-    signature_status?: unknown;
-    warnings?: unknown;
-    progress?: WorkpalProgressPayload | null;
-  } | null;
-  startupHealth?: WorkpalStartupHealthPayload | null;
-  recovery?: { recommended?: unknown; code?: unknown; guideRef?: unknown };
-  capabilities?: { check?: unknown; download?: unknown; install?: unknown };
-}
+const KYLIN_APT_UPGRADE_CMD = 'sudo apt update && sudo apt install --only-upgrade workpal';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -116,115 +48,47 @@ function formatBytes(value: unknown): string {
 
 export function WorkpalUpdatesPanel() {
   const { t } = useTranslation();
-  const [payload, setPayload] = useState<WorkpalUpdatesStatePayload | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [checking, setChecking] = useState(false);
+  const payload = useWorkpalUpdatesStore((s) => s.payload);
+  const loading = useWorkpalUpdatesStore((s) => s.loading);
+  const checking = useWorkpalUpdatesStore((s) => s.checking);
+  const loadError = useWorkpalUpdatesStore((s) => s.loadError);
+  const actionError = useWorkpalUpdatesStore((s) => s.actionError);
+  const init = useWorkpalUpdatesStore((s) => s.init);
+  const refreshState = useWorkpalUpdatesStore((s) => s.refreshState);
+  const checkForUpdates = useWorkpalUpdatesStore((s) => s.checkForUpdates);
+  const startDownload = useWorkpalUpdatesStore((s) => s.startDownload);
+  const installVerified = useWorkpalUpdatesStore((s) => s.installVerified);
+  const cancelDownload = useWorkpalUpdatesStore((s) => s.cancelDownload);
+  const openPortal = useWorkpalUpdatesStore((s) => s.openPortal);
+  const openRecovery = useWorkpalUpdatesStore((s) => s.openRecovery);
+  const skipCurrentVersion = useWorkpalUpdatesStore((s) => s.skipCurrentVersion);
+  const snoozeUpdate = useWorkpalUpdatesStore((s) => s.snoozeUpdate);
+  const setAutoDownload = useWorkpalUpdatesStore((s) => s.setAutoDownload);
+  const scheduleInstallOnQuit = useWorkpalUpdatesStore((s) => s.scheduleInstallOnQuit);
 
-  const loadState = useCallback(async () => {
-    const api = window.jiuwenDesktop?.workpalUpdates;
-    if (!api?.getState) {
-      setPayload(null);
-      setLoadError(t('workpalUpdates.errors.unavailable'));
-      setLoading(false);
-      return;
-    }
-    try {
-      const next = await api.getState();
-      setPayload(next as WorkpalUpdatesStatePayload);
-      setLoadError(null);
-    } catch (error) {
-      setPayload(null);
-      setLoadError(error instanceof Error ? error.message : t('workpalUpdates.errors.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+  const [identityExpanded, setIdentityExpanded] = useState(false);
+  const [copiedApt, setCopiedApt] = useState(false);
+  const [copiedDiag, setCopiedDiag] = useState(false);
+  const [tasksActiveNotice, setTasksActiveNotice] = useState(false);
 
   useEffect(() => {
-    setLoading(true);
-    void loadState();
-    const api = window.jiuwenDesktop?.workpalUpdates as
-      | (typeof window.jiuwenDesktop.workpalUpdates & {
-          onStateChanged?: (cb: (state: WorkpalUpdatesStatePayload) => void) => () => void;
-        })
-      | undefined;
-    if (!api?.onStateChanged) return undefined;
-    return api.onStateChanged(next => {
-      if (next && typeof next === 'object') {
-        setPayload(next);
-        setLoadError(null);
-        setLoading(false);
-      }
-    });
-  }, [loadState]);
+    init();
+    void refreshState();
+  }, [init, refreshState]);
 
-  const runStateAction = useCallback(async (action: (() => Promise<WorkpalUpdatesStatePayload>) | undefined) => {
-    if (!action) return;
-    setActionError(null);
-    try {
-      const next = await action();
-      if (next && typeof next === 'object') setPayload(next);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : t('workpalUpdates.errors.actionFailed'));
-    }
-  }, [t]);
+  const derived = useMemo(() => deriveUpdateUiState(payload), [payload]);
 
-  const runPortalAction = useCallback(async (action: (() => Promise<{ ok?: unknown; reason?: unknown }>) | undefined) => {
-    if (!action) return;
-    setActionError(null);
-    try {
-      const result = await action();
-      if (result && result.ok !== true) {
-        setActionError(t('workpalUpdates.errors.openPortalFailed', { code: text(result.reason) || 'UNKNOWN' }));
-      }
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : t('workpalUpdates.errors.openPortalFailed', { code: 'UNKNOWN' }));
-    }
-  }, [t]);
-
-  const handleDirectAction = useCallback(async (
-    action: ((...args: string[]) => Promise<{ ok?: unknown; reason?: unknown; state?: WorkpalUpdatesStatePayload }>) | undefined,
-    ...args: string[]
-  ) => {
-    if (!action) return;
-    setActionError(null);
-    try {
-      const result = await action(...args);
-      if (result?.state && typeof result.state === 'object') setPayload(result.state);
-      if (result && result.ok !== true) {
-        setActionError(t('workpalUpdates.errors.directActionFailed', { code: text(result.reason) || 'UNKNOWN' }));
-      }
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : t('workpalUpdates.errors.directActionFailed', { code: 'UNKNOWN' }));
-    }
-  }, [t]);
-
-  const handleCheck = useCallback(async () => {
-    setChecking(true);
-    try {
-      await runStateAction(window.jiuwenDesktop?.workpalUpdates?.check as (() => Promise<WorkpalUpdatesStatePayload>) | undefined);
-    } finally {
-      setChecking(false);
-    }
-  }, [runStateAction]);
-
-  const identity = payload?.identity ?? {};
-  const identityStatus = text(identity.status) || 'missing';
+  const identity = payload?.identity;
+  const identityStatus = text(identity?.status) || 'missing';
   const identityVerified = identityStatus === 'verified';
   const stateCode = text(payload?.state) || (identityVerified ? 'identity_ready' : 'recovery');
-  const recoveryCode = text(payload?.recovery?.code) || text(identity.reason) || 'IDENTITY_UNKNOWN';
-  const edition = text(identity.edition);
-  const editionLabel = edition
-    ? t(`workpalUpdates.editions.${edition}`, { defaultValue: edition })
-    : '-';
-  const online = payload?.network?.online;
-  const offline = online === false;
+  const recoveryCode = text(payload?.recovery?.code) || text(identity?.reason) || 'IDENTITY_UNKNOWN';
+  const edition = text(identity?.edition);
+  const offline = payload?.network?.online === false || stateCode === 'offline';
   const update = payload?.update;
   const updateStatus = text(update?.status);
-  const updateMethod = text(identity.update_method);
-  const fixture = bool(identity.fixture);
+  const updateMethod = text(identity?.update_method);
+  const fixture = bool(identity?.fixture);
   const recoveryRecommended = bool(payload?.recovery?.recommended) || !identityVerified || offline || updateStatus === 'recovery';
   const target = update?.target ?? null;
   const targetBuildNo = target?.build_no;
@@ -241,13 +105,7 @@ export function WorkpalUpdatesPanel() {
   const progressDownloaded = num(attemptProgress?.downloaded);
   const progressTotal = num(attemptProgress?.total);
   const progressSpeed = num(attemptProgress?.speed_bps);
-  const attemptWarnings = Array.isArray(attempt?.warnings)
-    ? attempt.warnings.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    : [];
-  const unsignedAdvisory = text(identity.package_type) === 'exe' && (
-    text(payload?.signing?.mode) === 'advisory'
-    || attemptWarnings.includes('WINDOWS_SIGNATURE_UNVERIFIED')
-  );
+  const unsignedAdvisory = derived.isUnsignedAdvisory;
   const canDownloadDirect = directAvailable && attemptStage !== 'downloading' && attemptStage !== 'verified'
     && bool(payload?.capabilities?.download) && Boolean(window.jiuwenDesktop?.workpalUpdates?.download);
   const canInstallDirect = attemptStage === 'verified' && attemptId
@@ -262,6 +120,20 @@ export function WorkpalUpdatesPanel() {
   const startupHealthBlockers = Array.isArray(startupHealth?.health_blockers)
     ? startupHealth.health_blockers.filter((item): item is string => typeof item === 'string' && item.length > 0)
     : [];
+
+  const resolvedLoadError = loadError === 'UNAVAILABLE'
+    ? t('workpalUpdates.errors.unavailable')
+    : loadError === 'LOAD_FAILED'
+      ? t('workpalUpdates.errors.loadFailed')
+      : loadError;
+
+  const resolvedActionError = actionError
+    ? actionError === 'OPEN_PORTAL_FAILED'
+      ? t('workpalUpdates.errors.openPortalFailed', { code: actionError })
+      : actionError === 'ACTION_FAILED'
+        ? t('workpalUpdates.errors.actionFailed')
+        : t('workpalUpdates.errors.directActionFailed', { code: actionError })
+    : null;
 
   let updateStatusText = '';
   if (updateStatus === 'checking' || checking) updateStatusText = t('workpalUpdates.update.checking');
@@ -284,73 +156,129 @@ export function WorkpalUpdatesPanel() {
         ? t('workpalUpdates.states.current')
         : t('workpalUpdates.states.identityReady');
 
-  const displayVersionText = text(identity.display_version) || '-';
+  const displayVersionText = text(identity?.display_version) || '-';
+
+  const handleInstallClick = async () => {
+    setTasksActiveNotice(false);
+    const res = await installVerified(attemptId);
+    if (!res.ok && res.reason === 'TASKS_ACTIVE') {
+      setTasksActiveNotice(true);
+    }
+  };
+
+  const handleCopyDiag = () => {
+    const diag = [
+      `display_version: ${displayVersionText}`,
+      `build_no: ${buildNoText(identity?.build_no)}`,
+      `native_version: ${text(identity?.native_version) || '-'}`,
+      `edition: ${edition || '-'}`,
+      `target_key: ${text(identity?.target_key) || '-'}`,
+      `update_method: ${updateMethod || '-'}`,
+      `state: ${stateCode}`,
+      `recovery_code: ${recoveryCode}`,
+    ].join('\n');
+    void navigator.clipboard?.writeText(diag);
+    setCopiedDiag(true);
+    window.setTimeout(() => setCopiedDiag(false), 1800);
+  };
+
+  const handleCopyApt = () => {
+    void navigator.clipboard?.writeText(KYLIN_APT_UPGRADE_CMD);
+    setCopiedApt(true);
+    window.setTimeout(() => setCopiedApt(false), 1800);
+  };
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto" data-testid="workpal-updates-panel">
-      <div className="card main-panel-card mx-auto flex w-full max-w-4xl flex-col gap-6">
-        {/* 页眉：当前版本核心焦点 */}
-        <header className="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 className="text-xl font-semibold tracking-tight text-text" data-testid="workpal-updates-title">
-              {t('workpalUpdates.title')}
-            </h2>
-            <p className="mt-1 text-sm text-text-muted" data-testid="workpal-updates-subtitle">
+      <div className="card main-panel-card mx-auto flex w-full max-w-4xl flex-col gap-5">
+        {/* 页眉 Hero：当前版本焦点 + 一键检查 */}
+        <header className="flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-xl font-semibold tracking-tight text-text" data-testid="workpal-updates-title">
+                {t('workpalUpdates.title')}
+              </h2>
+              <span className="rounded-full border border-border bg-panel-strong px-2.5 py-0.5 font-mono text-xs font-medium text-text">
+                {displayVersionText === '-' ? '-' : `v${displayVersionText}`} · #{buildNoText(identity?.build_no)}
+              </span>
+            </div>
+            <p className="text-sm text-text-muted" data-testid="workpal-updates-subtitle">
               {t('workpalUpdates.subtitle')}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-md border border-border bg-panel-strong px-2.5 py-1 font-mono font-medium text-text">
-              {displayVersionText === '-' ? '-' : `v${displayVersionText}`} · #{buildNoText(identity.build_no)}
-            </span>
-            <span className="rounded-md border border-border bg-panel-strong px-2.5 py-1 font-medium text-text-muted">
-              {editionLabel}
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {canCheck && !offline && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/15 px-3.5 py-2 text-sm font-medium text-text transition-colors hover:bg-accent/25 disabled:opacity-50"
+                data-testid="workpal-updates-check"
+                disabled={checking || loading}
+                onClick={() => void checkForUpdates()}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {checking ? t('workpalUpdates.update.checking') : t('workpalUpdates.update.check')}
+              </button>
+            )}
           </div>
         </header>
 
         {/* 错误与告警通知区 */}
-        {loadError && (
+        {resolvedLoadError && (
           <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-text" data-testid="workpal-updates-error" role="alert">
-            {loadError}
+            {resolvedLoadError}
           </div>
         )}
-        {actionError && (
+        {resolvedActionError && (
           <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-text" data-testid="workpal-updates-action-error" role="alert">
-            {actionError}
+            {resolvedActionError}
           </div>
         )}
 
         {/* 重启健康自检反馈 */}
         {startupHealthStage === 'healthy' && (
           <div
-            className="rounded-xl border border-border bg-panel-strong px-4 py-3 text-sm text-text"
+            className="flex items-center gap-2.5 rounded-xl border border-accent/30 bg-accent/10 px-4 py-3 text-sm text-text"
             data-testid="workpal-updates-health"
             data-health-stage="healthy"
           >
-            {t('workpalUpdates.update.healthHealthy', { build: buildNoText(startupHealth?.build_no) })}
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-text-link" aria-hidden="true" />
+            <span>{t('workpalUpdates.update.healthHealthy', { build: buildNoText(startupHealth?.build_no) })}</span>
           </div>
         )}
         {startupHealthStage === 'uncertain' && (
           <div
-            className="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-sm text-text"
+            className="flex items-center gap-2.5 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-sm text-text"
             data-testid="workpal-updates-health"
             data-health-stage="uncertain"
           >
-            {t('workpalUpdates.update.healthUncertain', {
-              blockers: startupHealthBlockers.join(', ') || text(startupHealth?.failure_category) || 'HEALTH_UNKNOWN',
-            })}
+            <ShieldAlert className="h-4 w-4 shrink-0 text-warn" aria-hidden="true" />
+            <span>
+              {t('workpalUpdates.update.healthUncertain', {
+                blockers: startupHealthBlockers.join(', ') || text(startupHealth?.failure_category) || 'HEALTH_UNKNOWN',
+              })}
+            </span>
           </div>
         )}
 
         {/* 主状态横条 */}
         <div
-          className="rounded-xl border border-border bg-panel-strong/70 px-4 py-3 text-sm text-text"
+          className={
+            updateStatus === 'current'
+              ? 'flex items-center gap-2.5 rounded-xl border border-accent/25 bg-panel-strong/70 px-4 py-3 text-sm text-text'
+              : !identityVerified
+                ? 'flex items-center gap-2.5 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-text'
+                : 'rounded-xl border border-border bg-panel-strong/70 px-4 py-3 text-sm text-text'
+          }
           data-testid="workpal-updates-state"
           data-state={stateCode}
           data-identity-status={identityStatus}
         >
-          {loading ? t('common.loading') : stateBanner}
+          {updateStatus === 'current' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-text-link" aria-hidden="true" />
+          ) : !identityVerified ? (
+            <ShieldAlert className="h-4 w-4 shrink-0 text-warn" aria-hidden="true" />
+          ) : null}
+          <span>{loading ? t('common.loading') : stateBanner}</span>
         </div>
 
         {fixture && (
@@ -367,42 +295,61 @@ export function WorkpalUpdatesPanel() {
         {/* 更新检查与执行主卡 */}
         {showUpdateSection && (
           <section
-            className="rounded-xl border border-border bg-panel-strong/60 p-5"
+            className="rounded-2xl border border-border bg-panel-strong/55 p-5"
             data-testid="workpal-updates-result"
             data-status={updateStatus || 'idle'}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
-                <div className="text-sm font-semibold text-text">{t('workpalUpdates.update.title')}</div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-text">
+                  <Sparkles className="h-4 w-4 text-text-link" aria-hidden="true" />
+                  <span>{t('workpalUpdates.update.title')}</span>
+                  {derived.isSkipped && (
+                    <span className="rounded-full border border-border bg-panel px-2 py-0.5 text-[11px] font-normal text-text-muted">
+                      {t('workpalUpdates.prompts.skippedBadge')}
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm text-text-muted" data-testid="workpal-updates-result-text">
                   {loading ? t('common.loading') : updateStatusText || t('workpalUpdates.update.notChecked')}
                 </p>
                 {deadline && (
-                  <p className="text-xs text-warn" data-testid="workpal-updates-deadline">
+                  <p className="text-xs font-medium text-warn" data-testid="workpal-updates-deadline">
                     {t('workpalUpdates.update.deadline', { deadline })}
                   </p>
                 )}
               </div>
-              <div className="flex flex-wrap gap-2">
-                {canCheck && !offline && (
-                  <button
-                    type="button"
-                    className="rounded-lg border border-border bg-panel-strong px-3.5 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/10 disabled:opacity-50"
-                    data-testid="workpal-updates-check"
-                    disabled={checking || loading}
-                    onClick={() => void handleCheck()}
-                  >
-                    {checking ? t('workpalUpdates.update.checking') : t('workpalUpdates.update.check')}
-                  </button>
-                )}
-              </div>
+
+              {/* Windows 自动下载偏好开关（默认关闭，不偷跑大包流量） */}
+              {payload?.capabilities?.download && window.jiuwenDesktop?.workpalUpdates?.setPreferences && (
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-panel px-3 py-1.5 text-xs text-text-muted">
+                  <input
+                    type="checkbox"
+                    className="rounded border-border"
+                    checked={derived.autoDownloadEnabled}
+                    onChange={(event) => void setAutoDownload(event.target.checked)}
+                  />
+                  <span>{t('workpalUpdates.prompts.autoDownloadToggle')}</span>
+                </label>
+              )}
             </div>
 
             {hasTarget && (
-              <div className="mt-4 rounded-xl border border-border bg-panel-strong p-4" data-testid="workpal-updates-target">
+              <div className="mt-4 rounded-xl border border-border bg-panel p-4" data-testid="workpal-updates-target">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div className="text-sm font-semibold text-text">
-                    {t('workpalUpdates.update.targetTitle')}
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-text">
+                      {t('workpalUpdates.update.targetTitle')}
+                    </span>
+                    {derived.isRequired ? (
+                      <span className="rounded-full border border-danger/40 bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-text">
+                        {t('workpalUpdates.prompts.requiredBadge')}
+                      </span>
+                    ) : !derived.allowSkip ? (
+                      <span className="rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-text">
+                        {t('workpalUpdates.prompts.recommendedBadge')}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="font-mono text-sm font-semibold text-text">
                     v{text(target?.display_version) || '-'} · #{buildNoText(targetBuildNo)}
@@ -424,9 +371,35 @@ export function WorkpalUpdatesPanel() {
                 </dl>
 
                 {text(target?.release_notes) && (
-                  <div className="mt-3 rounded-lg border border-border/70 bg-panel-strong/50 px-3 py-2.5 text-sm text-text" data-testid="workpal-updates-notes">
-                    <div className="text-xs font-medium text-text-muted">{t('workpalUpdates.update.notes')}</div>
-                    <p className="mt-1 whitespace-pre-wrap">{text(target?.release_notes)}</p>
+                  <div className="mt-3 rounded-xl border border-border/70 bg-panel-strong/50 px-3.5 py-3 text-sm text-text" data-testid="workpal-updates-notes">
+                    <div className="mb-1.5 text-xs font-medium text-text-muted">{t('workpalUpdates.update.notes')}</div>
+                    <SafeMarkdownNotes content={text(target?.release_notes)} />
+                  </div>
+                )}
+
+                {/* 龙芯麒麟 APT 一键升级命令 */}
+                {derived.isKylinPackageManager && (
+                  <div className="mt-3 rounded-xl border border-border bg-panel-strong/50 p-3">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-text">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Terminal className="h-3.5 w-3.5 text-text-link" aria-hidden="true" />
+                        {t('workpalUpdates.prompts.kylinUpgradeTitle')}
+                      </span>
+                      <span className="font-mono text-[11px] font-normal text-text-muted">
+                        {text(identity?.native_arch_tag) || 'loongarch64'}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 py-2 font-mono text-xs text-text">
+                      <code className="truncate">{KYLIN_APT_UPGRADE_CMD}</code>
+                      <button
+                        type="button"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] hover:bg-panel-strong"
+                        onClick={handleCopyApt}
+                      >
+                        {copiedApt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        {copiedApt ? t('workpalUpdates.prompts.copied') : t('workpalUpdates.prompts.copyCommand')}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -452,59 +425,91 @@ export function WorkpalUpdatesPanel() {
 
                 {attemptStage === 'verified' && (
                   <p className="mt-3 text-xs font-medium text-text" data-testid="workpal-updates-verified-ready">
-                    {t('workpalUpdates.update.verifiedReady')}
+                    {derived.installOnQuitScheduled
+                      ? t('workpalUpdates.prompts.installOnQuitScheduledHint')
+                      : t('workpalUpdates.update.verifiedReady')}
                   </p>
+                )}
+
+                {tasksActiveNotice && (
+                  <div className="mt-3 rounded-lg border border-warn/35 bg-warn/10 px-3 py-2 text-xs text-text">
+                    {t('workpalUpdates.prompts.tasksActiveHint')}
+                  </div>
                 )}
 
                 <div className="mt-4 flex flex-wrap gap-2">
                   {manualPortalAvailable && (
                     <button
                       type="button"
-                      className="rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
                       data-testid="workpal-updates-open-portal"
-                      onClick={() => void runPortalAction(window.jiuwenDesktop?.workpalUpdates?.openPortal)}
+                      onClick={() => void openPortal()}
                     >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                       {t('workpalUpdates.update.openPortal')}
-                    </button>
-                  )}
-                  {bool(update?.action === 'open_portal') && !deferred && window.jiuwenDesktop?.workpalUpdates?.defer && (
-                    <button
-                      type="button"
-                      className="rounded-lg border border-border px-3.5 py-1.5 text-sm text-text hover:bg-panel-strong"
-                      data-testid="workpal-updates-defer"
-                      onClick={() => void runStateAction(window.jiuwenDesktop?.workpalUpdates?.defer as (() => Promise<WorkpalUpdatesStatePayload>) | undefined)}
-                    >
-                      {t('workpalUpdates.update.defer')}
                     </button>
                   )}
                   {directAvailable && canDownloadDirect && (
                     <button
                       type="button"
-                      className="rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
                       data-testid="workpal-updates-download"
-                      onClick={() => void handleDirectAction(window.jiuwenDesktop?.workpalUpdates?.download as ((...args: string[]) => Promise<{ ok?: unknown; reason?: unknown; state?: WorkpalUpdatesStatePayload }>) | undefined)}
+                      onClick={() => void startDownload()}
                     >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       {t('workpalUpdates.update.download')}
                     </button>
                   )}
                   {directAvailable && canInstallDirect && (
-                    <button
-                      type="button"
-                      className="rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
-                      data-testid="workpal-updates-install"
-                      onClick={() => void handleDirectAction(window.jiuwenDesktop?.workpalUpdates?.install as ((...args: string[]) => Promise<{ ok?: unknown; reason?: unknown; state?: WorkpalUpdatesStatePayload }>) | undefined, attemptId)}
-                    >
-                      {t('workpalUpdates.update.install')}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/15 px-4 py-1.5 text-sm font-medium text-text transition-colors hover:bg-accent/25"
+                        data-testid="workpal-updates-install"
+                        onClick={() => void handleInstallClick()}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t('workpalUpdates.update.install')}
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded-lg border border-border px-3.5 py-1.5 text-sm text-text hover:bg-panel-strong"
+                        onClick={() => void scheduleInstallOnQuit(!derived.installOnQuitScheduled)}
+                      >
+                        {derived.installOnQuitScheduled
+                          ? t('workpalUpdates.prompts.cancelInstallOnQuit')
+                          : t('workpalUpdates.prompts.installOnQuit')}
+                      </button>
+                    </>
                   )}
                   {directAvailable && canCancelDirect && (
                     <button
                       type="button"
                       className="rounded-lg border border-border px-3.5 py-1.5 text-sm text-text hover:bg-panel-strong"
                       data-testid="workpal-updates-cancel"
-                      onClick={() => void handleDirectAction(window.jiuwenDesktop?.workpalUpdates?.cancel as ((...args: string[]) => Promise<{ ok?: unknown; reason?: unknown; state?: WorkpalUpdatesStatePayload }>) | undefined, attemptId)}
+                      onClick={() => void cancelDownload(attemptId)}
                     >
                       {t('workpalUpdates.update.cancel')}
+                    </button>
+                  )}
+                  {!derived.isDeadlineExpired && !deferred && (
+                    <button
+                      type="button"
+                      className="rounded-lg border border-border px-3.5 py-1.5 text-sm text-text hover:bg-panel-strong"
+                      data-testid="workpal-updates-defer"
+                      onClick={() => void snoozeUpdate()}
+                    >
+                      {t('workpalUpdates.update.defer')}
+                    </button>
+                  )}
+                  {derived.allowSkip && !derived.isSkipped && window.jiuwenDesktop?.workpalUpdates?.skipVersion && (
+                    <button
+                      type="button"
+                      className="rounded-lg px-3 py-1.5 text-sm text-text-muted hover:bg-panel-strong hover:text-text"
+                      data-testid="workpal-updates-skip"
+                      onClick={() => void skipCurrentVersion()}
+                    >
+                      {t('workpalUpdates.prompts.skipVersion')}
                     </button>
                   )}
                 </div>
@@ -534,7 +539,7 @@ export function WorkpalUpdatesPanel() {
                     type="button"
                     className="rounded-lg border border-border px-3.5 py-1.5 text-sm font-medium text-text hover:bg-panel-strong"
                     data-testid="workpal-updates-open-recovery"
-                    onClick={() => void runPortalAction(window.jiuwenDesktop?.workpalUpdates?.openRecovery)}
+                    onClick={() => void openRecovery()}
                   >
                     {t('workpalUpdates.update.openRecovery')}
                   </button>
@@ -550,55 +555,81 @@ export function WorkpalUpdatesPanel() {
           </section>
         )}
 
-        {/* 紧凑结构化安装身份规格表（替代 8 个同质堆砌盒子） */}
-        <section className="rounded-xl border border-border bg-panel-strong/50 p-5" data-testid="workpal-updates-identity">
-          <h3 className="text-sm font-semibold text-text">{t('workpalUpdates.update.identitySectionTitle')}</h3>
-          <dl className="mt-3 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="display_version">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.displayVersion')}</dt>
-              <dd className="font-semibold text-text" data-testid="workpal-updates-value" data-field="display_version">{displayVersionText}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="build_no">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.buildNo')}</dt>
-              <dd className="font-mono font-semibold text-text" data-testid="workpal-updates-value" data-field="build_no">{buildNoText(identity.build_no)}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="edition">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.edition')}</dt>
-              <dd className="font-medium text-text" data-testid="workpal-updates-value" data-field="edition">{editionLabel}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="native_version">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.nativeVersion')}</dt>
-              <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="native_version">{text(identity.native_version) || '-'}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="target_key">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.targetKey')}</dt>
-              <dd className="break-all font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="target_key">{text(identity.target_key) || '-'}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="package">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.package')}</dt>
-              <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="package">
-                {text(identity.package_type) || '-'} · {text(identity.package_arch) || '-'} · {text(identity.native_arch_tag) || '-'}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 pb-1" data-testid="workpal-updates-field" data-field="update_method">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.updateMethod')}</dt>
-              <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="update_method">
-                {updateMethod || '-'} · {text(identity.install_scope) || '-'}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3 pb-1" data-testid="workpal-updates-field" data-field="source">
-              <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.source')}</dt>
-              <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="source">{text(identity.source_id) || '-'}</dd>
-            </div>
-          </dl>
+        {/* 可折叠的本机安装身份与更新通道规格表 */}
+        <section className="rounded-2xl border border-border bg-panel-strong/45" data-testid="workpal-updates-identity">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+            <button
+              type="button"
+              className="flex flex-1 items-center gap-2 text-left"
+              onClick={() => setIdentityExpanded((v) => !v)}
+              aria-expanded={identityExpanded || !identityVerified}
+            >
+              {identityExpanded || !identityVerified ? (
+                <ChevronDown className="h-4 w-4 text-text-muted" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-text-muted" aria-hidden="true" />
+              )}
+              <h3 className="text-sm font-semibold text-text">{t('workpalUpdates.update.identitySectionTitle')}</h3>
+              {!identityExpanded && identityVerified && (
+                <span className="ml-2 truncate font-mono text-xs text-text-muted">
+                  {text(identity?.package_type) || '-'} · {text(identity?.package_arch) || '-'} · {updateMethod || '-'}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-panel px-2.5 py-1 text-xs text-text-muted hover:text-text"
+              onClick={handleCopyDiag}
+            >
+              {copiedDiag ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copiedDiag ? t('workpalUpdates.prompts.copied') : t('workpalUpdates.prompts.copyDiag')}
+            </button>
+          </div>
+
+          {(identityExpanded || !identityVerified) && (
+            <dl className="grid gap-x-6 gap-y-3 border-t border-border/70 px-5 py-4 text-sm sm:grid-cols-2">
+              <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="display_version">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.displayVersion')}</dt>
+                <dd className="font-semibold text-text" data-testid="workpal-updates-value" data-field="display_version">{displayVersionText}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="build_no">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.buildNo')}</dt>
+                <dd className="font-mono font-semibold text-text" data-testid="workpal-updates-value" data-field="build_no">{buildNoText(identity?.build_no)}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="native_version">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.nativeVersion')}</dt>
+                <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="native_version">{text(identity?.native_version) || '-'}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="target_key">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.targetKey')}</dt>
+                <dd className="break-all font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="target_key">{text(identity?.target_key) || '-'}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-2" data-testid="workpal-updates-field" data-field="package">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.package')}</dt>
+                <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="package">
+                  {text(identity?.package_type) || '-'} · {text(identity?.package_arch) || '-'} · {text(identity?.native_arch_tag) || '-'}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 pb-1" data-testid="workpal-updates-field" data-field="update_method">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.updateMethod')}</dt>
+                <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="update_method">
+                  {updateMethod || '-'} · {text(identity?.install_scope) || '-'}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 pb-1" data-testid="workpal-updates-field" data-field="source">
+                <dt className="text-xs text-text-muted">{t('workpalUpdates.fields.source')}</dt>
+                <dd className="font-mono text-xs text-text" data-testid="workpal-updates-value" data-field="source">{text(identity?.source_id) || '-'}</dd>
+              </div>
+            </dl>
+          )}
         </section>
 
         {/* 恢复指引区：异常时强调边框，正常时保持静默参考 */}
         <section
           className={
             recoveryRecommended
-              ? 'rounded-xl border border-warn/40 bg-warn/10 p-4'
-              : 'rounded-xl border border-border bg-panel-strong/40 p-4'
+              ? 'rounded-2xl border border-warn/40 bg-warn/10 p-4'
+              : 'rounded-2xl border border-border bg-panel-strong/35 p-4'
           }
           data-testid="workpal-updates-recovery"
           data-recommended={recoveryRecommended ? 'true' : 'false'}
@@ -623,4 +654,6 @@ export function WorkpalUpdatesPanel() {
   );
 }
 
+export { WorkpalUpdatePrompts } from './WorkpalUpdatePrompts';
+export { useWorkpalUpdatesStore, deriveUpdateUiState } from './useWorkpalUpdatesStore';
 export default WorkpalUpdatesPanel;

@@ -6,10 +6,10 @@ const {
 } = require('./safety.cjs');
 
 const POLL_INTERVAL_MS = 250;
-const EFFECT_DEADLINE_MS = 4500;
-const COLD_BOOT_DEADLINE_MS = 7000;
-const LIST_API_EXTRA_WAIT_MS = 3500;
-const SPA_COLD_BOOT_WAIT_MS = 3500;
+const EFFECT_DEADLINE_MS = 6000;
+const COLD_BOOT_DEADLINE_MS = 9500;
+const LIST_API_EXTRA_WAIT_MS = 5500;
+const SPA_COLD_BOOT_WAIT_MS = 5500;
 const SSR_TABLE_SETTLE_MS = 700;
 const ACTION_TIMEOUT_MS = 2000;
 const MIN_VISIBLE_PX = 8;
@@ -364,11 +364,14 @@ async function act(page, args, ctx) {
         const beforeVisible = new Set(Array.isArray(before.visibleIds) ? before.visibleIds : []);
         const newlyVisible = Array.isArray(now.visibleIds)
           ? now.visibleIds.filter(itemId => !beforeVisible.has(itemId)).length : 0;
+        const isLeafExpectingList = expectListApi && args?.kind_hint !== 'toggle';
         const current = {
           url_changed: nowFramesStr !== beforeFrames,
           doc_replaced: docReplaced,
-          expanded_changed: expandedChanged,
-          children_visible: childrenVisible,
+          // For leaf navigation expecting a list API (e.g. ElementUI menu item), toggling `.is-active`
+          // alone without any route/heading/API change must NOT be treated as a completed navigation.
+          expanded_changed: !isLeafExpectingList && expandedChanged,
+          children_visible: !isLeafExpectingList && childrenVisible,
           // Hover popups or teleported menus can add newly visible items outside the owned subtree.
           visible_items_increased: args?.kind_hint === 'toggle' && now.alive && before.alive && newlyVisible > 0,
           heading_changed: now.alive && before.alive && now.heading !== before.heading,

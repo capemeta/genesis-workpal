@@ -1,5 +1,6 @@
 import { ArrowUpRight, Store } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_APP_ASSISTANTS_UI } from '../featureFlags';
 import { dispatchOpenWorkbenchApp } from './workbench/workbenchBridgeEvents';
 import { useWorkbenchStore } from './workbench/useWorkbenchStore';
 import './CapabilityHubBar.css';
@@ -54,7 +55,9 @@ export function CapabilityHubBar({
   const activeWorkbenchTab = openTabs.find((tab) => tab.tabId === activeTabId) ?? openTabs[0] ?? null;
 
   const sourceTabs = variant === 'team' ? TEAM_CAPABILITY_TABS : PERSONAL_CAPABILITY_TABS;
-  const tabs = sourceTabs.filter((item) => !hiddenNavItems.includes(item.key));
+  const tabs = sourceTabs.filter(
+    (item) => (FEATURE_APP_ASSISTANTS_UI || item.key !== 'assistants') && !hiddenNavItems.includes(item.key),
+  );
 
   if (tabs.length <= 1) return null;
 

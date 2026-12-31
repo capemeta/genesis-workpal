@@ -99,7 +99,7 @@ def _make_caller(
         parsed: dict[str, Any] = {}
         try:
             async with collector.browser_read_lock:
-                timeout_s = max(2.0, min(12.0, deadline - time.monotonic()))
+                timeout_s = max(2.0, min(14.0, deadline - time.monotonic()))
                 if use_secondary:
                     if read_secondary is None or tab_id is None:
                         parsed = {"error": "BROWSER_UNAVAILABLE"}

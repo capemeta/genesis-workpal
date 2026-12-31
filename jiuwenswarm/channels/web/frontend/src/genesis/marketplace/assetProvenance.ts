@@ -5,15 +5,14 @@
  * Skills, Experts, Expert Groups, Connectors (MCP), Plugins (Agent & System), and Apps.
  */
 
-export type AssetOriginType = 'official' | 'org' | 'community' | 'synced' | 'vendor';
+export type AssetOriginType = 'official' | 'synced' | 'org' | 'vendor';
 export type AssetOriginFilterValue = 'all' | AssetOriginType;
-export type AssetPublisherType = 'platform' | 'tenant' | 'user' | 'vendor';
+export type AssetPublisherType = 'platform' | 'tenant' | 'vendor';
 
 export const ASSET_ORIGIN_TYPES: readonly AssetOriginType[] = [
   'official',
-  'org',
-  'community',
   'synced',
+  'org',
   'vendor',
 ] as const;
 
@@ -104,20 +103,18 @@ export function normalizeOriginType(raw: unknown): AssetOriginType | null {
 
 export function normalizePublisherType(raw: unknown, originType: AssetOriginType): AssetPublisherType {
   const value = cleanText(raw).toLowerCase();
-  if (value === 'platform' || value === 'tenant' || value === 'user' || value === 'vendor') {
+  if (value === 'platform' || value === 'tenant' || value === 'vendor') {
     return value;
   }
   switch (originType) {
     case 'official':
     case 'synced':
       return 'platform';
-    case 'org':
-      return 'tenant';
     case 'vendor':
       return 'vendor';
-    case 'community':
+    case 'org':
     default:
-      return 'user';
+      return 'tenant';
   }
 }
 
@@ -183,6 +180,7 @@ export function resolveAssetProvenance(input: AssetProvenanceInput | null | unde
     !explicitOrigin &&
     (sourceHint === 'local' || sourceHint === 'customize');
 
+  const rawPublisherType = cleanText(item.publisherType ?? item.publisher_type).toLowerCase();
   let originType: AssetOriginType;
   if (explicitOrigin) {
     originType = explicitOrigin;
@@ -191,27 +189,26 @@ export function resolveAssetProvenance(input: AssetProvenanceInput | null | unde
   } else if (sourceHint === 'preset' || sourceHint === 'genesis_org') {
     originType = 'org';
   } else if (sourceHint === 'local' || sourceHint === 'customize') {
-    originType = 'community';
+    originType = 'org';
   } else if (sourceKey.startsWith('tenant-upload')) {
-    originType = 'community';
+    originType = 'org';
   } else if (sourceKey && sourceKey.toLowerCase().includes('openjiuwen')) {
     originType = 'synced';
+  } else if (rawPublisherType === 'vendor') {
+    originType = 'vendor';
+  } else if (rawPublisherType === 'tenant') {
+    originType = 'org';
   } else if (explicitOfficial === true) {
     originType = 'official';
-  } else if (explicitOfficial === false && explicitPublisher) {
-    originType = 'community';
   } else {
-    // Default for Hub assets when older backends do not send origin_type yet.
+    // Default for Hub assets when older backends or upstream Hub do not send origin_type.
     originType = 'synced';
   }
 
-  const publisherType = normalizePublisherType(item.publisherType ?? item.publisher_type, originType);
+  const publisherType = normalizePublisherType(rawPublisherType, originType);
   const publisherOfficial =
     explicitOfficial !== null ? explicitOfficial : originType === 'official' || originType === 'synced';
-  const publisherVerified =
-    explicitVerified !== null
-      ? explicitVerified
-      : originType === 'official' || originType === 'synced' || originType === 'org' || originType === 'vendor';
+  const publisherVerified = explicitVerified !== null ? explicitVerified : true;
 
   const badges = Array.isArray(item.badges)
     ? item.badges.map((b) => cleanText(b)).filter(Boolean)
@@ -268,9 +265,8 @@ export function countItemsByOrigin(
 ): Record<AssetOriginType, number> {
   const counts: Record<AssetOriginType, number> = {
     official: 0,
-    org: 0,
-    community: 0,
     synced: 0,
+    org: 0,
     vendor: 0,
   };
   for (const item of items) {

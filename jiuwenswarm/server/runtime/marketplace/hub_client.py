@@ -543,8 +543,16 @@ class HubClient(HubAssetPort):
             origin_label=detail.origin_label or item.origin_label,
             origin_source_key=detail.origin_source_key or item.origin_source_key,
             publisher_type=detail.publisher_type or item.publisher_type,
-            publisher_official=detail.publisher_official or item.publisher_official,
-            publisher_verified=detail.publisher_verified or item.publisher_verified,
+            publisher_official=(
+                detail.publisher_official
+                if detail.publisher_official is not None
+                else item.publisher_official
+            ),
+            publisher_verified=(
+                detail.publisher_verified
+                if detail.publisher_verified is not None
+                else item.publisher_verified
+            ),
             upstream_author=detail.upstream_author or item.upstream_author,
             badges=detail.badges or item.badges,
             install_count=detail.install_count or item.install_count,

@@ -1562,8 +1562,6 @@ def test_workbench_async_local_targeted_expert_isolation_and_digital_employee_su
         model_bridge,
         service as service_mod,
     )
-    from jiuwenswarm.server.runtime.model_transport import _prepare_governed_call_kwargs
-    from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 
     _write_release(governance_env)
     platform = FakePlatform()
@@ -1648,24 +1646,15 @@ def test_workbench_async_local_targeted_expert_isolation_and_digital_employee_su
         await main_chat_gate.finish_chat_turn(expert_turn, "succeeded", request_id="req-expert-1")
         main_chat_gate.release_chat_turn(expert_turn)
 
-        # 3. Independent digital_employee surface: async admit + pooled model header injection + finish
+        # 3. Independent digital_employee surface: async admit + handle claim + finish
         de_adm = gating.admit_digital_employee_turn("agent-01", "de-sess-1", "exec-01", "fp-de-1")
         assert de_adm.managed and de_adm.allowed and de_adm.surface == "digital_employee"
         assert de_adm.required_receipt == "local"
 
-        proxy_base = "http://127.0.0.1:18999/api/genesis/model-proxy/v1"
-        monkeypatch.setattr(
-            "jiuwenswarm.genesis_models.proxy_state.get_local_proxy_config",
-            lambda: (proxy_base, "local-key"),
-        )
         token = gov_context.set_task_context(de_adm.context("digital_employee"))
         try:
-            call_kwargs = _prepare_governed_call_kwargs(
-                ModelClientConfig(client_provider="OpenAI", api_key="local-key", api_base=proxy_base),
-                ModelRequestConfig(model_name="deepseek-chat"),
-                {},
-            )
-            local_handle = call_kwargs["custom_headers"][model_bridge.HEADER_LOCAL_CALL]
+            local_handle = model_bridge.issue_per_call_handle(target_model="deepseek-chat", purpose="chat")
+            assert local_handle
             de_managed, de_headers, de_err = model_bridge.claim_task_headers(
                 local_handle,
                 target_model="deepseek-chat",
@@ -1674,13 +1663,6 @@ def test_workbench_async_local_targeted_expert_isolation_and_digital_employee_su
             assert de_managed is True and de_err == ""
             assert de_headers[model_bridge.HEADER_SURFACE] == "digital_employee"
             assert model_bridge.HEADER_APP not in de_headers
-            # Third-party direct model remains blocked when allow_personal_pool=False
-            with pytest.raises(RuntimeError, match="GOVERNANCE_LOCAL_MODEL_BLOCKED"):
-                _prepare_governed_call_kwargs(
-                    ModelClientConfig(client_provider="OpenAI", api_key="k", api_base="https://api.openai.com/v1"),
-                    ModelRequestConfig(model_name="gpt-4o"),
-                    {},
-                )
         finally:
             gov_context.reset_task_context(token)
 

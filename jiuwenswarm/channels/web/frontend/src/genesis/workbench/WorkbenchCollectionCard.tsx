@@ -58,7 +58,16 @@ export function isCollectionItemCleanObserved(
 ): boolean {
   if (history) return false;
   const c = item.coverage;
-  if (c.preview && c.reason === 'CALCULATION_UNVERIFIED') return true;
+  if (c.status !== 'unknown' || c.limits || c.issue || c.mode || c.conflicting_page !== undefined ||
+      (c.recovery && ['access', 'manual', 'split', 'retry', 'space', 'wait'].includes(c.recovery)) ||
+      (c.issues != null && !Array.isArray(c.issues)) ||
+      c.conflicting_rows !== undefined || c.duplicate_keys || c.missing_keys ||
+      c.consistency === 'changed' || c.previous_rows === 'changed' ||
+      (c.issues || []).some((code) => !CLEAN_OBSERVED_REASONS.has(code))) return false;
+  if (c.reason === 'CALCULATION_UNVERIFIED') {
+    return c.observed_calculation === true && !c.issues?.length && !c.channel &&
+      !c.fields && c.traversal !== 'interrupted';
+  }
   const issues = Array.isArray(c.issues) ? c.issues.filter((v) => typeof v === 'string').slice(0, 12) : [];
   const reasons = [...new Set([c.reason || '', ...issues].filter((code) => /^[A-Z][A-Z_0-9]{0,63}$/.test(code)))];
   const fieldsRemovedOrMasked = Boolean(
@@ -69,12 +78,11 @@ export function isCollectionItemCleanObserved(
     ),
   );
   return Boolean(
-    !c.limits &&
-    c.status === 'unknown' &&
-    c.channel === 'api_capture' &&
+    (!c.reason || CLEAN_OBSERVED_REASONS.has(c.reason)) &&
+    (c.channel === 'api_capture' ||
+      (c.observed_source === true && ['ui_pagination', 'url_pagination'].includes(c.channel ?? '') &&
+        (c.captured_pages ?? 0) > 0 && (c.distinct_keys === undefined || c.distinct_keys === c.captured_rows))) &&
     c.traversal === 'exhausted' &&
-    c.consistency !== 'changed' &&
-    c.previous_rows !== 'changed' &&
     !fieldsRemovedOrMasked &&
     Number.isSafeInteger(c.captured_rows) &&
     (c.captured_rows ?? -1) >= 0 &&
@@ -113,26 +121,33 @@ export function WorkbenchCollectionCard({
       c.fields.status === 'unknown'
     ),
   );
-  const cleanObservedApi = !history && !c.preview && isCollectionItemCleanObserved(item, history);
-  const conflict = reasons.some((code) => /CONFLICT|CHANGED|DUPLICATE|MISMATCH|GAP|DIFFERENCES/.test(code));
+  const observed = isCollectionItemCleanObserved(item, history);
+  const calculated = observed && c.reason === 'CALCULATION_UNVERIFIED';
+  const paged = observed && !calculated && c.channel !== 'api_capture';
+  const inconsistent = Boolean(c.duplicate_keys || c.missing_keys || c.previous_rows === 'changed' ||
+    c.consistency === 'changed' || (c.traversal === 'exhausted' && c.expected_rows !== undefined &&
+      c.captured_rows !== c.expected_rows));
+  const conflictReason = reasons.find((code) => /CONFLICT|CHANGED|DUPLICATE|MISMATCH|GAP|DIFFERENCES/.test(code));
+  const conflict = inconsistent || Boolean(conflictReason);
   const action = c.limits ? 'split' : c.recovery ?? (c.reason === 'COLLECTION_INTERRUPTED' ? 'retry' : 'inspect');
   const denied = action === 'access' || reasons.some((code) => /AUTH|ACCESS|POLICY|NOT_ALLOWED|OUTSIDE_SCOPE/.test(code));
   const limited = action === 'split';
   const title = history ? 'history' : c.limits ? c.reason === 'DOM_LIMIT_PREDICTED' ? 'predicted' : 'stopped' :
     action === 'manual' ? 'manual' : c.mode === 'page_total' ? 'reported' :
-    c.channel === 'vision_extract' ? 'vision' : c.preview ? 'preliminary' : fieldsLost && complete ? 'fieldsLost' : complete ? 'complete' :
+    c.channel === 'vision_extract' ? 'vision' : fieldsLost && complete ? 'fieldsLost' : complete ? 'complete' :
     denied ? 'access' : limited ? 'budget' : conflict ? 'conflict' : repeated && !fieldsLost ? 'repeated' :
-    cleanObservedApi ? 'liveObserved' :
+    calculated ? 'calculated' : paged ? 'paged' : observed ? 'liveObserved' :
     c.status === 'partial' ? 'partial' : 'unknown';
   const issue = !history && c.issue && Number.isSafeInteger(c.issue.page) && c.issue.page > 0 &&
     c.issue.page <= 200 && Number.isSafeInteger(c.issue.position) && c.issue.position > 0 &&
     c.issue.position <= 2000 ? c.issue : undefined;
-  const high = !history && (denied || limited || conflict || (cleanObservedApi ? fieldsHardLost : Boolean(fieldsLost)) || Boolean(issue) ||
+  const high = !history && (denied || limited || conflict || (observed ? fieldsHardLost : Boolean(fieldsLost)) || Boolean(issue) ||
     c.reason === 'TABLE_ROWS_UNSUPPORTED');
   const retryId = item.dataset_id && /^ds_[a-f0-9]{32}$/.test(item.dataset_id) && c.scope_digest &&
     ['COLLECTION_INTERRUPTED', 'COLLECTION_TIMEOUT'].includes(c.reason || '') ? item.dataset_id : undefined;
   const draft = fieldsLost && complete ? 'compare' : action;
-  const canDraft = !history && !denied && (!complete || fieldsLost) && onDraft &&
+  const canDraft = !history && !denied && !observed && c.reason !== 'CALCULATION_UNVERIFIED' &&
+    (!complete || fieldsLost) && onDraft &&
     ['retry', 'split', 'compare', 'export', 'file'].includes(draft);
   const describe = (code: string) => t(`workbenchCollection.reason.${code}`, {
     defaultValue: t('workbenchCollection.reason.FULL_SCOPE_UNVERIFIED'),
@@ -153,12 +168,12 @@ export function WorkbenchCollectionCard({
     });
     return dim.dict_translated ? t('workbenchCollection.provenanceWithDict', { base }) : base;
   };
-  const tone = high ? 'high' : complete ? 'complete' : history ? 'neutral' : 'caution';
+  const tone = high ? 'high' : complete || observed ? 'complete' : history ? 'neutral' : 'caution';
   const hasActions = Boolean(canDraft || (!history && (denied || action === 'manual') && onPage));
 
   return (
     <div
-      className={`gwb-ai-risk-card gwb-collection-card gwb-collection-card--${tone}${high ? ' gwb-ai-risk-card--high' : complete ? ' gwb-ai-risk-card--low' : ''}`}
+      className={`gwb-ai-risk-card gwb-collection-card gwb-collection-card--${tone}${high ? ' gwb-ai-risk-card--high' : complete || observed ? ' gwb-ai-risk-card--low' : ''}`}
       role={high ? 'alert' : 'status'}
     >
       <div className="gwb-collection-card__head">
@@ -214,8 +229,9 @@ export function WorkbenchCollectionCard({
         )}
         {!c.limits && !c.mode && c.captured_rows !== undefined && (
           <div className="gwb-collection-card__metric">
-            {t(c.expected_rows === undefined || conflict ? 'workbenchCollection.rows' : 'workbenchCollection.rowsOf', {
-              rows: c.captured_rows, expected: c.expected_rows,
+            {t(paged ? 'workbenchCollection.pagedRows' :
+              c.expected_rows === undefined || conflict ? 'workbenchCollection.rows' : 'workbenchCollection.rowsOf', {
+              rows: c.captured_rows, expected: c.expected_rows, pages: c.captured_pages,
             })}
           </div>
         )}
@@ -227,17 +243,18 @@ export function WorkbenchCollectionCard({
             {t('workbenchCollection.recordPosition', { page: issue.page, position: issue.position })}
           </div>
         )}
-        {!history && fieldsLost && !cleanObservedApi && c.fields && (
+        {!history && fieldsLost && !observed && c.fields && (
           <div className="gwb-collection-card__note">{t('workbenchCollection.fieldDetail', {
             observed: c.fields.observed_fields, removed: c.fields.removed_fields,
             masked: c.fields.masked_fields, missing: c.fields.missing_fields,
           })}</div>
         )}
-        {!complete && (history || c.reason !== 'DOM_LIMIT_PREDICTED') && c.mode !== 'page_total' && (
+        {!complete && !calculated && !paged && (history || c.reason !== 'DOM_LIMIT_PREDICTED') && c.mode !== 'page_total' && (
           <div className="gwb-collection-card__reason">
             {history ? describe('HISTORICAL_COLLECTION') :
-              cleanObservedApi ? t('workbenchCollection.liveObservedNote') :
-                repeated && !fieldsLost ? t('workbenchCollection.noSnapshot') : describe(reasons[0] || 'FULL_SCOPE_UNVERIFIED')}
+              observed ? t('workbenchCollection.liveObservedNote') :
+                repeated && !fieldsLost ? t('workbenchCollection.noSnapshot') :
+                  inconsistent && !conflictReason ? t('workbenchCollection.inconsistent') : describe(reasons[0] || 'FULL_SCOPE_UNVERIFIED')}
           </div>
         )}
         {provenanceDims.length > 0 && (
@@ -267,7 +284,7 @@ export function WorkbenchCollectionCard({
         {hasDetailsSection && (
           <details className="gwb-collection-card__details">
             <summary>
-              {hasTechnicalProvenance ? t('workbenchCollection.detailsWithTech') : t('workbenchCollection.details')}
+              {t('workbenchCollection.captureDetails')}
             </summary>
             <div className="gwb-collection-card__details-body">
               {hasTechnicalProvenance && (

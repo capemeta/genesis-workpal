@@ -1286,7 +1286,7 @@ def _has_unmigrated_legacy_layout(root: Path) -> bool:
     for name in _LEGACY_LAYOUT_MARKERS:
         candidate = root / name
         try:
-            if candidate.exists() and not _is_migration_link(candidate):
+            if not _is_migration_link(candidate) and candidate.exists():
                 return True
         except OSError:
             continue
@@ -1687,7 +1687,7 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 3) 更早期商用布局：workspace/ 内 agent、sessions 等平铺项
     #    吸收进 profile/（同名目录递归归并；agent/ 即新方案的 agent 根）。
     stray_workspace = root / "workspace"
-    if stray_workspace.is_dir() and not _is_migration_link(stray_workspace):
+    if not _is_migration_link(stray_workspace) and stray_workspace.is_dir():
         for entry in sorted(stray_workspace.iterdir()):
             _absorb_tree(entry, profile / entry.name)
         _prune_empty_tree(stray_workspace)
@@ -1695,11 +1695,11 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 4) 散落日志归位 logs/ 桶：agent/.logs → logs/agent，logs/logs → logs/core
     moved_agent_root = profile / "agent"
     legacy_agent_logs = moved_agent_root / ".logs"
-    if legacy_agent_logs.is_dir() and not legacy_agent_logs.is_symlink():
+    if not _is_migration_link(legacy_agent_logs) and legacy_agent_logs.is_dir():
         _absorb_tree(legacy_agent_logs, get_agent_logs_dir())
         _prune_empty_tree(legacy_agent_logs)
     stray_logs = root / "logs"
-    if stray_logs.is_dir() and not _is_migration_link(stray_logs):
+    if not _is_migration_link(stray_logs) and stray_logs.is_dir():
         for entry in sorted(stray_logs.iterdir()):
             if entry.name == "logs":
                 # openjiwen core 家族日志（run/、interface/、performance/）
@@ -1767,7 +1767,7 @@ def _cleanup_team_files_under(base: Path, agent_dir: Path) -> None:
     """
     # 清理 {base}/workspace/ (旧版本 team workspace)
     legacy_workspace = base / "workspace"
-    if legacy_workspace.exists() and not legacy_workspace.is_symlink():
+    if not _is_migration_link(legacy_workspace) and legacy_workspace.exists():
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -1958,9 +1958,10 @@ def _ensure_compat_symlink(link: Path, target: Path) -> None:
             raise WorkspaceMigrationError(
                 f"failed to swap in staged compat symlink {link}: {exc}"
             ) from exc
-    elif link.exists():
+    elif _is_migration_link(link) or link.exists():
         # 老位置仍是真实目录/文件（含 Windows junction，is_symlink 对其恒为
-        # False）：迁移未完成，软链会遮蔽数据
+        # False）：迁移未完成，软链会遮蔽数据；先用 lstat 检查 junction 以避免
+        # Windows RedirectionGuard 下 exists() 跟随重解析点抛出 WinError 448。
         return
     else:
         try:
@@ -1999,6 +2000,8 @@ def _compat_links_missing(root: Path) -> bool:
             except OSError:
                 pass
             return True
+        if _is_migration_link(link):
+            continue
         if link.exists():
             continue
         return True

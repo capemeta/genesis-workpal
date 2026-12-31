@@ -30,6 +30,7 @@ from jiuwenswarm.genesis_workbench.history_store import (
     list_app_deliverables,
     list_app_sessions_page,
     open_session_local_file,
+    patch_session_message,
     resolve_session_file,
     save_session_snapshot,
     save_session_upload,
@@ -489,10 +490,52 @@ def dispatch_genesis_workbench_request(
                 if method != "HEAD":
                     handler.wfile.write(raw)
                 return True
+            if len(parts) == 3 and parts[1] == "messages" and parts[2] == "patch" and method == "POST":
+                session_id = parts[0].strip()
+                body = _read_json_body(handler, max_bytes=_MAX_FILE_PARSE_BODY_BYTES)
+                raw_ops = body.get("operations")
+                if isinstance(raw_ops, list):
+                    operations = raw_ops
+                elif body.get("op") in {"msg", "patch"}:
+                    operations = [body]
+                else:
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "请提供有效的增量消息操作")
+                patched = patch_session_message(
+                    wb_session_id=session_id,
+                    app_id=str(body.get("app_id") or ""),
+                    app_name=str(body.get("app_name") or ""),
+                    operations=operations,
+                    agent_id=str(body.get("agent_id") or ""),
+                    agent_name=str(body.get("agent_name") or ""),
+                    title=str(body.get("title") or ""),
+                    referenced_apps=body.get("referenced_apps") if isinstance(body.get("referenced_apps"), list) else None,
+                    session_instance_id=body.get("session_instance_id"),
+                )
+                _write_json(handler, 200, patched)
+                return True
             if len(parts) == 1:
                 session_id = parts[0].strip()
                 if method == "GET":
-                    detail = get_session_detail(session_id)
+                    qs = parse_qs(parsed.query or "")
+                    raw_limit = str((qs.get("limit") or [""])[0] or "").strip()
+                    raw_before_seq = str((qs.get("before_seq") or [""])[0] or "").strip()
+                    limit_val: int | None = None
+                    before_seq_val: int | None = None
+                    if raw_limit:
+                        try:
+                            limit_val = int(raw_limit)
+                        except ValueError:
+                            raise WorkbenchError(400, "INVALID_PAGINATION", "limit 参数必须为整数")
+                    if raw_before_seq:
+                        try:
+                            before_seq_val = int(raw_before_seq)
+                        except ValueError:
+                            raise WorkbenchError(400, "INVALID_PAGINATION", "before_seq 参数必须为整数")
+                    detail = get_session_detail(
+                        session_id,
+                        limit=limit_val,
+                        before_seq=before_seq_val,
+                    )
                     _write_json(handler, 200, detail)
                     return True
                 if method == "PUT":

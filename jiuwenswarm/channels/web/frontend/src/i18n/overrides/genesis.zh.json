@@ -226,19 +226,15 @@
     "reviewOriginalVersion": "技能已改版，请先核对原操作结果"
   },
   "workbenchReview": {
-    "composerDisclaimer": "AI 生成内容仅供参考",
+    "composerDisclaimer": "AI 生成内容仅供参考，重要数据请人工核实",
     "reason": {
-      "incompleteTurn": "本轮未全部完成，请对照业务系统核对数据完整性",
-      "partialCoverage": "仅覆盖部分数据（已采 {{captured}} 条），汇总结果请核对全量列表",
-      "partialCoverageTotal": "仅覆盖部分数据（已采 {{captured}} / {{expected}} 条），汇总结果请核对全量列表",
-      "visualExtract": "含视觉识别提取，关键金额、编号与日期请人工复核",
-      "stepError": "执行中存在步骤异常，建议对照业务页面核对结果",
-      "uiTableExtract": "数据来自页面提取，使用前请核对条数与关键字段",
-      "formWritten": "涉及表单写入，提交前请核对关键字段",
-      "dataDeliverable": "涉及业务数据与产物，外发流转前请按需确认",
-      "observedLiveDeliverable": "基于当前页面即时统计，正式使用前建议核对关键数据",
-      "historySnapshot": "当前为历史记录快照，业务数据可能已更新，使用前请核实最新数据",
-      "numericSummary": "涉及关键数值汇总，使用前请以业务系统为准"
+      "incompleteTurn": "本轮未全部完成，重要数据请对照系统核实",
+      "partialCoverage": "仅覆盖部分数据（已采 {{captured}} 条），请人工核实",
+      "partialCoverageTotal": "仅覆盖部分数据（{{captured}} / {{expected}} 条），请人工核实",
+      "visualExtract": "含视觉识别提取，重要数据请人工核实",
+      "uiTableExtract": "基于页面读取生成，重要数据请人工核实",
+      "formWritten": "涉及表单写入，提交前请人工核实",
+      "historySnapshot": "历史记录快照，重要数据请核实最新状态"
     },
     "fillAppliedNote": "已预填至左侧页面，请逐项核对关键字段后再提交",
     "approval": {
@@ -427,23 +423,20 @@
       "verifiedPublisher": "已认证发布者",
       "origin": {
         "official": "启元官方",
+        "synced": "生态精选",
         "org": "组织发布",
-        "community": "成员发布",
-        "synced": "生态同步",
         "vendor": "认证伙伴"
       },
       "originDesc": {
         "official": "启元官方发布",
+        "synced": "生态精选 · OpenJiuwen 生态",
         "org": "组织内部发布",
-        "community": "成员投稿上架",
-        "synced": "生态同步 · OpenJiuwen 生态",
         "vendor": "认证伙伴提供"
       },
       "defaultPublisher": {
         "official": "启元官方",
-        "org": "组织内部",
-        "community": "社区成员",
         "synced": "启元官方",
+        "org": "组织内部",
         "vendor": "认证伙伴"
       },
       "fields": {
@@ -454,8 +447,7 @@
         "updatedAt": "更新于"
       },
       "trustNotice": {
-        "community": "由成员投稿上架，安装前请确认内容与所需权限范围。",
-        "synced": "由启元AI 从生态同步并完成内网镜像，安装后运行于本地。"
+        "synced": "由启元AI 从 OpenJiuwen 生态精选同步并完成内网镜像，安装后运行于本地。"
       },
       "filter": {
         "ariaLabel": "按来源筛选",
@@ -584,7 +576,10 @@
       "platformOnline": "启元平台已连接",
       "platformDegraded": "已登录账号（平台暂未连接）",
       "refreshSession": "刷新账号资料与连接状态",
-      "ecosystemSection": "启元生态工作台",
+      "ecosystemSection": "启元生态",
+      "openPortal": "启元AI 门户",
+      "openPortalDesc": "访问云端门户、应用导航与全部工作台",
+      "openPortalShort": "门户",
       "openAssistant": "启元 Assistant",
       "openAssistantDesc": "云端对话与知识协同工作台",
       "openStudio": "启元 Studio",

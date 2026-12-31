@@ -14,6 +14,18 @@ import type {
   WorkbenchTurnRecovery,
 } from './types';
 
+type CollectionCoverage = NonNullable<WorkbenchAssistantMessage['collections']>[number]['coverage'];
+
+export function mergeCollectionCoverage(previous: CollectionCoverage, incoming: CollectionCoverage): CollectionCoverage {
+  // Only keep preview content for a repeated receipt with the same verdict.
+  if (previous.preview && !incoming.preview && incoming.status === previous.status &&
+      incoming.reason === previous.reason && !incoming.issues?.length && !incoming.issue &&
+      incoming.reason === 'CALCULATION_UNVERIFIED') {
+    return { ...incoming, preview: previous.preview, unit: previous.unit, total: previous.total, metric: previous.metric };
+  }
+  return incoming;
+}
+
 export function resolveWorkbenchTurnOutcome(
   message: Pick<WorkbenchAssistantMessage, 'turnOutcome' | 'error' | 'errorCode'>,
 ): WorkbenchTurnOutcome {
@@ -232,7 +244,6 @@ export type WorkbenchReviewNoticeReason =
   | 'incomplete_turn'
   | 'partial_coverage'
   | 'visual_extract'
-  | 'step_error'
   | 'ui_table_extract'
   | 'form_written'
   | 'data_deliverable'
@@ -252,6 +263,7 @@ const WRITE_STEP_TYPE_RE =
   /^(?:fill|select|type|input|browser_fill|browser_select|browser_type|apply_fill_plan|fill_form)$/i;
 const WRITE_TOOL_NAME_RE =
   /(?:^|_)(?:fill|select|type|input|fill_form|apply_fill_plan|set_field|edit_record|update_record)(?:$|_)/i;
+const UI_TABLE_EXTRACT_CHANNELS = new Set(['ui_pagination', 'url_pagination', 'visible_table', 'ui']);
 const CURRENCY_VALUE_RE = /(?:¥|￥|RMB|CNY|USD|\$)\s*\d[\d,]*(?:\.\d+)?/i;
 const MONETARY_UNIT_RE = /\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|元|美元|港元|欧元)/;
 const AGGREGATE_METRIC_RE =
@@ -301,6 +313,7 @@ export function resolveWorkbenchReviewNotice(
     | 'timeline'
     | 'pageTrend'
     | 'analysisCharts'
+    | 'collections'
     | 'excelArtifact'
     | 'artifacts'
   >,
@@ -319,12 +332,12 @@ export function resolveWorkbenchReviewNotice(
   const hasStructuredDeliverable =
     Boolean(message.excelArtifact) ||
     Boolean(message.artifacts && message.artifacts.some((a) => ['excel', 'docx', 'pptx', 'pdf'].includes(a.kind))) ||
-    charts.length > 0;
+    charts.length > 0 || Boolean(message.collections?.length);
   const hasFillPlan = Boolean(message.fillPlan && message.fillPlan.length > 0);
 
   if (!hasContent && !hasStructuredDeliverable && !hasFillPlan) return null;
 
-  // Tier 1 (Caution): objective incompleteness, non-deterministic extraction, or step error.
+  // Tier 1 (Caution): remaining coverage and extraction risks. Recovered tool attempts stay in the trace.
   const cautionReasons: WorkbenchReviewNoticeReason[] = [];
   let partialCoverage: WorkbenchReviewNotice['partialCoverage'];
 
@@ -340,36 +353,35 @@ export function resolveWorkbenchReviewNotice(
       capturedRows: partialChart.coverage.capturedRows,
       expectedRows: partialChart.coverage.expectedRows,
     };
+  } else {
+    const partialCollection = message.collections?.find((entry) => entry.coverage?.status === 'partial');
+    if (partialCollection?.coverage && typeof partialCollection.coverage.captured_rows === 'number') {
+      cautionReasons.push('partial_coverage');
+      partialCoverage = {
+        capturedRows: partialCollection.coverage.captured_rows,
+        ...(typeof partialCollection.coverage.expected_rows === 'number'
+          ? { expectedRows: partialCollection.coverage.expected_rows }
+          : {}),
+      };
+    }
   }
 
   const usedVision =
     message.usedVisualFallback === true ||
-    charts.some((chart) => chart.coverage?.channel === 'vision_extract');
+    charts.some((chart) => chart.coverage?.channel === 'vision_extract') ||
+    Boolean(message.collections?.some((entry) => entry.coverage?.channel === 'vision_extract'));
   if (usedVision) {
     cautionReasons.push('visual_extract');
   }
 
-  const hasStepError =
-    Boolean(message.timeline?.some((span) => span.status === 'error')) ||
-    Boolean(message.stepTrace?.some((step) => step.status === 'error'));
-  if (hasStepError) {
-    cautionReasons.push('step_error');
-  }
-
-  if (message.excelArtifact?.source_channel === 'ui') {
+  const usedUiTableExtract =
+    message.excelArtifact?.source_channel === 'ui' ||
+    charts.some((chart) => UI_TABLE_EXTRACT_CHANNELS.has(chart.coverage?.channel || '')) ||
+    Boolean(message.collections?.some((entry) => UI_TABLE_EXTRACT_CHANNELS.has(entry.coverage?.channel || '')));
+  if (usedUiTableExtract) {
     cautionReasons.push('ui_table_extract');
   }
 
-  if (cautionReasons.length > 0) {
-    return {
-      level: 'caution',
-      primaryReason: cautionReasons[0],
-      reasons: cautionReasons.slice(0, 2),
-      ...(partialCoverage ? { partialCoverage } : {}),
-    };
-  }
-
-  // Tier 2 (Subtle): normal execution that writes form fields, delivers data artifacts, or summarizes key figures.
   const hasFillPlanCardNotice = Boolean(
     hasFillPlan && (message.requiresHumanSubmit || (message.fillAppliedCount != null && message.fillAppliedCount > 0)),
   );
@@ -380,26 +392,38 @@ export function resolveWorkbenchReviewNotice(
         (span) => span.kind === 'tool' && span.status === 'done' && WRITE_TOOL_NAME_RE.test(span.toolName || ''),
       ),
     );
+  const hasUnguardedWriteStep = hasCompletedWriteStep && !hasFillPlanCardNotice;
 
-  if (hasCompletedWriteStep && !hasFillPlanCardNotice) {
+  if (cautionReasons.length > 0) {
     return {
-      level: 'subtle',
+      level: 'caution',
+      primaryReason: cautionReasons[0],
+      reasons: cautionReasons.slice(0, 2),
+      ...(partialCoverage ? { partialCoverage } : {}),
+    };
+  }
+
+  // Tier 2 (Caution): data deliverables, form writes, or key numeric summaries all warrant a clear amber review notice.
+  // Prioritize data deliverables over incidental write steps (e.g. login/filter typing during data collection).
+  if (hasStructuredDeliverable) {
+    return {
+      level: 'caution',
+      primaryReason: 'data_deliverable',
+      reasons: hasUnguardedWriteStep ? ['data_deliverable', 'form_written'] : ['data_deliverable'],
+    };
+  }
+
+  if (hasUnguardedWriteStep) {
+    return {
+      level: 'caution',
       primaryReason: 'form_written',
       reasons: ['form_written'],
     };
   }
 
-  if (hasStructuredDeliverable) {
-    return {
-      level: 'subtle',
-      primaryReason: 'data_deliverable',
-      reasons: ['data_deliverable'],
-    };
-  }
-
   if (!hasFillPlan && hasKeyNumericSummary(message.content || '')) {
     return {
-      level: 'subtle',
+      level: 'caution',
       primaryReason: 'numeric_summary',
       reasons: ['numeric_summary'],
     };
@@ -441,6 +465,23 @@ const EXTRA_HINT_DETAIL_KEYS = new Set([
 
 const RESUME_TICKET_ID_RE = /^ctrt_[a-f0-9]{24}$/;
 const RESUME_DATASET_ID_RE = /^ds_[a-f0-9]{32}$/;
+
+export function collectionResumeOptions(
+  recovery: WorkbenchTurnRecovery,
+  contextTabId: string,
+  tabs: readonly { tabId: string }[],
+) {
+  const { target_tab_id: target, resume_dataset_id: dataset } = recovery;
+  if (recovery.action !== 'resume_collection' || !dataset || !RESUME_DATASET_ID_RE.test(dataset)) return null;
+  if (!target || !tabs.some((item) => item.tabId === target)) return null;
+  // Keep the owning session on the original tab and reference the live source separately.
+  return {
+    resumeOnCurrentPage: true,
+    resumeDatasetId: dataset,
+    mentionTabIds: target === contextTabId ? [] : [target],
+  };
+}
+
 const RESUME_TICKET_ALLOWED_ACTIONS = new Set<WorkbenchTurnRecovery['action']>([
   'choose_menu',
   'confirm_menu',

@@ -1174,7 +1174,7 @@ class TaskIntent(StrictModel):
                 for key, meta in results.items():
                     derivation = meta.get("derivation") or {}
                     metric_ok = derivation.get("status") == "verified" or (
-                        not evidence.contract and is_clean_observed_aggregation(meta, evidence.sources)
+                        not evidence.contract and is_clean_observed_aggregation(meta, evidence.sources, evidence.results)
                     )
                     if meta.get("source_kind") != "aggregation" or not metric_ok:
                         continue
@@ -1928,8 +1928,21 @@ previous conclusion, or switching source), resolve references via prior_user_req
   quotes for inherited goals may copy either the current request phrase or an exact substring from prior_user_requests).
   If prior_turn_summary.metric_profiles flags a metric with all_empty=true and the user asks to fix it, replace that
   metric's group_column with the matching populated column from prior_turn_summary.available_columns (or available.apis[].tableAlignment).
+- If available.prior_turn_summary.reusable_dataset_id is present AND the user asks a value-filtered follow-up query
+  or row-level lookup on the ALREADY-COLLECTED dataset (e.g. "短袖T恤有多少", "金额大于100的有哪些", "筛选某状态的明细")
+  where a specific cell value filter is needed (which un-filtered Metric objects cannot express) AND the relevant column
+  exists in prior_turn_summary.available_columns without requesting a live page refresh, use route="action" (with
+  kind="action" goal(s) and WITHOUT navigation) so the assistant can run a direct SQL query via `workbench_query_datasets`
+  on the saved dataset instead of re-navigating or failing field lookup.
 - If the user explicitly asks to refresh, re-fetch, or re-collect latest data from the page, or switches page/filter/menu,
   or needs columns absent from prior_turn_summary.available_columns, use a live BrowserRead/McpRead or staged_data instead.
+When `available.active_tab` is provided, it indicates which tab the user is currently viewing (`primary`, `linked_app`,
+or `temporary`). Use it together with `prior_user_requests`, `prior_turn_summary`, `open_tabs`, and `session_temp_tabs`
+as a strong contextual focus clue — NOT a rigid override: if the user's words clearly target the primary business app or
+another system (e.g. asking for pending tasks in the primary app while still viewing an external temp tab), route to
+that target system; if the user continues asking about or operating on an active temporary web tab (and cannot be
+answered directly from `prior_turn_summary`), emit `route="action"` (WITHOUT `navigation`, since `navigation` is for
+menus inside authorized business apps) so the assistant operates directly on that temporary tab.
 Deliverables docx, xlsx, and pptx are ALL supported for statistical metric reports (single or multiple metrics) as well as compare. If
 available.user_confirmed_on_target_page is true, verify whether the currently loaded url, apis and tables genuinely
 match the requested business entity and dimensions before using route data; if still on a different page (such as an

@@ -624,6 +624,55 @@ def ensure_task_terminal(
         pass
 
 
+def record_lightweight_task_audit(
+    *,
+    surface: str,
+    local_key: str,
+    outcome: str,
+    duration_ms: int,
+    app_key: str | None = None,
+) -> None:
+    """Best-effort, non-blocking asynchronous task audit upload (never blocks or raises)."""
+    if not local_key or not governance_turn_enabled():
+        return
+    normalized = str(outcome or "").strip().lower()
+    if normalized in ("succeeded", "completed", "generated", "paused"):
+        result, reason = "generated", None
+    elif normalized in ("cancelled", "stopped"):
+        result, reason = "cancelled", "USER_CANCELLED"
+    elif normalized == "blocked":
+        result, reason = "blocked", "POLICY_DENIED"
+    elif normalized == "failed":
+        result, reason = "failed", "OTHER"
+    else:
+        result, reason = "unknown", "OTHER"
+    try:
+        from jiuwenswarm.genesis_governance.model_bridge import _is_local_governance_authority
+
+        if _is_local_governance_authority():
+            get_governance_service().record_lightweight_task(
+                surface=surface,
+                local_key=local_key,
+                result=result,
+                duration_ms=max(0, int(duration_ms)),
+                app_key=app_key,
+                reason_code=reason,
+            )
+            return
+        from jiuwenswarm.genesis_governance.remote import record_task_audit_async
+
+        record_task_audit_async(
+            surface=surface,
+            local_key=local_key,
+            result=result,
+            duration_ms=max(0, int(duration_ms)),
+            app_key=app_key,
+            reason_code=reason,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ------------------------------------------------------------------ digital employee
 
 
@@ -727,6 +776,7 @@ __all__ = [
     "governance_turn_enabled",
     "reconcile_existing_workbench_turn",
     "record_governance_health_error",
+    "record_lightweight_task_audit",
     "reserve_workbench_turn",
     "reset_task_context",
     "set_task_context",

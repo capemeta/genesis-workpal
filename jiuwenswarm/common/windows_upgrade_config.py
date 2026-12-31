@@ -13,11 +13,31 @@ import sys
 
 
 RESTORE_CONFIG_FLAG = "--desktop-restore-upgrade-config"
+WINDOWS_UNINSTALL_HELPER_FLAGS = frozenset({
+    "--desktop-reset-external-cli-config",
+    "--desktop-remove-office-addins",
+})
 
 
 def is_windows_installer_restore() -> bool:
     """The frozen installer helper only needs the config transaction and its locks."""
     return os.name == "nt" and getattr(sys, "frozen", False) and sys.argv[1:2] == [RESTORE_CONFIG_FLAG]
+
+
+def is_windows_installer_helper() -> bool:
+    """Return whether this frozen process is a Setup/Uninstall maintenance helper.
+
+    Inno Setup invokes install/uninstall helpers under Windows RedirectionGuard,
+    where traversing user-created NTFS junctions fails with WinError 448.
+    These helpers must not trigger workspace profile migration or initialize
+    application log files during module import.
+    """
+    return (
+        os.name == "nt"
+        and getattr(sys, "frozen", False)
+        and len(sys.argv) >= 2
+        and (sys.argv[1] == RESTORE_CONFIG_FLAG or sys.argv[1] in WINDOWS_UNINSTALL_HELPER_FLAGS)
+    )
 
 
 def _decrypt_snapshot(encrypted: str) -> bytes:

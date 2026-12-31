@@ -54,8 +54,8 @@ class HubAssetSummary:
     origin_label: str = ""
     origin_source_key: str = ""
     publisher_type: str = ""
-    publisher_official: bool = False
-    publisher_verified: bool = False
+    publisher_official: bool | None = None
+    publisher_verified: bool | None = None
     upstream_author: str = ""
     badges: tuple[str, ...] = ()
     install_count: int = 0
@@ -120,8 +120,8 @@ class HubAssetDetail:
     origin_label: str = ""
     origin_source_key: str = ""
     publisher_type: str = ""
-    publisher_official: bool = False
-    publisher_verified: bool = False
+    publisher_official: bool | None = None
+    publisher_verified: bool | None = None
     upstream_author: str = ""
     badges: tuple[str, ...] = ()
     install_count: int = 0

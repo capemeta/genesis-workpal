@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path, PurePosixPath
+import os
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -228,6 +229,52 @@ def build_versions_list_payload(skill_name: str, skill_dir: Path) -> dict[str, A
     }
 
 
+def _is_directory_junction(entry: os.DirEntry[str]) -> bool:
+    """Return True if *entry* is a Windows NTFS junction (reparse point)."""
+    is_junction = getattr(entry, "is_junction", None)
+    if callable(is_junction):
+        return bool(is_junction())
+    if os.name == "nt":
+        try:
+            return os.path.realpath(entry.path) != os.path.abspath(entry.path)
+        except OSError:
+            return True
+    return False
+
+
+def iter_checksum_files(content_root: Path) -> list[tuple[str, os.DirEntry[str]]]:
+    """Collect sorted ``(posix_rel_path, DirEntry)`` pairs included in checksum.
+
+    Prunes excluded directories (``.archive``, ``__pycache__``), symlinks, and
+    NTFS junctions during traversal without invoking per-file ``Path.resolve()``.
+    """
+    if not content_root.is_dir():
+        return []
+    root = content_root.resolve()
+    entries: list[tuple[str, os.DirEntry[str]]] = []
+
+    def _walk(dir_path: str, prefix: str) -> None:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                name = entry.name
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if name in CHECKSUM_EXCLUDED_DIRNAMES or _is_directory_junction(entry):
+                        continue
+                    child_prefix = f"{prefix}/{name}" if prefix else name
+                    _walk(entry.path, child_prefix)
+                elif entry.is_file(follow_symlinks=False):
+                    if os.path.splitext(name)[1].lower() in CHECKSUM_EXCLUDED_FILE_SUFFIXES:
+                        continue
+                    rel = f"{prefix}/{name}" if prefix else name
+                    entries.append((rel, entry))
+
+    _walk(str(root), "")
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
 def compute_content_checksum(content_root: Path) -> str:
     """对版本副本业务内容计算 sha256（排除 ``.archive`` / ``__pycache__`` / ``*.pyc``）.
 
@@ -238,27 +285,15 @@ def compute_content_checksum(content_root: Path) -> str:
     import hashlib
 
     h = hashlib.sha256()
-    if not content_root.is_dir():
-        return h.hexdigest()
-    root = content_root.resolve()
-    files: list[Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file() or path.is_symlink():
-            continue
-        try:
-            rel = path.resolve().relative_to(root)
-        except ValueError:
-            continue
-        if any(part in CHECKSUM_EXCLUDED_DIRNAMES for part in rel.parts):
-            continue
-        if path.suffix.lower() in CHECKSUM_EXCLUDED_FILE_SUFFIXES:
-            continue
-        files.append(path)
-    for path in sorted(files, key=lambda p: PurePosixPath(*p.resolve().relative_to(root).parts).as_posix()):
-        rel = PurePosixPath(*path.resolve().relative_to(root).parts).as_posix()
+    for rel, entry in iter_checksum_files(content_root):
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
-        h.update(path.read_bytes())
+        with open(entry.path, "rb") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
         h.update(b"\0")
     return h.hexdigest()
 

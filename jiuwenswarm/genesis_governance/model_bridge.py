@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from typing import Any
+import uuid
 
 from jiuwenswarm.genesis_governance.config import is_governance_active
 from jiuwenswarm.genesis_governance.context import current_task_context
@@ -151,6 +152,8 @@ def managed_stream_headers() -> tuple[bool, dict[str, str], str]:
 
 _policy_cache_lock = threading.Lock()
 _policy_cache: dict[str, Any] = {"at": 0.0, "value": None, "revision": 0}
+_stream_cache_lock = threading.Lock()
+_stream_cache: dict[str, Any] = {"at": 0.0, "stream_id": "", "key": ""}
 
 
 def invalidate_policy_cache() -> None:
@@ -158,6 +161,59 @@ def invalidate_policy_cache() -> None:
         _policy_cache["at"] = 0.0
         _policy_cache["value"] = None
         _policy_cache["revision"] = 0
+    with _stream_cache_lock:
+        _stream_cache["at"] = 0.0
+        _stream_cache["stream_id"] = ""
+        _stream_cache["key"] = ""
+
+
+def lightweight_gateway_headers(
+    *,
+    include_task: bool = False,
+    surface: str = "main_chat",
+    cache_key: str = "",
+) -> dict[str, str]:
+    """Attach lightweight non-blocking stream/task metadata for Platform gateway calls.
+
+    Never mints per-call handles, never blocks when governance is warming up or
+    offline, and keys the short-lived stream_id cache by ``cache_key`` (e.g.
+    ``login_ref:login_generation``) so account switches invalidate immediately.
+    """
+    if not is_governance_active():
+        return {}
+    stream_id = ""
+    if _is_local_governance_authority():
+        try:
+            from jiuwenswarm.genesis_governance.service import get_governance_service
+
+            stream_id = get_governance_service().current_managed_stream()
+        except Exception:  # noqa: BLE001
+            stream_id = ""
+    else:
+        now = time.monotonic()
+        with _stream_cache_lock:
+            cached_id = str(_stream_cache.get("stream_id") or "")
+            cached_at = float(_stream_cache.get("at") or 0.0)
+            cached_key = str(_stream_cache.get("key") or "")
+            if cached_id and cached_key == cache_key and (now - cached_at) < 5.0:
+                stream_id = cached_id
+        if not stream_id:
+            managed, remote_stream = fetch_managed_stream()
+            if managed and remote_stream:
+                stream_id = remote_stream
+                with _stream_cache_lock:
+                    _stream_cache["at"] = time.monotonic()
+                    _stream_cache["stream_id"] = stream_id
+                    _stream_cache["key"] = cache_key
+    if not stream_id:
+        return {}
+    headers: dict[str, str] = {HEADER_STREAM: stream_id}
+    if include_task:
+        headers[HEADER_TASK] = str(uuid.uuid4())
+        normalized_surface = str(surface or "main_chat").strip().lower()
+        if normalized_surface in ("main_chat", "workbench", "digital_employee"):
+            headers[HEADER_SURFACE] = normalized_surface
+    return headers
 
 
 def policy_allows_personal_pool() -> bool | None:
@@ -202,6 +258,15 @@ def current_managed_policy_revision() -> int:
             return int((get_governance_service().status().get("policy") or {}).get("revision") or 0)
         except Exception:  # noqa: BLE001
             return 0
+    now = time.monotonic()
+    with _policy_cache_lock:
+        fresh = _policy_cache.get("value") is not None and now - float(_policy_cache.get("at") or 0.0) < 2.0
+        cached_rev = int(_policy_cache.get("revision") or 0)
+    if fresh:
+        return cached_rev
+    # Hydrate shared 2s policy cache from AgentServer so all worker/web processes
+    # observe a consistent policy revision before matching disk model caches.
+    policy_allows_personal_pool()
     with _policy_cache_lock:
         return int(_policy_cache.get("revision") or 0)
 

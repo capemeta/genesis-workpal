@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { BadgeCheck, Building2, Globe, ShieldCheck, UserRound } from 'lucide-react';
+import { BadgeCheck, Building2, Globe, ShieldCheck } from 'lucide-react';
 import type { EntityHeaderTagItem } from '../../components/ui/EntityHeader/EntityHeader';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import {
@@ -20,8 +20,6 @@ export function renderOriginIcon(originType: AssetOriginType, size = 11): ReactN
       return <ShieldCheck size={size} strokeWidth={2.1} aria-hidden="true" />;
     case 'org':
       return <Building2 size={size} strokeWidth={2.1} aria-hidden="true" />;
-    case 'community':
-      return <UserRound size={size} strokeWidth={2.1} aria-hidden="true" />;
     case 'vendor':
       return <BadgeCheck size={size} strokeWidth={2.1} aria-hidden="true" />;
     case 'synced':

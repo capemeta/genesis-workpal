@@ -836,6 +836,98 @@ test('L1 pagination visibility, fixed chrome avoidance, narrow viewport & modal 
   }
 });
 
+test('Numbered SPA pagers recover missing hints once and verify the last disabled control', {
+  skip: !PLAYWRIGHT_DIR,
+}, async (t) => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: CHROMIUM_EXE || undefined, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const origin = 'https://fixture.invalid';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }));
+  await page.goto(origin + '/table');
+  async function collect(tag, role, scenario = '') {
+    await page.evaluate(({ tag, scenario }) => {
+      window.clicks = 0;
+      function render(n) {
+        const disabled = n === 5 || scenario === 'early-disabled';
+        const rows = Array.from({ length: n === 5 ? 5 : 10 }, (_, i) =>
+          '<tr><td>' + ((n - 1) * 10 + i + 1) + '</td><td>Test</td></tr>').join('');
+        const pages = [1, 2, 3, 4, 5].map(x => '<li class="ant-pagination-item ' +
+          (x === n ? 'ant-pagination-item-active' : '') + '"><a>' + x + '</a></li>').join('');
+        const control = '<' + tag + ' class="nav" ' + (disabled ? 'disabled' : '') + '>→</' + tag + '>';
+        document.body.innerHTML = '<style>li{display:inline-block;padding:6px}.nav{display:inline-block;width:32px;height:32px}</style>' +
+          '<section><table><thead><tr><th>ID</th><th>Value</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+          '<ul class="ant-pagination">' + pages + '<li title="下一页" class="ant-pagination-next" aria-disabled="' +
+          disabled + '">' + control + (scenario === 'ambiguous' && n === 1 ? control : '') + '</li></ul>' +
+          (scenario === 'conflict' ? '<button id="wrong">Wrong</button>' : '') + '</section>';
+        if (scenario === 'changed-filter') {
+          document.body.insertAdjacentHTML('afterbegin', '<input name="department" value="' + n + '">');
+        }
+        if (scenario === 'contradiction') {
+          document.querySelector('section').insertAdjacentHTML('beforeend', '<span>Total 10 records</span>');
+          document.querySelectorAll('.ant-pagination-item a').forEach(a => a.replaceWith(a.textContent));
+          document.querySelector('.ant-pagination-next').remove();
+        }
+        if (scenario === 'missing-end' && n === 5) document.querySelector('.ant-pagination-next').remove();
+        if (scenario === 'no-control') document.querySelector('.nav').replaceWith(document.createElement('span'));
+        document.querySelectorAll('.nav').forEach(el => { el.onclick = () => { window.clicks++; render(n + 1); }; });
+      }
+      render(1);
+    }, { tag, scenario });
+    const locator = scenario === 'conflict' ? { by: 'id', value: 'wrong' } : { by: 'role', role, name: '下一页' };
+    const result = await wrapper.collectPaginatedTable(page, {
+      record_key: 'ID', allow_interactive_pager: true, interactive_pager_policy: 'auto_safe',
+      ...(role && { next_target: {
+        locator, ...(scenario === 'scoped' && { within: { by: 'id', value: 'missing-zone' } }),
+      } }),
+    }, new Set([origin]));
+    return { ...result, clicks: await page.evaluate(() => window.clicks) };
+  }
+  for (const tag of ['a', 'button']) {
+    for (const hint of [null, 'listitem', 'button']) {
+      const { coverage, clicks } = await collect(tag, hint);
+      assert.equal(coverage.traversal, 'exhausted', JSON.stringify({ tag, hint, coverage }));
+      assert.equal(coverage.captured_pages, 5);
+      assert.equal(coverage.distinct_keys, 45);
+      assert.equal(coverage.status, 'unknown');
+      assert.equal(clicks, 4);
+    }
+  }
+  const { inspectTargets } = require('../../jiuwenswarm/channels/desktop/electron/workbench_targets.cjs');
+  await page.setContent('<div id="outer"><button>Continue</button></div>');
+  assert.equal(await page.evaluate(inspectTargets, {
+    action: 'visible', spec: { locator: { by: 'id', value: 'outer' } },
+  }), false);
+  const changed = await collect('button', null, 'changed-filter');
+  assert.equal(changed.coverage.reason, 'COLLECTION_SCOPE_MISMATCH');
+  assert.equal(changed.coverage.captured_rows, 10);
+  assert.equal(changed.clicks, 1);
+  const inconsistent = await collect('button', null, 'contradiction');
+  assert.equal(inconsistent.coverage.reason, 'COLLECTION_TOTAL_CONFLICT');
+  assert.equal(inconsistent.clicks, 0);
+  const paused = await collect('button', null, 'ambiguous');
+  const resume = () => wrapper.collectPaginatedTable(page, {
+    record_key: 'ID', allow_interactive_pager: true, interactive_pager_policy: 'auto_safe',
+    resume_state: paused.resume_checkpoint,
+  }, new Set([origin]));
+  await page.evaluate(() => document.querySelector('.nav').remove());
+  const recovered = await resume();
+  assert.equal(recovered.resumed_from_pages, 1, JSON.stringify(recovered.coverage || recovered.error));
+  assert.equal(recovered.coverage.captured_rows, 45);
+  assert.equal(recovered.records.length, 35);
+  await page.evaluate(() => document.querySelector('.ant-pagination').remove());
+  const lost = await resume();
+  assert.equal(lost.error, 'COLLECTION_SCOPE_MISMATCH');
+  const missing = await collect('button', null, 'missing-end');
+  assert.equal(missing.coverage.reason, 'PAGES_MISSING');
+  assert.equal(missing.clicks, 4);
+  for (const scenario of ['early-disabled', 'conflict', 'ambiguous', 'scoped', 'no-control']) {
+    const { coverage, clicks } = await collect('button', 'listitem', scenario);
+    assert.equal(coverage.traversal, 'interrupted', scenario);
+    assert.equal(clicks, 0);
+  }
+});
+
 test('L2 safe notice-dialog dismissal & L3 pause-resume continuation in real Chromium', { skip: !PLAYWRIGHT_DIR }, async () => {
   const pw = loadPlaywright();
   const counters = { dangerDeletes: 0, dangerModalClicks: 0 };
@@ -1047,8 +1139,15 @@ test('L2 safe notice-dialog dismissal & L3 pause-resume continuation in real Chr
     assert.equal(resumedStateA.coverage.reason, 'FULL_SCOPE_UNVERIFIED');
     assert.equal(resumedStateA.coverage.captured_rows, 6);
 
-    // 4c. State B: User closed modal AND manually advanced to page 2 -> resumes from page 2 cleanly!
+    // Losing a non-pagination query parameter invalidates the checkpoint even at the correct page.
     await page.goto(`${origin}/l3-resume?page=2&total=6`, { waitUntil: 'load' });
+    const changedScope = await wrapper.collectPaginatedTable(page, {
+      record_key: '单号', resume_state: paused.resume_checkpoint,
+    }, allowed);
+    assert.equal(changedScope.error, 'COLLECTION_SCOPE_MISMATCH');
+
+    // 4c. State B: User closed modal AND manually advanced to page 2 under the same filters.
+    await page.goto(`${origin}/l3-resume?page=2&block=1&total=6`, { waitUntil: 'load' });
     const resumedStateB = await wrapper.collectPaginatedTable(page, {
       required_headers: ['序号', '所在区县'],
       record_key: '单号',
@@ -1066,7 +1165,7 @@ test('L2 safe notice-dialog dismissal & L3 pause-resume continuation in real Chr
     assert.equal(resumedStateB.coverage.captured_rows, 6);
 
     // 4d. State D: User skipped page 2 (jumped to page 3) -> MUST reject (no silent page gap!)
-    await page.goto(`${origin}/l3-resume?page=3&total=6`, { waitUntil: 'load' });
+    await page.goto(`${origin}/l3-resume?page=3&block=1&total=6`, { waitUntil: 'load' });
     const resumedGap = await wrapper.collectPaginatedTable(page, {
       required_headers: ['序号', '所在区县'],
       record_key: '单号',

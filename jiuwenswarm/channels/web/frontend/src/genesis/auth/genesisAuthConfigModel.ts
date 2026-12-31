@@ -160,6 +160,7 @@ export interface DiagnosticReportInput {
 export function buildDiagnosticSnapshotText(input: DiagnosticReportInput): string {
   const { environmentLabel, authenticated, config, effectiveRedirectUri, probeResult, error } = input;
   const ecosystemItems: string[] = [];
+  if (config?.portal_web_url?.trim()) ecosystemItems.push('Portal');
   if (config?.assistant_web_url?.trim()) ecosystemItems.push('Assistant');
   if (config?.studio_web_url?.trim()) ecosystemItems.push('Studio');
   if (config?.admin_web_url?.trim()) ecosystemItems.push('Admin');

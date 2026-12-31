@@ -1,0 +1,41 @@
+{
+  "_comment": "复制本文件为 packaging/profiles/<env>/release-config.json（如 local / test / prod）后按需修改；packaging/profiles/ 与 packaging/keys/ 均已被 .gitignore 忽略，不会误提交到仓库。",
+  "edition": "personal",
+  "display_version": "0.2.10",
+  "build_no": 1,
+  "app_id": "workpal-personal-example",
+  "release_signing_key": "packaging/keys/local/workpal-release-ed25519.pem",
+  "release_key_id": "workpal-manifest-v1",
+  "release_signer": "WorkPal Release Manifest",
+  "trust_domain": "workpal-production",
+  "genesis_env_config_path": "genesis-env.json",
+  "source_ref": "",
+  "signed_https_pins": {
+    "_comment": "仅当客户/公网环境使用 HTTPS 且希望把固定域名写入签名身份时填写；内网 HTTP 或单包多环境部署请全部留空，统一由 genesis_env_config_path 驱动。",
+    "api_base_url": "",
+    "portal_url": "",
+    "tuf_metadata_base_url": "",
+    "apt_source_uri": ""
+  },
+  "windows": {
+    "auto_update_enabled": true,
+    "reuse_backend": false,
+    "require_code_signing": false,
+    "signing_certificate_thumbprint": "",
+    "expected_publisher": "",
+    "timestamp_url": "http://time.certum.pl",
+    "out_dir": ""
+  },
+  "kylin": {
+    "_comment": "龙芯 3A6000 / 银河麒麟 V10 SP1 2403（旧世界 ABI 1.0，dpkg 架构 loongarch64）",
+    "target": "loongarch64-abi1",
+    "skip_pyinstaller": false,
+    "skip_mcp_install": false,
+    "skip_backend_verify": false,
+    "frontend_dist": "",
+    "electron_dir": "",
+    "node_dir": "",
+    "python_bin": "",
+    "out_dir": ""
+  }
+}

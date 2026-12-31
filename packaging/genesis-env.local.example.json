@@ -1,0 +1,36 @@
+{
+  "schema_version": 2,
+  "environment_name": "启元AI 本地/私有化环境",
+  "deployment_mode": "private",
+  "base_url": "http://127.0.0.1:8200",
+  "client_id": "genesis-workpal-native",
+  "config_locked": true,
+  "endpoints": {
+    "auth_issuer": "http://127.0.0.1:9100/genesis-auth",
+    "platform_base_url": "http://127.0.0.1:8200",
+    "hub_base_url": "http://127.0.0.1:8200/api/hub-gateway",
+    "update_api_base_url": "http://127.0.0.1:8200",
+    "admin_web_url": "http://127.0.0.1:8103/genesis-admin",
+    "studio_web_url": "http://127.0.0.1:8100/genesis-studio",
+    "assistant_web_url": "http://127.0.0.1:8101/genesis-assistant",
+    "portal_web_url": "http://127.0.0.1:8104/genesis-portal",
+    "update_portal_url": "http://127.0.0.1:8104/genesis-portal/downloads",
+    "update_apt_source_uri": "",
+    "browser_home_url": "http://127.0.0.1:8104/genesis-portal"
+  },
+  "network": {
+    "allow_public_egress": false,
+    "private_hub_lock": true,
+    "allow_private_http": true,
+    "ca_bundle_path": "",
+    "ca_bundle_mode": "append",
+    "bypass_proxy_for_genesis": true,
+    "extra_download_hosts": [],
+    "external_diagram_render": false,
+    "third_party_skill_sources": false
+  },
+  "hub": {
+    "source_id": "genesis-platform",
+    "edition": "personal"
+  }
+}

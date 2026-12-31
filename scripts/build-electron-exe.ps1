@@ -28,6 +28,7 @@ param(
     [switch]$FrontendOnly,
     [switch]$SkipInstaller,
     [switch]$ReuseBackend,
+    [string]$WorkpalDisplayVersion = "",
     [string]$WorkpalNativeVersion = "",
     [string]$WorkpalInstallDescriptionDir = "",
     [string]$WorkpalAppId = "",
@@ -537,6 +538,15 @@ $BuildSetupFilename = [string]$BuildConfig.setup_filename
 # The shell exe uses the canonical display name (WorkSwarm.exe), while the
 # backend executable keeps its configured name (workswarm.exe).
 $BuildDisplayName = [string]$BuildConfig.display_name
+if (-not [string]::IsNullOrWhiteSpace($WorkpalDisplayVersion)) {
+    $TrimmedDisplayVersion = $WorkpalDisplayVersion.Trim()
+    if ($TrimmedDisplayVersion -match '\s') {
+        throw "WorkpalDisplayVersion must not contain whitespace: $WorkpalDisplayVersion"
+    }
+    $BuildVersion = $TrimmedDisplayVersion
+    $BuildSetupBaseName = "$BuildDisplayName-$BuildVersion-windows"
+    $BuildSetupFilename = "$BuildSetupBaseName.exe"
+}
 $ShellExeName = "$BuildDisplayName.exe"
 $EffectiveNativeVersion = $BuildVersion
 if (-not [string]::IsNullOrWhiteSpace($WorkpalNativeVersion)) {

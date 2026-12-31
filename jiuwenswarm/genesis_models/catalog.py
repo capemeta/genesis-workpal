@@ -86,20 +86,40 @@ def _extract_gateway_403_info(resp: httpx.Response) -> tuple[bool, str, str]:
     return is_wakeup, code, detail
 
 
-def _managed_cache_scope(session_summary: dict[str, Any] | None = None) -> tuple[str, int]:
+def _managed_cache_scope(session_summary: dict[str, Any] | None = None) -> tuple[str, int, str]:
+    """Return ``(deployment_id, policy_revision, login_ref)`` for managed catalog cache scoping."""
     try:
-        from jiuwenswarm.genesis_governance.config import is_governance_active, load_release_config
+        from jiuwenswarm.genesis_governance.config import (
+            is_governance_active,
+            load_release_config,
+            read_session_governance_binding,
+        )
         from jiuwenswarm.genesis_governance.model_bridge import current_managed_policy_revision
 
         if not is_governance_active():
-            return "", 0
+            return "", 0, ""
         cfg = load_release_config()
         deployment_id = cfg.deployment_id
-        if not deployment_id and isinstance(session_summary, dict):
-            deployment_id = str(session_summary.get("governance_deployment_id") or "")
-        return deployment_id, current_managed_policy_revision()
+        login_ref = ""
+        user_sub = ""
+        if isinstance(session_summary, dict):
+            if not deployment_id:
+                deployment_id = str(session_summary.get("governance_deployment_id") or "")
+            login_ref = str(session_summary.get("governance_login_ref") or "")
+            raw_user = session_summary.get("user")
+            if isinstance(raw_user, dict):
+                user_sub = str(raw_user.get("sub") or "")
+        # Public session summaries from get_status() omit internal governance fields;
+        # fall back to the mtime-cached on-disk session binding without leaking them to UI.
+        if not deployment_id or not login_ref:
+            disk_dep, disk_login_ref = read_session_governance_binding(expected_user_sub=user_sub)
+            if not deployment_id:
+                deployment_id = disk_dep
+            if not login_ref:
+                login_ref = disk_login_ref
+        return deployment_id, current_managed_policy_revision(), login_ref
     except Exception:  # noqa: BLE001
-        return "", 0
+        return "", 0, ""
 
 
 def _matches_catalog_identity(
@@ -108,8 +128,7 @@ def _matches_catalog_identity(
     config: GenesisAuthConfig,
 ) -> bool:
     user = session.get("user") or {}
-    deployment_id, policy_rev = _managed_cache_scope(session)
-    login_ref = str(session.get("governance_login_ref") or "")
+    deployment_id, policy_rev, login_ref = _managed_cache_scope(session)
     if deployment_id or policy_rev:
         if (
             cached.get("deployment_id") != deployment_id
@@ -611,8 +630,13 @@ class GenesisModelCatalogService:
                     is_wakeup, upstream_code, upstream_detail = _extract_gateway_403_info(models_resp)
                     if is_wakeup:
                         try:
+                            already_confirmed_managed = (
+                                str(getattr(session, "governance_session_mode", "") or "").strip().lower() == "managed"
+                                and not bool(getattr(session, "governance_pending", False))
+                                and int(getattr(session, "governance_login_seq", 0) or 0) > 0
+                            )
                             gen = str(getattr(session, "login_generation", "") or "")
-                            if hasattr(self._auth, "update_governance_metadata"):
+                            if not already_confirmed_managed and hasattr(self._auth, "update_governance_metadata"):
                                 if gen:
                                     self._auth.update_governance_metadata(
                                         gen,
@@ -690,8 +714,12 @@ class GenesisModelCatalogService:
             "synced_at": now,
             "error": err_dict,
         }
-        deployment_id, policy_rev = _managed_cache_scope(
-            {"governance_deployment_id": str(getattr(session, "governance_deployment_id", "") or "")},
+        deployment_id, policy_rev, resolved_login_ref = _managed_cache_scope(
+            {
+                "governance_deployment_id": str(getattr(session, "governance_deployment_id", "") or ""),
+                "governance_login_ref": str(getattr(session, "governance_login_ref", "") or ""),
+                "user": {"sub": session.user.sub},
+            },
         )
         cache_record = {
             **result,
@@ -700,7 +728,7 @@ class GenesisModelCatalogService:
             "issuer": session.issuer,
             "platform_base_url": cfg.platform_base_url,
             "deployment_id": deployment_id,
-            "login_ref": str(getattr(session, "governance_login_ref", "") or ""),
+            "login_ref": resolved_login_ref,
             "policy_revision": policy_rev,
         }
         with _CACHE_LOCK:

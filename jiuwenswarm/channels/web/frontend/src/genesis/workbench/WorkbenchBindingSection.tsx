@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronUp, ShieldCheck, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_APP_ASSISTANTS_UI } from '../../featureFlags';
 import type { AgentDraft } from '../../features/agentManagement';
 import { fetchAssistantsList } from './assistants/assistantsApi';
 import { resolveLocalized } from './assistants/assistantUxHelpers';
@@ -180,21 +181,23 @@ export function WorkbenchBindingSection({
             </p>
           )}
 
-          <div>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition"
-              style={{
-                borderColor: 'var(--color-border-accent)',
-                background: 'var(--color-surface-card)',
-                color: 'var(--color-brand-primary)',
-              }}
-              onClick={handleOpenWorkbench}
-            >
-              <span>{t('workbenchAssistants.bindingSection.openWorkbenchBtn')}</span>
-              <ArrowUpRight size={13} aria-hidden />
-            </button>
-          </div>
+          {FEATURE_APP_ASSISTANTS_UI ? (
+            <div>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium transition"
+                style={{
+                  borderColor: 'var(--color-border-accent)',
+                  background: 'var(--color-surface-card)',
+                  color: 'var(--color-brand-primary)',
+                }}
+                onClick={handleOpenWorkbench}
+              >
+                <span>{t('workbenchAssistants.bindingSection.openWorkbenchBtn')}</span>
+                <ArrowUpRight size={13} aria-hidden />
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

@@ -656,3 +656,73 @@ test('NAV-V-31 iframe coordinateFallback adds enclosing iframe bounding-box offs
     assert.ok(verified.signals.some(s => s.name === 'url_match' && s.strength === 'strong'), JSON.stringify(verified));
   } finally { await env.close(); }
 });
+
+test('NAV-V-32 act leaf expecting list API does not treat sidebar active CSS toggle alone as navigation', async () => {
+  const { act } = require(path.join(root, 'jiuwenswarm/channels/desktop/electron/workbench_nav/act.cjs'));
+  let stateCalls = 0;
+  const fakeElement = {
+    click: async () => {},
+  };
+  const fakeFrame = {
+    url: () => 'https://oa.example.test/index',
+    evaluate: async (fn) => {
+      if (fn.name === 'lookupCandidate') {
+        return { status: 'ok', label: '证明申请', href: 'https://oa.example.test/staging/proofApply', target: '' };
+      }
+      if (fn.name === 'stateOf') {
+        stateCalls += 1;
+        // Simulate ElementUI toggling `.is-active` immediately after click while URL and heading stay unchanged.
+        return {
+          alive: true,
+          sig: stateCalls === 1 ? '|el-menu-item' : '|el-menu-item is-active',
+          childrenVisible: 0,
+          visibleItems: 10,
+          visibleIds: [],
+          heading: '首页',
+          domSize: 100,
+        };
+      }
+      return null;
+    },
+    evaluateHandle: async () => ({
+      asElement: () => fakeElement,
+      dispose: async () => {},
+    }),
+  };
+  const fakeContext = {
+    route: async () => {},
+    unroute: async () => {},
+    on: () => {},
+    off: () => {},
+  };
+  const fakePage = {
+    url: () => 'https://oa.example.test/index',
+    mainFrame: () => fakeFrame,
+    frames: () => [fakeFrame],
+    context: () => fakeContext,
+    on: () => {},
+    off: () => {},
+  };
+  const controller = new AbortController();
+  // Abort shortly after two poll intervals so the unit test stays fast while proving no premature ok:true on sig toggle.
+  setTimeout(() => controller.abort(), 700);
+  const res = await act(
+    fakePage,
+    { generation: 1, candidate_id: 'main:2', via: 'click', kind_hint: 'link', expect_list_api: true },
+    {
+      allowedOrigins: new Set(['https://oa.example.test']),
+      listFrames: () => [{ frameId: 'main', frame: fakeFrame, url: 'https://oa.example.test/index' }],
+      networkRing: {
+        getSeq: () => 0,
+        getWriteSeq: () => 0,
+        listNewListApisSince: () => [],
+        listWriteRequestsSince: () => [],
+      },
+      targetKey: 't',
+      signal: controller.signal,
+    },
+  );
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.equal(res.error, 'NAVIGATION_CANCELLED', JSON.stringify(res));
+  assert.ok(stateCalls >= 2, `expected polling to continue instead of returning ok on CSS toggle (calls=${stateCalls})`);
+});

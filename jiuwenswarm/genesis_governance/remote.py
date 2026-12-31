@@ -6,6 +6,7 @@ Only used in managed release mode. Ordinary builds never call these helpers.
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 from typing import Any
@@ -22,6 +23,23 @@ _SECRET_HEADER = "X-WorkPal-Governance-Secret"
 
 _HTTP_CLIENT_LOCK = threading.Lock()
 _HTTP_CLIENT: httpx.Client | None = None
+_AUDIT_EXECUTOR_LOCK = threading.Lock()
+_AUDIT_EXECUTOR: ThreadPoolExecutor | None = None
+_MAX_PENDING_AUDIT_SUBMITS = 64
+_PENDING_AUDIT_SEMAPHORE = threading.BoundedSemaphore(_MAX_PENDING_AUDIT_SUBMITS)
+
+
+def _get_audit_executor() -> ThreadPoolExecutor:
+    global _AUDIT_EXECUTOR
+    executor = _AUDIT_EXECUTOR
+    if executor is not None:
+        return executor
+    with _AUDIT_EXECUTOR_LOCK:
+        executor = _AUDIT_EXECUTOR
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gov-audit")
+            _AUDIT_EXECUTOR = executor
+        return executor
 
 
 def _get_http_client() -> httpx.Client:
@@ -48,13 +66,21 @@ def _get_http_client() -> httpx.Client:
 
 
 def _close_http_client() -> None:
-    global _HTTP_CLIENT
+    global _HTTP_CLIENT, _AUDIT_EXECUTOR
     with _HTTP_CLIENT_LOCK:
         client = _HTTP_CLIENT
         _HTTP_CLIENT = None
     if client is not None and not client.is_closed:
         try:
             client.close()
+        except Exception:  # noqa: BLE001
+            pass
+    with _AUDIT_EXECUTOR_LOCK:
+        executor = _AUDIT_EXECUTOR
+        _AUDIT_EXECUTOR = None
+    if executor is not None:
+        try:
+            executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
 
@@ -137,6 +163,48 @@ def claim_model_handle(
     if not result or not result.get("allowed"):
         return True, None
     return True, result
+
+
+def record_task_audit_async(
+    *,
+    surface: str,
+    local_key: str,
+    result: str = "generated",
+    duration_ms: int = 0,
+    app_key: str | None = None,
+    reason_code: str | None = None,
+) -> None:
+    """Fire-and-forget asynchronous task audit report to the Front AgentServer.
+
+    Drops gracefully when governance is inactive, queue is saturated, or Front is unreachable.
+    """
+    if not is_governance_active() or not local_key:
+        return
+    if not _PENDING_AUDIT_SEMAPHORE.acquire(blocking=False):
+        return
+    payload: dict[str, Any] = {
+        "surface": str(surface or "main_chat")[:32],
+        "local_key": str(local_key)[:256],
+        "result": str(result or "unknown")[:32],
+        "duration_ms": max(0, int(duration_ms)),
+    }
+    if app_key:
+        payload["app_key"] = str(app_key)[:64]
+    if reason_code:
+        payload["reason_code"] = str(reason_code)[:64]
+
+    def _send() -> None:
+        try:
+            _request("POST", "/internal/record-task-audit", payload, timeout=2.0)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _PENDING_AUDIT_SEMAPHORE.release()
+
+    try:
+        _get_audit_executor().submit(_send)
+    except Exception:  # noqa: BLE001
+        _PENDING_AUDIT_SEMAPHORE.release()
 
 
 def fetch_managed_stream() -> tuple[bool, str]:

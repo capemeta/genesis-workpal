@@ -6,6 +6,7 @@ function inspectTargets(request) {
   const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
   const role = el => el.getAttribute('role') || ({
     NAV: 'navigation', FORM: 'form', TABLE: 'table', A: 'link', BUTTON: 'button', TEXTAREA: 'textbox', SELECT: 'combobox',
+    UL: 'list', OL: 'list', LI: 'listitem',
     INPUT: ['submit', 'button', 'image'].includes(el.type) ? 'button' :
       ['checkbox', 'radio'].includes(el.type) ? el.type : 'textbox',
   })[el.tagName];
@@ -93,7 +94,12 @@ function inspectTargets(request) {
         return spec.match === 'contains' ? txt.includes(targetVal) : txt === targetVal;
       });
     }
-    const nodes = root.querySelectorAll(spec.by === 'role' ? control + ',[role],nav,form,table' : control);
+    const roleSelector = request.action === 'resolve' && spec.role === 'listitem'
+      ? 'li,[role="listitem"]'
+      : request.action === 'resolve' && spec.role === 'list'
+        ? 'ul,ol,[role="list"]'
+        : control + ',[role],nav,form,table';
+    const nodes = root.querySelectorAll(spec.by === 'role' ? roleSelector : control);
     if (nodes.length > 3000) return [null, null];
     return [...nodes].filter(el => {
       if (spec.by === 'role') {
@@ -242,10 +248,21 @@ function inspectTargets(request) {
     const roots = within ? locate(document, within) : [document];
     if (roots.length !== 1) return { ambiguous: roots.length > 1 };
     const found = locate(roots[0], locator);
-    if (found.length !== 1) return { ambiguous: found.length > 1 };
-    const target = found[0].closest(control);
+    if (found.length !== 1) return { ambiguous: found.length > 1, missing: found.length === 0 };
+    // Only the pager resolver may accept a script-driven anchor without href.
+    const inPager = request.pager && found[0].closest(
+      '.pagination,.pager,.el-pagination,.ant-pagination,.layui-laypage,.ivu-page,nav,[role="navigation"]',
+    );
+    const controls = inPager ? control + ',a:not([href])' : control;
+    let target = found[0].closest(controls);
+    if (request.action === 'resolve' && !target && typeof found[0].querySelectorAll === 'function') {
+      const innerControls = [...found[0].querySelectorAll(controls)];
+      if (innerControls.length === 1) target = innerControls[0];
+      else if (innerControls.length > 1) return { ambiguous: true, target: null };
+    }
     if (request.action === 'visible') return !!target && roots[0].contains(target) && usable(target);
-    return { target: target && roots[0].contains(target) && !sensitive(target) ? target : null, root: roots[0] };
+    return { target: target && roots[0].contains(target) && !sensitive(target) ? target : null, root: roots[0],
+      ...(request.pager && !target ? { noControl: true } : {}) };
   }
 
   // Only used in a dedicated Electron isolated world, never in the page's main world.

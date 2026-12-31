@@ -34,7 +34,7 @@ _FALLBACK_DEFAULTS: dict[str, Any] = {
         },
         "browser": {"headless": False, "decision": {"mode": "llm"}},
         "a2ui": {"enabled": True},
-        "trajectory_ui": {"enabled": True, "diagnosis_enabled": True},
+        "trajectory_ui": {"enabled": False, "diagnosis_enabled": False},
         "experimental": {"team_organization_ui_enabled": True},
         "progressive_tool_enabled": True,
         "progressive_tool_optimize": True,

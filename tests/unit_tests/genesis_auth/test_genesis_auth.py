@@ -942,6 +942,11 @@ def test_request_with_auth_retry_and_sso_launch_handoff_and_reauth_gate(
     assert blocked["reason"] == "untrusted_launch_origin"
     assert blocked["launch_url"] == "http://127.0.0.1:8100/genesis-studio"
 
+    # 6. genesis-portal resolves configured portal_web_url as default fallback when fallback_url is omitted.
+    portal_fallback = evil_svc.request_sso_launch(target_app="genesis-portal")
+    assert portal_fallback["supported"] is False
+    assert portal_fallback["launch_url"] == service.get_config().portal_web_url
+
 
 def test_router_sso_launch_enforces_same_origin_and_safe_fallback(isolated_auth_env: Path) -> None:
     class _StubHandler:

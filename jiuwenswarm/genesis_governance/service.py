@@ -47,6 +47,7 @@ from jiuwenswarm.genesis_governance.device import (
     DeviceCollection,
     DeviceCollectionError,
     collect_device_snapshot,
+    snapshot_field_present,
 )
 from jiuwenswarm.genesis_governance.health import HealthAggregator
 from jiuwenswarm.genesis_governance.identity import (
@@ -526,7 +527,7 @@ class GovernanceService:
                 return
         self.notify_session_changed()
 
-    def notify_session_changed(self) -> None:
+    def notify_session_changed(self, *, force_context_refresh: bool = False) -> None:
         """Called after login/logout/refresh or at startup; never blocks on network."""
         if self._cfg.restricted:
             return
@@ -555,6 +556,14 @@ class GovernanceService:
                 self._freeze_locked(_STATE_UNAUTHENTICATED, "LOGOUT")
                 return
             self._reconcile_session_locked(session)
+            if (
+                force_context_refresh
+                and not session.governance_pending
+                and self._state not in (_STATE_RESTRICTED, _STATE_UNAUTHENTICATED, _STATE_ORDINARY)
+                and not (self._state == _STATE_BLOCKED and self._error_code in _LOGIN_TERMINAL_ERRORS)
+            ):
+                # Wakeup from gateway 403/policy change: immediately trigger /context refresh.
+                self._next_context_refresh_at = 0.0
             self._wake.set()
 
     @staticmethod
@@ -1244,8 +1253,8 @@ class GovernanceService:
             reason = str(item.get("reason") or "")
             if not field:
                 continue
-            # Only 'truncated' may coexist with a retained partial top-level value.
-            if field in snapshot and reason != "truncated":
+            # Only 'truncated' may coexist with a retained partial top-level or nested value.
+            if snapshot_field_present(snapshot, field) and reason != "truncated":
                 continue
             if field not in seen or reason == "truncated":
                 seen[field] = {"field": field, "reason": reason}
@@ -3116,6 +3125,65 @@ class GovernanceService:
             reason_code=reason_code,
             stream_id=task.stream_id,
         )
+
+    def record_lightweight_task(
+        self,
+        *,
+        surface: str,
+        local_key: str,
+        result: str = "generated",
+        duration_ms: int = 0,
+        app_key: str | None = None,
+        reason_code: str | None = None,
+    ) -> bool:
+        """Best-effort asynchronous task audit record for lightweight mode.
+
+        Never blocks foreground requests on ACK/delivery review and drops
+        gracefully when governance is inactive, not yet ready, or outbox is
+        temporarily unavailable/full.
+        """
+        if not self._is_managed_active() or surface not in SURFACES or not local_key:
+            return False
+        if result not in ("generated", "blocked", "failed", "cancelled", "unknown"):
+            result = "unknown"
+        if reason_code is not None and reason_code not in _REASON_CODES:
+            reason_code = "OTHER"
+        normalized_app_key: str | None = None
+        if surface == "workbench" and isinstance(app_key, str):
+            candidate = app_key.strip().lower()
+            if _APP_KEY_RE.match(candidate):
+                normalized_app_key = candidate
+        with self._lock:
+            if not self._is_ready_locked() or self._outbox is None or not self._stream_id:
+                return False
+            outbox = self._outbox
+            stream_id = self._stream_id
+            max_queue_bytes = int((self._context.get("limits") or {}).get("max_queue_bytes") or 16 * 1024 * 1024)
+        try:
+            fp = hashlib.sha256(local_key.encode("utf-8")).hexdigest()
+            task, _event, created = outbox.accept_task(
+                local_key=local_key,
+                fingerprint=fp,
+                stream_id=stream_id,
+                surface=surface,
+                app_key=normalized_app_key,
+                owner_token=secrets.token_urlsafe(12),
+                limit_bytes=max_queue_bytes,
+            )
+            if not created or task is None:
+                return False
+            outbox.mark_task_finished(
+                stream_id=stream_id,
+                task_ref=task.task_ref,
+                result=result,
+                duration_ms=max(0, int(duration_ms)),
+                reason_code=reason_code,
+            )
+        except Exception:  # noqa: BLE001
+            # Lightweight audit explicitly allows drop on contention/capacity/offline.
+            return False
+        self._wake.set()
+        return True
 
     def authorize_delivery(
         self,

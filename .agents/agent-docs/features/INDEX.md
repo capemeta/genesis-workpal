@@ -521,6 +521,7 @@ generated: true
 | [F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling](F_20261228_1202_workbench-rpa-3c-heal-confirm-and-save-decoupling.md) | F | 应用助理操作核验第 3C 轮（候选确认、另存解耦与续跑重验）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.1～5.6、4.2 节与分批交接文档第 3C 轮。 |
 | [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
 | [F_20261228_1525_workbench-rpa-final-integration](F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
+| [F_20261231_1026_workbench-export-comparison](F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-i18n-locales"></a>
 
@@ -684,6 +685,7 @@ generated: true
 | [F_20261220_2316_workbench-design-advice](F_20261220_2316_workbench-design-advice.md) | F | WorkPal P5.10 固定流程独立执行与可选分页定位建议 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
 | [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
+| [F_20261231_1026_workbench-export-comparison](F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
 
 <a id="module-jiuwenswarm-genesis_automation"></a>
 
@@ -783,6 +785,7 @@ generated: true
 | [F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary](F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary.md) | F | 应用助理操作核验第 4B 轮（单字段澄清状态机与 320 字符关键事实优先历史摘要）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 6、10 节与分批交接文档第 4B 轮。 |
 | [F_20261228_1315_workbench-rpa-task-d-controlled-download](F_20261228_1315_workbench-rpa-task-d-controlled-download.md) | F | 应用助理操作核验独立任务 D（受控下载生命周期、防迟到串单与 4A 查询口径绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.7、4.4、7.3 节与分批交接文档独立任务 D。 |
 | [F_20261228_1525_workbench-rpa-final-integration](F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
+| [F_20261231_1026_workbench-export-comparison](F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
 
 <a id="module-jiuwenswarm-genesis_workbench-assistants"></a>
 

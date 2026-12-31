@@ -4,7 +4,7 @@ type: S
 title: 工作台会话数据集契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-20
+updated: 2026-12-31
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/genesis_automation]
 files:
   - jiuwenswarm/genesis_workbench/dom_read.py
@@ -14,6 +14,9 @@ files:
   - jiuwenswarm/genesis_workbench/history_store.py
   - jiuwenswarm/genesis_workbench/router.py
   - jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_targets.cjs
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchAiDrawer.tsx
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/useWorkbenchStore.ts
   - jiuwenswarm/genesis_workbench/batch_store.py
   - jiuwenswarm/genesis_workbench/page_stream.py
   - jiuwenswarm/genesis_workbench/table_ingest.py
@@ -87,7 +90,7 @@ ReadResult 从宿主核实的数据集元信息派生 dataset_id、kind、rows�
 
 The local workpal.snapshot.v1 reader requires typed filter equality, a stable snapshot, contiguous offsets, unique keys, consistent units, an explicit end and a matching ordered record digest. It publishes one checked dataset or discards the staged read. Imported files prove file scope only. A provider's self-consistent omission requires an independent reference to detect.
 
-Ordinary sources retain traversal, key counts, scope digest, issues and repeat consistency independently from coverage. Only observed native POST responses can be combined, without replay. A matching repeat or export comparison cannot authorize full coverage. Retries start at the beginning of an authorized query, compare previously captured rows and never splice live batches. For v1, except for explicitly registered records retaining their raw JSON path, datasets over 2,000 rows are committed atomically as ordered batches with per-batch and aggregate integrity checks. Unpublished v1 work cannot resume.
+Ordinary sources retain traversal, key counts, scope digest, issues and repeat consistency independently from coverage. Only observed native POST responses can be combined, without replay. A matching repeat or export comparison cannot authorize full coverage. Ordinary GET retries start at the beginning of an authorized query, compare previously captured rows and never splice live batches. For v1, except for explicitly registered records retaining their raw JSON path, datasets over 2,000 rows are committed atomically as ordered batches with per-batch and aggregate integrity checks. Unpublished v1 work cannot resume.
 
 
 Only direct browser API or registered MCP snapshots with complete evidence can support verified calculations. The scope digest binds the array path as well as the endpoint and filters. A control pass rereads the raw input and checks admission, exclusions, units and groups. Ratios retain their input units and report percentages. Missing measurements stay missing and negative values retain their sign.
@@ -118,7 +121,7 @@ Numbered HTML batches may carry page evidence. Contiguous page numbers and match
 
 ### Desktop batch processing
 
-The host profile limits rows, serialized bytes and session dataset storage independently. A v2 reader checks ordered blocks, the manifest and the original compact-array digest. Only an unchanged CSV or TSV can resume from its last verified record boundary. Live reads restart at the beginning. Two matching passes through an ordinary system do not establish full coverage. Limit errors withhold the result. These limits do not guarantee a fixed process RSS.
+The host profile limits rows, serialized bytes and session dataset storage independently. A v2 reader checks ordered blocks, the manifest and the original compact-array digest. Only an unchanged CSV or TSV can resume from its last verified record boundary. Live API reads restart at the beginning. Ordinary DOM tables use the separate recovery rules below. Two matching passes through an ordinary system do not establish full coverage. Limit errors withhold the result. These limits do not guarantee a fixed process RSS.
 
 ## 分页和字段证据
 
@@ -142,7 +145,7 @@ A comparable count persists across pages even if the manifest omits it. Paginati
 计数不等于无数据处理。浏览器仍需解析行，虚拟滚动可在任务期间暂存有界记录用于去重。计数回执和对话可保留。未保存的字段须重新授权读取并注明时点，不能拿新数据补旧快照。API、导入、复算或正式对账继续走可验证数据集。
 
 - 当前支持普通 HTML 表格、可辨识的网格、受控下一页和同路径页码链接。页参数可从连续变动推断。表单提交、控件歧义、遮挡、范围或列变化、无进展、重复业务键均停止或降级。只见页面声明、两遍一致或浏览器走到底仍不能出具全量凭证。
-- 单次 DOM 分页上限为 200 页、10,000 行，保留记录载荷约 3 MiB，普通翻页循环预算 270 秒，主机超时 300 秒。优先选择可核验接口或正式导出处理更大任务。超限不自动拆分和提交。普通页面中断后从起点重读，不拼接旧批次。
+- 单次 DOM 分页上限为 200 页、10,000 行，保留记录载荷约 3 MiB，普通翻页循环预算 270 秒，主机超时 300 秒。优先选择可核验接口或正式导出处理更大任务。超限不自动拆分和提交。普通表格只有在下述断点校验通过后才能合并旧批次。无有效断点时从首页重新采集。
 - 若首页明确声明的页数或条数达到或超过本次有效上限，返回 DOM_LIMIT_PREDICTED，不点击下一页。页大小并不恒定，不能仅凭首页条数推断页数。仅询问页面声明总数时可读取该数字，仍标明未逐行核验。
 - 实际读取达到页数或条数上限时，即使预计条数恰好相等也标为部分读取。主机按实际下发的预算独立复查，不接受客户端自报的成功。返回的 limits 包含 pages、rows，expected_pages、expected_rows 为页面声明，captured_pages、captured_rows 为已观察值。触顶不发布明细数据集，不提供正式报告，不接受同一轮在该标签再次批量翻页。系统显示导出核对和分批方案草稿，用户可修改后另起一轮。其他渠道的批处理预算不变。
 - 自然语言只提供风险提示和缺项线索，不能授予权限或生成核验凭据。明确的任务契约优先。计数不能代替分组或求和。终态核验使用主机证据，即使没有任何全量关键词，触顶也必须终止，丢弃模型成功摘要。
@@ -158,6 +161,18 @@ If an explicit total exceeds the job budget, WorkPal stops on the first page. Re
 Only GET records captured by the browser network collector can be advertised as pagination candidates. POST and page-provided responses are observation-only. The host still checks permissions and request scope.
 
 Use one host call for a bounded local traversal. A displayed total and a traversed count save no row dataset. Projection retains requested columns and business keys. Detail retains sanitized rows. Counts and matching passes cannot prove a complete snapshot. Unsupported or unsafe transitions stop traversal. Screenshots are advisory and never switch providers automatically. The session inventory includes staging, reports, uploads and history. Explicit cleanup removes only recognized inactive unpublished stages older than 24 hours.
+
+## 标准分页和断点恢复 / Table pagination and recovery
+
+- 标准表格优先省略 `next_target`。宿主在同一表格分页区确认唯一候选。协同模式的 `auto_safe` 在语义提示未命中或应有的下一页暂时缺失时，最多重读一次。重读须保持地址、页码、表格指纹和查询范围一致。显式范围、歧义及相互矛盾的定位不能降级为猜测点击。点击前仍核验节点、遮挡、权限及操作风险。同地址翻页时，若可观察的筛选条件改变，则在接收新页记录前停止。
+- 只有明确的禁用态与当前页相符且没有更大页码、总量等反证，或声明总量和采集量吻合且无后续页，才接受相应的终止依据。数字分页器无故丢失控件时停止。连续翻页且核验通过的 `traversal=exhausted` 允许按实际观察范围复核分析，仍不得声称固定快照。手工点击的独立页面不能替代连续遍历。`record_layout` 的卡片样例无法证明所有匹配项均已识别，正常走到末页也保留 `traversal=unknown`，中断则为 `interrupted`。
+- 可恢复的中断返回 `turn.incomplete`。存在可复核断点的普通明细或投影采集可提供 `resume_collection`。会话仍归原上下文标签，`target_tab_id` 指向数据集来源。用户在原标签排除阻断，保持在最后已采页或紧邻下一页。服务端用本会话的 `resume_dataset_id` 加载已校验的读取参数，重验来源标签、应用、域名、表格、筛选和权限。已关闭、未授权或同源另一标签不能替代来源。旧断点缺少读取参数、原预算或范围摘要时需重新采集。
+- 同一回合的分页请求串行执行。发生可恢复的部分采集时，宿主保留已采记录并返回 `retryable=false`，阻止排队的重复采集。界面在请求期间禁用继续按钮。协同模式再次受理时，宿主复核读页和翻页权限，先执行断点读取，成功后仅向模型开放获准的结果处理工具。恢复失败时停止，不隐式切换为当前页读取。
+- `resume_dataset_id` 为 `ds_` 加 32 位小写十六进制字符。服务端从该数据集取得 `read_plan`、投影列（仅投影模式）、`scope_digest`、末页指纹、已采页数和行数。范围摘要绑定表格结构、资源及可观察筛选条件。原页指纹一致时跳过重复入库，紧邻下一页须有连续页码。只有首页已采且其内容变化时，在范围与已知总量仍一致的前提下从首页重新采集，不合并旧行。跳页、范围变化或声明总量冲突均停止。重采与续采保留首次生效的 `max_pages`、`max_records` 上限，仍受当前较低预算约束。合并时复核来源、页数、列、累计行数和累计载荷字节数，发布新数据集，原始记录不覆盖。
+- 分页诊断只提取约定的失败或结束类别和有效页码，排查目标匹配无需输出选择器、筛选值或表格行。
+- Standard pagers use a unique host-verified control. A single pre-click refresh can recover a missing semantic hint. Conflicting or scoped targets are never replaced. A disabled control requires corroborating page evidence. An exhausted traversal supports observed analysis only. To resume, clear the blocker on the original tab and stay on the last captured page or the immediately following page. A closed tab, a different source or missing checkpoint evidence requires a fresh capture.
+- A pause blocks queued retries in the turn. The host rechecks permissions, the stored plan and original page and row limits before reading. A changed filter on the same URL stops ingestion. The byte budget applies to the merged rows. It skips the matching last page, checks continuity and publishes a new dataset after validating the merged rows. Changed first-page content can restart a one-page capture without reusing old rows. Sample-derived card layouts cannot establish exhausted traversal. Diagnostics use bounded page numbers and approved reason codes.
+- 复现及回归见 [分页采集故障记录](../../../bugfix/jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md)。
 
 ## P5.7 当轮 DOM 观察 / Turn-local DOM observation
 

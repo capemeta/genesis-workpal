@@ -108,13 +108,25 @@ _BENIGN_OBSERVED_ISSUES = frozenset({"COLLECTION_KEY_REQUIRED", "COLLECTION_SCOP
 
 
 def is_exhausted_observed_api_capture(meta: dict[str, Any]) -> bool:
-    """Return True when a real host-paginated API capture exhausted all pages with zero fatal issues."""
-    if not isinstance(meta, dict) or meta.get("source_kind") != "api_capture":
+    """Return True when a real host-paginated API or DOM table capture exhausted all pages cleanly."""
+    if not isinstance(meta, dict):
         return False
+    source_kind = meta.get("source_kind")
     coverage = meta.get("coverage")
     if not isinstance(coverage, dict):
         return False
-    if coverage.get("channel") != "api_capture" or coverage.get("traversal") != "exhausted":
+    if source_kind == "api_capture":
+        if coverage.get("channel") != "api_capture" or coverage.get("traversal") != "exhausted":
+            return False
+    elif source_kind == "visible_table":
+        if coverage.get("channel") not in {"ui_pagination", "url_pagination"} or coverage.get("traversal") != "exhausted":
+            return False
+        reason = coverage.get("reason")
+        if reason not in (None, "", "FULL_SCOPE_UNVERIFIED"):
+            return False
+        if coverage.get("missing_keys") not in (None, 0) or coverage.get("duplicate_keys") not in (None, 0):
+            return False
+    else:
         return False
     if coverage.get("status") == "partial":
         return False
@@ -133,8 +145,53 @@ def is_exhausted_observed_api_capture(meta: dict[str, Any]) -> bool:
     return True
 
 
-def is_clean_observed_aggregation(meta: dict[str, Any], sources: dict[str, dict[str, Any]]) -> bool:
-    """Return True when a host aggregation passed all non-snapshot checks over an exhausted API capture."""
+def is_clean_observed_sql_query(
+    meta: dict[str, Any],
+    sources: dict[str, dict[str, Any]],
+    results: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """Return True when a deterministic SQL result derives solely from verified or exhausted sources."""
+    if not isinstance(meta, dict) or meta.get("source_kind") != "sql_query":
+        return False
+    if not meta.get("records_sha256"):
+        return False
+    input_ids = meta.get("input_dataset_ids")
+    if not isinstance(input_ids, list) or not input_ids:
+        return False
+    result_map = results or {}
+    queue = list(input_ids)
+    visited: set[str] = set()
+    leaf_count = 0
+    while queue:
+        ds_id = queue.pop(0)
+        if not isinstance(ds_id, str) or not ds_id:
+            return False
+        if ds_id in visited:
+            continue
+        visited.add(ds_id)
+        if ds_id in sources:
+            src = sources[ds_id]
+            if ReadResult.from_dataset(src).scope == "snapshot" or is_exhausted_observed_api_capture(src):
+                leaf_count += 1
+                continue
+            return False
+        upstream = result_map.get(ds_id)
+        if isinstance(upstream, dict) and upstream.get("source_kind") == "sql_query" and upstream.get("records_sha256"):
+            up_inputs = upstream.get("input_dataset_ids")
+            if not isinstance(up_inputs, list) or not up_inputs:
+                return False
+            queue.extend(up_inputs)
+            continue
+        return False
+    return leaf_count > 0
+
+
+def is_clean_observed_aggregation(
+    meta: dict[str, Any],
+    sources: dict[str, dict[str, Any]],
+    results: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """Return True when a host aggregation passed all non-snapshot checks over exhausted source(s)."""
     if not isinstance(meta, dict) or meta.get("source_kind") != "aggregation":
         return False
     derivation = meta.get("derivation")
@@ -151,8 +208,13 @@ def is_clean_observed_aggregation(meta: dict[str, Any], sources: dict[str, dict[
     input_ids = meta.get("input_dataset_ids")
     if not isinstance(input_ids, list) or len(input_ids) != 1:
         return False
-    src = sources.get(input_ids[0])
-    return bool(src and is_exhausted_observed_api_capture(src))
+    src_id = input_ids[0]
+    src = sources.get(src_id)
+    if src is not None:
+        return is_exhausted_observed_api_capture(src)
+    if results is not None and src_id in results:
+        return is_clean_observed_sql_query(results[src_id], sources, results)
+    return False
 
 
 class FieldCoverage:
@@ -248,6 +310,33 @@ def _sanitize_resume_checkpoint(raw: Any) -> dict[str, Any] | None:
     cp_url = raw.get("canonical_url")
     if isinstance(cp_url, str) and cp_url.strip() and len(cp_url) <= 512:
         clean_cp["canonical_url"] = cp_url.strip()
+    scope = raw.get("scope_digest")
+    if isinstance(scope, str) and re.fullmatch(r"[0-9a-f]{64}", scope):
+        clean_cp["scope_digest"] = scope
+    # Rebuild only the capture parameters needed for the same table, never tool credentials or URLs.
+    plan = raw.get("read_plan")
+    if isinstance(plan, dict):
+        from .dom_read import DomReadPlan
+
+        try:
+            validated = DomReadPlan.model_validate(plan)
+        except ValueError:
+            return None
+        if validated.record_layout or not validated.collect_all_pages:
+            return None
+        clean_cp["read_plan"] = validated.model_dump(exclude_none=True)
+        for key, limit in (("max_pages", 200), ("max_records", _MAX_RECORDS)):
+            value = raw.get(key)
+            if type(value) is not int or not 1 <= value <= limit:
+                return None
+            clean_cp[key] = value
+        projection = raw.get("project_columns")
+        if projection is not None:
+            if not isinstance(projection, list) or not 1 <= len(projection) <= 40 or not all(
+                isinstance(key, str) and 0 < len(key) <= 120 for key in projection
+            ):
+                return None
+            clean_cp["project_columns"] = projection
     cp_last = raw.get("last_page_fingerprint")
     if isinstance(cp_last, str) and re.fullmatch(r"[0-9a-f]{64}", cp_last):
         clean_cp["last_page_fingerprint"] = cp_last

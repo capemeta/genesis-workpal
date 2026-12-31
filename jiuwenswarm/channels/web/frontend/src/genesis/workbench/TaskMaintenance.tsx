@@ -128,6 +128,7 @@ import {
   OPEN_WORKFLOWS_STUDIO_EVENT,
   type OpenWorkflowsStudioDetail,
 } from './workbenchBridgeEvents';
+import { FEATURE_APP_ASSISTANTS_UI } from '../../featureFlags';
 import { TaskEditor } from './TaskEditor';
 import './assistants/assistantWorkbench.css';
 import './workflowStudio.css';
@@ -1672,14 +1673,16 @@ export function TaskMaintenance() {
                   <span>{t('workbenchFlow.studio.nextStepUseInApp')}</span>
                 </button>
               )}
-              <button
-                type="button"
-                className="aw-btn aw-btn--secondary aw-btn--sm"
-                onClick={() => void openPinModal()}
-              >
-                <Pin size={12.5} aria-hidden />
-                <span>{t('workbenchFlow.studio.pinToAssistantBtn')}</span>
-              </button>
+              {FEATURE_APP_ASSISTANTS_UI && (
+                <button
+                  type="button"
+                  className="aw-btn aw-btn--secondary aw-btn--sm"
+                  onClick={() => void openPinModal()}
+                >
+                  <Pin size={12.5} aria-hidden />
+                  <span>{t('workbenchFlow.studio.pinToAssistantBtn')}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -2549,7 +2552,7 @@ export function TaskMaintenance() {
                           <span>{t('workbenchFlow.studio.viewDefinitionBtn')}</span>
                         </button>
                       )}
-                      {activeDraft && (
+                      {FEATURE_APP_ASSISTANTS_UI && activeDraft && (
                         <button
                           type="button"
                           role="menuitem"
@@ -3006,14 +3009,16 @@ export function TaskMaintenance() {
                   <Code2 size={13} aria-hidden />
                   {t('workbenchFlow.studio.viewDefinitionBtn')}
                 </button>
-                <button
-                  type="button"
-                  className="aw-btn aw-btn--secondary aw-btn--sm"
-                  onClick={() => void openPinModal()}
-                >
-                  <Pin size={13} aria-hidden />
-                  {t('workbenchFlow.studio.pinToAssistantBtn')}
-                </button>
+                {FEATURE_APP_ASSISTANTS_UI && (
+                  <button
+                    type="button"
+                    className="aw-btn aw-btn--secondary aw-btn--sm"
+                    onClick={() => void openPinModal()}
+                  >
+                    <Pin size={13} aria-hidden />
+                    {t('workbenchFlow.studio.pinToAssistantBtn')}
+                  </button>
+                )}
                 {!liveLinkedView && (
                   <button
                     type="button"

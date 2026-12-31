@@ -169,6 +169,10 @@ class SkillPackRouter:
         if not query or (mode == "off" and not selected):
             return None
         try:
+            manager = self.manager()
+            has_any = getattr(manager, "has_any_skillpack", None)
+            if callable(has_any) and not await asyncio.to_thread(has_any, lock_timeout=5):
+                return None
             snapshot = await self.snapshot()
             revision = str(snapshot.get("inventory_revision") or "")
             if not revision:
@@ -195,6 +199,8 @@ class SkillPackRouter:
                         route.blocked = True
                 return route if mode != "shadow" else None
             if selected:
+                return None
+            if not eligible:
                 return None
             toolkit = self.toolkit()
             environment = toolkit.environment

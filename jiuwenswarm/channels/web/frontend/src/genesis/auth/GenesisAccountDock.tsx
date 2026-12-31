@@ -3,13 +3,12 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
-  Blocks,
   ExternalLink,
+  Globe,
   LogOut,
   RefreshCw,
   ServerCog,
   Shield,
-  Sparkles,
   UserRound,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +25,6 @@ import {
   summarizeCreditAllowancesRemaining,
 } from '../models/genesisBillingHelpers';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
-import { canAccessGenesisAdmin } from './genesisAuthConfigModel';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisAccountDock.css';
 
@@ -181,11 +179,8 @@ export function GenesisAccountDock() {
     setMenuOpen((prev) => !prev);
   };
 
-  const assistantUrl = config?.assistant_web_url?.trim() || '';
-  const studioUrl = config?.studio_web_url?.trim() || '';
-  const adminUrl = config?.admin_web_url?.trim() || '';
-  const showAdminEntry = canAccessGenesisAdmin(session?.user, adminUrl, developerModeEnabled);
-  const hasEcosystemEntries = Boolean(assistantUrl || studioUrl || showAdminEntry);
+  const portalUrl = config?.portal_web_url?.trim() || '';
+  const hasEcosystemEntries = Boolean(portalUrl);
   const showOverrideTag = developerModeEnabled && Boolean(config?.has_local_overrides) && !config?.config_locked;
 
   const displayName = session?.user.display_name || t('genesis.auth.defaultUser');
@@ -458,64 +453,22 @@ export function GenesisAccountDock() {
                   </div>
                 ) : null}
 
-                {studioUrl ? (
+                {portalUrl ? (
                   <button
                     type="button"
                     className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
-                    data-testid="genesis-ecosystem-studio"
+                    data-testid="genesis-ecosystem-portal"
                     onClick={() => {
                       setMenuOpen(false);
-                      void openEcosystemApp('genesis-studio', studioUrl);
+                      void openEcosystemApp('genesis-portal', portalUrl);
                     }}
                   >
-                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--studio" aria-hidden>
-                      <Blocks size={14} strokeWidth={1.9} />
+                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--portal" aria-hidden>
+                      <Globe size={14} strokeWidth={1.9} />
                     </span>
                     <div className="genesis-account-popover__item-copy">
-                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openStudio')}</span>
-                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openStudioDesc')}</span>
-                    </div>
-                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
-                  </button>
-                ) : null}
-
-                {showAdminEntry ? (
-                  <button
-                    type="button"
-                    className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
-                    data-testid="genesis-ecosystem-admin"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void openEcosystemApp('genesis-admin', adminUrl);
-                    }}
-                  >
-                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--admin" aria-hidden>
-                      <Shield size={14} strokeWidth={1.9} />
-                    </span>
-                    <div className="genesis-account-popover__item-copy">
-                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openAdmin')}</span>
-                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAdminDesc')}</span>
-                    </div>
-                    <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
-                  </button>
-                ) : null}
-
-                {assistantUrl ? (
-                  <button
-                    type="button"
-                    className="genesis-account-popover__item genesis-account-popover__item--ecosystem"
-                    data-testid="genesis-ecosystem-assistant"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void openEcosystemApp('genesis-assistant', assistantUrl);
-                    }}
-                  >
-                    <span className="genesis-account-popover__eco-icon genesis-account-popover__eco-icon--assistant" aria-hidden>
-                      <Sparkles size={14} strokeWidth={1.9} />
-                    </span>
-                    <div className="genesis-account-popover__item-copy">
-                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openAssistant')}</span>
-                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openAssistantDesc')}</span>
+                      <span className="genesis-account-popover__item-title">{t('genesis.auth.openPortal')}</span>
+                      <span className="genesis-account-popover__item-sub">{t('genesis.auth.openPortalDesc')}</span>
                     </div>
                     <ExternalLink size={13} className="genesis-account-popover__ext-icon" aria-hidden />
                   </button>

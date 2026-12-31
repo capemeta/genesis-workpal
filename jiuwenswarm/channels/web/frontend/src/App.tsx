@@ -114,7 +114,7 @@ import { ToolPanel } from './components/ToolPanel';
 import { buildMemberMentionQuery } from './components/teamArea/memberConversation';
 import { getMaxTeamChatWidthPct } from './components/teamArea/teamPanelLayout';
 import { UpdatePanel } from './components/UpdatePanel';
-import { WorkpalUpdatesPanel } from './genesis/updates';
+import { WorkpalUpdatePrompts, WorkpalUpdatesPanel } from './genesis/updates';
 import type { ExternalCliInstallStatuses } from './components/ExternalCliInstallDialog';
 import { PersonalContextPanel } from './components/PersonalContext';
 import { Button, LoadingSpinner, ToastStack, toast } from './components/ui';
@@ -142,6 +142,7 @@ import { createDesignerConversation, submitDesignComposer } from './features/des
 import type { CodeReviewTarget } from './features/code-mode/types';
 
 import {
+  FEATURE_APP_ASSISTANTS_UI,
   FEATURE_APP_UPDATER_UI,
   FEATURE_PERSONAL_CONTEXT_UI,
   FEATURE_UPSTREAM_FREE_MODELS,
@@ -921,6 +922,12 @@ function AppContent({
   }, [activeNav, designModelGate, sessionId]);
 
   useEffect(() => {
+    if (!FEATURE_APP_ASSISTANTS_UI && activeNav === 'assistants') {
+      setActiveNav('agents');
+    }
+  }, [activeNav]);
+
+  useEffect(() => {
     if (!FEATURE_APP_UPDATER_UI && activeNav === 'updatepanel') {
       setActiveNav('chat');
     }
@@ -947,6 +954,7 @@ function AppContent({
       if (nav) setActiveNav(nav);
     };
     const openAssistantsHandler = () => {
+      if (!FEATURE_APP_ASSISTANTS_UI) return;
       setActiveNav('assistants');
     };
     const openWorkflowsHandler = () => {
@@ -1618,6 +1626,7 @@ function AppContent({
       ...getHiddenNavItemsForPlatform(frontendPlatform),
       ...editionHidden,
     ];
+    if (!FEATURE_APP_ASSISTANTS_UI) base.push('assistants');
     if (!memoryEnabled) base.push('memory');
     // 用户空间仅企业版 + WORKSPACE_QUOTA_ENABLED；关闭时隐藏工作空间与审批入口。
     if (!workspaceQuotaEnabled) {
@@ -7000,7 +7009,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             <TaskMaintenance />
           </div>
         )}
-        {activeNav === 'assistants' && (
+        {FEATURE_APP_ASSISTANTS_UI && activeNav === 'assistants' && (
           <div className="app-section flex-1 flex min-h-0 overflow-hidden">
             <AssistantWorkbenchPage isActive={activeNav === 'assistants'} />
           </div>
@@ -7151,6 +7160,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
       {FEATURE_UPSTREAM_FREE_MODELS && <LoginDialog />}
       <GenesisLoginDialog />
       <GenesisMyUsageDialog />
+      <WorkpalUpdatePrompts onOpenUpdatesPage={() => setActiveNav('updatepanel')} />
     </div>
       <GovernanceNoticeGate />
     </WebUISlotProvider>

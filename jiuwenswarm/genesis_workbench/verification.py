@@ -448,7 +448,7 @@ class TurnEvidence:
             ).encode()).hexdigest()
             result = stored.get("derivation") or {}
             is_verified_fact = result.get("status") == "verified"
-            is_observed_fact = not self.contract and is_clean_observed_aggregation(stored, self.sources)
+            is_observed_fact = not self.contract and is_clean_observed_aggregation(stored, self.sources, self.results)
             if is_multi_source and key in self.results and stored.get("source_kind") == "sql_query" and len(sql_summaries) < 4:
                 sql_summaries.append(self._build_sql_summary(key, stored, rows))
             if is_verified_fact or is_observed_fact:

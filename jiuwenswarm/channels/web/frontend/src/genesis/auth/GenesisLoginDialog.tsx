@@ -362,6 +362,7 @@ export function GenesisLoginDialog() {
       : '';
 
   const ecosystemBadges = [
+    { key: 'portal', label: t('genesis.auth.openPortalShort'), ready: Boolean(config?.portal_web_url?.trim()) },
     { key: 'assistant', label: t('genesis.auth.openAssistantShort'), ready: Boolean(config?.assistant_web_url?.trim()) },
     { key: 'studio', label: t('genesis.auth.openStudioShort'), ready: Boolean(config?.studio_web_url?.trim()) },
     { key: 'admin', label: t('genesis.auth.openAdminShort'), ready: Boolean(config?.admin_web_url?.trim()) },

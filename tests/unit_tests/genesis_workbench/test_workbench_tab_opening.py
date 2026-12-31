@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -1065,6 +1066,8 @@ async def test_external_web_data_pipeline_permissions_handoff_pagination_block_a
 
     def create_agent(_model, *, tools, rails, **_kwargs):
         registered = {tool.card.name: tool for tool in tools}
+        checks["capture_api_registered"] = "workbench_capture_api_dataset" in registered
+        checks["capture_table_registered"] = "workbench_capture_visible_table" in registered
         hook_rail = next(r for r in rails if hasattr(r, "before_tool_call"))
 
         async def check_allowed(name, args):
@@ -1166,6 +1169,8 @@ async def test_external_web_data_pipeline_permissions_handoff_pagination_block_a
                     "tab_id": opened,
                 }))
         assert "collect_all_pages=true" in str(checks["query"])
+        assert checks["capture_api_registered"] is True
+        assert checks["capture_table_registered"] is True
         assert checks["pagination_handoff"]["ok"] is False
         assert checks["pagination_handoff"]["code"] == "USE_AUTO_PAGINATION_COLLECTOR"
         assert checks["capture_temp_allowed"] is True
@@ -1175,3 +1180,834 @@ async def test_external_web_data_pipeline_permissions_handoff_pagination_block_a
         assert checks["evil_ds_blocked"] is True
     finally:
         await bridge._destroy_session(payload["wb_session_id"])
+
+
+def test_permitted_tools_external_data_capture_registration_and_route_isolation() -> None:
+    from jiuwenswarm.genesis_workbench.execution_contract import permitted_tools
+
+    perms = frozenset({"inspect_page", "read_api_data", "click", "navigate", "export_excel"})
+    # Default route=None without allow_external_data_tools stays unchanged.
+    default_none = permitted_tools(perms, guided=True, knowledge=False, route=None)
+    assert "workbench_capture_api_dataset" not in default_none
+    assert "workbench_capture_visible_table" not in default_none
+
+    # Build-time route=None with allow_external_data_tools=True registers both capture tools.
+    build_none = permitted_tools(
+        perms, guided=True, knowledge=False, route=None, allow_external_data_tools=True,
+    )
+    assert "workbench_capture_api_dataset" in build_none
+    assert "workbench_capture_visible_table" in build_none
+
+    # Non-action routes NEVER allow external data capture even if flag is True.
+    for blocked_route in ("general", "navigation", "skill", "multi_source"):
+        routed = permitted_tools(
+            perms, guided=True, knowledge=False, route=blocked_route, allow_external_data_tools=True,
+        )
+        assert "workbench_capture_api_dataset" not in routed
+        assert "workbench_capture_visible_table" not in routed
+
+
+@pytest.mark.asyncio
+async def test_analyze_and_reconcile_invalid_dataset_id_do_not_poison_calculation_pending(tmp_path: Path) -> None:
+    from jiuwenswarm.genesis_workbench.workbench_toolset import (
+        WorkbenchTurnEventCollector,
+        build_workbench_host_tools,
+    )
+
+    session_dir = tmp_path / "wb_non_poison_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="gov",
+        app_name="政务",
+        exec_mode="guided_auto",
+    )
+    tools = {t.card.name: t for t in build_workbench_host_tools(collector)}
+
+    bad_agg = json.loads(
+        await tools["workbench_analyze_dataset"].invoke({
+            "dataset_id": "ds_fabricated_orders",
+            "name": "按商品统计",
+            "group_column": "商品名称",
+        })
+    )
+    assert bad_agg["ok"] is False
+    assert bad_agg["code"] == "INVALID_DATASET_ID"
+    assert collector.calculation_issues == {}
+    assert collector.calculation_pending is False
+
+    missing_id = "ds_" + "a" * 32
+    missing_agg = json.loads(
+        await tools["workbench_analyze_dataset"].invoke({
+            "dataset_id": missing_id,
+            "name": "按状态统计",
+            "group_column": "状态",
+        })
+    )
+    assert missing_agg["ok"] is False
+    assert missing_agg["code"] == "DATASET_UNAVAILABLE"
+    assert collector.calculation_issues == {}
+    assert collector.calculation_pending is False
+
+    bad_rec = json.loads(
+        await tools["workbench_reconcile_datasets"].invoke({
+            "left_id": "ds_bad_left",
+            "right_id": "ds_bad_right",
+            "left_key": "id",
+            "right_key": "id",
+            "name": "对账",
+        })
+    )
+    assert bad_rec["ok"] is False
+    assert bad_rec["code"] == "INVALID_DATASET_ID"
+    assert collector.calculation_issues == {}
+
+
+@pytest.mark.asyncio
+async def test_browser_pool_prewarm_reuses_warm_slot_cancels_on_close_and_survives_next_turn(
+    tmp_path: Path,
+) -> None:
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    session_dir = tmp_path / "wb_prewarm_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="gov",
+        app_name="政务",
+        exec_mode="guided_auto",
+        context_tab_id="tab_primary_0001",
+    )
+    temp_tab = "tab_temp_prewarm_01"
+    collector.read_target_tabs[temp_tab] = ""
+    collector.temporary_tab_origins[temp_tab] = ["https://shop.yingdao.com"]
+
+    connect_gate = asyncio.Event()
+    connect_calls: list[str] = []
+    disconnect_calls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, cfg) -> None:
+            self.cfg = cfg
+
+        async def connect(self, timeout=None) -> bool:
+            connect_calls.append(self.cfg["tab_id"])
+            await connect_gate.wait()
+            return True
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            return f"ok:{self.cfg['tab_id']}:{tool_name}"
+
+        async def disconnect(self, timeout=None) -> None:
+            disconnect_calls.append(self.cfg["tab_id"])
+
+    pool = WorkbenchBrowserPool(
+        primary=None,
+        collector=collector,
+        build_config=lambda tid, app, origins: {"tab_id": tid, "app": app, "origins": list(origins)},
+        client_factory=FakeClient,
+    )
+
+    # 1. Prewarm overlaps with thinking -> subsequent read reuses warm slot (only 1 connect!).
+    connect_gate.set()
+    task = pool.prewarm_tab(temp_tab, "", ["https://shop.yingdao.com"])
+    assert task is not None
+    await task
+    assert pool.active_secondary_tab_ids == (temp_tab,)
+
+    async with collector.browser_read_lock:
+        ok, raw = await pool.read_tab_unlocked(temp_tab, "browser_snapshot", {})
+    assert ok is True
+    assert raw == f"ok:{temp_tab}:browser_snapshot"
+    assert len(connect_calls) == 1
+
+    # 2. Close during an in-flight prewarm cancels cleanly with zero leaked slots.
+    await pool.close_all_secondary()
+    assert pool.active_secondary_tab_ids == ()
+    assert len(disconnect_calls) == 1
+
+    connect_gate.clear()
+    inflight_task = pool.prewarm_tab(temp_tab, "", ["https://shop.yingdao.com"])
+    assert inflight_task is not None
+    # Duplicate prewarm call while in-flight reuses the same task without spawning a second connect.
+    dup_task = pool.prewarm_tab(temp_tab, "", ["https://shop.yingdao.com"])
+    assert dup_task is inflight_task
+    await asyncio.sleep(0)
+    await pool.close_all_secondary()
+    assert inflight_task.done()
+    assert pool.active_secondary_tab_ids == ()
+
+    # 3. Runtime access revocation blocks prewarm before spawning any MCP client.
+    from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+
+    async def _deny_access() -> None:
+        raise WorkbenchError(403, "WORKBENCH_IDENTITY_CHANGED", "身份已变化")
+
+    collector.check_runtime_access = _deny_access
+    connect_gate.set()
+    before_denied_connects = len(connect_calls)
+    denied_task = pool.prewarm_tab(temp_tab, "", ["https://shop.yingdao.com"])
+    assert denied_task is not None
+    await denied_task
+    assert len(connect_calls) == before_denied_connects
+    assert pool.active_secondary_tab_ids == ()
+    collector.check_runtime_access = None
+
+    # 4. Pool remains reusable on the next turn after close_all_secondary.
+    next_task = pool.prewarm_tab(temp_tab, "", ["https://shop.yingdao.com"])
+    assert next_task is not None
+    await next_task
+    assert pool.active_secondary_tab_ids == (temp_tab,)
+    await pool.close_all_secondary()
+
+
+@pytest.mark.asyncio
+async def test_browser_pool_stagnation_scopes_by_target_and_resets_on_navigate(tmp_path: Path) -> None:
+    """Playwright 0.0.78 browser_click passes `target` without `element`; one failing target must not block others."""
+    from openjiuwen.core.foundation.tool import McpToolResult
+
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    session_dir = tmp_path / "wb_stagnation_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="gov",
+        app_name="政务",
+        exec_mode="guided_auto",
+        context_tab_id="tab_primary_0001",
+    )
+    temp_tab = "tab_temp_stag_01"
+    collector.read_target_tabs[temp_tab] = ""
+    collector.temporary_tab_origins[temp_tab] = ["https://shop.yingdao.com"]
+
+    state = {"fail_e318": True}
+
+    class FakeClient:
+        def __init__(self, cfg) -> None:
+            self.cfg = cfg
+
+        async def connect(self, timeout=None) -> bool:
+            return True
+
+        async def call_tool(self, tool_name, arguments, *, timeout=None):
+            if tool_name == "browser_navigate":
+                state["fail_e318"] = False
+                return McpToolResult(success=True, data={"result": "navigated"})
+            if tool_name == "browser_click" and arguments.get("target") == "e318" and state["fail_e318"]:
+                return McpToolResult(success=False, data={"result": "WORKBENCH_TARGET_UNVERIFIED"}, error="WORKBENCH_TARGET_UNVERIFIED")
+            return McpToolResult(success=True, data={"result": f"clicked:{arguments.get('target')}"})
+
+        async def disconnect(self, timeout=None) -> None:
+            return None
+
+    pool = WorkbenchBrowserPool(
+        primary=None,
+        collector=collector,
+        build_config=lambda tid, app, origins: {"tab_id": tid},
+        client_factory=FakeClient,
+    )
+
+    # Repeat failures on target e318 until stagnation guard triggers for e318.
+    blocked = False
+    for _ in range(5):
+        res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "target": "e318"})
+        if not res.success and "STAGNATION_LIMIT_REACHED" in str(res.error or ""):
+            blocked = True
+            break
+    assert blocked is True
+
+    # Clicking a DIFFERENT target (e324) on the same tab must NOT be blocked!
+    other_res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "target": "e324"})
+    assert other_res.success is True
+    assert other_res.data["result"] == "clicked:e324"
+
+    # Successful browser_navigate resets the per-tab loop guard so e318 is unblocked on the new page.
+    nav_res = await pool.call_tool("browser_navigate", {"tab_id": temp_tab, "url": "https://shop.yingdao.com/list/table-list"})
+    assert nav_res.success is True
+    retry_res = await pool.call_tool("browser_click", {"tab_id": temp_tab, "target": "e318"})
+    assert retry_res.success is True
+    assert retry_res.data["result"] == "clicked:e318"
+    await pool.close_all_secondary()
+
+
+def test_exhausted_dom_table_clears_prior_failed_retry_and_allows_sql_aggregation_observed_review(tmp_path: Path) -> None:
+    """Exhausted host-paginated DOM table clears earlier retry failure on the same target while blocking un-superseded partials."""
+    from jiuwenswarm.genesis_workbench.datasets import is_clean_observed_aggregation, is_exhausted_observed_api_capture
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    session_dir = tmp_path / "wb_dom_obs_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="gov",
+        app_name="政务",
+        exec_mode="guided_auto",
+        context_tab_id="tab_primary_0001",
+    )
+    collector.requested_full_scope = True
+    temp_tab = "tab_temp_orders_01"
+
+    # 1. Initial partial/failed paginated capture marks fatal_full_capture & blocks observed review.
+    partial_ds = {
+        "dataset_id": "ds_partial_01",
+        "name": "订单-失败重试",
+        "source_kind": "visible_table",
+        "source_app_id": "temporary",
+        "source_tab_id": temp_tab,
+        "total_records": 10,
+        "records_sha256": "a" * 64,
+        "coverage": {
+            "status": "partial",
+            "reason": "WORKBENCH_TARGET_UNVERIFIED",
+            "channel": "ui_pagination",
+            "traversal": "interrupted",
+            "captured_pages": 1,
+            "captured_rows": 10,
+        },
+    }
+    collector.emit_collection(partial_ds, required_full=True)
+    collector.fail_collection("WORKBENCH_TARGET_UNVERIFIED", required_full=True)
+    assert collector.fatal_full_capture is True
+    assert collector.collection_failure_reason == "WORKBENCH_TARGET_UNVERIFIED"
+    assert collector.can_deliver_observed_review is False
+
+    # 2. Subsequent exhausted 5-page DOM capture on the same target clears prior failure!
+    exhausted_ds = {
+        "dataset_id": "ds_full_05",
+        "name": "订单全量5页",
+        "source_kind": "visible_table",
+        "source_app_id": "temporary",
+        "source_tab_id": temp_tab,
+        "total_records": 45,
+        "records_sha256": "b" * 64,
+        "coverage": {
+            "status": "unknown",
+            "reason": "FULL_SCOPE_UNVERIFIED",
+            "channel": "ui_pagination",
+            "traversal": "exhausted",
+            "captured_pages": 5,
+            "captured_rows": 45,
+            "distinct_keys": 45,
+            "missing_keys": 0,
+            "duplicate_keys": 0,
+        },
+    }
+    assert is_exhausted_observed_api_capture(exhausted_ds) is True
+    collector.emit_collection(exhausted_ds, required_full=True)
+    assert collector.fatal_full_capture is False
+    assert collector.collection_failure_reason == ""
+
+    # 3. Chained SQL cleaning + aggregation over exhausted DOM source is deliverable as observed review.
+    sql_ds = {
+        "dataset_id": "ds_sql_clean",
+        "name": "清洗金额",
+        "source_kind": "sql_query",
+        "input_dataset_ids": ["ds_full_05"],
+        "total_records": 45,
+        "records_sha256": "c" * 64,
+    }
+    agg_ds = {
+        "dataset_id": "ds_agg_prod",
+        "name": "按商品统计",
+        "source_kind": "aggregation",
+        "input_dataset_ids": ["ds_sql_clean"],
+        "total_records": 4,
+        "records_sha256": "d" * 64,
+        "derivation": {
+            "status": "unverified",
+            "checks": {
+                "immutable_input": True,
+                "keyed_recalculation": True,
+                "row_accounting": True,
+                "valid_inputs": True,
+            },
+        },
+    }
+    collector.note_calculation(sql_ds, terminal=False, emit_card=False)
+    collector.note_calculation(agg_ds, terminal=True, emit_card=False)
+    assert is_clean_observed_aggregation(agg_ds, collector.evidence.sources, collector.evidence.results) is True
+    assert collector.can_deliver_observed_review is True
+
+    # 4. If a result actually consumed the partial dataset, observed review MUST still be blocked!
+    bad_sql = {
+        "dataset_id": "ds_sql_bad",
+        "name": "基于残缺数据",
+        "source_kind": "sql_query",
+        "input_dataset_ids": ["ds_partial_01"],
+        "total_records": 10,
+        "records_sha256": "e" * 64,
+    }
+    collector.note_calculation(bad_sql, terminal=False, emit_card=False)
+    assert collector.can_deliver_observed_review is False
+
+    # 5. Failure on a DIFFERENT tab target must NOT be cleared by an exhausted capture on temp_tab!
+    collector2 = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="gov",
+        app_name="政务",
+        exec_mode="guided_auto",
+        context_tab_id="tab_primary_0001",
+    )
+    collector2.requested_full_scope = True
+    collector2.fail_collection(
+        "WORKBENCH_TARGET_UNVERIFIED",
+        required_full=True,
+        target_key=("temporary", "tab_other_02"),
+    )
+    collector2.emit_collection(exhausted_ds, required_full=True)
+    assert collector2.fatal_full_capture is True
+    assert collector2.can_deliver_observed_review is False
+
+
+def test_temp_tab_persistence_and_reusable_last_data_summary_across_routes_and_security(tmp_path: Path) -> None:
+    """Session temporary tabs persist across restarts and reusable last_data_summary authorizes only live tabs."""
+    from collections import OrderedDict
+
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+
+    session_dir = tmp_path / "wb_persist_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    temp_tab = "tab_" + "d" * 32
+
+    saved_tabs: OrderedDict[str, dict] = OrderedDict()
+    saved_tabs[temp_tab] = {
+        "origins": ["https://shop.yingdao.com"],
+        "url": "https://shop.yingdao.com/list/table-list",
+        "title": "订单管理",
+    }
+    wb._save_session_temp_tabs(session_dir, saved_tabs)
+    restored = wb._load_session_temp_tabs(session_dir)
+    assert list(restored.keys()) == [temp_tab]
+    assert restored[temp_tab]["origins"] == ["https://shop.yingdao.com"]
+
+    rows = [
+        {"订单编号": "U1", "商品名称": "短袖T恤", "金额": "¥9.99", "状态": "完成"},
+        {"订单编号": "U2", "商品名称": "帽子", "金额": "¥58", "状态": "完成"},
+    ]
+    meta, _, _ = save_dataset(
+        session_dir,
+        json.dumps(rows, ensure_ascii=False),
+        name="影刀商城订单",
+        source_app_id="temporary",
+        source_tab_id=temp_tab,
+        source_url="https://shop.yingdao.com/list/table-list",
+        source_kind="visible_table",
+        pages_fetched=5,
+        coverage={
+            "status": "unknown",
+            "reason": "FULL_SCOPE_UNVERIFIED",
+            "channel": "ui_pagination",
+            "traversal": "exhausted",
+            "captured_pages": 5,
+            "captured_rows": 2,
+        },
+    )
+    wb._save_last_data_context(session_dir, {
+        "app_id": "cloudcertify",
+        "source_app_id": "temporary",
+        "source_tab_id": temp_tab,
+        "source_url": "https://shop.yingdao.com/list/table-list",
+        "source_dataset_id": meta["dataset_id"],
+        "rows": 2,
+        "available_columns": ["订单编号", "商品名称", "金额", "状态"],
+        "empty_columns": [],
+    })
+
+    # Live authorized temporary tab allows reuse
+    ok_summary = wb._load_reusable_last_data_summary(
+        session_dir,
+        None,
+        app_id="cloudcertify",
+        allowed_origins=["https://cloudcertify.example.test"],
+        authorized_temporary_origins={temp_tab: ["https://shop.yingdao.com"]},
+    )
+    assert ok_summary is not None
+    assert ok_summary.get("reusable_dataset_id") == meta["dataset_id"]
+
+    # Closed or origin-mismatched temporary tab MUST strip reusable_dataset_id
+    closed_summary = wb._load_reusable_last_data_summary(
+        session_dir,
+        None,
+        app_id="cloudcertify",
+        allowed_origins=["https://cloudcertify.example.test"],
+        authorized_temporary_origins={},
+    )
+    assert closed_summary is not None
+    assert "reusable_dataset_id" not in closed_summary
+
+    wrong_origin = wb._load_reusable_last_data_summary(
+        session_dir,
+        None,
+        app_id="cloudcertify",
+        allowed_origins=["https://cloudcertify.example.test"],
+        authorized_temporary_origins={temp_tab: ["https://other.example.test"]},
+    )
+    assert wrong_origin is not None
+    assert "reusable_dataset_id" not in wrong_origin
+
+
+@pytest.mark.asyncio
+async def test_action_route_sql_followup_over_prior_temp_dataset_registers_lineage_and_delivers(tmp_path: Path) -> None:
+    """SQL/aggregation follow-ups over a prior turn's exhausted temporary dataset auto-register source lineage."""
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    session_dir = tmp_path / "wb_sql_lineage_01"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    temp_tab = "tab_" + "e" * 32
+
+    rows = [
+        {"订单编号": "U1", "商品名称": "短袖T恤", "金额": "9.99", "状态": "完成"},
+        {"订单编号": "U2", "商品名称": "短袖T恤", "金额": "9.99", "状态": "完成"},
+        {"订单编号": "U3", "商品名称": "帽子", "金额": "58", "状态": "取消"},
+    ]
+    full_meta, _, _ = save_dataset(
+        session_dir,
+        json.dumps(rows, ensure_ascii=False),
+        name="订单全量",
+        source_app_id="temporary",
+        source_tab_id=temp_tab,
+        source_url="https://shop.yingdao.com/list/table-list",
+        source_kind="visible_table",
+        pages_fetched=5,
+        coverage={
+            "status": "unknown",
+            "reason": "FULL_SCOPE_UNVERIFIED",
+            "channel": "ui_pagination",
+            "traversal": "exhausted",
+            "captured_pages": 5,
+            "captured_rows": 3,
+            "distinct_keys": 3,
+            "missing_keys": 0,
+            "duplicate_keys": 0,
+        },
+    )
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir,
+        app_id="cloudcertify",
+        app_name="政务",
+        exec_mode="guided_auto",
+        context_tab_id="tab_" + "1" * 32,
+        allowed_origins=["https://cloudcertify.example.test"],
+    )
+    collector.read_target_tabs[temp_tab] = ""
+    collector.temporary_tab_origins[temp_tab] = ["https://shop.yingdao.com"]
+    tools = {t.card.name: t for t in build_workbench_host_tools(collector)}
+
+    q_res = json.loads(await tools["workbench_query_datasets"].invoke({
+        "datasets": {"orders": full_meta["dataset_id"]},
+        "sql": "SELECT COUNT(*) AS cnt FROM orders WHERE 商品名称 = '短袖T恤'",
+        "name": "短袖T恤统计",
+        "save_as_dataset": True,
+    }))
+    assert q_res["ok"] is True
+    assert q_res["preview_rows"][0]["cnt"] == 2
+    assert full_meta["dataset_id"] in collector.evidence.sources
+    assert collector.can_deliver_observed_review is True
+
+    agg_res = json.loads(await tools["workbench_analyze_dataset"].invoke({
+        "dataset_id": full_meta["dataset_id"],
+        "name": "按商品统计",
+        "group_column": "商品名称",
+    }))
+    assert agg_res["ok"] is True
+    assert collector.can_deliver_observed_review is True
+
+
+@pytest.mark.asyncio
+async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_probes_secondary_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end verification:
+    1. Active temporary tab skips primary-browser cold-start probe before Stage-1 planning and passes
+       verified `active_tab` + persisted `prior_turn_summary` to `interpret` so the LLM decides routing.
+    2. When LLM chooses `route='action'` on a follow-up query, `allow_planned_tool` permits SQL query
+       on the saved dataset and temporary-tab capture, while still blocking primary-tab capture.
+    3. When LLM chooses `route='staged_data'` with `navigation.tab_id = temp_tab`, `discovering` and
+       `recover_current_page_cdp_apis` probe the secondary/temporary tab (NOT the primary tab!), and
+       `collect_browser_source` accepts `source_app_id='temporary'`.
+    """
+    from collections import OrderedDict
+
+    from jiuwenswarm.genesis_workbench import task_planning as tp
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+    from jiuwenswarm.genesis_workbench.task_planning import (
+        BrowserRead,
+        DeferredGoal,
+        Goal,
+        Metric,
+        NavigationTarget,
+        TaskIntent,
+    )
+
+    bridge = wb.WorkbenchRuntimeBridge(skills_dir=tmp_path / "skills")
+    monkeypatch.setattr(wb, "get_workbench_runtime_bridge", lambda: bridge)
+    monkeypatch.setattr(wb, "_active_owner_key", lambda: "local-test")
+    monkeypatch.setattr(wb, "is_enterprise", lambda: False)
+    monkeypatch.setattr(wb, "get_workbench_store", lambda: SimpleNamespace(list_personal_apps=lambda: [
+        SimpleNamespace(app_id="cloudcertify", url="https://cloudcertify.example.test/index"),
+    ]))
+    monkeypatch.setattr(wb, "_list_app_skills_catalog", lambda *_: [])
+
+    primary_tab = "tab_" + "1" * 32
+    temp_tab = "tab_" + "9" * 32
+    session_id = "wb_mt_001"
+    session_dir = wb.get_workspace_root_dir() / "workbench_sessions" / session_id
+    prior_rows = [
+        {"订单编号": "U1", "商品名称": "短袖T恤", "金额": "¥9.99", "状态": "完成"},
+        {"订单编号": "U2", "商品名称": "短袖T恤", "金额": "¥9.99", "状态": "完成"},
+        {"订单编号": "U3", "商品名称": "帽子", "金额": "¥58", "状态": "取消"},
+    ]
+    prior_meta_holder: dict[str, dict] = {}
+
+    primary_reads: list[str] = []
+    secondary_reads: list[tuple[str, str]] = []
+    seen_interpret_contexts: list[dict] = []
+    seen_bind_contexts: list[dict] = []
+    gate_checks: dict[str, bool] = {}
+    mode_switch = {"route": "action"}
+
+    async def fake_primary_read(tool_name: str, args: dict):
+        primary_reads.append(tool_name)
+        return True, json.dumps({
+            "ok": True,
+            "url": "https://cloudcertify.example.test/index",
+            "title": "政务数据协同平台",
+            "tables": [{"table_index": 1, "headers": ["任务编号", "流程发起人"], "row_count": 9}],
+            "apis": [],
+        })
+
+    async def fake_secondary_read(tid: str, tool_name: str, args: dict):
+        secondary_reads.append((tid, tool_name))
+        if tool_name == "workbench_page_profile":
+            return True, json.dumps({
+                "ok": True,
+                "url": "https://shop.yingdao.com/list/table-list",
+                "title": "订单管理 - title",
+                "tables": [{"frame_id": "main", "table_index": 1, "headers": ["订单编号", "商品名称", "金额", "状态"], "row_count": 3}],
+                "apis": [],
+            })
+        if tool_name == "workbench_list_apis":
+            return True, json.dumps({"ok": True, "apis": []})
+        if tool_name == "workbench_collect_paginated_table":
+            return True, json.dumps({
+                "ok": True,
+                "mode": "detail",
+                "source_url": "https://shop.yingdao.com/list/table-list",
+                "frame_id": "main",
+                "pages_fetched": 1,
+                "columns": ["订单编号", "商品名称", "金额", "状态"],
+                "records": prior_rows,
+                "coverage": {
+                    "status": "unknown",
+                    "reason": "FULL_SCOPE_UNVERIFIED",
+                    "channel": "ui_pagination",
+                    "traversal": "exhausted",
+                    "captured_pages": 1,
+                    "captured_rows": 3,
+                    "distinct_keys": 3,
+                    "missing_keys": 0,
+                    "duplicate_keys": 0,
+                },
+            })
+        return True, json.dumps({"ok": True})
+
+    async def fake_build(*, entry, agent, allowed_origins, collector, **_kwargs):
+        entry.planner_model = SimpleNamespace(invoke=None)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = fake_primary_read
+        collector.read_secondary_browser = fake_secondary_read
+        tools = {t.card.name: t for t in build_workbench_host_tools(collector)}
+
+        async def stream(inputs):
+            tool_allowed = entry.context_rail.tool_allowed
+            gate_checks["sql_allowed"] = bool(tool_allowed(SimpleNamespace(tool_name="workbench_query_datasets", tool_args="{}")))
+            gate_checks["temp_capture_allowed"] = bool(tool_allowed(SimpleNamespace(
+                tool_name="workbench_capture_visible_table",
+                tool_args=json.dumps({"tab_id": temp_tab}),
+            )))
+            gate_checks["primary_capture_blocked"] = not bool(tool_allowed(SimpleNamespace(
+                tool_name="workbench_capture_visible_table",
+                tool_args=json.dumps({"tab_id": primary_tab}),
+            )))
+            # Clear the synthetic negative gate probe so it does not taint Turn A's real execution verdict.
+            collector.evidence.failed_tools.discard("workbench_capture_visible_table")
+            prior_ds_id = prior_meta_holder["meta"]["dataset_id"]
+            gate_checks["query_has_dataset_hint"] = prior_ds_id in inputs.get("query", "")
+            res = json.loads(await tools["workbench_query_datasets"].invoke({
+                "datasets": {"orders": prior_ds_id},
+                "sql": "SELECT COUNT(*) AS cnt FROM orders WHERE 商品名称 = '短袖T恤'",
+                "name": "短袖T恤统计",
+            }))
+            assert res["ok"] is True and res["preview_rows"][0]["cnt"] == 2
+            yield {"type": "answer", "payload": {"content": "短袖T恤共有 2 笔订单。"}}
+
+        return SimpleNamespace(stream=stream)
+
+    async def fake_interpret(model, req, ctx, **_kwargs):
+        seen_interpret_contexts.append(ctx)
+        if mode_switch["route"] == "action":
+            return TaskIntent(route="action", goals=[Goal(kind="action", quote=req)])
+        return TaskIntent(
+            route="staged_data",
+            full_scope=True,
+            navigation=NavigationTarget(menu_path=["订单管理"], target_hint="订单管理", tab_id=temp_tab),
+            deferred_goals=[DeferredGoal(quote=req, kind="metric", metric_kind="count", group_hint="商品名称")],
+        )
+
+    async def fake_bind(model, req, staged, fresh_ctx, **_kwargs):
+        seen_bind_contexts.append(fresh_ctx)
+        return TaskIntent(
+            route="data",
+            full_scope=True,
+            sources=[BrowserRead(
+                kind="dom",
+                tab_id=temp_tab,
+                all_pages=True,
+                table_index=1,
+                required_headers=["订单编号", "商品名称", "金额", "状态"],
+                record_key="订单编号",
+            )],
+            goals=[Goal(kind="metric", quote=req, metric=Metric(metric="count", group_column="商品名称"))],
+        )
+
+    async def fake_nav(collector, nav_target, **_kwargs):
+        return True, "", {"url": "https://shop.yingdao.com/list/table-list", "already_on_target": True, "nav_start_seq": 0}
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
+    monkeypatch.setattr(wb, "interpret", fake_interpret)
+    monkeypatch.setattr(wb, "bind_data_intent", fake_bind)
+    monkeypatch.setattr(wb, "_run_guided_navigation", fake_nav)
+
+    app = FastAPI()
+    wb.register_workbench_http_routes(app)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        bind_resp = await client.post("/api/v1/genesis/workbench/sessions", json={
+            "wb_session_id": session_id,
+            "request_id": session_id,
+            "app_id": "cloudcertify",
+            "agent_id": "default-general",
+            "mode": "guided_auto",
+            "context_tab_id": primary_tab,
+        })
+        assert bind_resp.status_code == 200, bind_resp.text
+        session_instance_id = bind_resp.json()["session_instance_id"]
+
+        # Seed persisted temporary tab & prior turn full dataset (simulating restart / fresh entry)
+        wb._save_session_temp_tabs(
+            session_dir,
+            OrderedDict([(temp_tab, {
+                "origins": ["https://shop.yingdao.com"],
+                "url": "https://shop.yingdao.com/list/table-list",
+                "title": "订单管理 - title",
+            })]),
+        )
+        prior_meta, _, _ = save_dataset(
+            session_dir,
+            json.dumps(prior_rows, ensure_ascii=False),
+            name="影刀商城_订单管理",
+            source_app_id="temporary",
+            source_tab_id=temp_tab,
+            source_url="https://shop.yingdao.com/list/table-list",
+            source_kind="visible_table",
+            pages_fetched=5,
+            coverage={
+                "status": "unknown",
+                "reason": "FULL_SCOPE_UNVERIFIED",
+                "channel": "ui_pagination",
+                "traversal": "exhausted",
+                "captured_pages": 5,
+                "captured_rows": 3,
+                "distinct_keys": 3,
+                "missing_keys": 0,
+                "duplicate_keys": 0,
+            },
+        )
+        prior_meta_holder["meta"] = prior_meta
+        wb._save_last_data_context(session_dir, {
+            "app_id": "cloudcertify",
+            "source_app_id": "temporary",
+            "source_tab_id": temp_tab,
+            "source_url": "https://shop.yingdao.com/list/table-list",
+            "source_dataset_id": prior_meta["dataset_id"],
+            "rows": 3,
+            "pages": 5,
+            "available_columns": ["订单编号", "商品名称", "金额", "状态"],
+            "empty_columns": [],
+            "full_scope": True,
+        })
+
+        # Turn A: Active temporary tab + value-filter follow-up -> LLM routes to action, zero primary browser reads!
+        resp_a = await client.post("/api/v1/genesis/workbench/turn", json={
+            "wb_session_id": session_id,
+            "session_instance_id": session_instance_id,
+            "turn_request_id": "turn-a-001",
+            "app_id": "cloudcertify",
+            "agent_id": "default-general",
+            "context_tab_id": primary_tab,
+            "active_tab_id": temp_tab,
+            "mode": "guided_auto",
+            "user_prompt": "短袖T恤有多少",
+            "open_sandbox_tabs": [{"tab_id": temp_tab, "title": "订单管理 - title", "url": "https://shop.yingdao.com/list/table-list"}],
+            "page_snapshot": {"url": "https://cloudcertify.example.test/index", "title": "政务数据协同平台"},
+        })
+        assert resp_a.status_code == 200, resp_a.text
+        assert "event: turn.done" in resp_a.text, resp_a.text[-600:]
+        assert primary_reads == [], f"Primary browser must not be cold-started when active_tab is temporary: {primary_reads}"
+        assert seen_interpret_contexts[0]["active_tab"]["tab_id"] == temp_tab
+        assert seen_interpret_contexts[0]["active_tab"]["kind"] == "temporary"
+        assert seen_interpret_contexts[0]["prior_turn_summary"]["reusable_dataset_id"] == prior_meta["dataset_id"]
+        assert gate_checks == {
+            "sql_allowed": True,
+            "temp_capture_allowed": True,
+            "primary_capture_blocked": True,
+            "query_has_dataset_hint": True,
+        }
+
+        # Turn B: If LLM chooses staged_data targeting temp_tab, discovering probes temp_tab (NEVER primary_tab!)
+        mode_switch["route"] = "staged_data"
+        primary_reads.clear()
+        secondary_reads.clear()
+        resp_b = await client.post("/api/v1/genesis/workbench/turn", json={
+            "wb_session_id": session_id,
+            "session_instance_id": session_instance_id,
+            "turn_request_id": "turn-b-002",
+            "app_id": "cloudcertify",
+            "agent_id": "default-general",
+            "context_tab_id": primary_tab,
+            "active_tab_id": temp_tab,
+            "mode": "guided_auto",
+            "user_prompt": "重新统计下各商品的订单数量",
+            "open_sandbox_tabs": [{"tab_id": temp_tab, "title": "订单管理 - title", "url": "https://shop.yingdao.com/list/table-list"}],
+            "page_snapshot": {"url": "https://cloudcertify.example.test/index", "title": "政务数据协同平台"},
+        })
+        assert resp_b.status_code == 200, resp_b.text
+        assert "event: turn.done" in resp_b.text, resp_b.text[-600:]
+        assert primary_reads == [], f"staged_data targeting temp_tab must never probe primary tab: {primary_reads}"
+        assert any(tid == temp_tab and tool == "workbench_page_profile" for tid, tool in secondary_reads)
+        assert seen_bind_contexts[0]["tab"] == temp_tab
+        assert seen_bind_contexts[0]["url"] == "https://shop.yingdao.com/list/table-list"
+        assert seen_bind_contexts[0]["tables"][0]["headers"] == ["订单编号", "商品名称", "金额", "状态"]
+
+        # Turn C: Invalid active_tab_id format is rejected cleanly at admission with INVALID_WORKBENCH_REQUEST
+        bad_resp = await client.post("/api/v1/genesis/workbench/turn", json={
+            "wb_session_id": session_id,
+            "session_instance_id": session_instance_id,
+            "turn_request_id": "turn-bad-003",
+            "app_id": "cloudcertify",
+            "agent_id": "default-general",
+            "context_tab_id": primary_tab,
+            "active_tab_id": "not-a-valid-tab",
+            "mode": "guided_auto",
+            "user_prompt": "测试",
+        })
+        assert "event: turn.error" in bad_resp.text
+        assert "INVALID_WORKBENCH_REQUEST" in bad_resp.text
+
+
+

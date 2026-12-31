@@ -29,6 +29,13 @@ function readLocalState(userDataDir) {
       last_known_build_no: Number.isInteger(payload.last_known_build_no) ? payload.last_known_build_no : 0,
       last_attempt_stage: typeof payload.last_attempt_stage === 'string' ? payload.last_attempt_stage : '',
       last_failure_category: typeof payload.last_failure_category === 'string' ? payload.last_failure_category : '',
+      skipped_build_no: Number.isInteger(payload.skipped_build_no) && payload.skipped_build_no > 0 ? payload.skipped_build_no : 0,
+      snooze_until: typeof payload.snooze_until === 'string' ? payload.snooze_until : '',
+      auto_download_enabled: payload.auto_download_enabled === true,
+      install_on_quit_attempt_id: typeof payload.install_on_quit_attempt_id === 'string' ? payload.install_on_quit_attempt_id : '',
+      last_seen_changelog_build_no: Number.isInteger(payload.last_seen_changelog_build_no) && payload.last_seen_changelog_build_no > 0
+        ? payload.last_seen_changelog_build_no
+        : 0,
     };
   } catch {
     return null;
@@ -41,11 +48,23 @@ function writeLocalState(userDataDir, fs, patch) {
     last_known_build_no: 0,
     last_attempt_stage: '',
     last_failure_category: '',
+    skipped_build_no: 0,
+    snooze_until: '',
+    auto_download_enabled: false,
+    install_on_quit_attempt_id: '',
+    last_seen_changelog_build_no: 0,
   };
   const next = {
     last_known_build_no: Number.isInteger(patch.last_known_build_no) ? patch.last_known_build_no : current.last_known_build_no,
     last_attempt_stage: typeof patch.last_attempt_stage === 'string' ? patch.last_attempt_stage : current.last_attempt_stage,
     last_failure_category: typeof patch.last_failure_category === 'string' ? patch.last_failure_category : current.last_failure_category,
+    skipped_build_no: Number.isInteger(patch.skipped_build_no) && patch.skipped_build_no >= 0 ? patch.skipped_build_no : current.skipped_build_no,
+    snooze_until: typeof patch.snooze_until === 'string' ? patch.snooze_until : current.snooze_until,
+    auto_download_enabled: typeof patch.auto_download_enabled === 'boolean' ? patch.auto_download_enabled : current.auto_download_enabled,
+    install_on_quit_attempt_id: typeof patch.install_on_quit_attempt_id === 'string' ? patch.install_on_quit_attempt_id : current.install_on_quit_attempt_id,
+    last_seen_changelog_build_no: Number.isInteger(patch.last_seen_changelog_build_no) && patch.last_seen_changelog_build_no >= 0
+      ? patch.last_seen_changelog_build_no
+      : current.last_seen_changelog_build_no,
   };
   try {
     const dir = path.join(String(userDataDir), LOCAL_STATE_DIRNAME);
@@ -362,6 +381,8 @@ function createWorkpalUpdates(options = {}) {
     else if (isPortal) status = (lastCheck.decision === 'required' || lastCheck.decision === 'restricted') ? 'required' : 'available';
     else if (isDirect) status = (lastCheck.decision === 'required' || lastCheck.decision === 'restricted') ? 'required' : 'available';
     else if (isPackageManager) status = (lastCheck.decision === 'required' || lastCheck.decision === 'restricted') ? 'required' : 'available';
+    const allowSkip = (lastCheck.decision === 'optional') && (lastCheck.allow_skip !== false);
+    const serverAutoDownload = lastCheck.auto_download === true;
     return {
       status,
       decision: lastCheck.decision,
@@ -369,7 +390,9 @@ function createWorkpalUpdates(options = {}) {
       reason: lastCheck.reason,
       current: isCurrent,
       checked_at: lastCheck.checked_at,
-      deferred: Boolean(isPortal && deferred),
+      deferred: Boolean((isPortal || isDirect) && deferred),
+      allow_skip: allowSkip,
+      auto_download: serverAutoDownload,
       target: isRecovery || isWaitWindow || isContactIt ? null : lastCheck.target,
       next_check_seconds: Number.isInteger(lastCheck.next_check_seconds) ? lastCheck.next_check_seconds : null,
       deadline: typeof lastCheck.deadline === 'string' ? lastCheck.deadline : null,
@@ -565,6 +588,8 @@ function createWorkpalUpdates(options = {}) {
       const nextCheckSeconds = Number.isInteger(document.next_check_seconds) && document.next_check_seconds > 0
         ? document.next_check_seconds
         : null;
+      const allowSkipFlag = decision === 'optional' ? document.allow_skip !== false : false;
+      const autoDownloadFlag = document.auto_download === true;
       if (decision === 'current') {
         if (action !== 'none') {
           return finishWith(recoveryCheck('UPDATE_RESPONSE_INVALID'));
@@ -660,9 +685,12 @@ function createWorkpalUpdates(options = {}) {
           decision,
           action: 'use_package_manager',
           reason,
+          allow_skip: allowSkipFlag,
+          auto_download: false,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
           next_check_seconds: nextCheckSeconds,
+          deadline: typeof document.deadline === 'string' ? document.deadline : null,
           target: pmTarget,
         });
       }
@@ -671,10 +699,12 @@ function createWorkpalUpdates(options = {}) {
         if (!target || !target.metadata_ref || !decisionRef) {
           return finishWith(recoveryCheck('UPDATE_RESPONSE_INVALID'));
         }
-        return finishWith({
+        const snap = finishWith({
           decision,
           action: 'download',
           reason,
+          allow_skip: allowSkipFlag,
+          auto_download: autoDownloadFlag,
           guide_ref: '',
           checked_at: nowFn().toISOString(),
           next_check_seconds: nextCheckSeconds,
@@ -683,6 +713,21 @@ function createWorkpalUpdates(options = {}) {
           decision_ref: decisionRef,
           expires_at: typeof document.expires_at === 'string' ? document.expires_at : '',
         });
+        // 仅当用户显式开启空闲自动下载或服务端下发 auto_download=true 且未跳过该构建时，静默后台预下载
+        const local = readLocalState(userDataDir);
+        const skippedSame = local && allowSkipFlag && local.skipped_build_no === target.build_no;
+        const alreadyActive = lastAttempt && ['downloading', 'verified'].includes(lastAttempt.stage);
+        const wantBackgroundDownload = Boolean(
+          autoUpdateEnabled
+          && directBridge && typeof directBridge.download === 'function'
+          && !skippedSame
+          && !alreadyActive
+          && ((local && local.auto_download_enabled) || autoDownloadFlag)
+        );
+        if (wantBackgroundDownload) {
+          setTimeout(() => { void download(); }, 0);
+        }
+        return snap;
       }
       if (action !== 'open_portal' || !target) {
         return finishWith(recoveryCheck('UPDATE_RESPONSE_INVALID'));
@@ -691,6 +736,8 @@ function createWorkpalUpdates(options = {}) {
         decision,
         action: 'open_portal',
         reason,
+        allow_skip: allowSkipFlag,
+        auto_download: false,
         guide_ref: '',
         checked_at: nowFn().toISOString(),
         next_check_seconds: nextCheckSeconds,
@@ -732,13 +779,114 @@ function createWorkpalUpdates(options = {}) {
   }
 
   async function defer() {
-    if (lastCheck && (lastCheck.action === 'open_portal' || lastCheck.action === 'download')) {
+    if (lastCheck && (lastCheck.action === 'open_portal' || lastCheck.action === 'download' || lastCheck.action === 'use_package_manager')) {
       deferred = true;
-      writeLocalState(userDataDir, fs, { last_attempt_stage: 'deferred', last_failure_category: '' });
+      const isRequired = lastCheck.decision === 'required' || lastCheck.decision === 'restricted';
+      const snoozeMs = isRequired ? 4 * 3600 * 1000 : 24 * 3600 * 1000;
+      const until = new Date(nowFn().getTime() + snoozeMs).toISOString();
+      writeLocalState(userDataDir, fs, {
+        last_attempt_stage: 'deferred',
+        last_failure_category: '',
+        snooze_until: until,
+      });
     }
     const snap = getState();
     notify();
     return snap;
+  }
+
+  async function skipVersion(buildNo) {
+    const parsedBuild = Number(buildNo);
+    if (!Number.isInteger(parsedBuild) || parsedBuild <= 0) {
+      return { ok: false, reason: 'INVALID_BUILD_NO', state: getState() };
+    }
+    if (!lastCheck || lastCheck.decision !== 'optional' || lastCheck.allow_skip === false) {
+      return { ok: false, reason: 'SKIP_NOT_ALLOWED', state: getState() };
+    }
+    writeLocalState(userDataDir, fs, { skipped_build_no: parsedBuild, snooze_until: '' });
+    const snap = getState();
+    notify();
+    return { ok: true, reason: '', state: snap };
+  }
+
+  async function snooze(durationMs) {
+    if (!lastCheck || !lastCheck.target) {
+      return { ok: false, reason: 'NO_ACTIVE_UPDATE', state: getState() };
+    }
+    const isRequired = lastCheck.decision === 'required' || lastCheck.decision === 'restricted';
+    const maxMs = isRequired ? 4 * 3600 * 1000 : 7 * 24 * 3600 * 1000;
+    const defaultMs = isRequired ? 4 * 3600 * 1000 : 24 * 3600 * 1000;
+    const clamped = Number.isFinite(durationMs) && durationMs > 0
+      ? Math.min(Math.max(60 * 1000, Math.floor(durationMs)), maxMs)
+      : defaultMs;
+    const until = new Date(nowFn().getTime() + clamped).toISOString();
+    deferred = true;
+    writeLocalState(userDataDir, fs, { snooze_until: until, last_attempt_stage: 'deferred' });
+    const snap = getState();
+    notify();
+    return { ok: true, reason: '', state: snap };
+  }
+
+  async function setPreferences(prefs = {}) {
+    if (!prefs || typeof prefs !== 'object') {
+      return { ok: false, reason: 'INVALID_PREFERENCES', state: getState() };
+    }
+    const patch = {};
+    if (typeof prefs.autoDownload === 'boolean') {
+      patch.auto_download_enabled = prefs.autoDownload;
+    }
+    if (typeof prefs.installOnQuitAttemptId === 'string') {
+      patch.install_on_quit_attempt_id = prefs.installOnQuitAttemptId.trim().slice(0, 128);
+    }
+    if (prefs.clearSkipped === true) {
+      patch.skipped_build_no = 0;
+    }
+    if (Object.keys(patch).length > 0) {
+      writeLocalState(userDataDir, fs, patch);
+    }
+    const snap = getState();
+    notify();
+    return { ok: true, reason: '', state: snap };
+  }
+
+  async function markChangelogSeen(buildNo) {
+    const parsedBuild = Number(buildNo);
+    if (!Number.isInteger(parsedBuild) || parsedBuild <= 0) {
+      return { ok: false, reason: 'INVALID_BUILD_NO', state: getState() };
+    }
+    writeLocalState(userDataDir, fs, { last_seen_changelog_build_no: parsedBuild });
+    const snap = getState();
+    notify();
+    return { ok: true, reason: '', state: snap };
+  }
+
+  async function tryInstallOnQuit({ timeoutMs: quitTimeoutMs = 5000 } = {}) {
+    const local = readLocalState(userDataDir);
+    const pendingAttemptId = local && typeof local.install_on_quit_attempt_id === 'string'
+      ? local.install_on_quit_attempt_id.trim()
+      : '';
+    if (!pendingAttemptId || !autoUpdateEnabled || !directBridge || typeof directBridge.install !== 'function') {
+      return { attempted: false, ok: false, reason: 'NO_PENDING_QUIT_INSTALL' };
+    }
+    const persisted = readAttempt(pendingAttemptId);
+    if (!persisted || persisted.stage !== 'verified') {
+      writeLocalState(userDataDir, fs, { install_on_quit_attempt_id: '' });
+      return { attempted: false, ok: false, reason: 'ATTEMPT_NOT_READY' };
+    }
+    // 清空退出安装标记，避免反复死循环
+    writeLocalState(userDataDir, fs, { install_on_quit_attempt_id: '' });
+    if (!lastAttempt || lastAttempt.attempt_id !== pendingAttemptId) {
+      lastAttempt = { attempt_id: pendingAttemptId, stage: 'verified', failure_category: '' };
+    }
+    try {
+      const result = await Promise.race([
+        install(pendingAttemptId, { onQuit: true }),
+        new Promise(resolve => setTimeout(() => resolve({ ok: false, reason: 'QUIT_INSTALL_TIMEOUT' }), quitTimeoutMs)),
+      ]);
+      return { attempted: true, ok: Boolean(result && result.ok), reason: (result && result.reason) || '' };
+    } catch {
+      return { attempted: true, ok: false, reason: 'QUIT_INSTALL_FAILED' };
+    }
   }
 
   async function download() {
@@ -879,7 +1027,7 @@ function createWorkpalUpdates(options = {}) {
     }
   }
 
-  async function install(attemptId) {
+  async function install(attemptId, options = {}) {
     if (!directBridge || typeof directBridge.install !== 'function' || !autoUpdateEnabled) {
       return { ok: false, reason: 'UPDATE_PATH_UNSUPPORTED', state: getState() };
     }
@@ -917,6 +1065,7 @@ function createWorkpalUpdates(options = {}) {
         apiBaseUrl,
         installedBuildNo: Number(persisted.from_build_no),
         authToken,
+        onQuit: Boolean(options && options.onQuit),
       });
       const updated = readAttempt(attemptId);
       lastAttempt = {
@@ -1038,6 +1187,11 @@ function createWorkpalUpdates(options = {}) {
     openPortal,
     openRecovery,
     defer,
+    skipVersion,
+    snooze,
+    setPreferences,
+    markChangelogSeen,
+    tryInstallOnQuit,
     download,
     install,
     cancel,

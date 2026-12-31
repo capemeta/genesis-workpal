@@ -393,6 +393,7 @@ generated: true
 | [B_20261208_1919_current_page_trend_closure](workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](../designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261210_1700_packaged_workbench_runtime_502](workbench/B_20261210_1700_packaged_workbench_runtime_502.md) | B | 打包安装版工作台高级运行时 HTTP 502 | caoshouling | 无独立 D：工作台高级运行时既有环回 HTTP 代理契约不变，补齐打包启动链路注入的开关。 |
 | [B_20261221_0655_workbench-scope-and-recovery](workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [B_20261231_0915_workbench-pagination-resume](jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md) | B | 工作台标准分页目标校验、末页判断与跨标签页续采 | caoshouling | 无独立 D：依据用户确认的故障修复范围直接实施，沿用工作台会话数据集契约。 |
 
 <a id="module-jiuwenswarm-channels-desktop-office_addins"></a>
 
@@ -739,6 +740,7 @@ generated: true
 | [B_20261210_1114_workbench_execution_timeline_outcome](workbench/B_20261210_1114_workbench_execution_timeline_outcome.md) | B | 工作台执行详情裁切与回合状态误判 | caoshouling | 无独立 D：沿用工作台回合终态事件与对话抽屉布局，修正前端呈现。 |
 | [B_20261210_1200_workbench_turn_notifications_and_image_attachments](workbench/B_20261210_1200_workbench_turn_notifications_and_image_attachments.md) | B | 工作台隐藏时的回合结果提示与图片附件按需识别 | caoshouling | 无独立 D：沿用工作台回合终态、历史附件和通用 Toast，调整图片识别调用时机与输入区生命周期。 |
 | [B_20261217_0843_workbench_app_open_feedback](workbench/B_20261217_0843_workbench_app_open_feedback.md) | B | 应用中心应用打开慢且重复点击会开出两个标签 | caoshouling | 无独立 D：沿用现有工作台标签实例与打开模式，仅修正前端打开反馈和并发去重，不改变目录认证与原生打开契约。 |
+| [B_20261231_0915_workbench-pagination-resume](jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md) | B | 工作台标准分页目标校验、末页判断与跨标签页续采 | caoshouling | 无独立 D：依据用户确认的故障修复范围直接实施，沿用工作台会话数据集契约。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-i18n-locales"></a>
 
@@ -997,6 +999,7 @@ generated: true
 | [B_20261210_1056_workbench_opened_tab_interaction](workbench/B_20261210_1056_workbench_opened_tab_interaction.md) | B | 工作台聊天打开应用后浏览器操作落在起始标签 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](../designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
 | [B_20261210_1200_workbench_turn_notifications_and_image_attachments](workbench/B_20261210_1200_workbench_turn_notifications_and_image_attachments.md) | B | 工作台隐藏时的回合结果提示与图片附件按需识别 | caoshouling | 无独立 D：沿用工作台回合终态、历史附件和通用 Toast，调整图片识别调用时机与输入区生命周期。 |
 | [B_20261221_0655_workbench-scope-and-recovery](workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [B_20261231_0915_workbench-pagination-resume](jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md) | B | 工作台标准分页目标校验、末页判断与跨标签页续采 | caoshouling | 无独立 D：依据用户确认的故障修复范围直接实施，沿用工作台会话数据集契约。 |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 

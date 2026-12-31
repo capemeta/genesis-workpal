@@ -535,9 +535,12 @@ async def collect_browser_source(
         or source.record_key and proof.get("key_path") != source.record_key
     ):
         raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
+    expected_app_id = collector.read_target_tabs.get(source.tab_id)
+    if expected_app_id == "":
+        expected_app_id = "temporary"
     if (
         metadata.get("source_tab_id") != source.tab_id
-        or metadata.get("source_app_id") != collector.read_target_tabs.get(source.tab_id)
+        or metadata.get("source_app_id") != expected_app_id
     ):
         raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "来源已变化")
     return result
@@ -665,14 +668,33 @@ async def execute_data(
     for source in intent.sources:
         if isinstance(source, ReuseRead):
             meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, source.dataset_id)
-            if meta.get("source_app_id") and meta.get("source_app_id") != collector.app_id:
-                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "数据集来源的应用权限已变化")
+            meta_app = str(meta.get("source_app_id") or "").strip()
+            meta_tab = str(meta.get("source_tab_id") or "").strip()
             src_url = str(meta.get("source_url") or "").strip()
-            if src_url and collector.allowed_origins:
-                parsed = urlsplit(src_url)
-                origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
-                if origin and origin not in collector.allowed_origins:
+            parsed = urlsplit(src_url) if src_url else None
+            origin = (
+                f"{parsed.scheme}://{parsed.netloc}".lower()
+                if parsed and parsed.scheme and parsed.netloc
+                else ""
+            )
+            if meta_app == "temporary":
+                temp_origins = (
+                    collector.temporary_tab_origins.get(meta_tab)
+                    if meta_tab
+                    else [o for origins in collector.temporary_tab_origins.values() for o in origins]
+                )
+                allowed_temp = {str(o).lower() for o in (temp_origins or []) if o}
+                if not allowed_temp or (origin and origin not in allowed_temp):
                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "数据集来源的应用权限已变化")
+            elif meta_app and meta_app != collector.app_id:
+                linked_origins = {str(o).lower() for o in (collector.read_targets.get(meta_app) or []) if o}
+                if not linked_origins or (origin and origin not in linked_origins):
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "数据集来源的应用权限已变化")
+            elif origin and collector.allowed_origins:
+                primary_origins = {str(o).lower() for o in collector.allowed_origins if o}
+                if origin not in primary_origins:
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "数据集来源的应用权限已变化")
+            await collector.require_dataset_sources([source.dataset_id])
             collector.evidence.sources[source.dataset_id] = meta
             if isinstance(meta.get("total_records"), int):
                 collected_total += meta["total_records"]

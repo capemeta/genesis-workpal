@@ -32,6 +32,35 @@ _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
 _WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
 _SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
+_JIEBA_WARMUP_LOCK = Lock()
+_JIEBA_WARMUP_STARTED = False
+
+
+def _schedule_tokenizer_warmup() -> None:
+    """Warm jieba's prefix dictionary on a background daemon thread once.
+
+    Without warmup, the very first local memory ``/v1/search`` loads
+    ``jieba.cache`` synchronously on the user's first turn (~500-900ms).
+    """
+    global _JIEBA_WARMUP_STARTED
+    with _JIEBA_WARMUP_LOCK:
+        if _JIEBA_WARMUP_STARTED:
+            return
+        _JIEBA_WARMUP_STARTED = True
+
+    def _warm() -> None:
+        try:
+            import jieba
+
+            jieba.initialize()
+        except Exception as exc:  # noqa: BLE001 - Warmup is strictly best-effort.
+            logger.debug("Managed memory tokenizer warmup skipped (%s)", type(exc).__name__)
+
+    try:
+        Thread(target=_warm, name="managed-memory-jieba-warmup", daemon=True).start()
+    except Exception:  # noqa: BLE001
+        with _JIEBA_WARMUP_LOCK:
+            _JIEBA_WARMUP_STARTED = False
 
 
 def _memory_root() -> Path:
@@ -606,6 +635,7 @@ class ManagedMemoryHttp:
             httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
             thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
             thread.start()
+            _schedule_tokenizer_warmup()
             self._portal_endpoint = _try_publish_portal_endpoint(httpd.server_port)
             return _Listener(server, httpd, thread, key, org, user, inherits,
                              published_defaults)

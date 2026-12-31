@@ -206,7 +206,6 @@ import {
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
 import { isTeamRosterToolName } from './teamRosterTools';
-import { registerPendingGovernanceReceipt } from '../genesis/governance/receiptTracker';
 import { notifyGovernanceRefreshNeeded } from '../genesis/governance/governanceStatus';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
@@ -4854,12 +4853,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
           const existing = messages.find((m) => m.id === messageId);
           if (existing) {
-            const govHandleExisting = typeof (payload as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string'
-              ? String((payload as { governance_receipt_handle?: unknown }).governance_receipt_handle)
-              : '';
-            if (govHandleExisting) {
-              registerPendingGovernanceReceipt('main_chat', messageId, govHandleExisting, { scopeId: sessionId });
-            }
             if (existing.content === content) {
               useChatStore.getState().updateMessage(sessionId, messageId, {
                 isStreaming: false,
@@ -4915,12 +4908,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
                 preferredSegmentId || streamId
               );
               if (rewriteId) {
-                const govHandle = typeof (payload as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string'
-                  ? String((payload as { governance_receipt_handle?: unknown }).governance_receipt_handle)
-                  : '';
-                if (govHandle) {
-                  registerPendingGovernanceReceipt('main_chat', rewriteId, govHandle, { scopeId: sessionId });
-                }
                 useChatStore.getState().updateMessage(sessionId, rewriteId, {
                   content,
                   isStreaming: false,
@@ -4934,12 +4921,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               return;
             }
             const finalMsgId = prefixedMessageId('msg-final-');
-            const govHandleSplit = typeof (payload as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string'
-              ? String((payload as { governance_receipt_handle?: unknown }).governance_receipt_handle)
-              : '';
-            if (govHandleSplit) {
-              registerPendingGovernanceReceipt('main_chat', finalMsgId, govHandleSplit, { scopeId: sessionId });
-            }
             useChatStore.getState().addMessage(sessionId, {
               id: finalMsgId,
               role: 'assistant',
@@ -4957,13 +4938,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 定时任务推送的终稿不要并进历史里较早的助手气泡：执行中途拉过半截
           // 历史时，findAssistantSegmentIdForFinal 可能改到上面某条，页面底部仍
           // 像「没出结果」，一刷新才按完整历史排对。
-          const govHandleFinal = typeof (payload as { governance_receipt_handle?: unknown }).governance_receipt_handle === 'string'
-            ? String((payload as { governance_receipt_handle?: unknown }).governance_receipt_handle)
-            : '';
-          const registerMainChatReceipt = (targetMsgId: string) => {
-            if (!govHandleFinal || !targetMsgId) return;
-            registerPendingGovernanceReceipt('main_chat', targetMsgId, govHandleFinal, { scopeId: sessionId });
-          };
           if (!cronMeta) {
             const rewriteId = findAssistantSegmentIdForFinal(
               messages,
@@ -4971,7 +4945,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               preferredSegmentId || streamId
             );
             if (rewriteId) {
-              registerMainChatReceipt(rewriteId);
               useChatStore.getState().updateMessage(sessionId, rewriteId, {
                 content,
                 isStreaming: false,
@@ -4986,7 +4959,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           const last = messages[messages.length - 1];
           if (last?.role === 'assistant' && last.content === content) {
-            registerMainChatReceipt(last.id);
             useChatStore.getState().updateMessage(sessionId, last.id, {
               isStreaming: false,
               completedAt: completedAtIso,
@@ -4994,7 +4966,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             });
             return;
           }
-          registerMainChatReceipt(messageId);
           useChatStore.getState().addMessage(sessionId, {
             id: messageId,
             role: 'assistant',

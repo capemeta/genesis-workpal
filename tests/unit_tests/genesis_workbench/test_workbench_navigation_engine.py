@@ -1654,3 +1654,72 @@ async def test_p1_contrast_boundaries_badges_cjk_pii_and_deferred_alias():
         expected_fingerprint=NavFingerprint.from_candidate(dup_b),
     ).navigate(["明细"])
     assert res_drift.ok is False and res_drift.meta["failure_class"] == FailureClass.FINGERPRINT_DRIFT.value
+
+
+async def test_false_positive_medium_landing_without_transition_falls_back_to_goto_or_rejects():
+    """Clicking a link with known href_path that only toggles sidebar active CSS on /index must NOT pass as medium."""
+    leaf = _candidate("main:2", "证明申请", kind="link", href_path="/staging/proofApply", region="sidebar")
+    medium_only = {"signals": [{"name": "active_menu", "strength": "medium"}], "contradictions": [], "url": f"{ORIGIN}/index"}
+
+    # 1. Click returns ok=True with zero page transition + verify only sees active_menu (medium) -> auto fallback to goto -> strong!
+    prim_recover = FakePrimitives(
+        [_scan(1, [leaf])],
+        acts=[
+            {
+                "ok": True,
+                "via": "click",
+                "url": f"{ORIGIN}/index",
+                "effect": {"url_changed": False, "doc_replaced": False, "expanded_changed": True, "new_list_api_count": 0},
+            },
+            {
+                "ok": True,
+                "via": "goto",
+                "url": f"{ORIGIN}/staging/proofApply",
+                "effect": {"url_changed": True, "doc_replaced": True, "new_list_api_count": 1},
+            },
+        ],
+        verifies=[medium_only, STRONG],
+    )
+    res_recover = await NavigationEngine(prim_recover).navigate(["证明申请"])
+    assert res_recover.ok is True
+    assert res_recover.meta["landing"] == "strong"
+    assert res_recover.meta["via_click"] is False
+    assert [call[2] for call in prim_recover.calls if call[0] == "act"] == ["click", "goto"]
+
+    # 2. If goto ALSO fails to transition and stays on medium -> reject with LANDING_UNCONFIRMED (never reload /index!).
+    prim_stuck = FakePrimitives(
+        [_scan(1, [leaf])],
+        acts=[
+            {
+                "ok": True,
+                "via": "click",
+                "url": f"{ORIGIN}/index",
+                "effect": {"url_changed": False, "doc_replaced": False, "new_list_api_count": 0},
+            },
+            {
+                "ok": True,
+                "via": "goto",
+                "url": f"{ORIGIN}/index",
+                "effect": {"url_changed": False, "doc_replaced": False, "new_list_api_count": 0},
+            },
+        ],
+        verifies=[medium_only, medium_only],
+    )
+    res_stuck = await NavigationEngine(prim_stuck).navigate(["证明申请"])
+    assert res_stuck.ok is False
+    assert res_stuck.meta["failure_class"] == FailureClass.LANDING_MISMATCH.value
+    assert res_stuck.meta["error"] == "LANDING_UNCONFIRMED"
+
+    # 3. NAVIGATION_NO_EFFECT on a leaf with known href_path must require 'strong' (URL match) for already_on_target.
+    prim_no_effect = FakePrimitives(
+        [_scan(1, [leaf])],
+        acts=[
+            {"ok": False, "error": "NAVIGATION_NO_EFFECT", "url": f"{ORIGIN}/index"},
+            {"ok": False, "error": "NAVIGATION_NO_EFFECT", "url": f"{ORIGIN}/index"},
+        ],
+        verifies=[medium_only],
+    )
+    res_no_effect = await NavigationEngine(prim_no_effect).navigate(["证明申请"])
+    assert res_no_effect.ok is False
+    assert res_no_effect.meta["failure_class"] == FailureClass.NO_EFFECT.value
+

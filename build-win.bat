@@ -4,7 +4,10 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ==================================================
-echo   genesis WorkPal - Windows Installer Builder
+echo   genesis WorkPal - Windows Installer Builder [DEV ONLY]
+echo   [NOTICE] Local debug build only - no WorkPal update identity.
+echo   [NOTICE] For Admin upload / release / auto-update, use:
+echo            build-win-release.bat
 echo ==================================================
 echo.
 

@@ -296,6 +296,102 @@ async def test_runtime_http_revalidates_policy_and_refuses_unverified_steps(tmp_
         assert (await client.get(f"{API}/runs/{run_id}", params=context)).status_code == 404
 
 
+@pytest.mark.parametrize("state", ["live", "project", "closed", "changed", "same-origin-other"])
+async def test_runtime_http_resume_binds_original_sandbox_and_stops_failed_pager(tmp_path, monkeypatch, state):
+    from jiuwenswarm.genesis_workbench.datasets import load_dataset
+    from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
+
+    f = runtime_fixture(tmp_path, monkeypatch)
+    origin = "https://reports.example.test"
+    observations = []
+
+    async def read(tab, tool, args):
+        assert tab == TAB_B and tool == "workbench_collect_paginated_table"
+        assert args["record_key"] == "id" and args["table_index"] == 2
+        assert args["max_pages"] == 4 and args["max_records"] == 7
+        if state == "project":
+            assert args["mode"] == "project" and args["columns"] == ["amount"]
+        f.calls.append(tab)
+        resumed = "resume_state" in args
+        if resumed:
+            assert args["resume_state"]["captured_rows"] == 1
+            assert args["resume_state"]["scope_digest"] == "c" * 64
+        count = 2 if resumed else 1
+        return True, json.dumps({
+            "ok": True, "mode": args["mode"], "source_url": origin + "/reports", "frame_id": "main",
+            "pages_fetched": count, "columns": ["amount", "id"] if state == "project" else ["id"],
+            "records": [{"id": str(count), "amount": "5"} if state == "project" else {"id": str(count)}],
+            **({"resumed_from_pages": 1} if resumed else {"resume_checkpoint": {
+                "captured_pages": 1, "captured_rows": 1, "canonical_url": origin + "/reports",
+                "last_page_fingerprint": "a" * 64, "scope_digest": "c" * 64,
+            }}),
+            "coverage": {
+                "captured_pages": count, "captured_rows": count, "channel": "ui_pagination",
+                "status": "unknown" if resumed else "partial",
+                "traversal": "exhausted" if resumed else "interrupted",
+                "reason": "FULL_SCOPE_UNVERIFIED" if resumed else "WORKBENCH_TARGET_UNVERIFIED",
+            },
+        })
+
+    async def build(*, entry, agent, allowed_origins, collector):
+        collector.browser_snapshot_available = True
+        collector.read_secondary_browser = read
+
+        async def stream(inputs):
+            if not observations:
+                entry.session_temporary_tabs[TAB_B] = {"origins": [origin]}
+                collector.temporary_tab_origins[TAB_B] = [origin]
+                collector.read_target_tabs[TAB_B] = ""
+                tool = next(item for item in build_workbench_host_tools(collector)
+                            if item.card.name == "workbench_capture_visible_table")
+                args = {"tab_id": TAB_B, "dataset_name": "reports", "collect_all_pages": True,
+                        "table_index": 2, "record_key": "id", "max_pages": 4, "max_records": 7}
+                if state == "project":
+                    args.update(mode="project", columns=["amount"])
+                first, duplicate = await asyncio.gather(tool.invoke(args), tool.invoke(args))
+                observations.append(json.loads(first)["dataset_id"])
+                assert json.loads(duplicate)["retryable"] is False
+                yield {"type": "tool", "payload": {}}
+                pytest.fail("The agent must stop after a paused pager")
+            else:
+                assert not entry.context_rail.tool_allowed(SimpleNamespace(tool_name="browser_click"))
+                assert entry.context_rail.tool_allowed(SimpleNamespace(tool_name="workbench_render_chart"))
+                intent = collector.evidence.intent
+                collector.evidence.intent = None
+                try:
+                    assert not entry.context_rail.tool_allowed(SimpleNamespace(tool_name="browser_click"))
+                finally:
+                    collector.evidence.intent = intent
+                ds_id = next(iter(collector.evidence.sources))
+                assert ds_id in inputs["query"] and collector.can_deliver_observed_review
+                observations.append(list(load_dataset(entry.session_dir, ds_id)[1]))
+                yield {"type": "answer", "payload": {"content": "Observed two pages"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(f.bridge, "_build_deep_agent", build)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f.app), base_url="http://localhost") as client:
+        context = await bind(client)
+        payload = {**context, "user_prompt": "Read all records", "turn_request_id": "first-page"}
+        paused = await client.post(API + "/turn", json=payload)
+        assert "event: turn.incomplete" in paused.text and "resume_collection" in paused.text, paused.text
+        assert TAB_B in paused.text and f.calls == [TAB_B]
+        source = {"tab_id": TAB_C if state == "same-origin-other" else TAB_B, "title": "Reports",
+                  "url": "https://changed.example.test" if state == "changed" else origin + "/reports"}
+        resumed = await client.post(API + "/turn", json={
+            **payload, "turn_request_id": "next-page", "resume_on_current_page": True,
+            "resume_dataset_id": observations[0], "open_sandbox_tabs": [] if state == "closed" else [source],
+        })
+        if state in {"live", "project"}:
+            expected = [{"id": "1"}, {"id": "2"}]
+            if state == "project":
+                expected = [{"id": "1", "amount": "5"}, {"id": "2", "amount": "5"}]
+            assert observations[1:] == [expected], resumed.text
+            assert f.calls == [TAB_B, TAB_B] and "event: turn.done" in resumed.text, resumed.text
+        else:
+            assert "COLLECTION_SCOPE_MISMATCH" in resumed.text and f.calls == [TAB_B], resumed.text
+
+
 async def test_runtime_http_turn_retries_and_history_use_server_evidence(tmp_path, monkeypatch):
     from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
 
@@ -746,6 +842,7 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
                 })
                 assert len(saved_cards) == 2, (saved_cards, observed.text)
                 assert saved_cards[0]["coverage"]["status"] != "complete"
+                assert saved_cards[0]["coverage"]["traversal"] == "unknown"
                 assert saved_cards[1] == [{"code": "A", "note": "A1"}, {"code": "B", "note": None},
                                           {"code": "C", "note": "C1"}]
                 assert "event: turn.incomplete" in observed.text and "event: turn.done" not in observed.text
@@ -3323,7 +3420,7 @@ def test_p52_history_does_not_persist_confirmation_or_draft_material(tmp_path):
                  "taskPlan": {"token": "secret-2"}, "verificationCandidate": {"url": "secret-3"}}]
     history_store.save_session_snapshot(wb_session_id="wb_history_safe", app_id=APP, app_name="App", owner_key="operator-a",
                                         base_dir=tmp_path, messages=messages)
-    saved, = tmp_path.rglob("messages.json")
+    saved, = tmp_path.rglob("messages.jsonl")
     assert "secret-" not in saved.read_text(encoding="utf8")
 
 
@@ -3692,6 +3789,92 @@ async def test_p58_bound_query_executes_once_and_never_injects_filters(tmp_path,
         assert (await client.post(API + "/runs", json=request)).status_code == 202
         assert (await client.post(API + "/runs", json={**request, "params": {"q": "足球"}})).status_code == 409
         assert fixture.calls == [ORIGIN + "/orders?q=%E7%AF%AE%E7%90%83%26team%3Dall%231"]
+
+
+async def test_collection_review_notice_chromium(tmp_path, monkeypatch):
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+    from jiuwenswarm.genesis_workbench.sql_query import query_datasets
+    from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
+
+    chrome = os.environ.get("WORKPAL_TEST_CHROMIUM")
+    front = Path(__file__).resolve().parents[3] / "jiuwenswarm/channels/web/frontend"
+    if not chrome or not (front / "node_modules/esbuild").is_dir():
+        pytest.skip("Set WORKPAL_TEST_CHROMIUM and install frontend dependencies")
+    playwright = pytest.importorskip("playwright.async_api")
+    if os.name == "nt":
+        (Path(os.environ["USERPROFILE"]) / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+    fixture = runtime_fixture(tmp_path, monkeypatch)
+    script = """
+      require('esbuild').buildSync({stdin:{contents:`
+        import {createRoot} from 'react-dom/client';
+        import {WorkbenchCollectionCard} from './src/genesis/workbench/WorkbenchCollectionCard';
+        import {WorkbenchReviewNotice} from './src/genesis/workbench/WorkbenchReviewNotice';
+        import {resolveWorkbenchReviewNotice} from './src/genesis/workbench/workbenchUxHelpers';
+        import i18n from './src/i18n';
+        const root = createRoot(document.querySelector('main'));
+        window.renderCards = async ({cards, timeline, language}) => {
+          await i18n.changeLanguage(language);
+          const t = i18n.t.bind(i18n);
+          const notice = resolveWorkbenchReviewNotice({
+            role:'assistant', content:'', turnOutcome:'observed', collections:cards, timeline,
+          });
+          root.render(<>{cards.map(item =>
+            <WorkbenchCollectionCard key={item.dataset_id} item={item} t={t} history={false}
+              onDraft={() => {throw Error('unexpected draft')}}/>)}
+            {notice && <WorkbenchReviewNotice notice={notice}/>}</>);
+        };
+      `,resolveDir:process.cwd(),loader:'tsx'},bundle:true,jsx:'automatic',platform:'browser',
+      define:{'import.meta.env':'{}'},outfile:process.argv[1]});
+    """
+    bundle = tmp_path / "review.js"
+    subprocess.run(["node", "-e", script, str(bundle)], cwd=front, check=True, timeout=45)
+    async with playwright.async_playwright() as pw, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=fixture.app), base_url="http://localhost",
+    ) as client:
+        ctx = await bind(client)
+        directory = fixture.bridge.execution.authorize(ctx["wb_session_id"], ctx["session_instance_id"]).directory
+        meta, _, _ = save_dataset(
+            directory, json.dumps([{"id": str(i), "item": "A"} for i in range(45)]), name="Orders",
+            source_kind="visible_table", source_app_id=APP, source_url=ORIGIN + "/orders", pages_fetched=5,
+            coverage={"channel": "ui_pagination", "status": "unknown", "captured_pages": 5, "captured_rows": 45,
+                      "traversal": "exhausted", "reason": "FULL_SCOPE_UNVERIFIED"},
+        )
+        cards = []
+        collector = WorkbenchTurnEventCollector(
+            directory, APP, "Orders", "guided_auto", runtime_permissions=frozenset({"read_api_data", "read_attachment"}),
+            emit=lambda event, payload: cards.append(payload) if event == "ui.collection" else None,
+        )
+        collector.emit_collection(meta, required_full=True)
+        source = meta["dataset_id"]
+        for index in range(4):
+            result = query_datasets(directory, {"orders": source}, "SELECT id, item FROM orders", f"Result {index}")
+            collector.note_calculation(result, terminal=False)
+            source = result["dataset_id"]
+        assert len(cards) == 5 and collector.can_deliver_observed_review
+        assert all(c["coverage"]["observed_calculation"] for c in cards[1:])
+        assert not any(c["coverage"].get("snapshot_verified") for c in cards)
+        browser = await pw.chromium.launch(executable_path=chrome)
+        try:
+            page = await browser.new_page(viewport={"width": 360, "height": 780})
+            page.set_default_timeout(5000)
+            await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<main></main>"))
+            await page.goto("http://localhost/")
+            await page.add_style_tag(path=str(front / "src/genesis/workbench/workbench.css"))
+            await page.add_script_tag(path=str(bundle))
+            for language, timeline, phrase in [
+                ("zh", [{"status": "error"}, {"status": "done"}], "正式使用前建议复核关键数据"),
+                ("en", [], "Please review key figures"),
+            ]:
+                await page.evaluate("data => window.renderCards(data)", {
+                    "cards": cards, "timeline": timeline, "language": language,
+                })
+                await page.get_by_role("note").filter(has_text=phrase).wait_for()
+                assert await page.locator(".gwb-review-notice--subtle").count() == 1
+                assert await page.locator(".gwb-collection-card--complete").count() == 5
+                assert await page.locator('input[type="file"], .gwb-review-notice--caution, button').count() == 0
+                assert "45" in await page.locator("main").inner_text()
+        finally:
+            await browser.close()
 
 
 async def test_p59_chromium_editor_roundtrip_registered_api(tmp_path, monkeypatch):

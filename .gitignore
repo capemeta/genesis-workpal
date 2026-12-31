@@ -45,6 +45,9 @@ pnpm-debug.log*
 .env.local
 .env.*.local
 !.env.example
+packaging/*.local.json
+packaging/profiles/
+packaging/keys/
 
 # Apple code signing & notarization secrets — NEVER commit (contains private keys!)
 *.p12

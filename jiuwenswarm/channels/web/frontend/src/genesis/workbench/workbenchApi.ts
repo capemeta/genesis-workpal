@@ -21,12 +21,14 @@ import type {
   WorkbenchExcelArtifact,
   WorkbenchExecMode,
   WorkbenchExpertDraft,
+  WorkbenchMessagePatchOperation,
   WorkbenchObservedRecipe,
   WorkbenchObservedRecipeCandidate,
   WorkbenchParsedAttachment,
   WorkbenchPreferences,
   WorkbenchReportRef,
   WorkbenchSessionDetailResponse,
+  WorkbenchSessionPatchResponse,
   WorkbenchSessionsPageResponse,
   WorkbenchSessionSummary,
   WorkbenchSkillCreatorHandoffResponse,
@@ -153,16 +155,6 @@ async function requestAutomationJson<T>(
   return requestFullUrlJson<T>(buildAutomationUrl(subpath), init);
 }
 
-const _RECEIPT_TERMINAL_REJECT_CODES = new Set([
-  'INVALID_RESULT',
-  'AUTH_EXPIRED',
-  'RECEIPT_HANDLE_INVALID',
-  'RECEIPT_HANDLE_EXPIRED',
-  'RECEIPT_CONFLICT',
-  'WINDOW_MISMATCH',
-  'NOT_DELIVERABLE',
-]);
-
 async function sleepBounded(ms: number, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return false;
   return new Promise((resolve) => {
@@ -176,50 +168,6 @@ async function sleepBounded(ms: number, signal?: AbortSignal): Promise<boolean> 
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
-}
-
-export async function reportGovernanceReceipt(
-  receiptHandle: string,
-  result: 'rendered' | 'failed',
-  options?: { signal?: AbortSignal; maxRetries?: number; retryDelayMs?: number },
-): Promise<boolean> {
-  if (!receiptHandle) return false;
-  const maxRetries = Math.min(2, Math.max(0, options?.maxRetries ?? 2));
-  const retryDelayMs = Math.min(1000, Math.max(50, options?.retryDelayMs ?? 300));
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (options?.signal?.aborted) return false;
-    try {
-      const resp = await fetch('/api/genesis/governance/receipt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ receipt_handle: receiptHandle, result }),
-        signal: options?.signal,
-      });
-      if (resp.ok) {
-        const data = (await resp.json().catch(() => null)) as {
-          ok?: unknown;
-          result?: unknown;
-          code?: unknown;
-        } | null;
-        if (data?.ok === true && data?.result === result) {
-          return true;
-        }
-        const code = typeof data?.code === 'string' ? data.code : '';
-        if (_RECEIPT_TERMINAL_REJECT_CODES.has(code)) {
-          return false;
-        }
-      } else if (resp.status >= 400 && resp.status < 500) {
-        return false;
-      }
-    } catch {
-      if (options?.signal?.aborted) return false;
-    }
-    if (attempt < maxRetries) {
-      const waited = await sleepBounded(Math.min(1000, retryDelayMs * (attempt + 1)), options?.signal);
-      if (!waited) return false;
-    }
-  }
-  return false;
 }
 
 export async function beginGovernanceAppOpen(appId: string, signal?: AbortSignal): Promise<string> {
@@ -482,12 +430,45 @@ export async function updateWorkbenchSessionMetaApi(
 
 export async function fetchWorkbenchSessionDetailApi(
   wbSessionId: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; limit?: number; beforeSeq?: number },
 ): Promise<WorkbenchSessionDetailResponse> {
-  return requestJson<WorkbenchSessionDetailResponse>(`/sessions/${encodeURIComponent(wbSessionId)}`, {
-    method: 'GET',
-    signal: options?.signal,
-  });
+  const params = new URLSearchParams();
+  if (typeof options?.limit === 'number' && options.limit > 0) {
+    params.set('limit', String(Math.floor(options.limit)));
+  }
+  if (typeof options?.beforeSeq === 'number' && options.beforeSeq > 0) {
+    params.set('before_seq', String(Math.floor(options.beforeSeq)));
+  }
+  const query = params.toString();
+  return requestJson<WorkbenchSessionDetailResponse>(
+    `/sessions/${encodeURIComponent(wbSessionId)}${query ? `?${query}` : ''}`,
+    {
+      method: 'GET',
+      signal: options?.signal,
+    },
+  );
+}
+
+export async function patchWorkbenchSessionMessagesApi(
+  wbSessionId: string,
+  payload: {
+    app_id: string;
+    app_name?: string;
+    agent_id?: string;
+    agent_name?: string;
+    title?: string;
+    referenced_apps?: Array<{ app_id: string; title: string }>;
+    operations: WorkbenchMessagePatchOperation[];
+    session_instance_id?: string;
+  },
+): Promise<WorkbenchSessionPatchResponse> {
+  return requestJson<WorkbenchSessionPatchResponse>(
+    `/sessions/${encodeURIComponent(wbSessionId)}/messages/patch`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function saveWorkbenchSessionSnapshotApi(
@@ -1871,6 +1852,7 @@ export async function streamWorkbenchRuntimeTurnApi(
     mentioned_apps?: Array<{ app_id: string; title: string }>;
     open_tabs?: Array<{ tab_id: string; app_id: string; title: string; url?: string }>;
     open_sandbox_tabs?: Array<{ tab_id: string; title: string; url?: string }>;
+    active_tab_id?: string;
     attachments?: WorkbenchParsedAttachment[];
   },
   onFrame: (frame: WorkbenchRuntimeSseFrame) => void,

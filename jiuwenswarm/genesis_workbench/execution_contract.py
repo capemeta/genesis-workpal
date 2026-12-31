@@ -173,7 +173,7 @@ def permitted_tools(
         allowed.update({"workbench_inspect_dataset", "workbench_list_datasets"})
         if allow_tab_delegation:
             allowed.add("workbench_delegate_tab_task")
-    if route == "action" and allow_external_data_tools:
+    if (route is None or route == "action") and allow_external_data_tools:
         if "read_api_data" in permissions:
             allowed.add("workbench_capture_api_dataset")
         if "inspect_page" in permissions:

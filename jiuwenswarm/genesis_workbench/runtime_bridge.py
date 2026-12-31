@@ -58,8 +58,10 @@ from jiuwenswarm.genesis_workbench.assistants.runtime_snapshot_adapter import (
 )
 from jiuwenswarm.genesis_workbench.automation_skill_storage import compiled_skill_root, list_workbench_compiled_skills
 from jiuwenswarm.genesis_workbench.datasets import (
+    ReadResult,
     dataset_browser_sources,
     discover_nested_scalar_paths,
+    is_exhausted_observed_api_capture,
     load_dataset,
     save_dataset,
     sensitive_field,
@@ -69,9 +71,8 @@ from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.execution_contract import RunRequirements, permitted_tools
 from jiuwenswarm.genesis_workbench.file_parser import is_ocr_image
 from jiuwenswarm.genesis_workbench.history_store import (
-    claim_desktop,
+    append_turn_anchor_message,
     claim_execution,
-    claim_session_activity,
     ensure_session_binding,
     load_owned_continuation_history_turns,
     load_recent_history_turns,
@@ -194,8 +195,10 @@ from jiuwenswarm.genesis_workbench.task_planning import (
 from jiuwenswarm.genesis_workbench.verification import TaskContract, TurnEvidence, claims_execution, request_hints
 from jiuwenswarm.genesis_workbench.workbench_toolset import (
     DOM_COLLECTION_TIMEOUT_S,
+    RESUMABLE_COLLECTION_REASONS,
     WorkbenchTurnEventCollector,
     build_workbench_host_tools,
+    resume_paginated_capture,
 )
 
 if TYPE_CHECKING:
@@ -204,6 +207,59 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _LAST_DATA_CONTEXT_FILE = "last_data_context.json"
+_SESSION_TEMP_TABS_FILE = "temporary_tabs.json"
+
+
+def _save_session_temp_tabs(session_dir: Path, temp_tabs: OrderedDict[str, dict[str, Any]]) -> None:
+    """Persist session-authorized temporary sandbox tab metadata (origin-bound, pruned on next turn)."""
+    try:
+        path = session_dir / _SESSION_TEMP_TABS_FILE
+        items = []
+        for tid, meta in list(temp_tabs.items())[-8:]:
+            if not isinstance(tid, str) or not isinstance(meta, dict):
+                continue
+            origins = [str(o) for o in (meta.get("origins") or []) if isinstance(o, str) and o]
+            if not origins:
+                continue
+            items.append({
+                "tab_id": tid,
+                "origins": origins[:8],
+                "url": str(meta.get("url") or origins[0])[:300],
+                "title": str(meta.get("title") or origins[0])[:120],
+            })
+        atomic_write(path, json.dumps({"tabs": items}, ensure_ascii=False, indent=2).encode("utf-8"))
+    except OSError:
+        logger.debug("[workbench] Could not persist temporary_tabs.json")
+
+
+def _load_session_temp_tabs(session_dir: Path) -> OrderedDict[str, dict[str, Any]]:
+    """Restore persisted session temporary tab metadata before intersecting with live client tabs."""
+    out: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    path = session_dir / _SESSION_TEMP_TABS_FILE
+    if not path.is_file():
+        return out
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    raw_tabs = loaded.get("tabs") if isinstance(loaded, dict) else None
+    if not isinstance(raw_tabs, list):
+        return out
+    for item in raw_tabs[-8:]:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("tab_id") or "").strip()
+        if not tid or not re.fullmatch(TAB_ID_PATTERN, tid):
+            continue
+        origins = [str(o).strip() for o in (item.get("origins") or []) if isinstance(o, str) and o.strip()]
+        if not origins:
+            continue
+        out[tid] = {
+            "origins": origins[:8],
+            "url": str(item.get("url") or origins[0])[:300],
+            "title": str(item.get("title") or origins[0])[:120],
+        }
+    return out
 
 
 def _read_scalar_dot_path(row: dict[str, Any], path: str) -> Any:
@@ -292,6 +348,8 @@ def _load_reusable_last_data_summary(
     *,
     app_id: str,
     allowed_origins: list[str],
+    authorized_targets: dict[str, list[str]] | None = None,
+    authorized_temporary_origins: dict[str, list[str]] | None = None,
 ) -> dict[str, Any] | None:
     """Load and verify whether the session's prior data turn has a safe, authorized reusable dataset."""
     raw = dict(in_memory) if isinstance(in_memory, dict) else None
@@ -323,11 +381,27 @@ def _load_reusable_last_data_summary(
     if ds_id and re.fullmatch(r"ds_[a-f0-9]{32}", ds_id):
         try:
             meta, rows = load_dataset(session_dir, ds_id)
-            meta_app = str(meta.get("source_app_id") or "")
+            meta_app = str(meta.get("source_app_id") or "").strip()
+            meta_tab = str(meta.get("source_tab_id") or "").strip()
             src_url = str(meta.get("source_url") or "").strip()
-            src_origin = _web_origin(src_url) if src_url else ""
-            origin_ok = not src_origin or not allowed_origins or src_origin in allowed_origins
-            if (not meta_app or meta_app == app_id) and origin_ok:
+            src_origin = (_web_origin(src_url) if src_url else "").lower()
+            source_authorized = False
+            if meta_app == "temporary":
+                temp_map = authorized_temporary_origins or {}
+                cand_origins = (
+                    temp_map.get(meta_tab)
+                    if meta_tab
+                    else [o for origins in temp_map.values() for o in origins]
+                )
+                temp_set = {str(o).lower() for o in (cand_origins or []) if o}
+                source_authorized = bool(temp_set) and (not src_origin or src_origin in temp_set)
+            elif not meta_app or meta_app == app_id:
+                primary_set = {str(o).lower() for o in (allowed_origins or []) if o}
+                source_authorized = not src_origin or not primary_set or src_origin in primary_set
+            elif authorized_targets and meta_app in authorized_targets:
+                linked_set = {str(o).lower() for o in (authorized_targets.get(meta_app) or []) if o}
+                source_authorized = bool(linked_set) and (not src_origin or src_origin in linked_set)
+            if source_authorized:
                 reusable_id = ds_id
                 if rows and (not avail_cols or not has_split):
                     avail_cols, empty_cols = _extract_reusable_column_profile(rows, limit=120)
@@ -632,18 +706,11 @@ _SURFACED_COLLECTION_REASON_KEYS = frozenset({
     "DATASET_DISK_LOW",
     "DATASET_SESSION_LIMIT",
     "COLLECTION_SCOPE_MISMATCH",
+    "COLLECTION_NEXT_AMBIGUOUS",
+    "COLLECTION_SNAPSHOT_CHANGED",
     "FULL_SCOPE_UNVERIFIED",
 })
 
-_RESUMABLE_COLLECTION_REASONS = frozenset({
-    "WORKBENCH_TARGET_UNVERIFIED",
-    "REQUIRES_HUMAN_CONFIRMATION",
-    "COLLECTION_TIMEOUT",
-    "COLLECTION_INTERRUPTED",
-    "NO_PAGE_PROGRESS",
-    "NEXT_CLICK_FAILED",
-    "COLLECTION_AUTH_EXPIRED",
-})
 
 
 def _build_collection_resume_recovery(
@@ -653,7 +720,7 @@ def _build_collection_resume_recovery(
     original_prompt: str,
     context_tab_id: str | None,
 ) -> dict[str, Any] | None:
-    if reason not in _RESUMABLE_COLLECTION_REASONS or not original_prompt.strip():
+    if reason not in RESUMABLE_COLLECTION_REASONS or not original_prompt.strip():
         return None
     emitted_ids = list((getattr(collector, "_emitted_collections", None) or {}).keys())
     sources = getattr(getattr(collector, "evidence", None), "sources", None) or {}
@@ -664,7 +731,13 @@ def _build_collection_resume_recovery(
         cov = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
         captured_pages = cov.get("captured_pages") or meta.get("pages_fetched") or 0
         captured_rows = cov.get("captured_rows") or meta.get("total_records") or 0
-        if cov.get("status") == "partial" and isinstance(captured_pages, int) and captured_pages >= 1 and isinstance(captured_rows, int) and captured_rows >= 1:
+        cp = meta.get("resume_checkpoint") or {}
+        if (
+            cov.get("status") == "partial" and cov.get("reason") == reason
+            and meta.get("source_tab_id") and cp.get("read_plan") and cp.get("last_page_fingerprint")
+            and cp.get("scope_digest")
+            and cp.get("captured_pages") == captured_pages and cp.get("captured_rows") == captured_rows
+        ):
             expected_rows = cov.get("expected_rows")
             return {
                 "action": "resume_collection",
@@ -673,7 +746,7 @@ def _build_collection_resume_recovery(
                 "captured_pages": captured_pages,
                 "captured_rows": captured_rows,
                 **({"expected_rows": expected_rows} if isinstance(expected_rows, int) and expected_rows >= captured_rows else {}),
-                **({"target_tab_id": context_tab_id} if context_tab_id else {}),
+                "target_tab_id": meta["source_tab_id"],
             }
     return {
         "action": "continue_on_current_page",
@@ -1946,6 +2019,7 @@ class WorkbenchRuntimeBridge:
             guided=entry.exec_mode == "guided_auto",
             knowledge=bool(agent.knowledge_bases),
             allow_tab_delegation=True,
+            allow_external_data_tools=True,
         )
         mcps: list[McpServerConfig] = []
         browser_tools: list[MCPTool] = []
@@ -2344,34 +2418,14 @@ class WorkbenchRuntimeBridge:
         diag_session_id = _safe_diag_id(raw_session_id)
         admitted_turn_id = ""
         turn_t0 = time.monotonic()
-        governance_task_ref = ""
-        governance_stream_id = ""
-        governance_owner_token = ""
-        governance_dispatched = False
-        governance_finalized = False
+        workbench_outcome = "unknown"
+        workbench_req_id = safe_req_id or ""
         try:
             wb_session_id = validate_session_id(raw_session_id or f"wb_{uuid.uuid4().hex}")
             diag_session_id = wb_session_id
-            from jiuwenswarm.genesis_governance.gating import governance_turn_enabled
-
-            managed_enabled = governance_turn_enabled()
             require_runtime_instance = bool(payload.get("_require_runtime_instance"))
-            if managed_enabled and not require_runtime_instance:
-                raise WorkbenchError(
-                    403,
-                    "GOVERNANCE_BINDING_REQUIRED",
-                    "受管模式需要有效的运行时实例绑定",
-                )
-            governance_turn = managed_enabled and require_runtime_instance
             _sessions_base = get_workspace_root_dir() / "workbench_sessions"
-            _entry_lock = (
-                claim_session_activity(wb_session_id, base_dir=_sessions_base)
-                if governance_turn
-                else claim_execution(wb_session_id, base_dir=_sessions_base)
-            )
-            governance_ctx_token = None
-            desktop_lock = None
-            with _entry_lock:
+            with claim_execution(wb_session_id, base_dir=_sessions_base):
                 if require_runtime_instance:
                     session = await asyncio.to_thread(self.execution.match_context, payload)
                     request_id = str(payload.get("turn_request_id") or "")
@@ -2396,7 +2450,8 @@ class WorkbenchRuntimeBridge:
                         payload_fields += ("resume_ticket_id",)
                     if "resume_dataset_id" in payload:
                         raw_rd = payload["resume_dataset_id"]
-                        if not isinstance(raw_rd, str) or not re.fullmatch(r"ds_[a-f0-9]{32}", raw_rd):
+                        if (payload.get("resume_on_current_page") is not True or not isinstance(raw_rd, str)
+                                or not re.fullmatch(r"ds_[a-f0-9]{32}", raw_rd)):
                             raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "断点续采数据集标识无效")
                         payload_fields += ("resume_dataset_id",)
                     if "nav_choice" in payload:
@@ -2431,6 +2486,11 @@ class WorkbenchRuntimeBridge:
                         if not isinstance(payload["open_sandbox_tabs"], list):
                             raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "临时标签参数无效")
                         payload_fields += ("open_sandbox_tabs",)
+                    if "active_tab_id" in payload:
+                        raw_active_tid = payload["active_tab_id"]
+                        if not isinstance(raw_active_tid, str) or not _TAB_ID_RE.fullmatch(raw_active_tid.strip()):
+                            raise WorkbenchError(400, "INVALID_WORKBENCH_REQUEST", "当前激活标签参数无效")
+                        payload_fields += ("active_tab_id",)
                     if "observed_recipe_id" in payload:
                         if not isinstance(payload["observed_recipe_id"], str) or not re.fullmatch(
                             r"wbr_[0-9a-f]{16}", payload["observed_recipe_id"],
@@ -2457,7 +2517,8 @@ class WorkbenchRuntimeBridge:
                     supported = {
                         "wb_session_id", "session_instance_id", "request_id", "turn_request_id", "app_id", "agent_id", "mode",
                         "context_tab_id", "channel_id", "_require_runtime_instance", "open_tabs", "open_sandbox_tabs",
-                        "task_contract",
+                        "active_tab_id", "task_contract",
+                        "binding_source", "binding_id", "app_instance_id", "environment", "scene_key", "assistant_ref",
                         *payload_fields,
                     }
                     if payload.keys() - supported or payload.get("request_id", wb_session_id) != wb_session_id:
@@ -2476,15 +2537,6 @@ class WorkbenchRuntimeBridge:
                         if (previous.get("fingerprint") != fingerprint
                                 or previous.get("tabs_fingerprint", tabs_fingerprint) != tabs_fingerprint):
                             raise WorkbenchError(409, "WORKBENCH_REQUEST_CONFLICT", "对话请求的输入发生变化")
-                        if governance_turn:
-                            from jiuwenswarm.genesis_governance.gating import reconcile_existing_workbench_turn
-
-                            await asyncio.to_thread(
-                                reconcile_existing_workbench_turn,
-                                wb_session_id,
-                                request_id,
-                                fingerprint,
-                            )
                         _log_workbench_diag(
                             level=logging.INFO,
                             session_id=wb_session_id,
@@ -2611,56 +2663,10 @@ class WorkbenchRuntimeBridge:
                                 "_clarified_column": str((clar_res.get("chosen_option") or {}).get("column") or ""),
                                 "_clarified_question_id": clean_clar_reply["question_id"],
                             }
-                    governance_admission = None
-                    if governance_turn:
-                        from jiuwenswarm.genesis_governance.gating import (
-                            cancel_unclaimed_workbench_turn,
-                            claim_workbench_turn_dispatch,
-                            commit_workbench_turn_accepted,
-                            discard_prepared_workbench_turn,
-                            reserve_workbench_turn,
-                        )
-
-                        # Step 1 (§4.3): Reserve prepared mapping with sealed relative locator (no seq/event yet).
-                        rel_locator = {
-                            "wb_session_id": wb_session_id,
-                            "request_file": request_path.name,
-                            "turn_id": turn_id,
-                        }
-                        reserved = await asyncio.to_thread(
-                            reserve_workbench_turn,
-                            wb_session_id,
-                            request_id,
-                            payload.get("app_id"),
-                            fingerprint,
-                            locator=rel_locator,
-                        )
-                        if reserved.duplicate or not reserved.allowed:
-                            yield _sse_frame("turn.incomplete", {
-                                "code": "WORKBENCH_REQUEST_ALREADY_ACCEPTED",
-                                "discard_summary": True,
-                                "detail_key": "workbenchRuntime.alreadyAccepted",
-                                "turn_id": turn_id,
-                                "wb_session_id": wb_session_id,
-                                **({"turn_request_id": safe_req_id} if safe_req_id else {}),
-                            })
-                            return
-                        governance_owner_token = reserved.owner_token
-
-                    # Step 2 (§4.3): Atomically persist business request file & clarification answer.
-                    try:
-                        atomic_write(request_path, json.dumps({
-                            "fingerprint": fingerprint, "tabs_fingerprint": tabs_fingerprint, "turn_id": turn_id,
-                        }).encode())
-                    except Exception:
-                        if governance_turn and governance_owner_token:
-                            await asyncio.to_thread(
-                                discard_prepared_workbench_turn,
-                                wb_session_id,
-                                request_id,
-                                governance_owner_token,
-                            )
-                        raise
+                    # Atomically persist business request file & clarification answer.
+                    atomic_write(request_path, json.dumps({
+                        "fingerprint": fingerprint, "tabs_fingerprint": tabs_fingerprint, "turn_id": turn_id,
+                    }).encode())
                     if clar_store_for_mark is not None and clean_clar_reply is not None:
                         clar_store_for_mark.mark_answered(
                             question_id=clean_clar_reply["question_id"],
@@ -2673,174 +2679,25 @@ class WorkbenchRuntimeBridge:
 
                         PendingClarificationStore(session.directory).invalidate(reason="superseded_by_new_turn")
 
-                    # Step 3 (§4.3): Commit task.accepted & await target ACK BEFORE acquiring desktop slot.
-                    if governance_turn:
-                        governance_admission = await asyncio.to_thread(
-                            commit_workbench_turn_accepted,
-                            wb_session_id,
-                            request_id,
-                            governance_owner_token,
-                            app_id=payload.get("app_id"),
-                        )
-                        governance_task_ref = governance_admission.task_ref
-                        governance_stream_id = governance_admission.stream_id
-
-                        # Step 4 (§4.3 + §5.2): Acquire desktop slot, reverify context, then claim unique dispatch.
-                        try:
-                            desktop_lock = claim_desktop(_sessions_base)
-                            desktop_lock.__enter__()
-                        except Exception:
-                            desktop_lock = None
-                            await asyncio.to_thread(
-                                cancel_unclaimed_workbench_turn,
-                                governance_stream_id,
-                                governance_task_ref,
-                                governance_owner_token,
-                                reason_code="STREAM_INTERRUPTED",
-                                result="failed",
-                                started_mono=turn_t0,
-                            )
-                            governance_finalized = True
-                            raise
-                        try:
-                            session = await asyncio.to_thread(self._reverify_context_cached, payload)
-                            await asyncio.to_thread(
-                                claim_workbench_turn_dispatch,
-                                governance_stream_id,
-                                governance_task_ref,
-                                governance_owner_token,
-                            )
-                            governance_dispatched = True
-                        except Exception:
-                            if desktop_lock is not None:
-                                desktop_lock.__exit__(None, None, None)
-                                desktop_lock = None
-                            await asyncio.to_thread(
-                                cancel_unclaimed_workbench_turn,
-                                governance_stream_id,
-                                governance_task_ref,
-                                governance_owner_token,
-                                reason_code="POLICY_DENIED",
-                                result="blocked",
-                                started_mono=turn_t0,
-                            )
-                            governance_finalized = True
-                            raise
-
                     payload = {
                         **payload,
                         **clar_consumed_payload,
                         "_admitted_turn_id": turn_id,
                         "_admitted_session": session,
                         "_request_path": request_path,
-                        "_governance_task_ref": governance_task_ref,
                     }
-                    if governance_turn and governance_task_ref and governance_admission is not None:
-                        from jiuwenswarm.genesis_governance.context import set_task_context
 
-                        governance_ctx_token = set_task_context(governance_admission.context("workbench"))
-
-                # Shared execution loop reachable by BOTH ordinary and runtime-instance requests (§3.2).
-                # Only non-body control/progress/handshake frames pass through immediately;
-                # all content-bearing, artifact, and unknown frames remain gated behind delivery review (§6.1).
-                _non_body_frames = frozenset({
-                    "event: turn.started",
-                    "event: turn.stage",
-                    "event: turn.progress",
-                    "event: turn.heartbeat",
-                    "event: turn.cancelled",
-                    "event: tool.start",
-                    "event: tool.end",
-                    "event: ui.data_progress",
-                    "event: ui.delegate_start",
-                    "event: ui.delegate_end",
-                    "event: ui.clarification",
-                    "event: approval.required",
-                    "event: browser.open.requested",
-                    "event: browser.inspect_form.requested",
-                })
-                _max_buffer_bytes = 8 * 1024 * 1024
-                buffered_public: list[str] = []
-                buffered_bytes = 0
-                buffer_overflow = False
-                require_buffered = bool(
-                    governance_turn
-                    and governance_task_ref
-                    and governance_admission is not None
-                    and governance_admission.required_receipt == "central"
-                )
-                try:
-                    async with aclosing(self._stream_session_turn(payload, wb_session_id)) as frames:
-                        async for frame in frames:
-                            if not (governance_turn and governance_task_ref):
-                                yield frame
-                                continue
-                            head = frame.split("\n", 1)[0].strip()
-                            if head in _non_body_frames:
-                                yield frame
-                                continue
-                            if head in ("event: turn.done", "event: turn.incomplete", "event: turn.error"):
-                                lines = frame.splitlines()
-                                ev_type = head.split(": ", 1)[1]
-                                data_line = lines[1] if len(lines) > 1 else "data: {}"
-                                raw_data = data_line[6:] if data_line.startswith("data: ") else "{}"
-                                try:
-                                    ev_data = json.loads(raw_data)
-                                except Exception:  # noqa: BLE001
-                                    ev_data = {}
-                                if require_buffered and buffer_overflow:
-                                    ev_type = "turn.error"
-                                    ev_data = {
-                                        "code": "GOVERNANCE_OUTPUT_LIMIT",
-                                        "message": "本次结果暂时无法展示",
-                                        "detail_key": "workbenchRuntime.governanceDeliveryDenied",
-                                        "wb_session_id": wb_session_id,
-                                        "turn_id": admitted_turn_id,
-                                    }
-                                # Release desktop execution slot BEFORE waiting for delivery review (§3.2).
-                                if desktop_lock is not None:
-                                    desktop_lock.__exit__(None, None, None)
-                                    desktop_lock = None
-                                from jiuwenswarm.genesis_governance.gating import finalize_workbench_terminal
-
-                                new_type, new_data, suppress = await asyncio.to_thread(
-                                    finalize_workbench_terminal,
-                                    governance_task_ref,
-                                    ev_type,
-                                    ev_data,
-                                    int((time.monotonic() - turn_t0) * 1000),
-                                    stream_id=governance_stream_id,
-                                )
-                                governance_finalized = True
-                                if require_buffered:
-                                    if not suppress and new_type == "turn.done" and new_data.get("discard_summary") is not True:
-                                        for item in buffered_public:
-                                            yield item
-                                    buffered_public.clear()
-                                yield _sse_frame(new_type, new_data)
-                                continue
-                            if not require_buffered:
-                                # Standard lightweight async mode (required_receipt='local'): stream
-                                # content frames immediately without 8MB buffering.
-                                yield frame
-                                continue
-                            # Content-bearing or unknown frames are gated behind first-delivery authorization (§6.1).
-                            frame_size = len(frame.encode("utf-8", errors="ignore"))
-                            if buffered_bytes + frame_size > _max_buffer_bytes:
-                                buffer_overflow = True
-                                buffered_public.clear()
-                                continue
-                            buffered_public.append(frame)
-                            buffered_bytes += frame_size
-                finally:
-                    if desktop_lock is not None:
-                        desktop_lock.__exit__(None, None, None)
-                        desktop_lock = None
-                    if governance_ctx_token is not None:
-                        from jiuwenswarm.genesis_governance.context import reset_task_context
-
-                        reset_task_context(governance_ctx_token)
-                        governance_ctx_token = None
+                # Stream all workbench frames directly with zero governance buffering or receipt gate.
+                async with aclosing(self._stream_session_turn(payload, wb_session_id)) as frames:
+                    async for frame in frames:
+                        head = frame.split("\n", 1)[0].strip()
+                        if head == "event: turn.done":
+                            workbench_outcome = "succeeded"
+                        elif head == "event: turn.cancelled":
+                            workbench_outcome = "cancelled"
+                        elif head in ("event: turn.error", "event: turn.incomplete"):
+                            workbench_outcome = "failed"
+                        yield frame
         except WorkbenchError as exc:
             _log_workbench_diag(
                 session_id=diag_session_id,
@@ -2876,25 +2733,16 @@ class WorkbenchRuntimeBridge:
                 **({"turn_request_id": safe_req_id} if safe_req_id else {}),
             })
         finally:
-            if governance_task_ref and not governance_finalized:
-                from jiuwenswarm.genesis_governance.gating import ensure_task_terminal
-                from jiuwenswarm.genesis_governance.service import get_governance_service
+            if admitted_turn_id or workbench_req_id:
+                try:
+                    from jiuwenswarm.genesis_governance.gating import record_lightweight_task_audit
 
-                # Offload SQLite finalization from event loop; dispatched disconnect is 'unknown', not blindly 'failed' (§3.2).
-                outcome_result = "unknown" if governance_dispatched else "failed"
-                elapsed_ms = int((time.monotonic() - turn_t0) * 1000)
-                try:
-                    get_governance_service().record_health_error("workbench", "STREAM_INTERRUPTED")
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    await asyncio.to_thread(
-                        ensure_task_terminal,
-                        governance_task_ref,
-                        result=outcome_result,
-                        reason_code="STREAM_INTERRUPTED",
-                        stream_id=governance_stream_id,
-                        duration_ms=elapsed_ms,
+                    record_lightweight_task_audit(
+                        surface="workbench",
+                        local_key=f"workbench:{diag_session_id}:{workbench_req_id or admitted_turn_id}",
+                        outcome=workbench_outcome,
+                        duration_ms=int(max(0.0, time.monotonic() - turn_t0) * 1000),
+                        app_key=str(payload.get("app_id") or "") or None,
                     )
                 except Exception:  # noqa: BLE001
                     pass
@@ -3423,22 +3271,31 @@ class WorkbenchRuntimeBridge:
             # Security invariant: only restore tabs the client explicitly confirms are still open;
             # closed or absent tabs are pruned immediately.
             live_sandbox_by_id = {item["tab_id"]: item for item in open_sandbox_tabs}
+            if not entry.session_temporary_tabs and live_sandbox_by_id:
+                persisted_temp = await asyncio.to_thread(_load_session_temp_tabs, entry.session_dir)
+                if persisted_temp:
+                    entry.session_temporary_tabs.update(persisted_temp)
+            temp_tabs_changed = False
             active_session_temp_tabs: list[dict[str, str]] = []
             for stale_tid in [tid for tid in entry.session_temporary_tabs if tid not in live_sandbox_by_id]:
                 entry.session_temporary_tabs.pop(stale_tid, None)
+                temp_tabs_changed = True
             if exec_mode == "guided_auto":
                 for temp_tid, meta in list(entry.session_temporary_tabs.items()):
                     live_meta = live_sandbox_by_id.get(temp_tid)
                     saved_origins = list(meta.get("origins") or [])
                     if not live_meta or not saved_origins:
                         entry.session_temporary_tabs.pop(temp_tid, None)
+                        temp_tabs_changed = True
                         continue
                     live_origin = str(live_meta.get("origin") or "").strip().lower()
                     if live_origin and live_origin not in {o.lower() for o in saved_origins}:
                         entry.session_temporary_tabs.pop(temp_tid, None)
+                        temp_tabs_changed = True
                         continue
                     if expert_origins and not any(o in expert_origins for o in saved_origins):
                         entry.session_temporary_tabs.pop(temp_tid, None)
+                        temp_tabs_changed = True
                         continue
                     collector.read_target_tabs[temp_tid] = ""
                     collector.temporary_tab_origins[temp_tid] = saved_origins
@@ -3447,6 +3304,61 @@ class WorkbenchRuntimeBridge:
                         "title": str(live_meta.get("title") or meta.get("title") or saved_origins[0])[:120],
                         "url": str(live_meta.get("url") or meta.get("url") or saved_origins[0])[:300],
                     })
+            if temp_tabs_changed:
+                await asyncio.to_thread(_save_session_temp_tabs, entry.session_dir, entry.session_temporary_tabs)
+
+            # Resolve verified UI-active tab focus (client-supplied active_tab_id is untrusted until intersected
+            # with the server-authorized primary, linked-app, or live session temporary tabs).
+            raw_active_tab_id = str(payload.get("active_tab_id") or "").strip()
+            active_tab_info: dict[str, Any] | None = None
+            if raw_active_tab_id and _TAB_ID_RE.fullmatch(raw_active_tab_id):
+                if context_tab_id and raw_active_tab_id == context_tab_id:
+                    active_tab_info = {
+                        "tab_id": context_tab_id,
+                        "kind": "primary",
+                        "app_id": app_id,
+                        "app_name": app_name,
+                        "url": str(page_snapshot.get("url") or "")[:300],
+                    }
+                else:
+                    matched_temp = next(
+                        (item for item in active_session_temp_tabs if item.get("tab_id") == raw_active_tab_id),
+                        None,
+                    )
+                    if matched_temp is not None:
+                        active_tab_info = {
+                            "tab_id": raw_active_tab_id,
+                            "kind": "temporary",
+                            "title": matched_temp.get("title", ""),
+                            "url": matched_temp.get("url", ""),
+                        }
+                    else:
+                        matched_linked = next(
+                            (item for item in authorized_open_tabs if item.get("tab_id") == raw_active_tab_id),
+                            None,
+                        )
+                        if matched_linked is not None:
+                            linked_app_id = str(matched_linked.get("app_id") or "")
+                            linked_origins = list(authorized_open_origins.get(linked_app_id) or [])
+                            if linked_app_id and linked_origins:
+                                collector.read_target_tabs.setdefault(raw_active_tab_id, linked_app_id)
+                                collector.read_targets.setdefault(linked_app_id, linked_origins)
+                                read_targets.setdefault(linked_app_id, linked_origins)
+                            active_tab_info = {
+                                "tab_id": raw_active_tab_id,
+                                "kind": "linked_app",
+                                "app_id": linked_app_id,
+                                "app_name": (
+                                    collector.evidence.app_names.get(linked_app_id)
+                                    or catalog_titles.get(linked_app_id)
+                                    or matched_linked.get("title")
+                                    or linked_app_id
+                                )[:80],
+                                "title": str(matched_linked.get("title") or "")[:120],
+                                "url_path": safe_tab_url_path(matched_linked.get("url")),
+                            }
+
+            prior_full_summary: dict[str, Any] | None = None
 
             fast_external_web = (
                 detect_external_web_fast_route(
@@ -3645,8 +3557,13 @@ class WorkbenchRuntimeBridge:
                     entry.session_temporary_tabs.move_to_end(receipt.tab_id)
                     while len(entry.session_temporary_tabs) > 8:
                         entry.session_temporary_tabs.popitem(last=False)
+                    await asyncio.to_thread(_save_session_temp_tabs, entry.session_dir, entry.session_temporary_tabs)
                 result = {"ok": True, "tab_id": receipt.tab_id, "app_id": app_target}
                 opened_targets[target_key] = result
+                if entry.browser_router is not None and receipt.tab_id != context_tab_id:
+                    prewarm_origins = collector.origins_for_tab(app_target or "", receipt.tab_id)
+                    if prewarm_origins:
+                        entry.browser_router.prewarm_tab(receipt.tab_id, app_target or "", list(prewarm_origins))
                 return result
 
             async def _inspect_target_form(target_tid: str) -> InspectedTargetForm:
@@ -3736,7 +3653,10 @@ class WorkbenchRuntimeBridge:
             collector.fatal_full_capture = False
             collector.hard_collection_failure = False
             collector.collection_failure_reason = ""
+            collector.failed_collection_targets.clear()
             collector.stopped_pagers.clear()
+            collector.paused_pager = None
+            collector._emitted_collections.clear()
             collector.verified_source_capture = False
             collector.calculation_issues.clear()
             collector.verified_reconciliation = False
@@ -3961,30 +3881,51 @@ class WorkbenchRuntimeBridge:
                         },
                     )
 
+            resuming_table = bool(collector.resume_dom_dataset_id)
+
             def allow_planned_tool(call: Any) -> bool:
-                if fixed:
+                if fixed or collector.paused_pager is not None:
                     return False
+                raw = call.tool_name
+                if resuming_table:
+                    # The host already performed the only browser operation for this turn.
+                    return raw in permitted_tools(
+                        collector.runtime_permissions, guided=True, knowledge=False, route="multi_source",
+                    ) or (raw == "workbench_inspect_dataset" and "inspect_page" in collector.runtime_permissions)
                 intent = collector.evidence.intent
                 if not intent:
                     return True
-                raw = call.tool_name
+                has_reusable_prior_dataset = bool(
+                    isinstance(prior_full_summary, dict) and prior_full_summary.get("reusable_dataset_id")
+                )
+                allow_external_or_reusable_tools = bool(
+                    fast_external_web is not None
+                    or (
+                        intent.route == "action"
+                        and (
+                            (exec_mode == "guided_auto" and bool(collector.temporary_tab_origins))
+                            or has_reusable_prior_dataset
+                        )
+                    )
+                )
                 allowed = raw in permitted_tools(
                     collector.runtime_permissions, guided=exec_mode == "guided_auto",
                     knowledge=bool(agent.knowledge_bases), route=intent.route,
                     callable_flows=bool(callable_flows_by_id),
                     has_fill_target=bool(intent.fill_target is not None),
                     allow_tab_delegation=bool(collector.delegate_tab_task is not None),
-                    allow_external_data_tools=bool(fast_external_web is not None),
+                    allow_external_data_tools=allow_external_or_reusable_tools,
                 )
                 if (
                     allowed
-                    and fast_external_web is not None
+                    and allow_external_or_reusable_tools
                     and raw in {"workbench_capture_api_dataset", "workbench_capture_visible_table"}
                 ):
                     args = _parse_tool_args_obj(call.tool_args)
                     cap_tid = args.get("tab_id") if isinstance(args, dict) else None
                     allowed = bool(
-                        isinstance(cap_tid, str)
+                        exec_mode == "guided_auto"
+                        and isinstance(cap_tid, str)
                         and cap_tid in collector.temporary_tab_origins
                         and collector.read_target_tabs.get(cap_tid, "") == ""
                     )
@@ -4055,6 +3996,25 @@ class WorkbenchRuntimeBridge:
             binding = _compute_binding(page_snapshot.get("url"))
 
             readers = self.execution.readers_for(app_id, agent) if runtime_session else {}
+
+            def _emit_collection_stop(raw_reason: str) -> None:
+                detail_reason = (
+                    raw_reason if raw_reason in _SURFACED_COLLECTION_REASON_KEYS else "FULL_SCOPE_UNVERIFIED"
+                )
+                recovery_payload = _build_collection_resume_recovery(
+                    collector,
+                    reason=detail_reason,
+                    original_prompt=user_prompt,
+                    context_tab_id=context_tab_id,
+                )
+                _emit("turn.incomplete", {
+                    "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED",
+                    "discard_summary": True,
+                    "detail_key": f"workbenchCollection.reason.{detail_reason}",
+                    **({"reason_code": detail_reason} if detail_reason != "FULL_SCOPE_UNVERIFIED" else {}),
+                    **({"recovery": recovery_payload} if recovery_payload is not None else {}),
+                    "recoverable": True,
+                })
 
             def stop_plan(
                 reason: str,
@@ -4171,11 +4131,22 @@ class WorkbenchRuntimeBridge:
                 elif fixed:
                     raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "Fixed read requires an admitted data plan")
                 else:
-                    async for chunk in entry.deep_agent.stream(inputs):
-                        yield chunk
+                    stream = entry.deep_agent.stream(inputs)
+                    try:
+                        async for chunk in stream:
+                            if collector.paused_pager and not active_tool_spans and not tool_span_stack:
+                                return
+                            yield chunk
+                    finally:
+                        if collector.paused_pager and hasattr(stream, "aclose"):
+                            await stream.aclose()
 
             def _resolve_prior_history(limit: int) -> tuple[list[dict[str, Any]], bool]:
-                own_turns = load_recent_history_turns(entry.session_dir, limit=limit)
+                own_turns = load_recent_history_turns(
+                    entry.session_dir,
+                    limit=limit,
+                    exclude_turn_id=turn_id,
+                )
                 if own_turns:
                     has_continued = entry.continued_history_active or any(
                         bool(turn.get("continued")) for turn in own_turns
@@ -4242,7 +4213,10 @@ class WorkbenchRuntimeBridge:
                                 "collector": collector,
                             }
                             if (
-                                fast_external_web is not None
+                                (
+                                    fast_external_web is not None
+                                    or (active_tab_info is not None and active_tab_info.get("kind") != "primary")
+                                )
                                 and "lazy_primary" in inspect.signature(self._build_deep_agent).parameters
                             ):
                                 build_kwargs["lazy_primary"] = True
@@ -4792,10 +4766,18 @@ class WorkbenchRuntimeBridge:
                     if fixed and "draft_trial" not in payload and not (token and prior_plan and prior_plan.draft_id):
                         stop_plan("expired")
                         return
+                    if resuming_table and (
+                        not runtime_session or fixed or contract or token or observed_recipe_id or explicit_skill_slug
+                        or attachments or entry.verification_only or payload.get("resume_ticket_id")
+                    ):
+                        stop_plan("expired")
+                        return
                     if runtime_session is not None and (
-                        entry.planner_model is not None or token or prior_plan or "draft_trial" in payload or observed_recipe_id
+                        entry.planner_model is not None or token or prior_plan or "draft_trial" in payload
+                        or observed_recipe_id or resuming_table
                     ):
                         await collector.check_runtime_access()
+                        diag_ctx = {"session": wb_session_id, "turn": turn_id, "req": safe_req_id}
                         used_staged_binding = False
                         staged_intent: TaskIntent | None = None
                         if token or contract:
@@ -4845,7 +4827,6 @@ class WorkbenchRuntimeBridge:
                                 stop_plan("unsupported", stage="planning")
                                 return
                             recipe_t0 = time.monotonic()
-                            diag_ctx = {"session": wb_session_id, "turn": turn_id, "req": safe_req_id}
                             try:
                                 recipe_store = ObservedRecipeStore(
                                     get_workspace_root_dir(), owner_key=owner_key, app_id=app_id,
@@ -5383,6 +5364,21 @@ class WorkbenchRuntimeBridge:
                                         },
                                     )
                                     return
+                        elif resuming_table:
+                            stage_tracker.start("collecting", "workbenchPlan.resumingCollection")
+                            result = await resume_paginated_capture(collector)
+                            resumed_id = result.get("dataset_id")
+                            if not result.get("ok") or not resumed_id or not collector.can_deliver_observed_review:
+                                reason = collector.collection_failure_reason or result.get("code") or "FULL_SCOPE_UNVERIFIED"
+                                stage_tracker.finish("blocked")
+                                _emit_collection_stop(reason)
+                                return
+                            stage_tracker.finish("done")
+                            intent = TaskIntent(route="action", goals=[Goal(kind="action", quote=user_prompt[:400])])
+                            query += (
+                                f"\n[宿主已在原标签页续采至末页，数据集 {resumed_id}。只使用该数据集分析和交付，"
+                                "不要重新登录或打开页面。说明是逐页观察结果，不声称固定快照。]"
+                            )
                         elif fast_external_web is not None:
                             intent = TaskIntent(
                                 route="action",
@@ -5409,17 +5405,38 @@ class WorkbenchRuntimeBridge:
                                 "若需统计分析多页列表数据或生成图表：登录并进入目标列表页后，请先调用 workbench_inspect_page(tab_id=...) 侦察接口与表格，"
                                 "然后一次性调用 workbench_capture_api_dataset(tab_id=..., fetch_all_pages=true) 或 "
                                 "workbench_capture_visible_table(tab_id=..., collect_all_pages=true) 自动采集全部页面数据，"
+                                "标准分页省略 next_target、expected_url、expected_row，由宿主识别翻页控件。"
+                                "若 coverage.status=partial 或 retryable=false，立即停止，等待用户解决阻断。"
                                 "再基于落盘数据集调用 workbench_analyze_dataset / workbench_query_datasets 与 workbench_render_chart 出图交付；"
                                 "严禁手工逐页翻页，严禁反复调用 workbench_request_human_handoff 要求用户代点下一页。"
                                 if wants_external_data_pipeline
                                 else ""
                             )
                             if fast_external_web.followup_temp_tab:
+                                prior_full_summary = await asyncio.to_thread(
+                                    _load_reusable_last_data_summary,
+                                    entry.session_dir,
+                                    entry.last_data_summary,
+                                    app_id=app_id,
+                                    allowed_origins=allowed_origins,
+                                    authorized_targets={**read_targets, **authorized_open_origins},
+                                    authorized_temporary_origins=collector.temporary_tab_origins,
+                                )
+                                if prior_full_summary is not None:
+                                    entry.last_data_summary = prior_full_summary
+                                reusable_hint = ""
+                                if isinstance(prior_full_summary, dict) and prior_full_summary.get("reusable_dataset_id"):
+                                    cols_preview = ", ".join(str(c) for c in (prior_full_summary.get("available_columns") or [])[:24])
+                                    reusable_hint = (
+                                        f" 本会话已有可直接复用的落盘数据集 dataset_id={prior_full_summary['reusable_dataset_id']}"
+                                        f"（{prior_full_summary.get('rows', 0)} 条，列：{cols_preview}）；"
+                                        "若仅需对已采集数据做筛选、计数、统计或出图，请直接调用 workbench_query_datasets / workbench_analyze_dataset，无需重新翻页采集。"
+                                    )
                                 query += (
                                     "\n[快速通道：用户正在针对本会话已打开的临时网页标签继续操作。"
                                     "请直接复用上下文中列出的临时标签 tab_id 执行后续浏览器操作；"
                                     "若需打开第三方外链，可调用 workbench_open_tab(target={\"kind\":\"url\",\"url\":...}, activate=true)。"
-                                    f"{data_pipeline_guidance}]"
+                                    f"{reusable_hint}{data_pipeline_guidance}]"
                                 )
                             else:
                                 query += (
@@ -5428,6 +5445,7 @@ class WorkbenchRuntimeBridge:
                                     f"target={{\"kind\":\"url\",\"url\":{json.dumps(fast_external_web.url_hint, ensure_ascii=False)}}}, activate=true) "
                                     "在隔离的临时会话标签页打开目标网站并完成后续搜索、提取或汇总。"
                                     "仅在遇到一次性登录墙、密码输入、验证码或扫码阻断时调用 workbench_request_human_handoff 等待用户完成后继续。"
+                                    "若用户已明确给出账号、密码或获取凭证步骤，请先完整填好账号与密码后再点击登录，避免空表单提交。"
                                     f"{data_pipeline_guidance}]"
                                 )
                         else:
@@ -5445,6 +5463,8 @@ class WorkbenchRuntimeBridge:
                                 entry.last_data_summary,
                                 app_id=app_id,
                                 allowed_origins=allowed_origins,
+                                authorized_targets={**read_targets, **authorized_open_origins},
+                                authorized_temporary_origins=collector.temporary_tab_origins,
                             )
                             if prior_full_summary is not None:
                                 entry.last_data_summary = prior_full_summary
@@ -5551,10 +5571,17 @@ class WorkbenchRuntimeBridge:
                                         active_nav_fingerprint = resolved_choice.selected.to_fingerprint().to_dict()
                                 else:
                                     authorized_nav_override = resolved_choice.selected.full_menu_path
-                            is_followup_turn = bool(prior_user_requests or prior_full_summary)
+                            is_followup_turn = bool(prior_user_requests or prior_full_summary) and chosen_tab_choice is None
+                            skip_primary_followup_probe = bool(
+                                active_tab_info is not None and active_tab_info.get("kind") != "primary"
+                            )
                             resume_tables: list[Any] = []
                             resume_pagination: dict[str, Any] | None = None
-                            if (resume_on_current_page or is_followup_turn) and collector.read_registered_browser is not None and allowed_origins:
+                            if (
+                                (resume_on_current_page or (is_followup_turn and not skip_primary_followup_probe))
+                                and collector.read_registered_browser is not None
+                                and allowed_origins
+                            ):
                                 try:
                                     async with collector.browser_read_lock:
                                         r_prof: dict[str, Any] = {}
@@ -5705,6 +5732,7 @@ class WorkbenchRuntimeBridge:
                                 "mode": exec_mode, "selected_skill": explicit_skill_slug,
                                 **({"can_open_external_web": True} if exec_mode == "guided_auto" and collector.open_tab is not None and not expert_origins else {}),
                                 **({"session_temp_tabs": active_session_temp_tabs} if active_session_temp_tabs else {}),
+                                **({"active_tab": active_tab_info} if active_tab_info else {}),
                                 "role": agent.name, "role_description": agent.description[:500],
                                 "knowledge_available": bool(agent.knowledge_bases),
                                 "snapshot_readers": [
@@ -5750,7 +5778,6 @@ class WorkbenchRuntimeBridge:
                                     ),
                                 )
                             plan_t0 = time.monotonic()
-                            diag_ctx = {"session": wb_session_id, "turn": turn_id, "req": safe_req_id}
                             schema_expanded_once = False
                             expanded_req_ids: set[str] = set()
                             resumed_intent_ok = False
@@ -6404,10 +6431,32 @@ class WorkbenchRuntimeBridge:
                                 used_staged_binding = True
                                 stage_tracker.finish("done", summarize_intent_for_progress(intent))
                                 staged_intent = intent
+                                staged_eff_tab_id = (
+                                    (staged_intent.navigation.tab_id if staged_intent.navigation else None)
+                                    or (chosen_nav_choice.target_tab_id if chosen_nav_choice is not None else None)
+                                    or context_tab_id
+                                )
+                                staged_is_secondary = bool(staged_eff_tab_id and staged_eff_tab_id != context_tab_id)
+                                staged_eff_app_id = (
+                                    collector.read_target_tabs.get(staged_eff_tab_id or "", "")
+                                    if staged_is_secondary
+                                    else app_id
+                                )
+                                staged_eff_origins = (
+                                    collector.origins_for_tab(staged_eff_app_id, staged_eff_tab_id)
+                                    if staged_is_secondary
+                                    else list(allowed_origins)
+                                ) or list(allowed_origins)
+                                staged_can_read = bool(
+                                    (collector.read_secondary_browser is not None)
+                                    if staged_is_secondary
+                                    else (collector.read_registered_browser is not None)
+                                )
                                 if (
                                     resume_on_current_page
                                     and collector.resume_dom_dataset_id
                                     and resume_tables
+                                    and not staged_is_secondary
                                 ):
                                     # L3 resume: user already resolved blocker on the target page (possibly on page k or k+1);
                                     # do NOT re-click the sidebar menu, which would reset pagination back to page 1.
@@ -6419,7 +6468,10 @@ class WorkbenchRuntimeBridge:
                                     }
                                     menu_desc = " → ".join(active_menu_path) if active_menu_path else ""
                                 else:
-                                    nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(staged_intent.navigation)
+                                    nav_ok, nav_meta, menu_desc = await _execute_guided_nav_stage(
+                                        staged_intent.navigation,
+                                        target_tab_id=staged_eff_tab_id,
+                                    )
                                 if not nav_ok:
                                     return
                                 stage_tracker.start("discovering", "读取目标页面结构与接口")
@@ -6427,21 +6479,31 @@ class WorkbenchRuntimeBridge:
                                 nav_start_seq = int(nav_meta.get("nav_start_seq") or 0)
                                 from jiuwenswarm.genesis_workbench.navigation.policy import is_framework_meta_api
 
+                                async def _read_staged_browser(tool_name: str, tool_args: dict[str, Any]) -> tuple[bool, str]:
+                                    if staged_is_secondary:
+                                        if collector.read_secondary_browser is None or not staged_eff_tab_id:
+                                            return False, ""
+                                        res = await collector.read_secondary_browser(staged_eff_tab_id, tool_name, tool_args)
+                                        return res if isinstance(res, tuple) and len(res) == 2 else (False, "")
+                                    if collector.read_registered_browser is None:
+                                        return False, ""
+                                    return await collector.read_registered_browser(tool_name, tool_args)
+
                                 async def _probe_target_page() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
                                     prof: dict[str, Any] = {}
                                     apis_raw: list[dict[str, Any]] = []
                                     ok_a = False
                                     since_args = {"since_seq": nav_start_seq} if nav_start_seq > 0 else {}
-                                    if collector.read_registered_browser is not None:
+                                    if staged_can_read:
                                         async with collector.browser_read_lock:
                                             ok_p, p_txt = await asyncio.wait_for(
-                                                collector.read_registered_browser("workbench_page_profile", since_args),
+                                                _read_staged_browser("workbench_page_profile", since_args),
                                                 timeout=12.0,
                                             )
                                             if ok_p:
                                                 prof = _parse_browser_json_payload(p_txt)
                                             ok_a, a_txt = await asyncio.wait_for(
-                                                collector.read_registered_browser(
+                                                _read_staged_browser(
                                                     "workbench_list_apis",
                                                     since_args,
                                                 ),
@@ -6457,7 +6519,7 @@ class WorkbenchRuntimeBridge:
                                     # pre-navigation profile APIs when workbench_list_apis succeeded with [].
                                     effective_apis = apis_raw if (nav_start_seq > 0 and ok_a) else (apis_raw or prof_apis)
                                     merged = _merge_profile_api_alignments(effective_apis, prof_apis)
-                                    choices = api_catalog(context_tab_id, merged, referenced_tabs, trial=trial_requested)
+                                    choices = api_catalog(staged_eff_tab_id, merged, referenced_tabs, trial=trial_requested)
                                     return prof, apis_raw, tbls, choices
 
                                 fresh_profile, fresh_apis_raw, tables_summary, api_choices = await _probe_target_page()
@@ -6471,7 +6533,7 @@ class WorkbenchRuntimeBridge:
                                 # while the target route chunk & list API load) needs a brief settle window.
                                 is_spa_post_nav = nav_start_seq > 0 and not bool(nav_meta.get("doc_replaced"))
                                 need_settle = (
-                                    collector.read_registered_browser is not None
+                                    staged_can_read
                                     and not has_business_api
                                     and (not tables_summary or is_spa_post_nav)
                                 )
@@ -6491,7 +6553,7 @@ class WorkbenchRuntimeBridge:
                                             break
                                 need_existing_page_cdp_recover = (
                                     not has_business_api
-                                    and collector.read_registered_browser is not None
+                                    and staged_can_read
                                     and (
                                         nav_meta.get("already_on_target") is True
                                         or (not bool(nav_meta.get("doc_replaced")) and bool(tables_summary))
@@ -6509,9 +6571,10 @@ class WorkbenchRuntimeBridge:
                                         await recover_current_page_cdp_apis(
                                             collector,
                                             context_tab_id=context_tab_id,
+                                            target_tab_id=staged_eff_tab_id,
                                             referenced_tabs=referenced_tabs,
-                                            allowed_origins=allowed_origins,
-                                            live_url=str(nav_meta.get("url") or fresh_profile.get("url") or page_snapshot.get("url") or ""),
+                                            allowed_origins=staged_eff_origins,
+                                            live_url=str(nav_meta.get("url") or fresh_profile.get("url") or ("" if staged_is_secondary else page_snapshot.get("url") or "")),
                                             trial_requested=trial_requested,
                                             allow_reload=allow_target_reload,
                                             merge_alignments=_merge_profile_api_alignments,
@@ -6527,7 +6590,7 @@ class WorkbenchRuntimeBridge:
                                             "pending_operations": [{
                                                 "operation_id": f"reload_{uuid.uuid4().hex[:6]}",
                                                 "tool": "workbench_reload_current_page",
-                                                "tab_id": collector.context_tab_id or "",
+                                                "tab_id": staged_eff_tab_id or collector.context_tab_id or "",
                                             }],
                                             "discard_summary": True,
                                             "detail_key": "workbenchRuntime.outcomeUnverified",
@@ -6556,7 +6619,11 @@ class WorkbenchRuntimeBridge:
                                             ),
                                             duration_ms=int((time.monotonic() - turn_t0) * 1000),
                                         )
-                                fresh_url = str(nav_meta.get("url") or fresh_profile.get("url") or page_snapshot.get("url") or "")
+                                fresh_url = str(
+                                    nav_meta.get("url")
+                                    or fresh_profile.get("url")
+                                    or ("" if staged_is_secondary else page_snapshot.get("url") or "")
+                                )
                                 if isinstance(fresh_profile.get("enum_dictionaries"), list):
                                     collector.enum_dictionaries = [
                                         d for d in fresh_profile["enum_dictionaries"][:12]
@@ -6569,7 +6636,7 @@ class WorkbenchRuntimeBridge:
                                         if isinstance(tbl, dict) and isinstance(tbl.get("headers"), list):
                                             summary_parts.append("表格列: " + ", ".join(str(h) for h in tbl["headers"][:12]))
                                     fresh_excerpt = "\n".join(part for part in summary_parts if part)
-                                if fresh_url:
+                                if fresh_url and not staged_is_secondary:
                                     page_snapshot = {
                                         **page_snapshot,
                                         "url": fresh_url,
@@ -6657,8 +6724,9 @@ class WorkbenchRuntimeBridge:
                                 fresh_pagination = fresh_profile.get("pagination") if isinstance(fresh_profile.get("pagination"), dict) else None
                                 fresh_context = {
                                     **context,
+                                    "tab": staged_eff_tab_id,
                                     "url": fresh_url,
-                                    "page": str(page_snapshot.get("textExcerpt") or "")[:2500],
+                                    "page": (fresh_excerpt if staged_is_secondary else str(page_snapshot.get("textExcerpt") or ""))[:2500],
                                     "tables": tables_summary[:10],
                                     **({"pagination": fresh_pagination} if fresh_pagination else {}),
                                     "apis": api_choices,
@@ -6935,9 +7003,32 @@ class WorkbenchRuntimeBridge:
                                 )
                             if intent.route != "data" and not non_data_nav_handled:
                                 stage_tracker.finish("done", summarize_intent_for_progress(intent))
+                            if intent.route == "action" and fast_external_web is None:
+                                action_hints: list[str] = []
+                                if isinstance(prior_full_summary, dict) and prior_full_summary.get("reusable_dataset_id"):
+                                    cols_preview = ", ".join(
+                                        str(c) for c in (prior_full_summary.get("available_columns") or [])[:24]
+                                    )
+                                    action_hints.append(
+                                        f"本会话已有已落盘数据集 dataset_id={prior_full_summary['reusable_dataset_id']}"
+                                        f"（{prior_full_summary.get('rows', 0)} 条，列：{cols_preview}）。"
+                                        "若用户问题是对已采集数据的筛选、计数、汇总、明细检索或出图，请直接调用 "
+                                        "`workbench_query_datasets`（传入该 dataset_id 执行只读 SQL）作答，无需重新访问或翻页浏览器。"
+                                    )
+                                if active_session_temp_tabs:
+                                    temp_desc = "; ".join(
+                                        f"{it['tab_id']} ({it.get('title') or it.get('url')})"
+                                        for it in active_session_temp_tabs[:4]
+                                    )
+                                    action_hints.append(
+                                        f"当前已打开的临时会话标签：{temp_desc}。"
+                                        "如需实时查看或操作临时网页，请显式传入对应 tab_id。"
+                                    )
+                                if action_hints:
+                                    query += "\n[会话复用与标签提示：" + " ".join(action_hints) + "]"
                         collector.evidence.intent = intent
                         collector.requested_full_scope = (
-                            bool(contract)
+                            bool(contract) or resuming_table
                             or intent.full_scope
                             or any(p.full_scope for p in intent.tab_plans)
                         )
@@ -7214,7 +7305,7 @@ class WorkbenchRuntimeBridge:
                             active_reasoning_span_id = None
                             if runtime_session is None and not collector.full_scope_unverified and not collector.calculation_pending:
                                 _emit("text.delta", {"delta": payload_obj})
-                    if not received_answer:
+                    if not received_answer and not collector.paused_pager:
                         raise RuntimeError("工作台执行流缺少最终结果")
                     verified_final_origins = None
                     if collector.check_runtime_access is not None:
@@ -7247,24 +7338,7 @@ class WorkbenchRuntimeBridge:
                         })
                         return
                     if collector.full_scope_unverified and not collector.can_deliver_any_observed_review:
-                        raw_reason = str(getattr(collector, "collection_failure_reason", "") or "").strip()
-                        detail_reason = (
-                            raw_reason if raw_reason in _SURFACED_COLLECTION_REASON_KEYS else "FULL_SCOPE_UNVERIFIED"
-                        )
-                        recovery_payload = _build_collection_resume_recovery(
-                            collector,
-                            reason=detail_reason,
-                            original_prompt=user_prompt,
-                            context_tab_id=context_tab_id,
-                        )
-                        _emit("turn.incomplete", {
-                            "code": "WORKBENCH_FULL_SCOPE_UNVERIFIED",
-                            "discard_summary": True,
-                            "detail_key": f"workbenchCollection.reason.{detail_reason}",
-                            **({"reason_code": detail_reason} if detail_reason != "FULL_SCOPE_UNVERIFIED" else {}),
-                            **({"recovery": recovery_payload} if recovery_payload is not None else {}),
-                            "recoverable": True,
-                        })
+                        _emit_collection_stop(collector.collection_failure_reason)
                         return
                     if (collector.unverified_page_reads or unverified_tools
                             or any(unverified_temp_tools.values())
@@ -7428,8 +7502,19 @@ class WorkbenchRuntimeBridge:
                     stage_tracker.finish("done")
                     done_intent = collector.evidence.intent
                     recipe_candidate: dict[str, Any] | None = None
-                    if done_intent and done_intent.route == "data" and collector.evidence.sources:
-                        first_ds_id, first_src = next(iter(collector.evidence.sources.items()))
+                    persisted_src_pair: tuple[str, dict[str, Any]] | None = None
+                    if collector.evidence.sources:
+                        for cand_id, cand_meta in reversed(list(collector.evidence.sources.items())):
+                            if (
+                                ReadResult.from_dataset(cand_meta).scope == "snapshot"
+                                or is_exhausted_observed_api_capture(cand_meta)
+                            ):
+                                persisted_src_pair = (cand_id, cand_meta)
+                                break
+                        if persisted_src_pair is None and done_intent and done_intent.route == "data":
+                            persisted_src_pair = next(iter(collector.evidence.sources.items()))
+                    if done_intent and persisted_src_pair is not None:
+                        first_ds_id, first_src = persisted_src_pair
                         same_prev_ds = (
                             isinstance(entry.last_data_summary, dict)
                             and entry.last_data_summary.get("source_dataset_id") == first_ds_id
@@ -7447,8 +7532,10 @@ class WorkbenchRuntimeBridge:
                             "app_id": app_id,
                             "turn_id": turn_id,
                             "completed_at": utc_now_iso(),
-                            "page_url": str(page_snapshot.get("url") or ""),
+                            "page_url": str(first_src.get("source_url") or page_snapshot.get("url") or ""),
                             "source_kind": str(first_src.get("source_kind") or ""),
+                            "source_app_id": str(first_src.get("source_app_id") or app_id),
+                            **({"source_tab_id": str(first_src.get("source_tab_id"))} if first_src.get("source_tab_id") else {}),
                             "source_url": str(first_src.get("source_url") or ""),
                             "source_dataset_id": first_ds_id,
                             "result_dataset_ids": list(collector.evidence.results.keys())[:12],
@@ -7457,7 +7544,7 @@ class WorkbenchRuntimeBridge:
                             "metrics": [m.model_dump(exclude_none=True) for m in done_intent.metrics[:10]],
                             **({"metric_profiles": list(collector.metric_profiles[:10])} if collector.metric_profiles else {}),
                             "deliverables": sorted(done_intent.kinds & {"chart", "docx", "xlsx", "pptx"}),
-                            "full_scope": bool(done_intent.full_scope),
+                            "full_scope": bool(done_intent.full_scope or is_exhausted_observed_api_capture(first_src)),
                             "field_labels": dict(collector.field_labels),
                             "enum_dictionaries": list(collector.enum_dictionaries[:12]),
                             "available_columns": prev_cols,
@@ -7465,7 +7552,7 @@ class WorkbenchRuntimeBridge:
                         }
                         entry.last_data_summary = persisted_summary
                         await asyncio.to_thread(_save_last_data_context, entry.session_dir, persisted_summary)
-                        if active_recipe is not None:
+                        if done_intent.route == "data" and active_recipe is not None:
                             try:
                                 await asyncio.to_thread(
                                     ObservedRecipeStore(
@@ -7476,7 +7563,8 @@ class WorkbenchRuntimeBridge:
                             except Exception:
                                 pass
                         if (
-                            (verification or {}).get("status") == "observed"
+                            done_intent.route == "data"
+                            and (verification or {}).get("status") == "observed"
                             and collector.can_deliver_observed_review
                             and (active_recipe is None or recipe_drifted)
                         ):
@@ -7630,8 +7718,117 @@ class WorkbenchRuntimeBridge:
                     )
             terminal_event = "turn.disconnected"
             checked_answer: dict[str, Any] | None = None
+            anchor_text_chunks: list[str] = []
+            anchor_text_chars = 0
+            user_anchor_id = safe_req_id or f"u-{turn_id}"
+            assistant_anchor_id = f"a-{turn_id}"
+            anchor_session_instance_id = runtime_session.instance_id if runtime_session is not None else None
+            anchor_referenced_apps = [
+                {"app_id": str(item.get("app_id") or ""), "title": str(item.get("title") or "")}
+                for item in referenced_tabs
+                if isinstance(item, dict) and item.get("app_id")
+            ]
+
+            def _persist_turn_anchor_safe(anchor_message: dict[str, Any]) -> None:
+                try:
+                    append_turn_anchor_message(
+                        wb_session_id=wb_session_id,
+                        app_id=app_id,
+                        app_name=app_name,
+                        agent_id=agent_id,
+                        agent_name=agent.name,
+                        message=anchor_message,
+                        referenced_apps=anchor_referenced_apps or None,
+                        owner_key=owner_key,
+                        base_dir=entry.session_dir.parent,
+                        session_instance_id=anchor_session_instance_id,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[workbench] Failed to persist turn anchor (%s, session=%s, turn=%s)",
+                        type(exc).__name__,
+                        wb_session_id,
+                        turn_id,
+                    )
+
+            def _build_user_anchor() -> dict[str, Any]:
+                msg: dict[str, Any] = {
+                    "id": user_anchor_id,
+                    "role": "user",
+                    "content": user_prompt,
+                    "createdAt": int(time.time() * 1000),
+                    "mode": exec_mode,
+                    "runtimeTurnId": turn_id,
+                }
+                if attachments:
+                    compact_atts = [
+                        {
+                            k: a.get(k)
+                            for k in (
+                                "attachment_id",
+                                "filename",
+                                "char_count",
+                                "size_bytes",
+                                "local_path",
+                                "download_url",
+                                "source",
+                            )
+                            if k in a and a.get(k) is not None
+                        }
+                        for a in attachments
+                        if isinstance(a, dict) and a.get("filename")
+                    ]
+                    if compact_atts:
+                        msg["attachments"] = compact_atts
+                return msg
+
+            def _build_assistant_anchor(
+                *,
+                recorded: str,
+                ev_payload: dict[str, Any],
+                allow_checked_text: bool,
+                delivered_items: list[dict[str, Any]] | None,
+            ) -> dict[str, Any]:
+                if allow_checked_text and isinstance(checked_answer, dict) and isinstance(checked_answer.get("text"), str):
+                    content = checked_answer["text"].strip()
+                elif recorded == "turn.done" and anchor_text_chunks:
+                    content = "".join(anchor_text_chunks).strip()
+                else:
+                    content = str(ev_payload.get("message") or "").strip()
+                if recorded == "turn.done":
+                    ver_status = str((ev_payload.get("verification") or {}).get("status") or "").strip()
+                    outcome = ver_status if ver_status in {"reply", "observed", "completed"} else "completed"
+                elif recorded == "turn.cancelled":
+                    outcome = "cancelled"
+                elif recorded == "turn.blocked":
+                    outcome = "blocked"
+                elif recorded == "turn.error":
+                    outcome = "failed"
+                else:
+                    outcome = "incomplete"
+                msg: dict[str, Any] = {
+                    "id": assistant_anchor_id,
+                    "role": "assistant",
+                    "runtimeTurnId": turn_id,
+                    "runtimeRequestId": user_anchor_id,
+                    "content": content,
+                    "createdAt": int(time.time() * 1000),
+                    "mode": exec_mode,
+                    "agentName": agent.name,
+                    "turnOutcome": outcome,
+                    "error": recorded == "turn.error",
+                }
+                if ev_payload.get("code"):
+                    msg["errorCode"] = str(ev_payload["code"])
+                if ev_payload.get("detail_key"):
+                    msg["errorDetailKey"] = str(ev_payload["detail_key"])
+                if delivered_items:
+                    msg["artifacts"] = [dict(art) for art in delivered_items if isinstance(art, dict)]
+                return msg
+
             try:
                 await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, "turn.started", exec_mode)
+                await asyncio.to_thread(_persist_turn_anchor_safe, _build_user_anchor())
                 entry.active_turn_id = turn_id
                 entry.active_cancel_event = Event()
                 task = asyncio.create_task(_run_agent())
@@ -7661,11 +7858,28 @@ class WorkbenchRuntimeBridge:
                             await self._release_browser_turn(entry)
                             terminal_event = "turn.cancelled"
                             await asyncio.to_thread(_append_turn_event, entry.session_dir, turn_id, terminal_event, exec_mode)
-                            yield _sse_frame("turn.error", {
+                            cancel_payload = {
                                 "code": "TURN_CANCELLED", "message": "已取消本次协同执行", **_frame_diag_meta(),
-                            })
+                            }
+                            await asyncio.to_thread(
+                                _persist_turn_anchor_safe,
+                                _build_assistant_anchor(
+                                    recorded=terminal_event,
+                                    ev_payload=cancel_payload,
+                                    allow_checked_text=False,
+                                    delivered_items=None,
+                                ),
+                            )
+                            yield _sse_frame("turn.error", cancel_payload)
                         break
                     ev_type, ev_data = item
+                    if ev_type == "text.delta" and isinstance(ev_data, dict):
+                        delta_chunk = ev_data.get("delta")
+                        if isinstance(delta_chunk, str) and anchor_text_chars < 65536:
+                            remaining_chars = 65536 - anchor_text_chars
+                            piece = delta_chunk[:remaining_chars]
+                            anchor_text_chunks.append(piece)
+                            anchor_text_chars += len(piece)
                     if ev_type == "text.final":
                         checked_answer = ev_data
                         continue
@@ -7677,12 +7891,15 @@ class WorkbenchRuntimeBridge:
                             else "turn.blocked" if ev_type == "turn.incomplete" and ev_data.get("phase") == "preflight"
                             else ev_type
                         )
-                        journal_offset = await asyncio.to_thread(
-                            _append_turn_event, entry.session_dir, turn_id, recorded_event, exec_mode,
+                        delivered_for_journal = (
                             list(collector.delivered_artifacts) if ev_type == "turn.done" else [
                                 item for item in collector.delivered_artifacts if item.get("checked_output")
                             ] if ev_data.get("code") in {"CALCULATION_UNVERIFIED", "CALCULATION_CONFLICT", "REPORT_OUTPUTS_PENDING"}
-                            else None, ev_data.get("receipt_digest"),
+                            else None
+                        )
+                        journal_offset = await asyncio.to_thread(
+                            _append_turn_event, entry.session_dir, turn_id, recorded_event, exec_mode,
+                            delivered_for_journal, ev_data.get("receipt_digest"),
                         )
                         if data_run is not None:
                             if recorded_event == "turn.done":
@@ -7720,6 +7937,17 @@ class WorkbenchRuntimeBridge:
                                     reason=str(ev_data.get("detail_key") or ev_data.get("code") or "turn.incomplete"),
                                     duration_ms=int((time.monotonic() - turn_t0) * 1000),
                                 )
+                        await asyncio.to_thread(
+                            _persist_turn_anchor_safe,
+                            _build_assistant_anchor(
+                                recorded=recorded_event,
+                                ev_payload=ev_data,
+                                allow_checked_text=allow_text and (
+                                    ev_type == "turn.done" or ev_data.get("code") == "WORKBENCH_ITERATION_LIMIT"
+                                ),
+                                delivered_items=delivered_for_journal,
+                            ),
+                        )
                     yield _sse_frame(ev_type, ev_data)
             finally:
                 task = entry.active_task

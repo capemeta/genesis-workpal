@@ -1298,6 +1298,8 @@ class GenesisAuthService:
                 resolved_fallback = cfg.assistant_web_url
             elif cleaned_target == "genesis-admin":
                 resolved_fallback = cfg.admin_web_url
+            elif cleaned_target == "genesis-portal":
+                resolved_fallback = cfg.portal_web_url
             if resolved_fallback and normalized_target_path:
                 resolved_fallback = f"{resolved_fallback.rstrip('/')}{normalized_target_path}"
 

@@ -114,7 +114,7 @@ def test_t01_workbench_only_app_mounts_governance_and_enforces_secret(governance
 # ---------------------------------------------------------------------- T02: managed workbench rejects missing runtime binding
 
 
-def test_t02_managed_workbench_rejects_unverified_legacy_entry(governance_env: Path) -> None:
+def test_t02_managed_workbench_does_not_block_on_governance_gate(governance_env: Path) -> None:
     _write_release(governance_env)
     from jiuwenswarm.genesis_workbench.runtime_bridge import WorkbenchRuntimeBridge
 
@@ -127,9 +127,8 @@ def test_t02_managed_workbench_rejects_unverified_legacy_entry(governance_env: P
         return frames
 
     frames = asyncio.run(_collect())
-    assert len(frames) == 1
-    assert "event: turn.error" in frames[0]
-    assert "GOVERNANCE_BINDING_REQUIRED" in frames[0]
+    assert frames
+    assert all("GOVERNANCE_BINDING_REQUIRED" not in frame for frame in frames)
 
 
 # ---------------------------------------------------------------------- T03: main chat duplicate submission never cancels original
@@ -485,7 +484,8 @@ def test_t11_single_use_model_permit_and_direct_model_blocked(governance_env: Pa
         # Target model mismatch fails and consumes handle.
         assert service.claim_model_handle(h2, target_model="other-model", purpose="chat") is None
 
-        # _GovernedPerCallProxyModel blocks direct third-party api_base in managed mode!
+        # Lightweight mode keeps build_runtime_model plain (no per-call proxy wrapper blocking model calls).
+        from openjiuwen.core.foundation import llm
         from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
         from jiuwenswarm.server.runtime.model_transport import build_runtime_model
 
@@ -493,18 +493,7 @@ def test_t11_single_use_model_permit_and_direct_model_blocked(governance_env: Pa
             ModelRequestConfig(model_name="gpt-4o"),
             ModelClientConfig(client_provider="OpenAI", api_key="k", api_base="https://api.openai.com/v1"),
         )
-        ctx = TaskGovernanceContext(
-            task_ref=adm.task_ref,
-            stream_id=adm.stream_id,
-            surface="main_chat",
-            login_ref=adm.login_ref,
-            workspace_ref=adm.workspace_ref,
-            revision=adm.revision,
-            owner_token=adm.owner_token,
-        )
-        with bind_task_context(ctx):
-            with pytest.raises(RuntimeError, match="GOVERNANCE_LOCAL_MODEL_BLOCKED"):
-                asyncio.run(direct_model.invoke("hello"))
+        assert type(direct_model) is llm.Model
     finally:
         gov_service._DEFAULT_SERVICE = None
         service.shutdown()
@@ -861,23 +850,13 @@ def test_t22_managed_mode_blocks_uncovered_surfaces(governance_env: Path) -> Non
         service.shutdown()
 
 
-def test_r1_prepared_workbench_crash_reconciliation_and_default_handler_gating(governance_env: Path) -> None:
+def test_r1_prepared_workbench_crash_reconciliation_and_default_handler_non_blocking(governance_env: Path) -> None:
     from jiuwenswarm.common.paths import get_workspace_root_dir
     from jiuwenswarm.server.handlers import _default as default_handler
 
-    # 1. _default.py event classification: is_processing=False must NOT bypass buffer;
-    #    chat.error MUST be allowed on non-succeeded turns while chat.delta/chat.final are withheld.
-    ev_proc_start = types.SimpleNamespace(event_type="chat.processing_status", payload={"is_processing": True})
-    ev_proc_end = types.SimpleNamespace(event_type="chat.processing_status", payload={"is_processing": False})
-    ev_error = types.SimpleNamespace(event_type="chat.error", payload={"error": "timeout"})
-    ev_delta = types.SimpleNamespace(event_type="chat.delta", payload={"content": "secret"})
-    ev_final = types.SimpleNamespace(event_type="chat.final", payload={"content": "secret"})
-    assert default_handler._is_non_body_governance_event(ev_proc_start) is True
-    assert default_handler._is_non_body_governance_event(ev_proc_end) is False
-    assert default_handler._is_terminal_status_or_error_event(ev_error) is True
-    assert default_handler._is_terminal_status_or_error_event(ev_proc_end) is True
-    assert default_handler._is_terminal_status_or_error_event(ev_delta) is False
-    assert default_handler._is_terminal_status_or_error_event(ev_final) is False
+    # 1. _default.py no longer buffers or withholds response frames behind delivery review.
+    assert not hasattr(default_handler, "_is_non_body_governance_event")
+    assert not hasattr(default_handler, "_attach_governance_receipt_handle")
 
     # 2. Startup reconciliation of crashed prepared tasks against real turn_requests files.
     service, platform, _ = _ready_service(tmp_path=governance_env)

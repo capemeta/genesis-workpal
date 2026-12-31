@@ -498,7 +498,15 @@ def load_release_config(*, refresh: bool = False) -> GovernanceReleaseConfig:
         return config
 
 
-_SESSION_MODE_CACHE: dict[str, Any] = {"path": "", "mtime_ns": -1, "active": False}
+_SESSION_MODE_CACHE: dict[str, Any] = {
+    "path": "",
+    "mtime_ns": -1,
+    "active": False,
+    "mode": "",
+    "deployment_id": "",
+    "login_ref": "",
+    "user_sub": "",
+}
 
 
 def reset_release_config_cache() -> None:
@@ -508,6 +516,10 @@ def reset_release_config_cache() -> None:
         _SESSION_MODE_CACHE["path"] = ""
         _SESSION_MODE_CACHE["mtime_ns"] = -1
         _SESSION_MODE_CACHE["active"] = False
+        _SESSION_MODE_CACHE["mode"] = ""
+        _SESSION_MODE_CACHE["deployment_id"] = ""
+        _SESSION_MODE_CACHE["login_ref"] = ""
+        _SESSION_MODE_CACHE["user_sub"] = ""
 
 
 def is_locked_managed_release() -> bool:
@@ -520,14 +532,14 @@ def is_managed_release() -> bool:
     return is_locked_managed_release()
 
 
-def _session_governance_active() -> bool:
-    """Fast cross-process check of Track A session-driven governance mode without decrypting tokens."""
+def _read_session_governance_meta() -> tuple[bool, str, str, str, str]:
+    """Read non-secret governance metadata from genesis_session.json with mtime caching."""
     try:
         from jiuwenswarm.genesis_auth.store import get_genesis_session_path
 
         path = get_genesis_session_path()
     except Exception:  # noqa: BLE001
-        return False
+        return False, "", "", "", ""
     try:
         st = path.stat()
     except OSError:
@@ -535,24 +547,65 @@ def _session_governance_active() -> bool:
             _SESSION_MODE_CACHE["path"] = str(path)
             _SESSION_MODE_CACHE["mtime_ns"] = -1
             _SESSION_MODE_CACHE["active"] = False
-        return False
+            _SESSION_MODE_CACHE["mode"] = ""
+            _SESSION_MODE_CACHE["deployment_id"] = ""
+            _SESSION_MODE_CACHE["login_ref"] = ""
+            _SESSION_MODE_CACHE["user_sub"] = ""
+        return False, "", "", "", ""
     path_str = str(path)
     mtime_ns = st.st_mtime_ns
     with _CACHE_LOCK:
         if _SESSION_MODE_CACHE["path"] == path_str and _SESSION_MODE_CACHE["mtime_ns"] == mtime_ns:
-            return bool(_SESSION_MODE_CACHE["active"])
+            return (
+                bool(_SESSION_MODE_CACHE["active"]),
+                str(_SESSION_MODE_CACHE["mode"] or ""),
+                str(_SESSION_MODE_CACHE["deployment_id"] or ""),
+                str(_SESSION_MODE_CACHE["login_ref"] or ""),
+                str(_SESSION_MODE_CACHE["user_sub"] or ""),
+            )
     active = False
+    mode = ""
+    deployment_id = ""
+    login_ref = ""
+    user_sub = ""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             mode = str(raw.get("governance_session_mode") or "").strip().lower()
             active = mode in ("verifying", "managed")
+            deployment_id = str(raw.get("governance_deployment_id") or "").strip()
+            login_ref = str(raw.get("governance_login_ref") or "").strip()
+            raw_user = raw.get("user")
+            if isinstance(raw_user, dict):
+                user_sub = str(raw_user.get("sub") or "").strip()
     except Exception:  # noqa: BLE001
         active = False
+        mode = ""
+        deployment_id = ""
+        login_ref = ""
+        user_sub = ""
     with _CACHE_LOCK:
         _SESSION_MODE_CACHE["path"] = path_str
         _SESSION_MODE_CACHE["mtime_ns"] = mtime_ns
         _SESSION_MODE_CACHE["active"] = active
+        _SESSION_MODE_CACHE["mode"] = mode
+        _SESSION_MODE_CACHE["deployment_id"] = deployment_id
+        _SESSION_MODE_CACHE["login_ref"] = login_ref
+        _SESSION_MODE_CACHE["user_sub"] = user_sub
+    return active, mode, deployment_id, login_ref, user_sub
+
+
+def read_session_governance_binding(*, expected_user_sub: str = "") -> tuple[str, str]:
+    """Return ``(governance_deployment_id, governance_login_ref)`` for the active session on disk."""
+    _, _, deployment_id, login_ref, user_sub = _read_session_governance_meta()
+    if expected_user_sub and user_sub and expected_user_sub != user_sub:
+        return "", ""
+    return deployment_id, login_ref
+
+
+def _session_governance_active() -> bool:
+    """Fast cross-process check of Track A session-driven governance mode without decrypting tokens."""
+    active, _, _, _, _ = _read_session_governance_meta()
     return active
 
 

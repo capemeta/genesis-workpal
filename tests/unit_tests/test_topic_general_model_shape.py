@@ -14,6 +14,9 @@ from jiuwenswarm.agents.harness.common.recommendation.topic_history import (
     validate_mapping_batch,
 )
 from jiuwenswarm.agents.harness.common.recommendation.topic_model import (
+    _THINKING_DISABLED_EXTRA_BODY,
+    _invoke_model_prefer_thinking_disabled,
+    _looks_like_always_think_rejection,
     invoke_stage_with_shape_repair,
     model_ids_compatible,
 )
@@ -295,3 +298,76 @@ def test_parse_stage_json_still_rejects_non_object_content() -> None:
 
     with pytest.raises(json.JSONDecodeError):
         _parse_stage_json("not json at all")
+
+
+def test_looks_like_always_think_rejection_recognizes_adaptive_thinking_error() -> None:
+    exc = RuntimeError(
+        'Error code: 400 - {"error": {"message": \'invalid params, model "MiniMax-M3.1-Flash" '
+        'requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) '
+        'is not allowed (2013)\'}}'
+    )
+    assert _looks_like_always_think_rejection(exc) is True
+
+
+@pytest.mark.asyncio
+async def test_invoke_model_prefer_thinking_disabled_strips_extra_body_on_adaptive_400() -> None:
+    class _Adaptive400Error(RuntimeError):
+        status_code = 400
+
+    seen_kwargs: list[dict[str, object]] = []
+
+    class _FakeModel:
+        async def invoke(self, _messages, **kwargs):
+            seen_kwargs.append(dict(kwargs))
+            if len(seen_kwargs) == 1:
+                raise _Adaptive400Error(
+                    'invalid params, model "MiniMax-M3.1-Flash" requires adaptive thinking; '
+                    'thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)'
+                )
+            return {"ok": True}
+
+    result, reasoning_dropped = await _invoke_model_prefer_thinking_disabled(
+        _FakeModel(),
+        [{"role": "user", "content": "hi"}],
+        {
+            "temperature": 0.0,
+            "reasoning": {"mode": "disabled"},
+            "extra_body": {**_THINKING_DISABLED_EXTRA_BODY, "custom_flag": 1},
+        },
+    )
+    assert result == {"ok": True}
+    assert reasoning_dropped is True
+    assert len(seen_kwargs) == 2
+    assert "reasoning" not in seen_kwargs[1]
+    assert seen_kwargs[1]["extra_body"] == {"custom_flag": 1}
+
+
+@pytest.mark.asyncio
+async def test_invoke_model_prefer_thinking_disabled_retries_without_reasoning_kwarg_when_extra_body_rejected() -> None:
+    class _Adaptive400Error(RuntimeError):
+        status_code = 400
+
+    seen_kwargs: list[dict[str, object]] = []
+
+    class _FakeModel:
+        async def invoke(self, _messages, **kwargs):
+            seen_kwargs.append(dict(kwargs))
+            if len(seen_kwargs) == 1:
+                raise _Adaptive400Error(
+                    'model "MiniMax-M3.1-Flash" requires adaptive thinking; '
+                    'thinking.type="disabled" is not allowed'
+                )
+            return {"ok": True}
+
+    result, reasoning_dropped = await _invoke_model_prefer_thinking_disabled(
+        _FakeModel(),
+        [{"role": "user", "content": "hi"}],
+        {
+            "temperature": 0.0,
+            "extra_body": dict(_THINKING_DISABLED_EXTRA_BODY),
+        },
+    )
+    assert result == {"ok": True}
+    assert reasoning_dropped is False
+    assert len(seen_kwargs) == 2
+    assert "extra_body" not in seen_kwargs[1]

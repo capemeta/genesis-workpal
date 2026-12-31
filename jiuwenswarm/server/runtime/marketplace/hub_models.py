@@ -91,8 +91,8 @@ class HubCatalogItem:
     origin_label: str = ""
     origin_source_key: str = ""
     publisher_type: str = ""
-    publisher_official: bool = False
-    publisher_verified: bool = False
+    publisher_official: bool | None = None
+    publisher_verified: bool | None = None
     upstream_author: str = ""
     badges: tuple[str, ...] = ()
     category_name: str = ""
@@ -133,8 +133,8 @@ class HubCatalogItem:
             origin_label=_optional_string(payload, "origin_label"),
             origin_source_key=_optional_string(payload, "origin_source_key"),
             publisher_type=_optional_string(payload, "publisher_type"),
-            publisher_official=bool(_optional_bool(payload, "publisher_official")),
-            publisher_verified=bool(_optional_bool(payload, "publisher_verified")),
+            publisher_official=_optional_bool(payload, "publisher_official"),
+            publisher_verified=_optional_bool(payload, "publisher_verified"),
             upstream_author=_optional_string(payload, "upstream_author"),
             badges=_string_tuple(payload, "badges"),
             category_name=_optional_string(payload, "category_name"),
@@ -166,8 +166,8 @@ class HubVersionDetail:
     origin_label: str = ""
     origin_source_key: str = ""
     publisher_type: str = ""
-    publisher_official: bool = False
-    publisher_verified: bool = False
+    publisher_official: bool | None = None
+    publisher_verified: bool | None = None
     upstream_author: str = ""
     badges: tuple[str, ...] = ()
     preview_url: str = ""
@@ -210,8 +210,8 @@ class HubVersionDetail:
             origin_label=_optional_string(payload, "origin_label"),
             origin_source_key=_optional_string(payload, "origin_source_key"),
             publisher_type=_optional_string(payload, "publisher_type"),
-            publisher_official=bool(_optional_bool(payload, "publisher_official")),
-            publisher_verified=bool(_optional_bool(payload, "publisher_verified")),
+            publisher_official=_optional_bool(payload, "publisher_official"),
+            publisher_verified=_optional_bool(payload, "publisher_verified"),
             upstream_author=_optional_string(payload, "upstream_author"),
             badges=_string_tuple(payload, "badges"),
             preview_url=_optional_string(payload, "preview_url"),

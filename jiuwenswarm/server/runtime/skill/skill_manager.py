@@ -3660,10 +3660,10 @@ class SkillManager:
                 prov_val = str(item.get(prov_key) or "").strip()
                 if prov_val:
                     normalized[prov_key] = prov_val
-            if "publisher_official" in item:
-                normalized["publisher_official"] = bool(item.get("publisher_official"))
-            if "publisher_verified" in item:
-                normalized["publisher_verified"] = bool(item.get("publisher_verified"))
+            if isinstance(item.get("publisher_official"), bool):
+                normalized["publisher_official"] = item["publisher_official"]
+            if isinstance(item.get("publisher_verified"), bool):
+                normalized["publisher_verified"] = item["publisher_verified"]
             raw_badges = item.get("badges")
             if isinstance(raw_badges, list) and raw_badges:
                 normalized["badges"] = [str(b).strip() for b in raw_badges if str(b).strip()]
@@ -4795,7 +4795,7 @@ class SkillManager:
                 from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import get_hub_catalog_cache
                 effective = {k: v for k, v in params.items() if k not in {"cache_mode", "refresh"}}
                 # Earlier catalog snapshots stripped skill_type and provenance fields.
-                key = json.dumps([base_url, "skill", "search", query_params, "typed-v2"], sort_keys=True)
+                key = json.dumps([base_url, "skill", "search", query_params, "typed-v3"], sort_keys=True)
                 effective["_catalog_load"] = True
 
                 async def load_search():
@@ -4844,8 +4844,16 @@ class SkillManager:
                         "origin_label": str(item.get("origin_label") or "").strip(),
                         "origin_source_key": str(item.get("origin_source_key") or "").strip(),
                         "publisher_type": str(item.get("publisher_type") or "").strip(),
-                        "publisher_official": bool(item.get("publisher_official", False)),
-                        "publisher_verified": bool(item.get("publisher_verified", False)),
+                        "publisher_official": (
+                            item["publisher_official"]
+                            if isinstance(item.get("publisher_official"), bool)
+                            else None
+                        ),
+                        "publisher_verified": (
+                            item["publisher_verified"]
+                            if isinstance(item.get("publisher_verified"), bool)
+                            else None
+                        ),
                         "upstream_author": str(item.get("upstream_author") or "").strip(),
                         "badges": self._coerce_str_list(item.get("badges")),
                         "category": str(item.get("category_name", "")).strip(),
@@ -4924,7 +4932,7 @@ class SkillManager:
                     {"session": session, **context_fields} if explicit_context else None,
                 ) if private else base
                 key = json.dumps(
-                    [identity, "skill", "recommend", key_params, "typed-v1"], sort_keys=True, default=str
+                    [identity, "skill", "recommend", key_params, "typed-v2"], sort_keys=True, default=str
                 )
                 effective["_catalog_load"] = True
 
@@ -9494,15 +9502,23 @@ class SkillManager:
             "publisher_type": cls._skillhub_nullable_str(
                 version_detail.get("publisher_type") or plugin_item.get("publisher_type")
             ),
-            "publisher_official": bool(
-                version_detail.get("publisher_official")
-                if "publisher_official" in version_detail
-                else plugin_item.get("publisher_official", False)
+            "publisher_official": (
+                version_detail["publisher_official"]
+                if isinstance(version_detail.get("publisher_official"), bool)
+                else (
+                    plugin_item["publisher_official"]
+                    if isinstance(plugin_item.get("publisher_official"), bool)
+                    else None
+                )
             ),
-            "publisher_verified": bool(
-                version_detail.get("publisher_verified")
-                if "publisher_verified" in version_detail
-                else plugin_item.get("publisher_verified", False)
+            "publisher_verified": (
+                version_detail["publisher_verified"]
+                if isinstance(version_detail.get("publisher_verified"), bool)
+                else (
+                    plugin_item["publisher_verified"]
+                    if isinstance(plugin_item.get("publisher_verified"), bool)
+                    else None
+                )
             ),
             "upstream_author": cls._skillhub_nullable_str(
                 version_detail.get("upstream_author") or plugin_item.get("upstream_author")
@@ -10216,8 +10232,16 @@ class SkillManager:
             "origin_label": str(item.get("origin_label") or "").strip(),
             "origin_source_key": str(item.get("origin_source_key") or "").strip(),
             "publisher_type": str(item.get("publisher_type") or "").strip(),
-            "publisher_official": bool(item.get("publisher_official", False)),
-            "publisher_verified": bool(item.get("publisher_verified", False)),
+            "publisher_official": (
+                item["publisher_official"]
+                if isinstance(item.get("publisher_official"), bool)
+                else None
+            ),
+            "publisher_verified": (
+                item["publisher_verified"]
+                if isinstance(item.get("publisher_verified"), bool)
+                else None
+            ),
             "upstream_author": str(item.get("upstream_author") or "").strip(),
             "badges": cls._coerce_str_list(item.get("badges")),
             "install_count": _count("install_count"),
@@ -11319,12 +11343,29 @@ class SkillManager:
         with _get_local_state_lock(self._state_file):
             self._state = self._load_state()
 
+    def _skillpack_live_enabled_reader(self) -> Callable[[str], bool]:
+        """Read skills_state.json once under inventory_mutex for a snapshot pass."""
+        if not self._state_file.exists():
+            return lambda _name: True
+        state = json.loads(self._state_file.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("Invalid local skill state")
+        return lambda name: get_skill_enabled(state, name)
+
+    def has_any_skillpack(self, *, lock_timeout: float = 0) -> bool:
+        """Return True if any local skill directory declares a SkillPack."""
+        from jiuwenswarm.server.runtime.skill.skillpack_inventory import has_any_skillpack
+
+        with inventory_mutex(self._skills_dir).acquire(timeout=lock_timeout):
+            return has_any_skillpack(self._skills_dir)
+
     def skillpack_inventory_snapshot(self, *, lock_timeout: float = 0) -> dict[str, Any]:
         """Return current typed inventory for confirmed SkillPack routing."""
         from jiuwenswarm.server.runtime.skill.skillpack_inventory import skillpack_inventory_snapshot
 
         with inventory_mutex(self._skills_dir).acquire(timeout=lock_timeout):
-            return skillpack_inventory_snapshot(self._skills_dir, self._skillpack_live_enabled)
+            enabled_for = self._skillpack_live_enabled_reader()
+            return skillpack_inventory_snapshot(self._skills_dir, enabled_for)
 
     def list_disabled_skills(self) -> list[str]:
         disabled = set(list_disabled_skills(self._state))

@@ -511,6 +511,7 @@ test('diagnostic snapshot formats sanitized summary and resetConfig calls DELETE
       assistant_web_url: 'https://assistant.example.com',
       studio_web_url: 'https://studio.example.com',
       admin_web_url: 'https://admin.example.com/genesis-admin',
+      portal_web_url: 'https://portal.example.com/genesis-portal',
       client_id: 'genesis-workpal-native',
       scopes: 'openid profile',
       redirect_uri: '',
@@ -526,7 +527,7 @@ test('diagnostic snapshot formats sanitized summary and resetConfig calls DELETE
   });
   assert.match(snapshot, /Environment: Genesis Enterprise/);
   assert.match(snapshot, /Auth Issuer: auth\.example\.com\/genesis-auth/);
-  assert.match(snapshot, /Ecosystem Shortcuts: Assistant, Studio, Admin/);
+  assert.match(snapshot, /Ecosystem Shortcuts: Portal, Assistant, Studio, Admin/);
   assert.equal(extractEndpointDisplay('https://admin.example.com/genesis-admin/'), 'admin.example.com/genesis-admin');
 
   let calledMethod = '';

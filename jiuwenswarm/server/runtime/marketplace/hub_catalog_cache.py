@@ -29,7 +29,9 @@ _ALLOWED = frozenset(
         'request_id user_id complete has_more total page page_size asset_id kind package_name '
         'display_name short_description public_latest_version icon_uri tags name summary version '
         'author category native_score updated_at update_time is_team_skill short_desc latest_version score '
-        'publisher_id publisher_name install_count like_count view_count star_count hot_score '
+        'publisher_id publisher_name origin_type origin_label origin_source_key publisher_type '
+        'publisher_official publisher_verified upstream_author badges '
+        'install_count like_count view_count star_count hot_score '
         'id description icon groups title'
     ).split()
 )
@@ -278,7 +280,8 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
                 scope = secrets.token_hex(16)
             identity = catalog_memory_scope(base_url, credentials, scope)
 
-    key = json.dumps([identity, kind, 'search_assets_thumbnails_v3', '', 1, 100])
+    # v4 preserves marketplace provenance fields (origin_type, origin_label, publisher_official, etc.)
+    key = json.dumps([identity, kind, 'search_assets_thumbnails_v4', '', 1, 100])
 
     async def loader():
         items, seen = [], set()
@@ -330,9 +333,23 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
             "category_name",
             "category_id",
             "publisher_name",
+            "origin_type",
+            "origin_label",
+            "origin_source_key",
+            "publisher_type",
+            "upstream_author",
         ):
             value = item.get(name)
             fields[name] = value if isinstance(value, str) else ""
+        for name in ("publisher_official", "publisher_verified"):
+            value = item.get(name)
+            fields[name] = value if isinstance(value, bool) else None
+        badges = item.get('badges')
+        fields['badges'] = (
+            tuple(badge for badge in badges if isinstance(badge, str) and badge.strip())
+            if isinstance(badges, (list, tuple))
+            else ()
+        )
         update_time = item.get('update_time')
         fields['update_time'] = (
             update_time

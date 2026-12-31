@@ -497,9 +497,35 @@ export interface WorkbenchClarificationReply {
   option_id?: string;
 }
 
+export interface WorkbenchSessionMessagesPagination {
+  total_messages: number;
+  has_more: boolean;
+  oldest_seq: number | null;
+  newest_seq: number | null;
+  limit: number;
+}
+
+export type WorkbenchMessagePatchOperation =
+  | {
+      op: 'msg';
+      message: Partial<WorkbenchAssistantMessage> & { id: string; role: 'user' | 'assistant' };
+    }
+  | {
+      op: 'patch';
+      msg_id: string;
+      fields: Record<string, unknown>;
+    };
+
+export interface WorkbenchSessionPatchResponse {
+  session: WorkbenchSessionSummary;
+  applied: number;
+  updated_messages: WorkbenchAssistantMessage[];
+}
+
 export interface WorkbenchSessionDetailResponse {
   session: WorkbenchSessionSummary;
   messages: WorkbenchAssistantMessage[];
+  pagination?: WorkbenchSessionMessagesPagination;
   pending_clarification?: WorkbenchFieldClarification | null;
 }
 
@@ -655,6 +681,8 @@ export interface WorkbenchAssistantMessage {
       captured_pages?: number;
       channel?: string;
       snapshot_verified?: boolean;
+      observed_source?: boolean;
+      observed_calculation?: boolean;
       conflicting_rows?: number;
       conflicting_page?: number;
       issue?: { page: number; position: number };

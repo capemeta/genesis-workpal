@@ -1678,5 +1678,241 @@ test('temporary sandbox session relaxes generic search submit while keeping ente
   );
 });
 
+test('extractVisibleTable avoids last-page pageCounts TDZ crash, accepts parent next_target container, and infers visibleMaxPage for auto_safe', async () => {
+  const vm = require('node:vm');
+  const {
+    extractVisibleTable,
+    advanceInteractivePager,
+  } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+
+  const makeAntdEnv = ({ currentPage, nextDisabled, nominatedMode = 'none' }) => {
+    const cell = (text, tagName = 'TD') => ({
+      tagName,
+      innerText: text,
+      colSpan: 1,
+      rowSpan: 1,
+      scope: '',
+      getClientRects: () => [{ width: 40, height: 18 }],
+      querySelector: () => null,
+    });
+    const row = (cells) => ({
+      cells,
+      getClientRects: () => [{ width: 300, height: 24 }],
+      matches: () => false,
+    });
+    const table = {
+      tHead: { rows: [row([cell('订单编号', 'TH'), cell('商品名称', 'TH')])] },
+      tBodies: [{ rows: [row([cell(`U2021-P${currentPage}-1`), cell('短袖T恤')])] }],
+      rows: [],
+      getClientRects: () => [{ width: 600, height: 120 }],
+      closest: () => null,
+      querySelector: () => null,
+    };
+    const nextBtn = {
+      localName: 'button',
+      innerText: '',
+      title: '',
+      disabled: nextDisabled,
+      getAttribute: (k) => (k === 'aria-label' ? '下一页' : k === 'type' ? 'button' : null),
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: (sel) => (nextDisabled && sel.includes('.ant-pagination-disabled') ? {} : null),
+      querySelector: () => null,
+      contains: (other) => other === nextBtn,
+      getClientRects: () => [{ width: 32, height: 32 }],
+    };
+    const nextLi = {
+      localName: 'li',
+      innerText: '',
+      title: '下一页',
+      disabled: false,
+      getAttribute: (k) => (k === 'aria-disabled' ? (nextDisabled ? 'true' : 'false') : null),
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: (sel) => (nextDisabled && sel.includes('.ant-pagination-disabled') ? {} : null),
+      querySelector: () => null,
+      contains: (other) => other === nextLi || other === nextBtn,
+      getClientRects: () => [{ width: 32, height: 32 }],
+    };
+    const unrelatedBtn = {
+      localName: 'button',
+      innerText: '查询',
+      title: '查询',
+      disabled: false,
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: () => null,
+      querySelector: () => null,
+      contains: (other) => other === unrelatedBtn,
+      getClientRects: () => [{ width: 60, height: 32 }],
+    };
+    const pageItems = [1, 2, 3, 4, 5].map((num) => ({
+      textContent: String(num),
+      innerText: String(num),
+      getClientRects: () => [{ width: 32, height: 32 }],
+      closest: () => null,
+      disabled: false,
+    }));
+    const activeItem = pageItems[currentPage - 1];
+    const sandbox = {
+      window: { location: { href: 'https://shop.yingdao.com/list/table-list' } },
+      getComputedStyle: () => ({ visibility: 'visible' }),
+      document: {
+        body: { innerText: '订单管理 1 2 3 4 5 跳至 页' },
+        contains: () => true,
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+          if (sel === 'table') return [table];
+          if (sel.includes('.ant-pagination-item-active')) return [activeItem];
+          if (sel.includes('.ant-pagination-next button')) return [nextBtn];
+          if (sel.includes('.ant-pagination-item')) return pageItems;
+          return [];
+        },
+      },
+    };
+    const nominated = nominatedMode === 'parent_li'
+      ? { target: nextLi, root: sandbox.document }
+      : nominatedMode === 'unrelated'
+        ? { target: unrelatedBtn, root: sandbox.document }
+        : nominatedMode === 'missing'
+          ? { target: null, root: sandbox.document }
+          : undefined;
+    const out = vm.runInNewContext(`(${extractVisibleTable.toString()})(input)`, {
+      ...sandbox,
+      input: {
+        index: 1,
+        expectedUrl: 'https://shop.yingdao.com/list/table-list',
+        expectedHeaders: ['订单编号', '商品名称'],
+        requireUniqueTable: false,
+        recognizeClassicHeaders: true,
+        nominated,
+      },
+    });
+    return { out, nextBtn };
+  };
+
+  // 1. Last page (page 5) with disabled Next button and NO "共X条" text must NOT throw ReferenceError (pageCounts TDZ)
+  const lastPage = makeAntdEnv({ currentPage: 5, nextDisabled: true });
+  assert.equal(lastPage.out.error, undefined);
+  assert.equal(lastPage.out.records.length, 1);
+  assert.equal(lastPage.out.pagination.page, 5);
+  assert.equal(lastPage.out.pagination.hasNext, false);
+  assert.equal(lastPage.out.pagination.visibleMaxPage, 5);
+
+  // 2. Nominated parent <li class="ant-pagination-next"> wrapping <button> is accepted & normalized
+  const parentNom = makeAntdEnv({ currentPage: 1, nextDisabled: false, nominatedMode: 'parent_li' });
+  assert.equal(parentNom.out.pagination.invalid, undefined);
+  assert.equal(parentNom.out.pagination.hasNext, true);
+  assert.equal(parentNom.out.pagination.visibleMaxPage, 5);
+
+  // 3. Nominated unrelated button is STILL rejected (ambiguous conflict with detected next[0]);
+  //    nominated null target is rejected as invalid.
+  const wrongNom = makeAntdEnv({ currentPage: 1, nextDisabled: false, nominatedMode: 'unrelated' });
+  assert.equal(wrongNom.out.pagination.ambiguous, true);
+
+  const missingNomEnv = makeAntdEnv({ currentPage: 1, nextDisabled: false, nominatedMode: 'missing' });
+  assert.equal(missingNomEnv.out.pagination.invalid, true);
+
+  // 3b. inspectTargets resolves Playwright snapshot `role: "listitem"` for Ant Design <li> pager wrapper
+  //     to its unique inner <button>, while refusing ambiguous multi-control containers.
+  const { inspectTargets } = require('../../jiuwenswarm/channels/desktop/electron/workbench_targets.cjs');
+  const fakeDoc = {};
+  const fakeInnerBtn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    ownerDocument: fakeDoc,
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    matches: () => false,
+    contains: (other) => other === fakeInnerBtn,
+    getBoundingClientRect: () => ({ x: 10, y: 10, width: 32, height: 32 }),
+    checkVisibility: () => true,
+  };
+  const fakeLi = {
+    tagName: 'LI',
+    title: '下一页',
+    innerText: '',
+    isConnected: true,
+    ownerDocument: fakeDoc,
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel.includes('button') ? [fakeInnerBtn] : []),
+    closest: () => null,
+    matches: () => false,
+    contains: (other) => other === fakeLi || other === fakeInnerBtn,
+    getBoundingClientRect: () => ({ x: 10, y: 10, width: 32, height: 32 }),
+    checkVisibility: () => true,
+  };
+  fakeDoc.querySelectorAll = (sel) => (sel.includes('li') ? [fakeLi] : []);
+  fakeDoc.contains = (other) => other === fakeLi || other === fakeInnerBtn;
+  fakeDoc.elementFromPoint = () => fakeInnerBtn;
+  const resolvedListItem = vm.runInNewContext(`(${inspectTargets.toString()})(req)`, {
+    CSS: { escape: (v) => String(v) },
+    document: fakeDoc,
+    req: { action: 'resolve', spec: { locator: { by: 'role', role: 'listitem', name: '下一页' } } },
+  });
+  assert.equal(resolvedListItem.target, fakeInnerBtn);
+
+  // Ambiguous <li> containing two buttons must resolve to null, not guess.
+  fakeLi.querySelectorAll = (sel) => (sel.includes('button') ? [fakeInnerBtn, { ...fakeInnerBtn }] : []);
+  const ambiguousListItem = vm.runInNewContext(`(${inspectTargets.toString()})(req)`, {
+    CSS: { escape: (v) => String(v) },
+    document: fakeDoc,
+    req: { action: 'resolve', spec: { locator: { by: 'role', role: 'listitem', name: '下一页' } } },
+  });
+  assert.equal(ambiguousListItem.target, null);
+
+  // 4. auto_safe allows non-form SPA pagination using visibleMaxPage (1 < 5), while still blocking inForm=true
+  let clicked = 0;
+  const fakeNodes = {
+    evaluate: async (fn) => {
+      const src = fn.toString();
+      if (src.includes('target.click()')) {
+        clicked += 1;
+        return undefined;
+      }
+      if (src.includes('scrollAction')) return { scrollAction: 'none' };
+      return { ok: true, subReason: 'reachable' };
+    },
+  };
+  const makeCurrent = (inForm) => ({
+    view: { page_fingerprint: 'fp1', frame_id: 'main' },
+    pager: {
+      url: 'https://shop.yingdao.com/list/table-list',
+      nodes: fakeNodes,
+      next: {
+        hasNext: true,
+        invalid: false,
+        numbered: true,
+        page: 1,
+        visibleMaxPage: 5,
+        inForm,
+        label: '下一页',
+        manual: true,
+      },
+    },
+  });
+  const fakePage = { on: () => {}, off: () => {} };
+  const allowed = new Set(['https://shop.yingdao.com']);
+
+  const blockedForm = await advanceInteractivePager(
+    fakePage, makeCurrent(true), () => '', async () => makeCurrent(true),
+    { allowInteractive: true, policy: 'auto_safe', allowedOrigins: allowed },
+  );
+  assert.equal(blockedForm, 'REQUIRES_HUMAN_CONFIRMATION');
+  assert.equal(clicked, 0);
+
+  const okSpa = await advanceInteractivePager(
+    fakePage, makeCurrent(false), () => '', async () => makeCurrent(false),
+    { allowInteractive: true, policy: 'auto_safe', allowedOrigins: allowed },
+  );
+  assert.equal(okSpa, '');
+  assert.equal(clicked, 1);
+});
+
+
 
 

@@ -46,6 +46,8 @@ _ALWAYS_THINK_UNSUPPORTED_MARKERS = (
     "unsupported",
     "not support",
     "not supported",
+    "not allowed",
+    "requires adaptive thinking",
     "不允许关闭",
 )
 _ALWAYS_THINK_DISABLE_MARKERS = (
@@ -589,16 +591,30 @@ async def _invoke_model_prefer_thinking_disabled(
             # repair the temperature instead of burning a retry here.
             if _required_temperature_from_error(exc) is not None:
                 raise
-            if kwargs.get("reasoning") is None or _provider_http_status(exc) != 400:
+            if _provider_http_status(exc) != 400:
+                raise
+            has_reasoning = kwargs.get("reasoning") is not None
+            raw_extra = kwargs.get("extra_body")
+            has_thinking_body = isinstance(raw_extra, Mapping) and any(
+                key in raw_extra for key in _THINKING_DISABLE_BODY_KEYS
+            )
+            always_think_rejected = _looks_like_always_think_rejection(exc)
+            if not has_reasoning and not (has_thinking_body and always_think_rejected):
                 raise
             logger.warning(
-                "[Topic] endpoint rejected reasoning=%s; retrying without it. "
+                "[Topic] endpoint rejected reasoning=%s; retrying without thinking-disable controls. "
                 "Set endpoint_profile on self-hosted gateways. (%s)",
                 kwargs.get("reasoning"),
                 exc,
             )
             kwargs.pop("reasoning", None)
-            return await model.invoke(messages, **kwargs), True
+            if has_thinking_body:
+                cleaned_extra = _without_thinking_disable_body(raw_extra)
+                if cleaned_extra:
+                    kwargs["extra_body"] = cleaned_extra
+                else:
+                    kwargs.pop("extra_body", None)
+            return await model.invoke(messages, **kwargs), has_reasoning
 
 
 def build_ark_stage_invoker(

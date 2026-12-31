@@ -131,14 +131,16 @@ HUB_METRIC_FIELDS = (
 def hub_metric_fields(item: HubAssetSummary | HubAssetDetail) -> dict[str, Any]:
     """Hub popularity and provenance fields kept on cards and details."""
     raw_badges = getattr(item, "badges", ()) or ()
+    raw_official = getattr(item, "publisher_official", None)
+    raw_verified = getattr(item, "publisher_verified", None)
     return {
         "publisher_name": str(getattr(item, "publisher_name", "") or ""),
         "origin_type": str(getattr(item, "origin_type", "") or ""),
         "origin_label": str(getattr(item, "origin_label", "") or ""),
         "origin_source_key": str(getattr(item, "origin_source_key", "") or ""),
         "publisher_type": str(getattr(item, "publisher_type", "") or ""),
-        "publisher_official": bool(getattr(item, "publisher_official", False)),
-        "publisher_verified": bool(getattr(item, "publisher_verified", False)),
+        "publisher_official": raw_official if isinstance(raw_official, bool) else None,
+        "publisher_verified": raw_verified if isinstance(raw_verified, bool) else None,
         "upstream_author": str(getattr(item, "upstream_author", "") or ""),
         "badges": [str(b).strip() for b in raw_badges if str(b).strip()],
         "install_count": int(getattr(item, "install_count", 0) or 0),

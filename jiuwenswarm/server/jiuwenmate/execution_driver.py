@@ -71,13 +71,11 @@ from jiuwenswarm.server.jiuwenmate.workspace_relative_tools import install_offic
 from jiuwenswarm.server.jiuwenmate.private_reasoning import (
     PrivateReasoningEvent, install_private_reasoning, prepare_private_reasoning_invocation,
 )
-from jiuwenswarm.server.runtime.model_transport import install_governed_model_headers
 
 install_private_reasoning()
 install_dropped_stream_retry()
 install_office_relative_write_tools()
 install_presentation_handoff()
-install_governed_model_headers()
 
 logger = logging.getLogger(__name__)
 
@@ -275,38 +273,8 @@ class ExecutionDriver:
         context = None
         execution_media = None
         gov_t0 = time.monotonic()
-        gov_admission = None
-        gov_ctx_token = None
         gov_outcome = "failed"
         try:
-            from jiuwenswarm.genesis_governance.gating import (
-                admit_digital_employee_turn,
-                governance_turn_enabled,
-            )
-
-            if governance_turn_enabled():
-                from jiuwenswarm.genesis_governance.context import set_task_context
-
-                gov_fp = (
-                    f"{record.namespace_id}:{record.agent_id}:{record.session_id}:"
-                    f"{record.request_id}:{execution.execution_id}:{record.config_fingerprint}"
-                )
-                gov_admission = await asyncio.to_thread(
-                    admit_digital_employee_turn,
-                    record.agent_id,
-                    record.session_id,
-                    execution.execution_id,
-                    gov_fp,
-                )
-                if gov_admission.managed:
-                    if not gov_admission.allowed or gov_admission.duplicate:
-                        gov_outcome = "blocked"
-                        raise PersistentAgentError(
-                            "digital employee execution denied by organization governance policy",
-                            code="GOVERNANCE_DENIED",
-                        )
-                    gov_ctx_token = set_task_context(gov_admission.context("digital_employee"))
-
             window_generation = ''
             if self._group_sharing is not None:
                 window_generation = await asyncio.to_thread(
@@ -550,27 +518,17 @@ class ExecutionDriver:
             )
             return "failed"
         finally:
-            if gov_ctx_token is not None:
-                try:
-                    from jiuwenswarm.genesis_governance.context import reset_task_context
+            try:
+                from jiuwenswarm.genesis_governance.gating import record_lightweight_task_audit
 
-                    reset_task_context(gov_ctx_token)
-                except Exception:  # noqa: BLE001
-                    pass
-                gov_ctx_token = None
-            if gov_admission is not None and gov_admission.managed and gov_admission.task_ref:
-                try:
-                    from jiuwenswarm.genesis_governance.gating import finalize_digital_employee_terminal
-
-                    await asyncio.to_thread(
-                        finalize_digital_employee_terminal,
-                        gov_admission.task_ref,
-                        gov_outcome,
-                        int((time.monotonic() - gov_t0) * 1000),
-                        stream_id=gov_admission.stream_id,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+                record_lightweight_task_audit(
+                    surface="digital_employee",
+                    local_key=f"digital_employee:{record.agent_id}:{record.session_id}:{execution.execution_id}",
+                    outcome=gov_outcome,
+                    duration_ms=int(max(0.0, time.monotonic() - gov_t0) * 1000),
+                )
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 try:
                     await close_bash_runtime(context)

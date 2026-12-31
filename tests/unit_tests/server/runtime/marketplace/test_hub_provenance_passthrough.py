@@ -26,7 +26,7 @@ def test_hub_models_parse_provenance_and_default_safely() -> None:
             "public_latest_version": "1.2.0",
             "publisher_name": "启元官方",
             "origin_type": "synced",
-            "origin_label": "生态同步 · OpenJiuwen 生态",
+            "origin_label": "生态精选 · OpenJiuwen 生态",
             "origin_source_key": "openjiuwen-official",
             "publisher_type": "platform",
             "publisher_official": True,
@@ -37,7 +37,7 @@ def test_hub_models_parse_provenance_and_default_safely() -> None:
         }
     )
     assert item.origin_type == "synced"
-    assert item.origin_label == "生态同步 · OpenJiuwen 生态"
+    assert item.origin_label == "生态精选 · OpenJiuwen 生态"
     assert item.origin_source_key == "openjiuwen-official"
     assert item.publisher_type == "platform"
     assert item.publisher_official is True
@@ -55,7 +55,8 @@ def test_hub_models_parse_provenance_and_default_safely() -> None:
     )
     assert legacy_detail.publisher_name == "研发组"
     assert legacy_detail.origin_type == ""
-    assert legacy_detail.publisher_verified is False
+    assert legacy_detail.publisher_official is None
+    assert legacy_detail.publisher_verified is None
     assert legacy_detail.badges == ()
 
 
@@ -110,28 +111,44 @@ def test_skill_manager_mappers_preserve_provenance() -> None:
             "latest_version": "2.0.0",
             "plugin_type": "skill",
             "publisher_name": "张三",
-            "origin_type": "community",
-            "origin_label": "成员投稿上架",
+            "origin_type": "org",
+            "origin_label": "组织内部发布",
             "origin_source_key": "tenant-upload",
-            "publisher_type": "user",
+            "publisher_type": "tenant",
             "publisher_official": False,
-            "publisher_verified": False,
+            "publisher_verified": True,
             "upstream_author": "",
             "badges": ["new"],
         }
     )
     assert rec is not None
-    assert rec["origin_type"] == "community"
-    assert rec["origin_label"] == "成员投稿上架"
+    assert rec["origin_type"] == "org"
+    assert rec["origin_label"] == "组织内部发布"
     assert rec["publisher_name"] == "张三"
-    assert rec["publisher_verified"] is False
+    assert rec["publisher_official"] is False
+    assert rec["publisher_verified"] is True
     assert rec["badges"] == ["new"]
+
+    legacy_rec = SkillManager._map_swarmskills_recommend_item(
+        {
+            "asset_id": "sk-legacy",
+            "name": "legacy-skill",
+            "display_name": "旧协议技能",
+            "short_desc": "无来源字段",
+            "latest_version": "1.0.0",
+            "plugin_type": "skill",
+            "publisher_name": "启元官方",
+        }
+    )
+    assert legacy_rec is not None
+    assert legacy_rec["publisher_official"] is None
+    assert legacy_rec["publisher_verified"] is None
 
     merged = SkillManager._merge_skillhub_public_detail(
         {
             "asset_id": "sk-1",
             "origin_type": "synced",
-            "origin_label": "生态同步 · OpenJiuwen 生态",
+            "origin_label": "生态精选 · OpenJiuwen 生态",
             "publisher_verified": True,
             "upstream_author": "orig-author",
         },
@@ -146,7 +163,8 @@ def test_skill_manager_mappers_preserve_provenance() -> None:
         },
     )
     assert merged["origin_type"] == "synced"
-    assert merged["origin_label"] == "生态同步 · OpenJiuwen 生态"
+    assert merged["origin_label"] == "生态精选 · OpenJiuwen 生态"
+    assert merged["publisher_official"] is None
     assert merged["publisher_verified"] is True
     assert merged["upstream_author"] == "orig-author"
 
@@ -166,3 +184,56 @@ def test_skill_manager_mappers_preserve_provenance() -> None:
     )
     assert detail.origin_type == "org"
     assert detail.publisher_verified is True
+
+
+def test_hub_catalog_cache_preserves_provenance_fields(tmp_path) -> None:
+    """Verify safe_metadata & HubCatalogCache round-trip preserve all provenance fields."""
+    from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import (
+        HubCatalogCache,
+        safe_metadata,
+    )
+
+    sample = {
+        "complete": True,
+        "items": [
+            {
+                "kind": "agent_group",
+                "asset_id": "ag-1",
+                "display_name": "PPT 生成专家团",
+                "short_description": "生成 PPT",
+                "public_latest_version": "1.0.0",
+                "icon_uri": "",
+                "tags": ["演示文稿"],
+                "package_name": "presentation-generation",
+                "category_name": "办公效率",
+                "category_id": "office-productivity",
+                "publisher_name": "启元官方",
+                "origin_type": "synced",
+                "origin_label": "生态精选 · OpenJiuwen 生态",
+                "origin_source_key": "openjiuwen-official",
+                "publisher_type": "platform",
+                "publisher_official": True,
+                "publisher_verified": True,
+                "upstream_author": "jiuwen-team",
+                "badges": ["official_pick"],
+            }
+        ],
+    }
+    sanitized = safe_metadata(sample)
+    card = sanitized["items"][0]
+    assert card["origin_type"] == "synced"
+    assert card["origin_label"] == "生态精选 · OpenJiuwen 生态"
+    assert card["origin_source_key"] == "openjiuwen-official"
+    assert card["publisher_type"] == "platform"
+    assert card["publisher_official"] is True
+    assert card["publisher_verified"] is True
+    assert card["upstream_author"] == "jiuwen-team"
+    assert card["badges"] == ["official_pick"]
+
+    cache = HubCatalogCache(tmp_path / "catalog-cache.sqlite")
+    cache._put("k1", sample, public=True)
+    _, stored = cache.entries["k1"]
+    assert stored["items"][0]["origin_type"] == "synced"
+    assert stored["items"][0]["publisher_official"] is True
+    if cache.db:
+        cache.db.close()

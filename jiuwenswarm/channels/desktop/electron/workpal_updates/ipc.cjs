@@ -5,6 +5,10 @@ const CHECK_CHANNEL = 'desktop:workpal-updates:check';
 const OPEN_PORTAL_CHANNEL = 'desktop:workpal-updates:open-portal';
 const OPEN_RECOVERY_CHANNEL = 'desktop:workpal-updates:open-recovery';
 const DEFER_CHANNEL = 'desktop:workpal-updates:defer';
+const SKIP_VERSION_CHANNEL = 'desktop:workpal-updates:skip-version';
+const SNOOZE_CHANNEL = 'desktop:workpal-updates:snooze';
+const SET_PREFERENCES_CHANNEL = 'desktop:workpal-updates:set-preferences';
+const MARK_CHANGELOG_SEEN_CHANNEL = 'desktop:workpal-updates:mark-changelog-seen';
 const DOWNLOAD_CHANNEL = 'desktop:workpal-updates:download';
 const INSTALL_CHANNEL = 'desktop:workpal-updates:install';
 const CANCEL_CHANNEL = 'desktop:workpal-updates:cancel';
@@ -44,6 +48,34 @@ function registerWorkpalUpdatesIpc({ ipcMain, updates, getMainWindow }) {
   ipcMain.handle(DEFER_CHANNEL, async event => {
     assertTrustedSender(event, getMainWindow);
     return updates.defer();
+  });
+  ipcMain.handle(SKIP_VERSION_CHANNEL, async (event, buildNo) => {
+    assertTrustedSender(event, getMainWindow);
+    if (!Number.isInteger(buildNo) || buildNo <= 0 || buildNo > 65535) {
+      throw new Error('Invalid build number');
+    }
+    return updates.skipVersion(buildNo);
+  });
+  ipcMain.handle(SNOOZE_CHANNEL, async (event, durationMs) => {
+    assertTrustedSender(event, getMainWindow);
+    if (durationMs !== undefined && durationMs !== null && (!Number.isFinite(durationMs) || durationMs < 0)) {
+      throw new Error('Invalid snooze duration');
+    }
+    return updates.snooze(durationMs);
+  });
+  ipcMain.handle(SET_PREFERENCES_CHANNEL, async (event, prefs) => {
+    assertTrustedSender(event, getMainWindow);
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) {
+      throw new Error('Invalid update preferences');
+    }
+    return updates.setPreferences(prefs);
+  });
+  ipcMain.handle(MARK_CHANGELOG_SEEN_CHANNEL, async (event, buildNo) => {
+    assertTrustedSender(event, getMainWindow);
+    if (!Number.isInteger(buildNo) || buildNo <= 0 || buildNo > 65535) {
+      throw new Error('Invalid build number');
+    }
+    return updates.markChangelogSeen(buildNo);
   });
   ipcMain.handle(DOWNLOAD_CHANNEL, async event => {
     assertTrustedSender(event, getMainWindow);
@@ -93,6 +125,10 @@ module.exports = {
   OPEN_PORTAL_CHANNEL,
   OPEN_RECOVERY_CHANNEL,
   DEFER_CHANNEL,
+  SKIP_VERSION_CHANNEL,
+  SNOOZE_CHANNEL,
+  SET_PREFERENCES_CHANNEL,
+  MARK_CHANGELOG_SEEN_CHANNEL,
   DOWNLOAD_CHANNEL,
   INSTALL_CHANNEL,
   CANCEL_CHANNEL,

@@ -4,12 +4,13 @@ type: S
 title: 工作台双系统只读核对与办公交付契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-18
+updated: 2026-12-31
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web/frontend/src/genesis/workbench]
 files:
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
   - jiuwenswarm/genesis_workbench/workbench_toolset.py
   - jiuwenswarm/genesis_workbench/reconciliation.py
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchCollectionCard.tsx
   - jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/useWorkbenchStore.ts
 ---
@@ -32,6 +33,12 @@ files:
 - Excel 与 Word 从同一份结果生成，并重读具名输入验证摘要和逐键结果。Excel 有原生可编辑图表、逐键明细和来源。Word 有同一指标、差异样例和来源。文件回读检查表格、来源或图表引用后原子发布至 `outputs/<dataset_id>/`。异常和证据不足的文件标为差异报告或复核件。已通过回读的文件可按原 ID 复用，失败格式可单独重试。
 - 追加 PPT、选择报告移交以及核对技能的保存与回放见 [S_04](S_04_report_handoff_and_skills.md)。
 - 工作台服务端把运行目录绑定到主应用及当前本机身份。已登录身份使用颁发方、租户和主体绑定。未登录使用本机个人身份。前端保存最近一次成功启动的会话 ID，重新打开同一应用和助手后提交给服务端校验。已绑定且存在的命名数据集与报告可再次引用。旧版没有归属记录的目录保留在磁盘。当前恢复范围覆盖数据和交付件，历史对话重建、活动回合续跑和整包移交仍属后续能力。
+
+## 实时采集结果与复核提示
+
+- `ui.collection.coverage` 以 `observed_source` 标记宿主认可的连续遍历，以 `observed_calculation` 标记来自可追溯输入的 SQL 或聚合计算。已处理不授予 `snapshot_verified`，来源范围说明在明细组展示。新异常优先于旧预览。
+- 成功的数据结果在末尾展示一次轻量复核提示。已恢复的步骤错误保留在执行轨迹中，不单独显示警示。覆盖不足、视觉提取和实际冲突继续按各自状态提示。
+- 结果卡片不提供上传导出文件核对入口。业务数据的显式核对继续使用既有数据集与核对契约。
 
 ## P4 本地核验边界
 

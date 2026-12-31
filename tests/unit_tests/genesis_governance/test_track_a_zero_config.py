@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _dt
 import io
 import json
+import sys
 import time
 import types
 import uuid
@@ -585,4 +586,270 @@ def test_terminal_login_error_stays_blocked_without_oscillating_to_verifying(
             assert st["error_code"] == "INSTALL_IDENTITY_UNAVAILABLE"
     finally:
         svc.shutdown()
+
+
+def test_device_network_partial_ipv6_missing_netmask_uses_truncated_not_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    from jiuwenswarm.genesis_governance import device as gov_device
+
+    profile = gov_config.default_login_profile(asset_fields_enabled=False, profile_revision=1)
+    fake_stats = {
+        "Wi-Fi": types.SimpleNamespace(isup=True, speed=144),
+        "DisconnectedEth": types.SimpleNamespace(isup=False, speed=0),
+    }
+    fake_addrs_partial = {
+        "Wi-Fi": [
+            types.SimpleNamespace(family=socket.AF_INET, address="192.168.110.21", netmask="255.255.255.0"),
+            types.SimpleNamespace(family=socket.AF_INET6, address="fe80::1%12", netmask=None),
+        ],
+        "DisconnectedEth": [
+            types.SimpleNamespace(family=socket.AF_INET6, address="fe80::2%13", netmask=None),
+        ],
+    }
+    fake_psutil = types.SimpleNamespace(
+        net_if_stats=lambda: fake_stats,
+        net_if_addrs=lambda: fake_addrs_partial,
+        AF_LINK=-1,
+    )
+    monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
+    col = gov_device._Collector(profile)
+    gov_device._collect_network(col)
+    assert col.snapshot["local_ip"] == "192.168.110.21"
+    assert len(col.snapshot["interfaces"]) == 1
+    assert col.snapshot["interfaces"][0]["addresses"] == [{"address": "192.168.110.21", "prefix_len": 24}]
+    # Partial addresses retained -> must report "truncated" (never contradictory "unavailable").
+    assert {"field": "interfaces[].addresses", "reason": "truncated"} in col.missing
+    assert {"field": "interfaces[].addresses", "reason": "unavailable"} not in col.missing
+
+    # When NO kept interface has any parsed address, report "unavailable".
+    fake_addrs_none = {
+        "Wi-Fi": [
+            types.SimpleNamespace(family=socket.AF_INET6, address="fe80::1%12", netmask=None),
+        ],
+    }
+    fake_psutil_none = types.SimpleNamespace(
+        net_if_stats=lambda: {"Wi-Fi": types.SimpleNamespace(isup=True, speed=144)},
+        net_if_addrs=lambda: fake_addrs_none,
+        AF_LINK=-1,
+    )
+    monkeypatch.setitem(sys.modules, "psutil", fake_psutil_none)
+    col_none = gov_device._Collector(profile)
+    gov_device._collect_network(col_none)
+    assert col_none.snapshot["interfaces"][0]["addresses"] == []
+    assert {"field": "interfaces[].addresses", "reason": "unavailable"} in col_none.missing
+
+
+def test_dedup_missing_drops_nested_non_truncated_contradictions() -> None:
+    snapshot = {
+        "platform": "windows",
+        "target_key": "wp-enterprise-win-x64-user-exe",
+        "build_no": 1,
+        "interfaces": [
+            {"type": "wifi", "up": True, "addresses": [{"address": "192.168.1.10", "prefix_len": 24}]},
+        ],
+    }
+    deduped = gov_service.GovernanceService._dedup_missing(
+        [
+            {"field": "interfaces[].addresses", "reason": "unavailable"},
+            {"field": "gpus", "reason": "unsupported"},
+        ],
+        snapshot,
+    )
+    assert deduped == [{"field": "gpus", "reason": "unsupported"}]
+
+    kept_truncated = gov_service.GovernanceService._dedup_missing(
+        [
+            {"field": "interfaces[].addresses", "reason": "truncated"},
+            {"field": "gpus", "reason": "unsupported"},
+        ],
+        snapshot,
+    )
+    assert kept_truncated == [
+        {"field": "interfaces[].addresses", "reason": "truncated"},
+        {"field": "gpus", "reason": "unsupported"},
+    ]
+
+
+def test_gateway_403_wakeup_preserves_confirmed_managed_session_and_refreshes_context(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from jiuwenswarm.genesis_models.catalog import GenesisModelCatalogService
+
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="managed")
+    session_obj = GenesisSessionStore().load()
+    assert session_obj is not None
+    session_obj.governance_pending = False
+    session_obj.governance_login_seq = 1
+    session_obj.governance_client_ref = str(uuid.uuid4())
+    session_obj.governance_verified_tenant_id = TENANT_ID
+    session_obj.governance_verified_user_id = USER_ID
+    session_obj.governance_deployment_id = DEPLOYMENT_ID
+    GenesisSessionStore().save(session_obj)
+
+    updated_calls: list[dict] = []
+    wakeup_calls: list[str] = []
+
+    class _FakeAuth:
+        def get_status(self):
+            return {"authenticated": True, "session": {"user": {"sub": USER_ID, "tenant_id": TENANT_ID, "tenant_name": "Org"}}}
+
+        def get_config(self):
+            return types.SimpleNamespace(
+                platform_base_url="http://127.0.0.1:8200",
+                auth_issuer="http://127.0.0.1:8080",
+                http_timeout_seconds=5.0,
+            )
+
+        def get_valid_session(self):
+            return session_obj
+
+        def update_governance_metadata(self, gen, updates, **_kwargs):
+            updated_calls.append(dict(updates))
+            return session_obj
+
+    class _FakeHttpClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            return httpx.Response(
+                403,
+                headers={"X-WorkPal-Governance-Required": "1"},
+                json={"code": "GOVERNANCE_STREAM_REQUIRED", "detail": "stream changed"},
+            )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_governance.model_bridge.managed_stream_headers",
+        lambda: (True, {"X-WorkPal-Stream": str(uuid.uuid4())}, ""),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_governance.remote.notify_agent_session_changed",
+        lambda action="changed": wakeup_calls.append(action),
+    )
+
+    cat = GenesisModelCatalogService(auth_service=_FakeAuth(), http_client_factory=lambda _t: _FakeHttpClient())
+    res = cat.get_catalog(force_refresh=True)
+    assert res["error"]["code"] == "GOVERNANCE_NOT_READY"
+    # Must NOT reset confirmed managed login back to governance_pending=True.
+    assert updated_calls == []
+    assert wakeup_calls == ["wakeup"]
+
+    # GovernanceService.notify_session_changed(force_context_refresh=True) pulls _next_context_refresh_at to 0.
+    svc = gov_service.GovernanceService(config=gov_config.load_release_config())
+    try:
+        svc._dynamic_managed = True
+        svc._dynamic_deployment_id = DEPLOYMENT_ID
+        svc._state = gov_service._STATE_READY
+        svc._bound_login_ref = session_obj.governance_login_ref
+        svc._bound_generation = session_obj.login_generation
+        svc._bound_tenant = TENANT_ID
+        svc._bound_user = USER_ID
+        svc._next_context_refresh_at = time.monotonic() + 600.0
+        svc._started = True  # avoid spawning background thread in unit test
+        svc.notify_session_changed(force_context_refresh=True)
+        assert svc._next_context_refresh_at == 0.0
+    finally:
+        svc._started = False
+        svc.shutdown()
+
+
+def test_managed_runtime_entries_cache_matches_public_session_across_repeated_calls(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worker models.list uses allow_network=False with public get_status() summary.
+
+    It must continue returning managed enterprise models after policy_allows_personal_pool()
+    hydrates the remote policy revision cache (regression for empty chat dropdown).
+    """
+    from jiuwenswarm.genesis_governance import model_bridge
+    from jiuwenswarm.genesis_models.catalog import GenesisModelCatalogService, _write_disk_cache
+
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    model_bridge.invalidate_policy_cache()
+
+    _seed_track_a_session(mode="managed")
+    session_obj = GenesisSessionStore().load()
+    assert session_obj is not None
+    session_obj.governance_pending = False
+    session_obj.governance_login_seq = 1
+    session_obj.governance_deployment_id = DEPLOYMENT_ID
+    GenesisSessionStore().save(session_obj)
+
+    monkeypatch.setattr(model_bridge, "_is_local_governance_authority", lambda: False)
+    monkeypatch.setattr(
+        model_bridge,
+        "fetch_managed_policy",
+        lambda: {
+            "state": "ready",
+            "stream_id": STREAM_ID,
+            "revision": 4,
+            "allow_personal_pool": True,
+        },
+    )
+
+    _write_disk_cache(
+        {
+            "authenticated": True,
+            "gateway_ready": True,
+            "tenant_name": "默认租户",
+            "models": [
+                {
+                    "id": "m-org-1",
+                    "display_name": "DeepSeek-Flash",
+                    "provider_code": "minimax",
+                    "provider_name": "MiniMax",
+                    "resource_scope": "tenant",
+                    "model_type": "chat",
+                },
+            ],
+            "quota": None,
+            "synced_at": time.time(),
+            "error": None,
+            "user_sub": USER_ID,
+            "tenant_id": TENANT_ID,
+            "issuer": session_obj.issuer,
+            "platform_base_url": "http://127.0.0.1:8200",
+            "deployment_id": DEPLOYMENT_ID,
+            "login_ref": session_obj.governance_login_ref,
+            "policy_revision": 4,
+        },
+    )
+
+    class _FakePublicAuth:
+        def get_status(self, *, migrate_legacy: bool = True):
+            # Matches real GenesisSessionRecord.to_public_dict() which omits internal governance_* keys.
+            return {
+                "authenticated": True,
+                "session": {
+                    "issuer": session_obj.issuer,
+                    "user": {"sub": USER_ID, "tenant_id": TENANT_ID, "tenant_name": "默认租户"},
+                },
+            }
+
+        def get_config(self):
+            return types.SimpleNamespace(
+                auth_issuer=session_obj.issuer,
+                platform_base_url="http://127.0.0.1:8200",
+                http_timeout_seconds=5.0,
+            )
+
+    cat = GenesisModelCatalogService(auth_service=_FakePublicAuth())
+    # Both initial call and subsequent calls after _policy_cache hydration must keep returning enterprise models.
+    first = cat.list_runtime_entries(allow_network=False)
+    second = cat.list_runtime_entries(allow_network=False)
+    assert len(first) == 1
+    assert len(second) == 1
+    assert first[0]["model_id"] == "genesis_m-org-1"
+    assert second[0]["model_id"] == "genesis_m-org-1"
 

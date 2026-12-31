@@ -23,7 +23,7 @@ export function AssetOriginFilter({
   value,
   onChange,
   counts,
-  hideEmpty = false,
+  hideEmpty = true,
   className = '',
   testId = 'asset-origin-filter',
 }: AssetOriginFilterProps) {

@@ -44,8 +44,8 @@
       "enabled": true
     },
     "trajectory_ui": {
-      "enabled": true,
-      "diagnosis_enabled": true
+      "enabled": false,
+      "diagnosis_enabled": false
     },
     "experimental": {
       "team_organization_ui_enabled": true

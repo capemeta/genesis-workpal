@@ -40,9 +40,23 @@ DEFAULT_SESSIONS_PAGE_SIZE = 20
 MAX_SESSIONS_PAGE_SIZE = 100
 MAX_DELIVERABLES_PER_SESSION_PREVIEW = 4
 MAX_MESSAGES_PER_SESSION = 80
+MAX_MESSAGES_PAGE_LIMIT = 200
+MAX_PATCH_OPERATIONS_PER_REQUEST = 8
 MAX_UPLOAD_FILE_BYTES = 8 * 1024 * 1024
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 MAX_REFERENCED_TABS = 4
+
+MESSAGES_JSONL_FILENAME = "messages.jsonl"
+LEGACY_MESSAGES_JSON_FILENAME = "messages.json"
+COMPACT_LINE_THRESHOLD = 500
+COMPACT_BYTE_THRESHOLD = 2 * 1024 * 1024
+_TRANSIENT_MESSAGE_FIELDS = frozenset({
+    "taskPlan",
+    "verifiedInput",
+    "verificationCandidate",
+    "fillPlanGuard",
+    "clarification",
+})
 
 _VALID_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$")
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9\u4e00-\u9fff._-]+")
@@ -267,7 +281,10 @@ def ensure_session_binding(
                             if current.get(key) != runtime_binding.get(key):
                                 raise WorkbenchError(409, "WORKBENCH_SESSION_TARGET_CHANGED", "会话绑定已变化，请新建对话")
                     return
-            has_history = any((session_dir / name).exists() for name in ("turns.jsonl", "work/datasets", "messages.json"))
+            has_history = any(
+                (session_dir / name).exists()
+                for name in ("turns.jsonl", "work/datasets", LEGACY_MESSAGES_JSON_FILENAME, MESSAGES_JSONL_FILENAME)
+            )
             if (runtime_binding is not None or not binding_path.exists()) and has_history:
                 raise WorkbenchError(409, "WORKBENCH_LEGACY_SESSION", "历史会话可供查询，请新建对话后执行")
             if runtime_binding is not None:
@@ -415,7 +432,7 @@ def _externalize_screenshots(
                 data_url = str(shot_copy.get("dataUrl") or "").strip()
                 match = _DATA_IMAGE_RE.match(data_url)
                 if match:
-                    # A failed write must never move a large inline image into messages.json.
+                    # A failed write must never move a large inline image into messages.jsonl.
                     shot_copy.pop("dataUrl", None)
                     fmt = match.group(1).lower()
                     ext = ".jpg" if fmt in {"jpeg", "jpg"} else f".{fmt}"
@@ -580,6 +597,312 @@ def _extract_session_deliverables(
     return items[:max_items] if max_items is not None else items
 
 
+def _count_session_screenshots(messages: list[dict[str, Any]]) -> int:
+    """Count persisted screenshot entries across session messages."""
+    total = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        shots = msg.get("screenshots")
+        if not isinstance(shots, list):
+            continue
+        for shot in shots:
+            if isinstance(shot, dict) and shot.get("dataUrl"):
+                total += 1
+    return total
+
+
+def _strip_transient_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """Remove transient UI/confirmation fields that must never be persisted to disk."""
+    return {k: v for k, v in data.items() if k not in _TRANSIENT_MESSAGE_FIELDS}
+
+
+def _is_safe_session_file(path: Path) -> bool:
+    """Verify path is a regular non-symlink file inside its directory."""
+    try:
+        return path.is_file() and path.resolve(strict=True) == path
+    except (OSError, RuntimeError):
+        return False
+
+
+def _has_session_messages_file(session_dir: Path) -> bool:
+    """Check whether either messages.jsonl or legacy messages.json exists in session_dir."""
+    return _is_safe_session_file(session_dir / MESSAGES_JSONL_FILENAME) or _is_safe_session_file(
+        session_dir / LEGACY_MESSAGES_JSON_FILENAME
+    )
+
+
+def _unlink_legacy_messages_json(session_dir: Path) -> None:
+    """Remove legacy messages.json after atomic upgrade to messages.jsonl."""
+    legacy_path = session_dir / LEGACY_MESSAGES_JSON_FILENAME
+    if not legacy_path.exists():
+        return
+    for attempt in range(3):
+        try:
+            legacy_path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt < 2:
+                time.sleep(0.02)
+            else:
+                logger.warning("Failed to unlink legacy messages.json in %s", session_dir.name)
+
+
+def _load_folded_messages(
+    session_dir: Path,
+    *,
+    strict: bool = False,
+) -> tuple[list[tuple[int, bool, dict[str, Any]]], int, int, str]:
+    """Read and fold session messages with Dual-Read (messages.jsonl preferred, legacy messages.json fallback).
+
+    Returns:
+        Tuple of (ordered_items, last_seq, line_count, source) where each item is
+        (creation_seq, authoritative, message_dict) and source is 'jsonl' | 'legacy_json' | 'none'.
+    """
+    jsonl_path = session_dir / MESSAGES_JSONL_FILENAME
+    if jsonl_path.exists():
+        if not _is_safe_session_file(jsonl_path):
+            if strict:
+                raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败")
+            return [], 0, 0, "none"
+        try:
+            raw_text = jsonl_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            if strict:
+                raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败") from exc
+            return [], 0, 0, "none"
+
+        ordered: dict[str, tuple[int, bool, dict[str, Any]]] = {}
+        last_seq = 0
+        line_count = 0
+        non_empty_lines = 0
+        parsed_valid_lines = 0
+        for raw_line in raw_text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            non_empty_lines += 1
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            op = rec.get("op")
+            raw_seq = rec.get("seq")
+            rec_seq = int(raw_seq) if isinstance(raw_seq, int) and raw_seq > 0 else (last_seq + 1)
+            if op == "msg":
+                msg = rec.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                msg_id = str(msg.get("id") or rec.get("msg_id") or f"seq-{rec_seq}").strip()
+                if not msg_id:
+                    continue
+                parsed_valid_lines += 1
+                line_count += 1
+                last_seq = max(last_seq, rec_seq)
+                clean_msg = _strip_transient_fields(dict(msg))
+                is_auth = bool(rec.get("authoritative"))
+                if msg_id in ordered:
+                    orig_seq, orig_auth, _ = ordered[msg_id]
+                    ordered[msg_id] = (orig_seq, orig_auth or is_auth, clean_msg)
+                else:
+                    ordered[msg_id] = (rec_seq, is_auth, clean_msg)
+            elif op == "patch":
+                msg_id = str(rec.get("msg_id") or "").strip()
+                fields = rec.get("fields")
+                if not msg_id or not isinstance(fields, dict):
+                    continue
+                parsed_valid_lines += 1
+                line_count += 1
+                last_seq = max(last_seq, rec_seq)
+                if msg_id in ordered:
+                    orig_seq, orig_auth, existing = ordered[msg_id]
+                    merged = dict(existing)
+                    for key, val in fields.items():
+                        if key in _TRANSIENT_MESSAGE_FIELDS or key in {"id", "role"}:
+                            continue
+                        merged[key] = val
+                    ordered[msg_id] = (orig_seq, orig_auth, merged)
+        if strict and non_empty_lines > 0 and parsed_valid_lines == 0:
+            raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败")
+        return list(ordered.values()), last_seq, line_count, "jsonl"
+
+    legacy_path = session_dir / LEGACY_MESSAGES_JSON_FILENAME
+    if legacy_path.exists():
+        if not _is_safe_session_file(legacy_path):
+            if strict:
+                raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败")
+            return [], 0, 0, "none"
+        try:
+            raw_messages = json.loads(legacy_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError) as exc:
+            if strict:
+                raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败") from exc
+            return [], 0, 0, "none"
+        if not isinstance(raw_messages, list):
+            if strict:
+                raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败")
+            return [], 0, 0, "none"
+        items: list[tuple[int, bool, dict[str, Any]]] = []
+        for idx, msg in enumerate(raw_messages, start=1):
+            if isinstance(msg, dict):
+                items.append((idx, False, _strip_transient_fields(dict(msg))))
+        return items, len(items), len(items), "legacy_json"
+
+    return [], 0, 0, "none"
+
+
+def _serialize_jsonl_lines(records: list[dict[str, Any]]) -> bytes:
+    if not records:
+        return b""
+    return (
+        "\n".join(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) for rec in records) + "\n"
+    ).encode("utf-8")
+
+
+def _ensure_jsonl_migrated_locked(
+    session_dir: Path,
+    now_ms: int,
+) -> tuple[list[tuple[int, bool, dict[str, Any]]], int, int]:
+    """Ensure session uses messages.jsonl, performing atomic Lazy Upgrade from messages.json if needed."""
+    jsonl_path = session_dir / MESSAGES_JSONL_FILENAME
+    legacy_path = session_dir / LEGACY_MESSAGES_JSON_FILENAME
+    has_existing_store = jsonl_path.exists() or legacy_path.exists()
+    items, last_seq, line_count, source = _load_folded_messages(session_dir, strict=has_existing_store)
+    if source == "jsonl":
+        _unlink_legacy_messages_json(session_dir)
+        return items, last_seq, line_count
+    if source == "legacy_json":
+        records = [
+            {
+                "op": "msg",
+                "seq": seq,
+                "ts": int(msg.get("createdAt") or now_ms),
+                "authoritative": auth,
+                "message": msg,
+            }
+            for seq, auth, msg in items
+        ]
+        atomic_write(jsonl_path, _serialize_jsonl_lines(records))
+        _unlink_legacy_messages_json(session_dir)
+        return items, last_seq, len(records)
+    return [], 0, 0
+
+
+def _append_jsonl_records_locked(session_dir: Path, records: list[dict[str, Any]]) -> None:
+    """Append newline-terminated JSONL records durably to messages.jsonl."""
+    if not records:
+        return
+    jsonl_path = session_dir / MESSAGES_JSONL_FILENAME
+    if jsonl_path.exists() and not _is_safe_session_file(jsonl_path):
+        raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
+    payload = _serialize_jsonl_lines(records)
+    with jsonl_path.open("ab") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _maybe_compact_jsonl_locked(
+    session_dir: Path,
+    folded_items: list[tuple[int, bool, dict[str, Any]]],
+    line_count: int,
+    now_ms: int,
+) -> None:
+    """Lazily compact messages.jsonl when redundant patch/overwrite lines exceed soft thresholds."""
+    if line_count <= len(folded_items):
+        return
+    jsonl_path = session_dir / MESSAGES_JSONL_FILENAME
+    try:
+        file_size = jsonl_path.stat().st_size if jsonl_path.is_file() else 0
+    except OSError:
+        return
+    if line_count <= COMPACT_LINE_THRESHOLD and file_size <= COMPACT_BYTE_THRESHOLD:
+        return
+    compacted_records = [
+        {
+            "op": "msg",
+            "seq": seq,
+            "ts": int(msg.get("createdAt") or now_ms),
+            "authoritative": auth,
+            "message": msg,
+        }
+        for seq, auth, msg in folded_items
+    ]
+    atomic_write(jsonl_path, _serialize_jsonl_lines(compacted_records))
+
+
+def _build_session_meta(
+    *,
+    session_id: str,
+    clean_app_id: str,
+    app_name: str,
+    agent_id: str,
+    agent_name: str,
+    title: str,
+    referenced_apps: list[dict[str, Any]] | None,
+    messages: list[dict[str, Any]],
+    previous_meta: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
+    """Build consistent session_meta.json from the full folded message list."""
+    attachment_count, artifact_count = _count_session_assets(messages)
+    screenshot_count = _count_session_screenshots(messages)
+    deliverable_previews = _extract_session_deliverables(
+        messages,
+        max_items=MAX_DELIVERABLES_PER_SESSION_PREVIEW,
+    )
+
+    prev_refs = _normalize_referenced_apps(previous_meta.get("referenced_apps"))
+    next_refs = _normalize_referenced_apps(referenced_apps)
+    merged_refs_map = {item["app_id"]: item for item in prev_refs}
+    for item in next_refs:
+        merged_refs_map[item["app_id"]] = item
+    merged_refs = list(merged_refs_map.values())[:MAX_REFERENCED_TABS]
+
+    first_msg_ts = int(messages[0].get("createdAt") or now_ms) if messages else now_ms
+    created_at = int(previous_meta.get("created_at") or first_msg_ts)
+    prev_title_custom = bool(previous_meta.get("title_custom"))
+    prev_pinned = bool(previous_meta.get("pinned"))
+    prev_pinned_at = previous_meta.get("pinned_at") if prev_pinned else None
+    explicit_title = str(title or "").strip()
+    if explicit_title:
+        resolved_title = explicit_title[:120]
+        title_custom = True
+    elif prev_title_custom and str(previous_meta.get("title") or "").strip():
+        resolved_title = str(previous_meta.get("title") or "").strip()[:120]
+        title_custom = True
+    else:
+        resolved_title = _derive_session_title(
+            messages,
+            fallback_title=str(previous_meta.get("title") or ""),
+        )
+        title_custom = False
+
+    return {
+        "wb_session_id": session_id,
+        "app_id": clean_app_id,
+        "app_name": str(app_name or previous_meta.get("app_name") or clean_app_id).strip()[:120],
+        "agent_id": str(agent_id or previous_meta.get("agent_id") or "default-general").strip()[:80],
+        "agent_name": str(agent_name or previous_meta.get("agent_name") or "").strip()[:120],
+        "title": resolved_title,
+        "title_custom": title_custom,
+        "pinned": prev_pinned,
+        "pinned_at": int(prev_pinned_at) if isinstance(prev_pinned_at, int) else None,
+        "message_count": len(messages),
+        "attachment_count": attachment_count,
+        "artifact_count": artifact_count,
+        "screenshot_count": screenshot_count,
+        "deliverable_previews": deliverable_previews,
+        "referenced_apps": merged_refs,
+        "created_at": created_at,
+        "updated_at": now_ms,
+    }
+
+
 def _read_session_deliverables(session_dir: Path, meta: dict[str, Any], *, max_items: int | None = None) -> list[dict[str, Any]]:
     cached = meta.get("deliverable_previews")
     if isinstance(cached, list):
@@ -591,15 +914,10 @@ def _read_session_deliverables(session_dir: Path, meta: dict[str, Any], *, max_i
         )
         if (cache_is_bounded_preview or cache_is_complete) and (valid or expected_total == 0):
             return valid[:max_items] if max_items is not None else valid
-    messages_path = session_dir / "messages.json"
-    try:
-        if not messages_path.is_file() or messages_path.resolve(strict=True) != messages_path:
-            return []
-        raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RuntimeError):
+    items, _, _, source = _load_folded_messages(session_dir, strict=False)
+    if source == "none":
         return []
-    if not isinstance(raw_messages, list):
-        return []
+    raw_messages = [msg for _, _, msg in items]
     return _extract_session_deliverables(raw_messages, max_items=max_items)
 
 
@@ -645,17 +963,16 @@ def save_session_snapshot(
     base_dir: Path | None = None,
     session_instance_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist messages and metadata for a workbench session without deleting evidence beyond the recent list."""
+    """Persist full session messages into canonical messages.jsonl without truncating early history."""
     session_id = validate_session_id(wb_session_id)
     clean_app_id = str(app_id or "").strip()
     if not clean_app_id:
         raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
     if not isinstance(messages, list):
         raise WorkbenchError(400, "INVALID_MESSAGES", "消息列表格式无效")
-    transient = {"taskPlan", "verifiedInput", "verificationCandidate"}
     bounded_messages = [
-        {k: v for k, v in m.items() if k not in transient}
-        for m in messages[-MAX_MESSAGES_PER_SESSION:] if isinstance(m, dict)
+        _strip_transient_fields(m)
+        for m in messages if isinstance(m, dict)
     ]
     if not bounded_messages:
         raise WorkbenchError(400, "EMPTY_SESSION", "空会话无需持久化")
@@ -667,72 +984,334 @@ def save_session_snapshot(
         session_dir = _resolve_session_dir(session_id, base_dir=base_dir, create=not session_instance_id)
         _check_session_write(session_dir, clean_app_id, owner, session_instance_id)
         previous_meta = _read_session_meta(session_dir) or {}
-        sanitized_messages, screenshot_count = _externalize_screenshots(
+        sanitized_messages, _ = _externalize_screenshots(
             bounded_messages,
             wb_session_id=session_id,
             session_dir=session_dir,
         )
-        attachment_count, artifact_count = _count_session_assets(sanitized_messages)
-        deliverable_previews = _extract_session_deliverables(
-            sanitized_messages,
-            max_items=MAX_DELIVERABLES_PER_SESSION_PREVIEW,
-        )
-
-        prev_refs = _normalize_referenced_apps(previous_meta.get("referenced_apps"))
-        next_refs = _normalize_referenced_apps(referenced_apps)
-        merged_refs_map = {item["app_id"]: item for item in prev_refs}
-        for item in next_refs:
-            merged_refs_map[item["app_id"]] = item
-        merged_refs = list(merged_refs_map.values())[:MAX_REFERENCED_TABS]
-
-        first_msg_ts = int(sanitized_messages[0].get("createdAt") or now_ms)
-        created_at = int(previous_meta.get("created_at") or first_msg_ts)
-        prev_title_custom = bool(previous_meta.get("title_custom"))
-        prev_pinned = bool(previous_meta.get("pinned"))
-        prev_pinned_at = previous_meta.get("pinned_at") if prev_pinned else None
-        explicit_title = str(title or "").strip()
-        if explicit_title:
-            resolved_title = explicit_title[:120]
-            title_custom = True
-        elif prev_title_custom and str(previous_meta.get("title") or "").strip():
-            resolved_title = str(previous_meta.get("title") or "").strip()[:120]
-            title_custom = True
-        else:
-            resolved_title = _derive_session_title(
-                sanitized_messages,
-                fallback_title=str(previous_meta.get("title") or ""),
-            )
-            title_custom = False
-
-        meta: dict[str, Any] = {
-            "wb_session_id": session_id,
-            "app_id": clean_app_id,
-            "app_name": str(app_name or previous_meta.get("app_name") or clean_app_id).strip()[:120],
-            "agent_id": str(agent_id or previous_meta.get("agent_id") or "default-general").strip()[:80],
-            "agent_name": str(agent_name or previous_meta.get("agent_name") or "").strip()[:120],
-            "title": resolved_title,
-            "title_custom": title_custom,
-            "pinned": prev_pinned,
-            "pinned_at": int(prev_pinned_at) if isinstance(prev_pinned_at, int) else None,
-            "message_count": len(sanitized_messages),
-            "attachment_count": attachment_count,
-            "artifact_count": artifact_count,
-            "screenshot_count": screenshot_count,
-            "deliverable_previews": deliverable_previews,
-            "referenced_apps": merged_refs,
-            "created_at": created_at,
-            "updated_at": now_ms,
+        # Preserve any earlier paginated messages already on disk that are not part of the snapshot window.
+        existing_items, _, _, _ = _load_folded_messages(session_dir, strict=False)
+        incoming_ids = {
+            str(m.get("id") or "").strip() for m in sanitized_messages if str(m.get("id") or "").strip()
         }
+        preserved_prefix: list[tuple[int, bool, dict[str, Any]]] = []
+        existing_meta_by_id: dict[str, tuple[int, bool]] = {}
+        max_seq = 0
+        for seq, auth, existing_msg in existing_items:
+            max_seq = max(max_seq, seq)
+            eid = str(existing_msg.get("id") or "").strip()
+            if eid:
+                existing_meta_by_id[eid] = (seq, auth)
+                if eid not in incoming_ids and not incoming_ids.isdisjoint(
+                    {str(x.get("id") or "").strip() for _, _, x in existing_items}
+                ):
+                    # Keep older messages that precede the first incoming message in chronological order.
+                    preserved_prefix.append((seq, auth, existing_msg))
+
+        # Only keep prefix messages strictly before the earliest incoming known seq (pagination safety).
+        incoming_known_seqs = [
+            existing_meta_by_id[mid][0] for mid in incoming_ids if mid in existing_meta_by_id
+        ]
+        cutoff_seq = min(incoming_known_seqs) if incoming_known_seqs else 0
+        # Always keep seq strictly monotonic across preserved prefix + incoming snapshot messages
+        # so before_seq pagination remains invariant even when forked history divider messages precede Turn 1.
+        final_entries: list[tuple[bool, dict[str, Any]]] = []
+        if cutoff_seq > 0:
+            for seq, auth, existing_msg in preserved_prefix:
+                if seq < cutoff_seq:
+                    final_entries.append((auth, existing_msg))
+
+        for idx, msg in enumerate(sanitized_messages, start=1):
+            mid = str(msg.get("id") or "").strip()
+            auth = existing_meta_by_id[mid][1] if mid in existing_meta_by_id else False
+            final_entries.append((auth, msg))
+
+        final_records: list[dict[str, Any]] = []
+        final_messages: list[dict[str, Any]] = []
+        for seq_no, (auth, msg) in enumerate(final_entries, start=1):
+            rec_id = str(msg.get("id") or "").strip() or f"m-{now_ms}-{seq_no}"
+            final_records.append({
+                "op": "msg",
+                "seq": seq_no,
+                "msg_id": rec_id,
+                "ts": int(msg.get("createdAt") or now_ms),
+                "authoritative": auth,
+                "message": msg,
+            })
+            final_messages.append(msg)
+
+        meta = _build_session_meta(
+            session_id=session_id,
+            clean_app_id=clean_app_id,
+            app_name=app_name,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            title=title,
+            referenced_apps=referenced_apps,
+            messages=final_messages,
+            previous_meta=previous_meta,
+            now_ms=now_ms,
+        )
 
         atomic_write(
-            session_dir / "messages.json",
-            json.dumps(sanitized_messages, ensure_ascii=False).encode("utf-8"),
+            session_dir / MESSAGES_JSONL_FILENAME,
+            _serialize_jsonl_lines(final_records),
         )
+        _unlink_legacy_messages_json(session_dir)
         atomic_write(
             session_dir / "session_meta.json",
             json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
         )
     return {"session": meta, "messages": sanitized_messages}
+
+
+def append_turn_anchor_message(
+    *,
+    wb_session_id: str,
+    app_id: str,
+    message: dict[str, Any],
+    app_name: str = "",
+    agent_id: str = "",
+    agent_name: str = "",
+    referenced_apps: list[dict[str, Any]] | None = None,
+    owner_key: str | None = None,
+    base_dir: Path | None = None,
+    session_instance_id: str | None = None,
+) -> dict[str, Any]:
+    """Append a backend-authoritative user/assistant anchor record into messages.jsonl."""
+    session_id = validate_session_id(wb_session_id)
+    clean_app_id = str(app_id or "").strip()
+    if not clean_app_id:
+        raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
+    if not isinstance(message, dict):
+        raise WorkbenchError(400, "INVALID_MESSAGE", "消息格式无效")
+    msg_id = str(message.get("id") or "").strip()[:120]
+    role = str(message.get("role") or "").strip()
+    if not msg_id or role not in {"user", "assistant"}:
+        raise WorkbenchError(400, "INVALID_MESSAGE", "消息缺少有效标识或角色")
+
+    owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    now_ms = int(time.time() * 1000)
+
+    with _HISTORY_LOCK, _claim_session_assets(session_id, base_dir):
+        session_dir = _resolve_session_dir(session_id, base_dir=base_dir, create=not session_instance_id)
+        _check_session_write(session_dir, clean_app_id, owner, session_instance_id)
+        previous_meta = _read_session_meta(session_dir) or {}
+        folded_items, last_seq, line_count = _ensure_jsonl_migrated_locked(session_dir, now_ms)
+
+        clean_msg = _strip_transient_fields({**message, "id": msg_id, "role": role})
+        sanitized_list, _ = _externalize_screenshots(
+            [clean_msg],
+            wb_session_id=session_id,
+            session_dir=session_dir,
+        )
+        final_msg = sanitized_list[0] if sanitized_list else clean_msg
+
+        existing_ids = {str(m.get("id") or "").strip(): idx for idx, (_, _, m) in enumerate(folded_items)}
+        if msg_id in existing_ids:
+            # Idempotent anchor: do not overwrite an already persisted/enriched message with the same id.
+            all_messages = [m for _, _, m in folded_items]
+            meta = _build_session_meta(
+                session_id=session_id,
+                clean_app_id=clean_app_id,
+                app_name=app_name,
+                agent_id=agent_id,
+                agent_name=agent_name,
+                title="",
+                referenced_apps=referenced_apps,
+                messages=all_messages,
+                previous_meta=previous_meta,
+                now_ms=now_ms,
+            )
+            atomic_write(
+                session_dir / "session_meta.json",
+                json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+            return {"session": meta, "message": folded_items[existing_ids[msg_id]][2], "deduped": True}
+
+        next_seq = last_seq + 1
+        record = {
+            "op": "msg",
+            "seq": next_seq,
+            "ts": int(final_msg.get("createdAt") or now_ms),
+            "authoritative": True,
+            "message": final_msg,
+        }
+        _append_jsonl_records_locked(session_dir, [record])
+        folded_items.append((next_seq, True, final_msg))
+        line_count += 1
+        _maybe_compact_jsonl_locked(session_dir, folded_items, line_count, now_ms)
+
+        all_messages = [m for _, _, m in folded_items]
+        meta = _build_session_meta(
+            session_id=session_id,
+            clean_app_id=clean_app_id,
+            app_name=app_name,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            title="",
+            referenced_apps=referenced_apps,
+            messages=all_messages,
+            previous_meta=previous_meta,
+            now_ms=now_ms,
+        )
+        atomic_write(
+            session_dir / "session_meta.json",
+            json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+    return {"session": meta, "message": final_msg, "deduped": False}
+
+
+def patch_session_message(
+    *,
+    wb_session_id: str,
+    app_id: str,
+    operations: list[dict[str, Any]],
+    app_name: str = "",
+    agent_id: str = "",
+    agent_name: str = "",
+    title: str = "",
+    referenced_apps: list[dict[str, Any]] | None = None,
+    owner_key: str | None = None,
+    base_dir: Path | None = None,
+    session_instance_id: str | None = None,
+) -> dict[str, Any]:
+    """Apply incremental single-message append (op='msg') or field patch (op='patch') to messages.jsonl."""
+    session_id = validate_session_id(wb_session_id)
+    clean_app_id = str(app_id or "").strip()
+    if not clean_app_id:
+        raise WorkbenchError(400, "INVALID_APP_ID", "应用 ID 不能为空")
+    if not isinstance(operations, list) or not operations:
+        raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "增量消息操作列表不能为空")
+    if len(operations) > MAX_PATCH_OPERATIONS_PER_REQUEST:
+        raise WorkbenchError(
+            400,
+            "INVALID_MESSAGE_PATCH",
+            f"单次增量操作不能超过 {MAX_PATCH_OPERATIONS_PER_REQUEST} 条",
+        )
+
+    owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    now_ms = int(time.time() * 1000)
+
+    with _HISTORY_LOCK, _claim_session_assets(session_id, base_dir):
+        session_dir = _resolve_session_dir(session_id, base_dir=base_dir, create=not session_instance_id)
+        _check_session_write(session_dir, clean_app_id, owner, session_instance_id)
+        previous_meta = _read_session_meta(session_dir) or {}
+        folded_items, last_seq, line_count = _ensure_jsonl_migrated_locked(session_dir, now_ms)
+
+        ordered_map: dict[str, tuple[int, bool, dict[str, Any]]] = {
+            str(m.get("id") or "").strip(): (seq, auth, dict(m))
+            for seq, auth, m in folded_items
+            if str(m.get("id") or "").strip()
+        }
+        next_seq = last_seq
+        new_records: list[dict[str, Any]] = []
+        touched_ids: list[str] = []
+
+        for raw_op in operations:
+            if not isinstance(raw_op, dict):
+                raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "增量操作项格式无效")
+            op_kind = str(raw_op.get("op") or "").strip()
+            if op_kind == "msg":
+                raw_msg = raw_op.get("message")
+                if not isinstance(raw_msg, dict):
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "msg 操作缺少 message 对象")
+                msg_id = str(raw_msg.get("id") or "").strip()[:120]
+                role = str(raw_msg.get("role") or "").strip()
+                if not msg_id or role not in {"user", "assistant"}:
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "消息缺少有效 id 或 role")
+                clean_msg = _strip_transient_fields({**raw_msg, "id": msg_id, "role": role})
+                sanitized_list, _ = _externalize_screenshots(
+                    [clean_msg],
+                    wb_session_id=session_id,
+                    session_dir=session_dir,
+                )
+                final_msg = sanitized_list[0] if sanitized_list else clean_msg
+                next_seq += 1
+                new_records.append({
+                    "op": "msg",
+                    "seq": next_seq,
+                    "ts": int(final_msg.get("createdAt") or now_ms),
+                    "authoritative": False,
+                    "message": final_msg,
+                })
+                if msg_id in ordered_map:
+                    orig_seq, orig_auth, _ = ordered_map[msg_id]
+                    ordered_map[msg_id] = (orig_seq, orig_auth, final_msg)
+                else:
+                    ordered_map[msg_id] = (next_seq, False, final_msg)
+                if msg_id not in touched_ids:
+                    touched_ids.append(msg_id)
+            elif op_kind == "patch":
+                msg_id = str(raw_op.get("msg_id") or "").strip()[:120]
+                raw_fields = raw_op.get("fields")
+                if not msg_id or not isinstance(raw_fields, dict):
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "patch 操作缺少有效的 msg_id 或 fields")
+                if msg_id not in ordered_map:
+                    raise WorkbenchError(404, "WORKBENCH_MESSAGE_NOT_FOUND", "找不到对应的工作台消息")
+                orig_seq, orig_auth, target_msg = ordered_map[msg_id]
+                if "id" in raw_fields and str(raw_fields["id"]) != msg_id:
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "不允许通过 patch 修改消息 id")
+                if "role" in raw_fields and str(raw_fields["role"]) != str(target_msg.get("role") or ""):
+                    raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", "不允许通过 patch 修改消息 role")
+                clean_fields = {
+                    k: v
+                    for k, v in _strip_transient_fields(raw_fields).items()
+                    if k not in {"id", "role"}
+                }
+                if "screenshots" in clean_fields:
+                    sanitized_patch, _ = _externalize_screenshots(
+                        [clean_fields],
+                        wb_session_id=session_id,
+                        session_dir=session_dir,
+                    )
+                    clean_fields = sanitized_patch[0] if sanitized_patch else clean_fields
+                if not clean_fields:
+                    continue
+                next_seq += 1
+                new_records.append({
+                    "op": "patch",
+                    "seq": next_seq,
+                    "ts": now_ms,
+                    "msg_id": msg_id,
+                    "fields": clean_fields,
+                })
+                merged = dict(target_msg)
+                merged.update(clean_fields)
+                ordered_map[msg_id] = (orig_seq, orig_auth, merged)
+                if msg_id not in touched_ids:
+                    touched_ids.append(msg_id)
+            else:
+                raise WorkbenchError(400, "INVALID_MESSAGE_PATCH", f"不支持的增量操作类型: {op_kind}")
+
+        updated_folded = list(ordered_map.values())
+        if new_records:
+            _append_jsonl_records_locked(session_dir, new_records)
+            line_count += len(new_records)
+            _maybe_compact_jsonl_locked(session_dir, updated_folded, line_count, now_ms)
+
+        all_messages = [m for _, _, m in updated_folded]
+        meta = _build_session_meta(
+            session_id=session_id,
+            clean_app_id=clean_app_id,
+            app_name=app_name,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            title=title,
+            referenced_apps=referenced_apps,
+            messages=all_messages,
+            previous_meta=previous_meta,
+            now_ms=now_ms,
+        )
+        atomic_write(
+            session_dir / "session_meta.json",
+            json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+    return {
+        "session": meta,
+        "applied": len(new_records),
+        "updated_messages": [ordered_map[mid][2] for mid in touched_ids if mid in ordered_map],
+    }
 
 
 def _enrich_session_summary(child: Path, meta: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any]:
@@ -830,7 +1409,7 @@ def update_session_meta(
     with _HISTORY_LOCK, _claim_session_assets(session_id, base_dir):
         session_dir, binding = _require_owned_session_dir(session_id, owner_key=owner, base_dir=base_dir)
         meta = _read_session_meta(session_dir)
-        if meta is None or not (session_dir / "messages.json").is_file():
+        if meta is None or not _has_session_messages_file(session_dir):
             raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "找不到对应的工作台历史记录")
         updated_meta = dict(meta)
         if clean_title is not None:
@@ -884,7 +1463,7 @@ def list_app_sessions_page(
         if binding is None or binding["owner"] != owner or binding["app_id"] != clean_app_id:
             continue
         meta = _read_session_meta(child)
-        if meta is None or not (child / "messages.json").is_file():
+        if meta is None or not _has_session_messages_file(child):
             continue
         all_app_dirs.append(child)
         enriched = _enrich_session_summary(child, meta, binding)
@@ -1019,15 +1598,10 @@ def _extract_session_deliverables_for_gallery(
     app_id: str,
 ) -> list[dict[str, Any]]:
     """Extract deliverable entries with live preview URLs and verified local file paths for the gallery."""
-    messages_path = session_dir / "messages.json"
-    try:
-        if not messages_path.is_file() or messages_path.resolve(strict=True) != messages_path:
-            return _read_session_deliverables(session_dir, meta, max_items=None)
-        raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RuntimeError):
+    items_folded, _, _, source = _load_folded_messages(session_dir, strict=False)
+    if source == "none":
         return _read_session_deliverables(session_dir, meta, max_items=None)
-    if not isinstance(raw_messages, list):
-        return []
+    raw_messages = [msg for _, _, msg in items_folded]
 
     wb_session_id = str(meta.get("wb_session_id") or session_dir.name)
     annotated = _annotate_message_file_availability(raw_messages, session_dir=session_dir)
@@ -1208,7 +1782,7 @@ def list_app_deliverables(
         if binding is None or binding["owner"] != owner or binding["app_id"] != clean_app_id:
             continue
         meta = _read_session_meta(child)
-        if meta is None or not (child / "messages.json").is_file():
+        if meta is None or not _has_session_messages_file(child):
             continue
         identity = _binding_identity_summary(binding)
         source_val = str(identity.get("binding_source") or "personal")
@@ -1673,22 +2247,38 @@ def get_session_detail(
     *,
     owner_key: str | None = None,
     base_dir: Path | None = None,
+    limit: int | None = None,
+    before_seq: int | None = None,
 ) -> dict[str, Any]:
-    """Load persisted session metadata and messages for an owned session."""
+    """Load persisted session metadata and paginated folded messages for an owned session."""
     owner = owner_key if owner_key is not None else resolve_active_owner_key()
+    effective_limit = (
+        MAX_MESSAGES_PER_SESSION
+        if limit is None
+        else max(1, min(int(limit), MAX_MESSAGES_PAGE_LIMIT))
+    )
     with _HISTORY_LOCK:
         session_dir, binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
         meta = _read_session_meta(session_dir)
-        messages_path = session_dir / "messages.json"
-        if meta is None or not messages_path.is_file():
+        if meta is None or not _has_session_messages_file(session_dir):
             raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "找不到对应的工作台历史记录")
-        try:
-            raw_messages = json.loads(messages_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise WorkbenchError(500, "CORRUPTED_SESSION_HISTORY", "读取历史聊天记录失败") from exc
+        folded_items, _, _, source = _load_folded_messages(session_dir, strict=True)
+        if source == "none":
+            raise WorkbenchError(404, "WORKBENCH_SESSION_NOT_FOUND", "找不到对应的工作台历史记录")
+    total_messages = len(folded_items)
+    if before_seq is not None:
+        filtered = [item for item in folded_items if item[0] < before_seq]
+    else:
+        filtered = folded_items
+    page_items = filtered[-effective_limit:] if len(filtered) > effective_limit else filtered
+    has_more = len(filtered) > len(page_items)
+    oldest_seq = page_items[0][0] if page_items else None
+    newest_seq = page_items[-1][0] if page_items else None
+    raw_messages = [msg for _, _, msg in page_items]
+
     enriched_meta = _enrich_session_summary(session_dir, meta, binding)
     messages = _annotate_message_file_availability(
-        raw_messages if isinstance(raw_messages, list) else [],
+        raw_messages,
         session_dir=session_dir,
     )
     from jiuwenswarm.genesis_workbench.field_clarification import PendingClarificationStore
@@ -1708,6 +2298,13 @@ def get_session_detail(
             owner_key=owner,
             app_id=str(binding.get("app_id") or "") or None,
         ),
+        "pagination": {
+            "total_messages": total_messages,
+            "has_more": has_more,
+            "oldest_seq": oldest_seq,
+            "newest_seq": newest_seq,
+            "limit": effective_limit,
+        },
         **({"pending_clarification": pending_clarification} if pending_clarification is not None else {}),
     }
 
@@ -2016,17 +2613,18 @@ def load_recent_history_turns(
     *,
     limit: int = 12,
     include_file_paths: bool = True,
+    exclude_turn_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read compact recent messages from disk so a cold-restarted DeepAgent can resume seamlessly."""
-    messages_path = session_dir / "messages.json"
-    try:
-        if not messages_path.is_file() or messages_path.resolve(strict=True) != messages_path:
-            return []
-        raw = json.loads(messages_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RuntimeError):
+    folded_items, _, _, source = _load_folded_messages(session_dir, strict=False)
+    if source == "none":
         return []
-    if not isinstance(raw, list):
-        return []
+    clean_exclude = str(exclude_turn_id or "").strip()
+    raw = [
+        msg
+        for _, _, msg in folded_items
+        if not (clean_exclude and str(msg.get("runtimeTurnId") or "").strip() == clean_exclude)
+    ]
 
     verified_unknown_writes = _collect_verified_pending_unknown_writes(session_dir)
     active_waiting = _collect_active_waiting_state(session_dir)
