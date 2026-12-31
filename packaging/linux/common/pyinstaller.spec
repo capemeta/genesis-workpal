@@ -266,6 +266,7 @@ for _lazy_pkg in (
     "jiuwenswarm.agents.swarm",
     "jiuwenswarm.office",
     "jiuwenswarm.genesis_auth",
+    "jiuwenswarm.genesis_env",
     "jiuwenswarm.genesis_library",
     "jiuwenswarm.genesis_linux",
     "jiuwenswarm.genesis_models",

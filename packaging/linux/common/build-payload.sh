@@ -122,6 +122,8 @@ ELECTRON_SHELL_FILES=(
     workbench_views.cjs
     workbench_targets.cjs
     workbench_recording.cjs
+    workbench_automation_dom.cjs
+    workbench_element_evidence.cjs
     workbench_session_preload.cjs
     app_market_windows.cjs
     app_market_resources.cjs
@@ -132,6 +134,7 @@ ELECTRON_SHELL_FILES=(
     media_device_permissions.cjs
     preload.cjs
     application_presentation.cjs
+    local_apps.cjs
     application_presentation_children.cjs
     application_transition.cjs
     presentation_preload.cjs
@@ -259,6 +262,9 @@ REQUIRED_PAYLOAD_PATHS=(
     "resources/app/workbench_views.cjs"
     "resources/app/workbench_targets.cjs"
     "resources/app/workbench_recording.cjs"
+    "resources/app/workbench_automation_dom.cjs"
+    "resources/app/workbench_element_evidence.cjs"
+    "resources/app/local_apps.cjs"
     "resources/app/preload.cjs"
     "resources/app/package.json"
     "resources/app/workpal_updates/index.cjs"
