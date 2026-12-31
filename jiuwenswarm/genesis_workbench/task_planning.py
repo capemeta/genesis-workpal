@@ -193,6 +193,7 @@ _SOURCE_ERROR_TO_PLAN_REASON: dict[str, str] = {
     "SOURCE_CARDINALITY_INVALID": "sourceMultiple",
     "SOURCE_FIELD_UNRESOLVED": "sourceFieldUnresolved",
     "SOURCE_MISSING": "sourceMissing",
+    "SOURCE_HOST_CAPTURE_REQUIRED": "manualRefreshRequired",
     "SOURCE_PERMISSION_DENIED": "sourcePermission",
     "SOURCE_SCOPE_UNAVAILABLE": "source",
 }
@@ -1284,12 +1285,13 @@ def api_catalog(tab: str, apis: list, references: list[dict], *, trial: bool = F
             "itemCount": item.get("itemCount") if type(item.get("itemCount")) is int else None,
             "sampleKeys": exposed_keys,
         }
+        if item.get("source") == "page_tap":
+            # Preserve the negative provenance even when trial catalogs omit host metadata.
+            entry["source"] = "page_tap"
         if not trial:
             if type(item.get("seq")) is int and item["seq"] >= 0:
                 entry["seq"] = item["seq"]
-            if item.get("source") == "page_tap":
-                entry["source"] = "page_tap"
-            else:
+            if item.get("source") != "page_tap":
                 # G4-12: Only trusted CDP host records (never page_tap / client-supplied payloads) may carry query freshness metadata.
                 if type(item.get("status")) is int:
                     entry["status"] = item["status"]

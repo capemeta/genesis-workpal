@@ -464,6 +464,7 @@ _INTERNAL_BROWSER_TOOLS = frozenset({
     "workbench_nav_act",
     "workbench_nav_verify",
     "workbench_nav_shot",
+    "workbench_prepare_reload",
     "workbench_reload_current_page",
     "workbench_read_visible_table",
     "workbench_list_apis",
@@ -1206,6 +1207,11 @@ def _append_turn_event(
         offset = handle.tell()
         handle.write(json.dumps(record, ensure_ascii=False).encode() + b"\n")
         return offset
+
+
+def _recipe_needs_navigation(reason: str | None, live_url: str, allowed_origins: list[str] | set[str]) -> bool:
+    """A missing API is never permission to reactivate the current menu."""
+    return reason == "page_path_mismatch" and _web_origin(live_url) in allowed_origins
 
 
 def _web_origin(url: Any) -> str:
@@ -1962,10 +1968,6 @@ class WorkbenchRuntimeBridge:
             ),
             "workbench_nav_shot": (
                 "Capture navigation area snapshot.",
-                {"type": "object", "properties": {}, "additionalProperties": True},
-            ),
-            "workbench_reload_current_page": (
-                "Reload the current authorized page.",
                 {"type": "object", "properties": {}, "additionalProperties": True},
             ),
             "workbench_inspect_api_schema": (
@@ -3977,8 +3979,10 @@ class WorkbenchRuntimeBridge:
             )
             from .live_source_hydration import (
                 filter_captured_apis_for_live_route,
+                has_target_business_api,
                 hydrate_page_tap_api_sources,
                 recover_current_page_cdp_apis,
+                safe_reload_current_page,
             )
             scoped_captured_apis = filter_captured_apis_for_live_route(captured_apis, page_snapshot.get("url"))
             api_choices = api_catalog(context_tab_id, scoped_captured_apis, referenced_tabs, trial=trial_requested)
@@ -4030,7 +4034,7 @@ class WorkbenchRuntimeBridge:
                 interactive_guidance_reasons = {
                     "clarify", "clarifyCancelled", "clarifyInvalidated", "clarifySourceChanged",
                     "review", "reviewSnapshot", "reviewDraft",
-                    "navigationRequired", "chooseMenu", "confirmMenu", "ambiguousTab",
+                    "manualRefreshRequired", "navigationRequired", "chooseMenu", "confirmMenu", "ambiguousTab",
                 }
                 is_policy_or_fault = (
                     phase != "preflight"
@@ -4472,6 +4476,9 @@ class WorkbenchRuntimeBridge:
 
                                 ok_prof, prof_obj = await _call_tab_tool("workbench_page_profile", {})
                                 cur_url = str(prof_obj.get("url") or "") if ok_prof else ""
+                                if (prof_obj.get("error") or prof_obj.get("ok") is False
+                                        or _web_origin(cur_url) not in target_origins):
+                                    return {"ok": False, "code": "RECIPE_API_NOT_READY", "reason": "page_route_unknown"}
                                 ok_apis, apis_obj = await _call_tab_tool("workbench_list_apis", {})
                                 live_apis = apis_obj.get("apis") if (ok_apis and isinstance(apis_obj.get("apis"), list)) else []
                                 sel = select_live_api_for_recipe(
@@ -4487,15 +4494,14 @@ class WorkbenchRuntimeBridge:
                                 matched_api = sel.matched_api if sel.ok else None
                                 if (
                                     not sel.ok
-                                    and sel.status not in {"verified_empty", "permission_denied"}
+                                    and _recipe_needs_navigation(sel.reason, cur_url, target_origins)
                                     and recipe.menu_path
                                     and exec_mode == "guided_auto"
+                                    and "navigate" in collector.runtime_permissions
                                 ):
                                     from jiuwenswarm.genesis_workbench.navigation import NavFingerprint
 
-                                    flow_origin = _web_origin(cur_url) or (
-                                        target_origins[0] if len(target_origins) == 1 else ""
-                                    )
+                                    flow_origin = _web_origin(cur_url)
                                     nav_ok_c, _, nav_meta_c = await _run_guided_navigation(
                                         collector,
                                         NavigationTarget(
@@ -4854,23 +4860,24 @@ class WorkbenchRuntimeBridge:
 
                             async def _refresh_recipe_live_state(since_seq: int = 0) -> tuple[str, bool]:
                                 nonlocal api_choices, page_snapshot, binding, recipe_tables, recipe_pagination
-                                live_url = str(page_snapshot.get("url") or "").strip()
+                                # A client snapshot cannot prove the live page is elsewhere.
+                                live_url = ""
                                 api_choices = []
+                                recipe_tables = []
+                                recipe_pagination = None
                                 if collector.read_registered_browser is None or not allowed_origins:
-                                    return live_url, True
+                                    return "", False
                                 try:
                                     async with collector.browser_read_lock:
-                                        r_prof: dict[str, Any] = {}
+                                        await collector.check_runtime_access()
                                         ok_p, p_txt = await asyncio.wait_for(
                                             collector.read_registered_browser("workbench_page_profile", {}),
                                             timeout=12.0,
                                         )
-                                        if ok_p:
-                                            r_prof = _parse_browser_json_payload(p_txt)
-                                            cand_url = str(r_prof.get("url") or "").strip()
-                                            if cand_url:
-                                                live_url = cand_url
-                                        if live_url and _web_origin(live_url) not in allowed_origins:
+                                        r_prof = _parse_browser_json_payload(p_txt) if ok_p else {}
+                                        live_url = str(r_prof.get("url") or "").strip()
+                                        if (r_prof.get("error") or r_prof.get("ok") is False
+                                                or not live_url or _web_origin(live_url) not in allowed_origins):
                                             return live_url, False
                                         if isinstance(r_prof.get("tables"), list):
                                             recipe_tables = r_prof["tables"]
@@ -4890,13 +4897,10 @@ class WorkbenchRuntimeBridge:
                                         )
                                         prof_apis = r_prof.get("apis") if isinstance(r_prof.get("apis"), list) else []
                                         raw_list = _parse_browser_json_payload(a_txt).get("apis") if ok_a else None
-                                        if since_seq > 0:
-                                            # Strictly honor since_seq post-navigation/reload; never fall back to stale profile APIs.
-                                            live_source = raw_list if (ok_a and isinstance(raw_list, list)) else []
-                                        else:
-                                            live_source = raw_list if isinstance(raw_list, list) else []
+                                        live_source = filter_captured_apis_for_live_route(raw_list, live_url)
                                         merged_live = _merge_profile_api_alignments(live_source, prof_apis)
-                                        api_choices = api_catalog(context_tab_id, merged_live, referenced_tabs, trial=False)
+                                        other_tabs = [ref for ref in referenced_tabs if ref.get("tab_id") != context_tab_id]
+                                        api_choices = api_catalog(context_tab_id, merged_live, other_tabs, trial=False)
                                         if live_url:
                                             page_snapshot = {
                                                 **page_snapshot,
@@ -4904,8 +4908,10 @@ class WorkbenchRuntimeBridge:
                                                 "title": r_prof.get("title") or page_snapshot.get("title") or "",
                                             }
                                             binding = _compute_binding(live_url)
+                                except WorkbenchError:
+                                    raise
                                 except Exception:
-                                    pass
+                                    return "", False
                                 return live_url, True
 
                             async def _wait_for_recipe_api(
@@ -4963,33 +4969,23 @@ class WorkbenchRuntimeBridge:
                                 and cur_recipe_url
                                 and route_matched
                             )
-                            # Case S3: Already sitting on target page (or menu-less recipe with unknown target_url_path),
-                            # but CDP networkRing has no paginatable capture (e.g., cold MCP attach or stale page_tap).
-                            # Reload safely in-place to capture fresh GET.
-                            allow_in_place_reload = on_target_path or (
-                                not active_recipe.menu_path and not active_recipe.target_url_path
+                            # Only a confirmed mismatch before recovery can authorize the original navigation.
+                            needs_navigation = matched_api is None and _recipe_needs_navigation(
+                                drift_reason, cur_recipe_url, allowed_origins,
                             )
+                            cold_reasons = {"no_live_apis", "api_not_paginatable", "api_path_changed"}
                             if (
                                 matched_api is None
-                                and allow_in_place_reload
-                                and drift_reason in {"no_live_apis", "api_not_paginatable", "api_path_changed"}
-                                and collector.read_registered_browser is not None
+                                and on_target_path
+                                and drift_reason in cold_reasons
+                                and exec_mode == "guided_auto"
+                                and not trial_requested
                                 and "navigate" in collector.runtime_permissions
                             ):
-                                stage_tracker.update("当前已在目标页，正在刷新页面以获取实时数据接口")
                                 reload_t0 = time.monotonic()
-                                reload_ok = False
-                                reload_res: dict[str, Any] = {}
-                                try:
-                                    async with collector.browser_read_lock:
-                                        raw_ok, raw_txt = await asyncio.wait_for(
-                                            collector.read_registered_browser("workbench_reload_current_page", {"wait_ms": 4500}),
-                                            timeout=25.0,
-                                        )
-                                    reload_res = _parse_browser_json_payload(raw_txt)
-                                    reload_ok = bool(raw_ok and reload_res.get("ok") is True and not reload_res.get("error"))
-                                except Exception:
-                                    reload_ok = False
+                                reload_receipt = await safe_reload_current_page(
+                                    collector, allowed_origins=allowed_origins, context_tab_id=context_tab_id,
+                                )
                                 _log_workbench_diag(
                                     level=logging.INFO,
                                     session_id=wb_session_id,
@@ -4997,13 +4993,13 @@ class WorkbenchRuntimeBridge:
                                     req_id=safe_req_id,
                                     stage="recipe_reload",
                                     reason=(
-                                        f"recipe_id={active_recipe.recipe_id} ok={int(reload_ok)} "
-                                        f"new_apis={int(reload_res.get('new_list_apis') or 0)} "
-                                        f"unsafe={int(reload_res.get('unsafe_effect') is True)}"
+                                        f"recipe_id={active_recipe.recipe_id} ok={int(reload_receipt.ok)} "
+                                        f"new_apis={reload_receipt.new_list_apis} "
+                                        f"unsafe={int(reload_receipt.unsafe_effect)}"
                                     ),
                                     duration_ms=int((time.monotonic() - reload_t0) * 1000),
                                 )
-                                if reload_res.get("unsafe_effect") is True:
+                                if reload_receipt.unsafe_effect:
                                     stage_tracker.finish("error")
                                     _emit("turn.incomplete", {
                                         "code": "WORKBENCH_PAGE_READ_UNVERIFIED",
@@ -5017,8 +5013,8 @@ class WorkbenchRuntimeBridge:
                                         "recoverable": True,
                                     })
                                     return
-                                if reload_ok:
-                                    reload_seq = int(reload_res.get("nav_start_seq") or 0)
+                                if reload_receipt.ok:
+                                    reload_seq = reload_receipt.seq
                                     cur_recipe_url, origin_ok = await _refresh_recipe_live_state(reload_seq)
                                     if not origin_ok:
                                         stop_plan("navigationBlocked", stage="discovering")
@@ -5033,11 +5029,10 @@ class WorkbenchRuntimeBridge:
                                         if not origin_ok:
                                             stop_plan("navigationBlocked", stage="discovering")
                                             return
-                            # Case S2 / S4: Not on target page (or reload redirected to home / still lacked live API).
-                            if matched_api is None and (
-                                drift_reason == "page_path_mismatch"
-                                or (active_recipe.menu_path and drift_reason in {"no_live_apis", "api_not_paginatable", "api_path_changed"})
-                            ):
+                            if needs_navigation:
+                                if exec_mode != "guided_auto" or "navigate" not in collector.runtime_permissions:
+                                    stop_plan("sourcePermission", stage="navigating")
+                                    return
                                 if active_recipe.menu_path:
                                     navigated_for_recipe = True
                                     stage_tracker.finish("done", f"已加载常用任务「{active_recipe.name}」，准备打开目标菜单")
@@ -5160,7 +5155,12 @@ class WorkbenchRuntimeBridge:
                                             if not origin_ok:
                                                 stop_plan("navigationBlocked", stage="discovering")
                                                 return
-                            if matched_api is None and drift_reason in {"page_path_mismatch", "unknown_hash_route", "hash_route_rebind_required"}:
+                            if matched_api is None and drift_reason in cold_reasons:
+                                # Keep legitimate schema drift recovery, never retry the active menu.
+                                if not recipe_tables and not has_target_business_api(api_choices, context_tab_id):
+                                    stop_plan("manualRefreshRequired", stage="binding")
+                                    return
+                            if matched_api is None and drift_reason in {"page_path_mismatch", "page_route_unknown", "unknown_hash_route", "hash_route_rebind_required"}:
                                 target_label = " → ".join(active_recipe.menu_path) if active_recipe.menu_path else (active_recipe.target_route_template or active_recipe.target_url_path)
                                 stop_plan(
                                     "navigationRequired",
@@ -6446,7 +6446,10 @@ class WorkbenchRuntimeBridge:
                                     collector.origins_for_tab(staged_eff_app_id, staged_eff_tab_id)
                                     if staged_is_secondary
                                     else list(allowed_origins)
-                                ) or list(allowed_origins)
+                                )
+                                if not staged_eff_origins:
+                                    stop_plan("sourcePermission", stage="discovering")
+                                    return
                                 staged_can_read = bool(
                                     (collector.read_secondary_browser is not None)
                                     if staged_is_secondary
@@ -6477,7 +6480,6 @@ class WorkbenchRuntimeBridge:
                                 stage_tracker.start("discovering", "读取目标页面结构与接口")
                                 await collector.check_runtime_access()
                                 nav_start_seq = int(nav_meta.get("nav_start_seq") or 0)
-                                from jiuwenswarm.genesis_workbench.navigation.policy import is_framework_meta_api
 
                                 async def _read_staged_browser(tool_name: str, tool_args: dict[str, Any]) -> tuple[bool, str]:
                                     if staged_is_secondary:
@@ -6517,16 +6519,19 @@ class WorkbenchRuntimeBridge:
                                     prof_apis = prof.get("apis") if isinstance(prof.get("apis"), list) else []
                                     # Strictly honor post-navigation since_seq: never fall back to stale
                                     # pre-navigation profile APIs when workbench_list_apis succeeded with [].
-                                    effective_apis = apis_raw if (nav_start_seq > 0 and ok_a) else (apis_raw or prof_apis)
+                                    effective_apis = apis_raw if nav_start_seq > 0 else (apis_raw or prof_apis)
                                     merged = _merge_profile_api_alignments(effective_apis, prof_apis)
-                                    choices = api_catalog(staged_eff_tab_id, merged, referenced_tabs, trial=trial_requested)
-                                    return prof, apis_raw, tbls, choices
+                                    profile_url = str(prof.get("url") or nav_meta.get("url") or "")
+                                    if (prof.get("error") or prof.get("ok") is False
+                                            or (profile_url and _web_origin(profile_url) not in staged_eff_origins)):
+                                        return {}, [], [], []
+                                    scoped = filter_captured_apis_for_live_route(merged, profile_url)
+                                    other_tabs = [ref for ref in referenced_tabs if ref.get("tab_id") != staged_eff_tab_id]
+                                    choices = api_catalog(staged_eff_tab_id, scoped, other_tabs, trial=trial_requested)
+                                    return prof, scoped, tbls, choices
 
                                 fresh_profile, fresh_apis_raw, tables_summary, api_choices = await _probe_target_page()
-                                has_business_api = any(
-                                    not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
-                                    for a in api_choices
-                                )
+                                has_business_api = has_target_business_api(api_choices, staged_eff_tab_id)
                                 settle_retries = 0
                                 # After navigation, either a SPA cold boot (/getRouters before view mounts)
                                 # or an SPA async route transition (old home view's table temporarily still in DOM
@@ -6545,10 +6550,7 @@ class WorkbenchRuntimeBridge:
                                         await collector.check_runtime_access()
                                         settle_retries += 1
                                         fresh_profile, fresh_apis_raw, tables_summary, api_choices = await _probe_target_page()
-                                        has_business_api = any(
-                                            not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
-                                            for a in api_choices
-                                        )
+                                        has_business_api = has_target_business_api(api_choices, staged_eff_tab_id)
                                         if has_business_api or (not is_spa_post_nav and tables_summary):
                                             break
                                 need_existing_page_cdp_recover = (
@@ -6560,9 +6562,7 @@ class WorkbenchRuntimeBridge:
                                     )
                                 )
                                 if need_existing_page_cdp_recover:
-                                    # When the user was already on the target page (clicking an active SPA menu
-                                    # did not trigger a new XHR after nav_start_seq) or CDP attached cold, reuse
-                                    # a warm current-route CDP capture or perform a single bounded safe reload.
+                                    # Reuse live evidence on the exact tab, without reactivating its menu.
                                     allow_target_reload = bool(
                                         exec_mode == "guided_auto"
                                         and "navigate" in collector.runtime_permissions
@@ -6580,7 +6580,6 @@ class WorkbenchRuntimeBridge:
                                             merge_alignments=_merge_profile_api_alignments,
                                             settle_max_retries=_DISCOVER_SETTLE_MAX_RETRIES,
                                             settle_interval_s=_DISCOVER_SETTLE_INTERVAL_S,
-                                            on_status=stage_tracker.update,
                                         )
                                     )
                                     if rec_unsafe:
@@ -6597,31 +6596,26 @@ class WorkbenchRuntimeBridge:
                                             "recoverable": True,
                                         })
                                         return
-                                    if any(
-                                        not is_framework_meta_api(str(a.get("urlPath") or a.get("url_path") or ""))
-                                        for a in rec_choices
-                                    ):
-                                        fresh_profile = rec_prof or fresh_profile
-                                        fresh_apis_raw = rec_apis_raw
-                                        if rec_tbls:
-                                            tables_summary = rec_tbls
-                                        api_choices = rec_choices
-                                        has_business_api = True
-                                        _log_workbench_diag(
-                                            level=logging.INFO,
-                                            session_id=wb_session_id,
-                                            turn_id=turn_id,
-                                            req_id=safe_req_id,
-                                            stage="discovering_cdp_recover",
-                                            reason=(
-                                                f"reloaded={int(rec_reloaded)} apis={len(api_choices)} "
-                                                f"already_on_target={int(bool(nav_meta.get('already_on_target')))}"
-                                            ),
-                                            duration_ms=int((time.monotonic() - turn_t0) * 1000),
-                                        )
+                                    fresh_profile = rec_prof
+                                    fresh_apis_raw = rec_apis_raw
+                                    tables_summary = rec_tbls
+                                    api_choices = rec_choices
+                                    has_business_api = has_target_business_api(rec_choices, staged_eff_tab_id)
+                                    _log_workbench_diag(
+                                        level=logging.INFO,
+                                        session_id=wb_session_id,
+                                        turn_id=turn_id,
+                                        req_id=safe_req_id,
+                                        stage="discovering_cdp_recover",
+                                        reason=(
+                                            f"reloaded={int(rec_reloaded)} apis={len(api_choices)} "
+                                            f"already_on_target={int(bool(nav_meta.get('already_on_target')))}"
+                                        ),
+                                        duration_ms=int((time.monotonic() - turn_t0) * 1000),
+                                    )
                                 fresh_url = str(
-                                    nav_meta.get("url")
-                                    or fresh_profile.get("url")
+                                    fresh_profile.get("url")
+                                    or nav_meta.get("url")
                                     or ("" if staged_is_secondary else page_snapshot.get("url") or "")
                                 )
                                 if isinstance(fresh_profile.get("enum_dictionaries"), list):
@@ -6657,6 +6651,9 @@ class WorkbenchRuntimeBridge:
                                         ),
                                         duration_ms=int((time.monotonic() - turn_t0) * 1000),
                                     )
+                                    if need_existing_page_cdp_recover:
+                                        stop_plan("manualRefreshRequired", stage="discovering")
+                                        return
                                     stop_plan(
                                         "sourceNotFound",
                                         menu_desc or None,
@@ -7084,7 +7081,6 @@ class WorkbenchRuntimeBridge:
                                     api_choices,
                                     collector,
                                     context_tab_id=context_tab_id,
-                                    referenced_tabs=referenced_tabs,
                                     allowed_origins=allowed_origins,
                                     live_url=str(page_snapshot.get("url") or ""),
                                     trial_requested=trial_requested,
@@ -7094,7 +7090,6 @@ class WorkbenchRuntimeBridge:
                                     ),
                                     settle_max_retries=_DISCOVER_SETTLE_MAX_RETRIES,
                                     settle_interval_s=_DISCOVER_SETTLE_INTERVAL_S,
-                                    on_status=stage_tracker.update,
                                     diag_context=diag_ctx,
                                 )
                                 if hydrate_unsafe:
@@ -7125,6 +7120,9 @@ class WorkbenchRuntimeBridge:
                                     if isinstance(exc, SourceContractError)
                                     else "source"
                                 )
+                                if source_reason == "manualRefreshRequired":
+                                    stop_plan(source_reason, stage="source")
+                                    return
                                 rec_action = (
                                     "switch_guided_mode"
                                     if source_reason == "sourcePermission" and exec_mode != "guided_auto"

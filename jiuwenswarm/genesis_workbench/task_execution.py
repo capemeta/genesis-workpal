@@ -26,6 +26,7 @@ from jiuwenswarm.genesis_workbench.datasets import (
     sensitive_field,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.live_source_hydration import is_page_tap_only_entry
 from jiuwenswarm.genesis_workbench.read_sources import PAGE_ROWS, SnapshotAdapter, collect_snapshot, native_number, parse_response
 from jiuwenswarm.genesis_workbench.task_planning import (
     BrowserRead,
@@ -58,6 +59,7 @@ def validate_sources(
     validate_data_source_contract(intent, require_sources=True)
     sources = intent.sources
     required = {"export_excel"} if "xlsx" in intent.kinds else set()
+    needs_host_capture = False
     seen = set()
     for source in sources:
         if isinstance(source, ReuseRead):
@@ -91,6 +93,8 @@ def validate_sources(
                     if len(matches) != 1:
                         raise SourceContractError("SOURCE_MISSING", "Selected API source not found in observed catalog")
                     match = matches[0]
+                    if (source.all_pages or source.observed_page_ids) and is_page_tap_only_entry(match):
+                        needs_host_capture = True
                     if source.items_path and match["itemsPath"] and match["itemsPath"] != source.items_path:
                         raise SourceContractError("SOURCE_MISSING", "Unknown API field path")
             if source.all_pages and collector.exec_mode != "guided_auto":
@@ -102,6 +106,8 @@ def validate_sources(
             seen.add(source.tab_id)
     if not required.issubset(collector.runtime_permissions):
         raise SourceContractError("SOURCE_PERMISSION_DENIED", "Missing source or delivery permission")
+    if needs_host_capture:
+        raise SourceContractError("SOURCE_HOST_CAPTURE_REQUIRED", "Paginated reads need a live host capture")
 
 
 @asynccontextmanager

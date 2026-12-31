@@ -1783,6 +1783,11 @@ async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_pro
 
     async def fake_secondary_read(tid: str, tool_name: str, args: dict):
         secondary_reads.append((tid, tool_name))
+        if tool_name == "workbench_reload_current_page":
+            return True, json.dumps({
+                "ok": True, "reloaded": True, "unsafe_effect": False,
+                "url": "https://shop.yingdao.com/list/table-list", "nav_start_seq": 42, "new_list_apis": 0,
+            })
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "ok": True,
@@ -1989,6 +1994,8 @@ async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_pro
         assert resp_b.status_code == 200, resp_b.text
         assert "event: turn.done" in resp_b.text, resp_b.text[-600:]
         assert primary_reads == [], f"staged_data targeting temp_tab must never probe primary tab: {primary_reads}"
+        assert all(tool != "workbench_reload_current_page" for _, tool in secondary_reads)
+        assert "正在刷新" not in resp_b.text
         assert any(tid == temp_tab and tool == "workbench_page_profile" for tid, tool in secondary_reads)
         assert seen_bind_contexts[0]["tab"] == temp_tab
         assert seen_bind_contexts[0]["url"] == "https://shop.yingdao.com/list/table-list"

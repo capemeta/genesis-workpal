@@ -4,7 +4,7 @@ type: S
 title: 工作台本机统一执行契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-21
+updated: 2026-12-31
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web]
 files:
   - jiuwenswarm/genesis_workbench/task_lifecycle.py
@@ -24,6 +24,7 @@ files:
   - jiuwenswarm/genesis_workbench/task_execution.py
   - jiuwenswarm/genesis_workbench/repair_advice.py
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
+  - jiuwenswarm/genesis_workbench/live_source_hydration.py
   - jiuwenswarm/genesis_workbench/tab_opening.py
   - jiuwenswarm/genesis_workbench/workbench_toolset.py
   - jiuwenswarm/channels/desktop/electron/workbench_views.cjs
@@ -79,6 +80,18 @@ Draft trials prepare a new review through the existing turn endpoint. A review i
 
 - 单页读取可指定 `expected_url` 核对实际标签或同源帧的完整地址，并用 `expected_row` 核对指定列中唯一的可见值。导航需要实际到达预期地址。同源登录重定向也会使核对失败。
 - 应用助理回放绑定当前标签、应用和模式。同一回合中相同技能和参数复用受保护执行记录。必需的页面检查未通过时回合标为未完成。终态带 `discard_summary` 时，前端清除模型摘要，展示结构化结果与终态原因。
+
+### 当前页刷新回执 / Current-page reload receipts
+
+目前没有生产视图提供可丢弃并重载的资格。普通浏览器连接、导航权限、独占租约、工具声明及页面自报均不授予重载能力。桌面不发布准备或执行刷新工具，收到直接调用时在派发前返回 `READ_ONLY_POLICY_BLOCKED`。历史菜单守卫与显式导航的权限规则继续独立生效。
+
+导航后恢复、页面接口重绑定和已存配方只使用当前目标的有效证据。允许读取可用的表格和现有宿主接口。引用标签不能使目标就绪。页面自报接口不能授权分页重放。已存配方及 AI 调用配方均需实时来源获准且路由明确不匹配，才可按原权限发起菜单导航。仅缺数据不会再次点击菜单。
+
+需要人工刷新时通过 `turn.incomplete`、`workbenchPlan.manualRefreshRequired` 和 `discard_summary=true` 指导用户先保存再自行决定刷新。未派发不生成待核实操作，也不提供自动重发入口。AI 工具缺少匹配接口时保留 `RECIPE_API_NOT_READY`。页面已变、权限缺失和未核验结果继续分别处理。
+
+导航后恢复、页面接口重绑定和历史配方复用同一判定。仅当传输与业务均成功、无错误或危险效果、地址在允许来源且响应序号为正安全整数时，才可按该序号重新读取。明确未派发时不产生新序号。已调用但回执无法核验时停止本轮，返回 `turn.incomplete`、`WORKBENCH_PAGE_READ_UNVERIFIED` 和 `discard_summary=true`。在途取消保留取消终态及实际标签的待核实操作。
+
+Production views cannot authorize automatic reloads. The desktop rejects direct reload calls before dispatch. Existing tables and eligible host captures remain readable. Missing data cannot trigger menu reactivation or paginated replay of page-reported responses. When manual intervention is needed, save edits before refreshing and request the data again. An unverified operation stops delivery and suppresses its summary.
 
 ## P4 本地核验边界
 

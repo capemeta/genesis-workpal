@@ -984,6 +984,7 @@
     "sourceMultiple": "Multiple ways to read this page were detected, so a single authoritative source could not be confirmed automatically. Execution paused to prevent inaccurate counts; your page and original request are preserved.",
     "sourceFieldUnresolved": "Target page data was detected, but one or more requested grouping or metric fields could not be reliably matched to that source. No calculation ran; click Continue to retry or clarify the field names.",
     "sourceMissing": "No readable business data source was detected on the current page. Confirm the list has loaded and click Continue, or refine your request.",
+    "manualRefreshRequired": "The assistant couldn’t read the list and skipped automatic refresh to protect unsaved changes. Save any edits, refresh the target page manually, then request the data again once the list loads.",
     "sourcePermission": "Current read-only mode or assistant permissions do not allow multi-page full collection. Switch to Collaboration mode to continue.",
     "switchGuidedMode": "Switch to Collaboration & Continue",
     "continueOnCurrentPage": "Page is ready, continue",

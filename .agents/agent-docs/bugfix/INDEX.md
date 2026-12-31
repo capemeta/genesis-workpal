@@ -394,6 +394,7 @@ generated: true
 | [B_20261210_1700_packaged_workbench_runtime_502](workbench/B_20261210_1700_packaged_workbench_runtime_502.md) | B | 打包安装版工作台高级运行时 HTTP 502 | caoshouling | 无独立 D：工作台高级运行时既有环回 HTTP 代理契约不变，补齐打包启动链路注入的开关。 |
 | [B_20261221_0655_workbench-scope-and-recovery](workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261231_0915_workbench-pagination-resume](jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md) | B | 工作台标准分页目标校验、末页判断与跨标签页续采 | caoshouling | 无独立 D：依据用户确认的故障修复范围直接实施，沿用工作台会话数据集契约。 |
+| [B_20261231_1419_workbench-reload-write-cursor](jiuwenswarm/genesis_workbench/B_20261231_1419_workbench-reload-write-cursor.md) | B | 工作台刷新漏判写请求与回执丢失后继续采集 | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-channels-desktop-office_addins"></a>
 
@@ -1000,6 +1001,7 @@ generated: true
 | [B_20261210_1200_workbench_turn_notifications_and_image_attachments](workbench/B_20261210_1200_workbench_turn_notifications_and_image_attachments.md) | B | 工作台隐藏时的回合结果提示与图片附件按需识别 | caoshouling | 无独立 D：沿用工作台回合终态、历史附件和通用 Toast，调整图片识别调用时机与输入区生命周期。 |
 | [B_20261221_0655_workbench-scope-and-recovery](workbench/B_20261221_0655_workbench-scope-and-recovery.md) | B | WorkPal 查询错批与恢复回执冲突 | caoshouling | [D-20261220-0810-workbench-web-workflows](../designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [B_20261231_0915_workbench-pagination-resume](jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md) | B | 工作台标准分页目标校验、末页判断与跨标签页续采 | caoshouling | 无独立 D：依据用户确认的故障修复范围直接实施，沿用工作台会话数据集契约。 |
+| [B_20261231_1419_workbench-reload-write-cursor](jiuwenswarm/genesis_workbench/B_20261231_1419_workbench-reload-write-cursor.md) | B | 工作台刷新漏判写请求与回执丢失后继续采集 | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 

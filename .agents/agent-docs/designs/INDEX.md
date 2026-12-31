@@ -273,6 +273,7 @@ generated: true
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | in-development | caoshouling | harness | 2026-12-26 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
 
 ### 开发后 (archive)
 
@@ -366,6 +367,7 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -494,6 +496,7 @@ generated: true
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 | [D-20261226-0340-workbench-multitab-pool-and-multisource](active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) | 应用助手跨系统多标签连接池与多源 SQL 联合分析详细设计（Phase 1） | in-development | caoshouling | core | 2026-12-26 |
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | in-development | caoshouling | harness | 2026-12-26 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
 
 ### 开发后 (archive)
 

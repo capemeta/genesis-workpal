@@ -3862,16 +3862,18 @@ async def test_collection_review_notice_chromium(tmp_path, monkeypatch):
             await page.add_style_tag(path=str(front / "src/genesis/workbench/workbench.css"))
             await page.add_script_tag(path=str(bundle))
             for language, timeline, phrase in [
-                ("zh", [{"status": "error"}, {"status": "done"}], "正式使用前建议复核关键数据"),
-                ("en", [], "Please review key figures"),
+                ("zh", [{"status": "error"}, {"status": "done"}], "基于页面读取生成，重要数据请人工核实"),
+                ("en", [], "Extracted from page view — please verify important data manually."),
             ]:
                 await page.evaluate("data => window.renderCards(data)", {
                     "cards": cards, "timeline": timeline, "language": language,
                 })
-                await page.get_by_role("note").filter(has_text=phrase).wait_for()
-                assert await page.locator(".gwb-review-notice--subtle").count() == 1
+                notice = page.get_by_role("note").filter(has_text=phrase)
+                await notice.wait_for()
+                assert await notice.get_attribute("data-reason") == "ui_table_extract"
+                assert await page.locator(".gwb-review-notice--caution").count() == 1
                 assert await page.locator(".gwb-collection-card--complete").count() == 5
-                assert await page.locator('input[type="file"], .gwb-review-notice--caution, button').count() == 0
+                assert await page.locator('input[type="file"], .gwb-review-notice--subtle, button').count() == 0
                 assert "45" in await page.locator("main").inner_text()
         finally:
             await browser.close()

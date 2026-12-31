@@ -1307,6 +1307,7 @@ test('reloadCurrentPage waits for live list API, blocks out-of-scope URLs, and a
   const recordedWrites = [];
   const ringWrite = {
     getSeq: () => 5,
+    getWriteSeq: () => 6,
     listWriteRequestsSince: (_targetKey, sinceSeq) => recordedWrites.filter(w => w.seq >= sinceSeq),
     listNewListApisSince: () => [],
   };
@@ -1324,6 +1325,196 @@ test('reloadCurrentPage waits for live list API, blocks out-of-scope URLs, and a
   assert.equal(writeRes.ok, false);
   assert.equal(writeRes.unsafe_effect, true);
   assert.equal(writeRes.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
+});
+
+test('reloadCurrentPage uses independent response and write cursors in both directions', async () => {
+  const { createNetworkRingCollector, reloadCurrentPage } =
+    require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const allowed = new Set(['https://orders.test']);
+  const hooks = {};
+  const main = {};
+  const write = () => hooks.request({ method: () => 'POST', url: () => 'https://orders.test/api/delete' });
+  const page = {
+    mainFrame: () => main, url: () => 'https://orders.test/list',
+    on: (name, fn) => { hooks[name] = fn; }, reload: async () => write(),
+  };
+  const ring = createNetworkRingCollector(allowed);
+  ring.attachPage(page, 'orders');
+  const request = { frame: () => main, url: () => 'https://orders.test/api/list', method: () => 'GET' };
+  hooks.request(request);
+  await hooks.response({
+    url: request.url, request: () => request, status: () => 200,
+    headers: () => ({ 'content-type': 'application/json' }), text: async () => '{"rows":[{"id":1}]}',
+  });
+  assert.deepEqual([ring.getSeq(), ring.getWriteSeq()], [2, 1]);
+  const unsafe = await reloadCurrentPage(page, ring, 'orders', allowed, { wait_ms: 800 });
+  assert.equal(unsafe.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
+  assert.equal(unsafe.unsafe_effect, true);
+
+  write();
+  assert.deepEqual([ring.getSeq(), ring.getWriteSeq()], [2, 3]);
+  page.reload = async () => ring.pushEntry('orders', { seq: 2, itemsPath: 'rows', itemCount: 0 });
+  const clean = await reloadCurrentPage(page, ring, 'orders', allowed, { wait_ms: 800 });
+  assert.equal(clean.ok, true);
+  assert.equal(clean.nav_start_seq, 2);
+  assert.equal(clean.new_list_apis, 1);
+});
+
+test('reload is neither advertised nor forwarded, even with plausible protocol fields', async () => {
+  const { JsonLineStdioTransport, filterServerMessage } =
+    require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const names = ['workbench_reload_current_page', 'workbench_prepare_reload'];
+  for (const policy of ['guided_auto', 'read_only', 'unrestricted']) {
+    const tools = names.map(name => ({ name }));
+    const msg = filterServerMessage({ result: { tools } }, policy, { includeWorkbenchTools: true });
+    assert.ok(!msg.result.tools.some(tool => names.includes(tool.name)));
+  }
+  let calls = 0;
+  const transport = new JsonLineStdioTransport({ handleCustomTool() { calls++; } });
+  const replies = [];
+  transport.send = async reply => replies.push(reply);
+  for (const name of names) {
+    for (const args of [{ wait_ms: 4500 }, { protocol: 1, expected_document_generation: 0, budget_ms: 5000 }]) {
+      const id = replies.length + 1;
+      await transport._handleMessage({ method: 'tools/call', id, params: { name, arguments: args } });
+      assert.equal(replies.at(-1).id, id);
+      assert.equal(replies.at(-1).result.isError, true);
+      assert.deepEqual(JSON.parse(replies.at(-1).result.content[0].text), {
+        ok: false, error: 'READ_ONLY_POLICY_BLOCKED', unsafe_effect: false, dispatch: 'not_dispatched',
+      });
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test('transport forwards cancellation to the matching navigation and releases its controller', async () => {
+  const { JsonLineStdioTransport } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  let signal;
+  const transport = new JsonLineStdioTransport({
+    async handleCustomTool(message, activeSignal) {
+      signal = activeSignal;
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      return { id: message.id, result: {} };
+    },
+  });
+  transport.send = async () => {};
+  const call = transport._handleMessage({
+    method: 'tools/call', id: 12, params: { name: 'workbench_nav_act' },
+  });
+  const cancel = requestId => transport._handleMessage({ method: 'notifications/cancelled', params: { requestId } });
+  await cancel(11);
+  assert.equal(signal.aborted, false);
+  await cancel(12);
+  assert.equal(signal.aborted, true);
+  await call;
+  assert.equal(transport._navigationCalls.size, 0);
+});
+
+const reloadFixture = require('./workbench_nav/fixtures.cjs');
+test('Chromium reload detects a real POST after a read-heavy page even when it lands during settle', {
+  skip: !reloadFixture.loadPlaywright(),
+}, async t => {
+  const { createNetworkRingCollector, reloadCurrentPage } =
+    require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const system = await reloadFixture.startSystem({
+    '/list': '<!doctype html><title>Orders</title><script>fetch("/api/list")</script>',
+    '/api/list': (_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"rows":[{"id":1}],"total":1}');
+    },
+    '/api/delete': (_req, res) => { res.writeHead(204); res.end(); },
+  });
+  let browser;
+  t.after(async () => {
+    try { await browser?.close(); } finally { await system.close(); }
+  });
+  browser = await reloadFixture.launchBrowser(reloadFixture.loadPlaywright());
+  const page = await browser.newPage();
+  const origins = new Set([system.origin]);
+  const ring = createNetworkRingCollector(origins);
+  ring.attachPage(page, 'orders');
+  await page.goto(system.origin + '/list');
+  await page.waitForLoadState('networkidle');
+  assert.ok(ring.getSeq() > ring.getWriteSeq());
+  const list = ring.listNewListApisSince;
+  let posted;
+  ring.listNewListApisSince = (target, seq) => {
+    const records = list(target, seq);
+    if (records.length && !posted) {
+      posted = page.evaluate(async () => (await fetch('/api/delete', { method: 'POST' })).status);
+    }
+    return records;
+  };
+  const receipt = await reloadCurrentPage(page, ring, 'orders', origins);
+  assert.equal(await posted, 204);
+  assert.equal(system.hits.filter(hit => hit === 'POST /api/delete').length, 1);
+  assert.equal(receipt.error, 'UNSAFE_WRITE_REQUEST_DETECTED');
+  assert.equal(receipt.unsafe_effect, true);
+});
+
+test('reloadCurrentPage rechecks writes after discovering a list and on exceptional exits', async () => {
+  const { reloadCurrentPage } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const allowed = new Set(['https://orders.test']);
+  for (const scenario of [
+    'settle', 'timeout-write', 'timeout', 'disconnect', 'cancel', 'cancel-write', 'closed', 'outside', 'lost', 'gap',
+  ]) {
+    const controller = new AbortController();
+    const writes = [];
+    let url = 'https://orders.test/list';
+    let closed = false;
+    const ring = {
+      getSeq: () => 1, getWriteSeq: () => 1,
+      listWriteRequestsSince: () => writes,
+      listNewListApisSince: () => {
+        // The event arrives after the first poll, without relying on wall-clock ordering.
+        if (scenario === 'settle') queueMicrotask(() => writes.push({ method: 'POST' }));
+        return [{}];
+      },
+    };
+    const page = {
+      url: () => url, isClosed: () => closed,
+      reload: async () => {
+        if (scenario.endsWith('-write')) writes.push({ method: 'POST' });
+        if (scenario.startsWith('timeout')) throw Object.assign(new Error(), { name: 'TimeoutError' });
+        if (scenario === 'disconnect') throw new Error('disconnected');
+        if (scenario.startsWith('cancel')) controller.abort();
+        if (scenario === 'gap') {
+          ring.listWriteRequestsSince = () => {
+            ring.listWriteRequestsSince = () => writes;
+            return {};
+          };
+        }
+        if (scenario === 'closed') closed = true;
+        if (scenario === 'outside') url = 'https://other.test/';
+        if (scenario === 'lost') ring.listWriteRequestsSince = () => { throw new Error('observer lost'); };
+      },
+    };
+    const res = await reloadCurrentPage(page, ring, 'orders', allowed, { wait_ms: 800 }, controller.signal);
+    assert.equal(res.ok, false, scenario);
+    assert.equal(res.unsafe_effect, true, scenario);
+    if (writes.length) assert.equal(res.error, 'UNSAFE_WRITE_REQUEST_DETECTED', scenario);
+    if (scenario === 'timeout') assert.equal(res.error, 'RELOAD_TIMEOUT');
+    if (scenario === 'lost' || scenario === 'gap') assert.equal(res.error, 'RELOAD_OBSERVATION_UNAVAILABLE');
+  }
+});
+
+test('reloadCurrentPage never dispatches without write observation or after cancellation', async () => {
+  const { reloadCurrentPage } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  let calls = 0;
+  const page = { url: () => 'https://orders.test/', reload: async () => { calls++; } };
+  const ring = {
+    getSeq: () => 1, getWriteSeq: () => 1, listWriteRequestsSince: () => [], listNewListApisSince: () => [],
+  };
+  for (const [observer, signal] of [
+    [null], [{ ...ring, getWriteSeq: undefined }], [{ ...ring, getWriteSeq: () => 0 }],
+    [{ ...ring, listWriteRequestsSince: undefined }], [{ ...ring, listWriteRequestsSince: () => null }],
+    [{ ...ring, listWriteRequestsSince: () => { throw new Error('observer lost'); } }], [ring, AbortSignal.abort()],
+  ]) {
+    const result = await reloadCurrentPage(page, observer, 'orders', new Set(['https://orders.test']), {}, signal);
+    assert.equal(calls, 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.unsafe_effect, false);
+  }
 });
 
 test('P0-A scanOrdinary retries transient TimeoutError and HTTP 502/503/504, never retries 401/500, and aborts on page change', async () => {

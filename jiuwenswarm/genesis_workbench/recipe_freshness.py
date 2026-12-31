@@ -316,7 +316,7 @@ def select_live_api_for_recipe(
             continue
         # G4-12: Reject responses explicitly flagged as missing initiation attribution.
         if api.get("source") == "page_tap" and getattr(recipe, "full_scope", False):
-            # A cold page tap authorizes a host refresh only, never replay.
+            # A page tap explains the missing capture but authorizes neither replay nor reload.
             path_matches.append(api)
             continue
         if api.get("source") == "page_tap" or api.get("initiationVerified") is False:

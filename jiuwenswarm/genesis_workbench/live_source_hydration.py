@@ -5,12 +5,9 @@ or already on the target page with warm/cold CDP):
 1. Cross-route `page_tap` leakage: drops `window.__genesisApiRing` items captured on a
    different SPA route before Stage-1 planning sees them.
 2. Already-on-target `staged_data` discovery: when clicking an already-active menu does not
-   re-fire the list API after `nav_start_seq`, reuses a warm current-route CDP API or
-   performs a single bounded safe reload (`workbench_reload_current_page`) on cold CDP.
-3. Cold-CDP `page_tap` hydration on direct `route="data"`: when a paginated API read binds
-   to a `page_tap`-only `reqId` (which `target_mcp_wrapper` rejects for multi-page replay),
-   rebinds transparently to the live CDP `reqId` matching the exact same normalized `urlPath`
-   (reloading once in-place in `guided_auto` with `navigate` permission if CDP is cold).
+   re-fire the list API after `nav_start_seq`, reuse warm current-route CDP records and DOM tables.
+3. Rebind page-only references to live CDP records. An ordinary browser connection never
+   authorizes discarding the page. Only a separately bound host operation may do that.
 """
 
 from __future__ import annotations
@@ -19,8 +16,10 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from .navigation.policy import is_framework_meta_api
 from .recipe_freshness import normalize_api_pathname, normalize_page_route
@@ -34,11 +33,12 @@ def _origin_of(url: Any) -> str:
         return ""
     try:
         parts = urlsplit(url.strip())
-        if parts.scheme not in {"http", "https"} or not parts.hostname:
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
             return ""
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname.encode("idna").decode("ascii")
         default_port = 443 if parts.scheme == "https" else 80
         port = f":{parts.port}" if parts.port is not None and parts.port != default_port else ""
-        return f"{parts.scheme}://{parts.hostname}{port}"
+        return f"{parts.scheme}://{host}{port}"
     except ValueError:
         return ""
 
@@ -63,7 +63,7 @@ def _same_live_route(candidate_doc_url: Any, live_url: Any) -> bool:
         return True
     doc_origin = _origin_of(doc_str)
     live_origin = _origin_of(live_str)
-    if doc_origin and live_origin and doc_origin != live_origin:
+    if not doc_origin or not live_origin or doc_origin != live_origin:
         return False
     doc_route = normalize_page_route(doc_str)
     live_route = normalize_page_route(live_str)
@@ -94,10 +94,16 @@ def filter_captured_apis_for_live_route(
     return kept
 
 
+def has_target_business_api(choices: list[dict[str, Any]], tab_id: str) -> bool:
+    """A reference tab or an unverified page tap cannot establish target readiness."""
+    return any(
+        item.get("tab_id") == tab_id and _is_cdp_business_api(item)
+        for item in choices
+    )
+
+
 def _is_cdp_business_api(item: dict[str, Any]) -> bool:
-    if not isinstance(item, dict):
-        return False
-    if item.get("source") == "page_tap":
+    if is_page_tap_only_entry(item) or item.get("initiationVerified") is False:
         return False
     url_path = str(item.get("urlPath") or item.get("url_path") or "")
     if not url_path or is_framework_meta_api(url_path):
@@ -105,10 +111,11 @@ def _is_cdp_business_api(item: dict[str, Any]) -> bool:
     return True
 
 
-def _is_page_tap_only_entry(source: BrowserRead, entry: dict[str, Any]) -> bool:
+def is_page_tap_only_entry(entry: dict[str, Any]) -> bool:
+    """Recognize page taps including old entries with no host sequence."""
     if entry.get("source") == "page_tap":
         return True
-    req_id = str(source.req_id or "")
+    req_id = str(entry.get("reqId") or "")
     return (
         req_id.startswith("api-")
         and entry.get("seq") is None
@@ -127,9 +134,9 @@ def _match_cdp_candidate(
     """Pick the freshest CDP-backed API matching the exact normalized pathname and itemsPath."""
     candidates: list[dict[str, Any]] = []
     for item in cdp_apis:
-        if not isinstance(item, dict) or item.get("source") == "page_tap":
+        if not isinstance(item, dict) or is_page_tap_only_entry(item):
             continue
-        if item.get("currentQuery") is False:
+        if item.get("currentQuery") is False or item.get("initiationVerified") is False:
             continue
         if not isinstance(item.get("reqId"), str) or not item["reqId"].strip():
             continue
@@ -182,46 +189,80 @@ async def _read_target_tab_browser(
     return await collector.read_registered_browser(tool_name, args)
 
 
-async def _safe_reload_current_page(
+@dataclass(frozen=True)
+class ReloadResult:
+    """Only a verified receipt carries a cursor for subsequent reads."""
+
+    ok: bool = False
+    unsafe_effect: bool = False
+    seq: int = 0
+    url: str = ""
+    new_list_apis: int = 0
+
+
+def _reload_receipt(raw_ok: bool, raw_txt: str, allowed_origins: set[str] | list[str]) -> ReloadResult:
+    payload = _parse_json_obj(raw_txt)
+    unknown = ReloadResult(unsafe_effect=True)
+    if payload.get("unsafe_effect", False) is not False:
+        return unknown
+    if payload.get("ok") is False:
+        # Only these host rejections are known to precede page.reload().
+        if "nav_start_seq" in payload or payload.get("reloaded", False) is not False:
+            return unknown
+        if payload.get("error") in ("READ_ONLY_POLICY_BLOCKED", "WORKBENCH_PAGE_OUTSIDE_SCOPE") or (
+            payload.get("unsafe_effect") is False
+            and payload.get("error") in ("RELOAD_OBSERVATION_UNAVAILABLE", "RELOAD_CANCELLED")
+        ):
+            return ReloadResult()
+        return unknown
+    seq = payload.get("nav_start_seq")
+    url = payload.get("url")
+    if (
+        raw_ok is not True or payload.get("ok") is not True or payload.get("error")
+        or payload.get("reloaded", True) is not True
+        or type(seq) is not int or not 0 < seq <= 2**53 - 1
+        or not isinstance(url, str) or _origin_of(url) not in {o.lower() for o in allowed_origins if o}
+    ):
+        return unknown
+    count = payload.get("new_list_apis")
+    return ReloadResult(ok=True, seq=seq, url=url, new_list_apis=count if type(count) is int and count >= 0 else 0)
+
+
+async def safe_reload_current_page(
     collector: Any,
     *,
     allowed_origins: set[str] | list[str],
     context_tab_id: str | None = None,
     target_tab_id: str | None = None,
-) -> tuple[bool, int, str, bool]:
-    """Perform a single bounded read-only reload via `workbench_reload_current_page`.
-
-    Returns ``(ok, reload_seq, reloaded_url, unsafe_effect)``.
-    """
-    is_secondary = bool(target_tab_id and context_tab_id and target_tab_id != context_tab_id)
-    if is_secondary and getattr(collector, "read_secondary_browser", None) is None:
-        return False, 0, "", False
-    if not is_secondary and collector.read_registered_browser is None:
-        return False, 0, "", False
-    try:
-        async with collector.browser_read_lock:
+) -> ReloadResult:
+    """Use only a host-owned operation. No production view currently provides one."""
+    reload_target = getattr(collector, "protected_reload", None)
+    if not callable(reload_target) or not allowed_origins or not context_tab_id or collector.check_runtime_access is None:
+        return ReloadResult()
+    async with collector.browser_read_lock:
+        await collector.check_runtime_access()
+        if (
+            collector.protected_reload is not reload_target
+            or collector.exec_mode != "guided_auto"
+            or not {"navigate", "read_api_data"}.issubset(collector.runtime_permissions)
+            or collector.pending_effects
+        ):
+            return ReloadResult()
+        try:
             raw_ok, raw_txt = await asyncio.wait_for(
-                _read_target_tab_browser(
-                    collector,
-                    "workbench_reload_current_page",
-                    {"wait_ms": 4500},
-                    context_tab_id=context_tab_id,
-                    target_tab_id=target_tab_id,
-                ),
+                reload_target(target_tab_id or context_tab_id),
                 timeout=25.0,
             )
-    except Exception:
-        return False, 0, "", False
-    payload = _parse_json_obj(raw_txt)
-    if payload.get("unsafe_effect") is True:
-        return False, 0, "", True
-    ok = bool(raw_ok and payload.get("ok") is True and not payload.get("error"))
-    reload_seq = int(payload.get("nav_start_seq") or 0)
-    reloaded_url = str(payload.get("url") or "").strip()
-    origin_set = {str(o).lower() for o in (allowed_origins or []) if o}
-    if reloaded_url and origin_set and _origin_of(reloaded_url).lower() not in origin_set:
-        return False, reload_seq, reloaded_url, False
-    return ok, reload_seq, reloaded_url, False
+            return _reload_receipt(raw_ok, raw_txt, allowed_origins)
+        except asyncio.CancelledError:
+            collector.pending_effects.append({
+                "operation_id": f"reload_{uuid4().hex[:6]}",
+                "tool": "workbench_reload_current_page",
+                "tab_id": target_tab_id or context_tab_id or "",
+            })
+            raise
+        except Exception:
+            return ReloadResult(unsafe_effect=True)
 
 
 async def recover_current_page_cdp_apis(
@@ -237,7 +278,6 @@ async def recover_current_page_cdp_apis(
     merge_alignments: Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[dict[str, Any]]],
     settle_max_retries: int = 3,
     settle_interval_s: float = 0.5,
-    on_status: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool, bool]:
     """Recover live CDP business APIs when post-navigation `since_seq` observed none.
 
@@ -247,6 +287,8 @@ async def recover_current_page_cdp_apis(
     Returns ``(profile, apis_raw, tables, api_choices, did_reload, unsafe_effect)``.
     """
     eff_tab_id = target_tab_id or context_tab_id
+    if not context_tab_id or not allowed_origins:
+        return {}, [], [], [], False, False
     is_secondary = bool(eff_tab_id and context_tab_id and eff_tab_id != context_tab_id)
     if is_secondary and getattr(collector, "read_secondary_browser", None) is None:
         return {}, [], [], [], False, False
@@ -271,6 +313,13 @@ async def recover_current_page_cdp_apis(
             )
             if ok_p:
                 prof = _parse_json_obj(p_txt)
+            eff_url = str(prof.get("url") or live_url or "")
+            if (
+                not ok_p or prof.get("error") or prof.get("ok") is False
+                or _origin_of(eff_url) not in allowed_origins
+                or not _same_live_route(eff_url, live_url)
+            ):
+                return {}, [], [], [], False
             ok_a, a_txt = await asyncio.wait_for(
                 _read_target_tab_browser(
                     collector,
@@ -287,17 +336,17 @@ async def recover_current_page_cdp_apis(
                     apis_raw = a_obj["apis"]
         tbls = prof.get("tables") if isinstance(prof.get("tables"), list) else []
         prof_apis = prof.get("apis") if isinstance(prof.get("apis"), list) else []
-        eff_url = str(prof.get("url") or live_url or "")
         # Keep only CDP-backed records on the current page route (never stale cross-route or page_tap-only).
-        raw_source = apis_raw if (since_seq > 0 and ok_a) else (apis_raw or prof_apis)
+        raw_source = apis_raw if since_seq > 0 else (apis_raw or prof_apis)
         cdp_only = [
             item for item in raw_source
             if isinstance(item, dict)
-            and item.get("source") != "page_tap"
+            and not is_page_tap_only_entry(item)
             and _same_live_route(item.get("documentUrl") or item.get("document_url"), eff_url)
         ]
         merged = merge_alignments(cdp_only, prof_apis)
-        choices = api_catalog(eff_tab_id, merged, referenced_tabs, trial=trial_requested)
+        references = [ref for ref in referenced_tabs if ref.get("tab_id") != eff_tab_id]
+        choices = api_catalog(eff_tab_id, merged, references, trial=trial_requested)
         return prof, cdp_only, tbls, choices, ok_a
 
     # Phase 1: Zero-reload reuse of warm current-route CDP captures.
@@ -305,36 +354,33 @@ async def recover_current_page_cdp_apis(
         prof, apis_raw, tbls, choices, ok_a = await _probe(0)
     except Exception:
         return {}, [], [], [], False, False
-    if any(_is_cdp_business_api(a) for a in choices):
+    if has_target_business_api(choices, eff_tab_id):
         return prof, apis_raw, tbls, choices, False, False
 
-    # Phase 2: Bounded 1-time safe in-place reload when CDP is cold and policy allows navigation.
-    if not allow_reload or not ok_a:
+    if trial_requested or not allow_reload or not ok_a:
         return prof, apis_raw, tbls, choices, False, False
 
-    if on_status is not None:
-        on_status("当前已在目标页，正在刷新页面以获取实时数据接口")
-    reload_ok, reload_seq, _reloaded_url, unsafe_effect = await _safe_reload_current_page(
+    receipt = await safe_reload_current_page(
         collector,
         allowed_origins=allowed_origins,
         context_tab_id=context_tab_id,
         target_tab_id=eff_tab_id,
     )
-    if unsafe_effect:
+    if receipt.unsafe_effect:
         return prof, apis_raw, tbls, choices, True, True
-    if not reload_ok:
-        return prof, apis_raw, tbls, choices, True, False
+    if not receipt.ok:
+        return prof, apis_raw, tbls, choices, False, False
 
-    prof, apis_raw, tbls, choices, _ = await _probe(reload_seq)
-    if any(_is_cdp_business_api(a) for a in choices):
+    prof, apis_raw, tbls, choices, _ = await _probe(receipt.seq)
+    if has_target_business_api(choices, eff_tab_id):
         return prof, apis_raw, tbls, choices, True, False
 
     for _ in range(max(0, settle_max_retries)):
         if settle_interval_s > 0:
             await asyncio.sleep(settle_interval_s)
         await collector.check_runtime_access()
-        prof, apis_raw, tbls, choices, _ = await _probe(reload_seq)
-        if any(_is_cdp_business_api(a) for a in choices):
+        prof, apis_raw, tbls, choices, _ = await _probe(receipt.seq)
+        if has_target_business_api(choices, eff_tab_id):
             break
     return prof, apis_raw, tbls, choices, True, False
 
@@ -345,14 +391,12 @@ async def hydrate_page_tap_api_sources(
     collector: Any,
     *,
     context_tab_id: str,
-    referenced_tabs: list[dict[str, Any]],
     allowed_origins: set[str] | list[str],
     live_url: str,
     trial_requested: bool,
     allow_reload: bool,
     settle_max_retries: int = 3,
     settle_interval_s: float = 0.5,
-    on_status: Callable[[str], None] | None = None,
     diag_context: dict[str, str] | None = None,
 ) -> tuple[TaskIntent, list[dict[str, Any]], bool]:
     """Rebind `page_tap`-only paginated API sources to live CDP `reqId` records before execution.
@@ -362,7 +406,8 @@ async def hydrate_page_tap_api_sources(
 
     Returns ``(updated_intent, updated_api_choices, unsafe_effect)``.
     """
-    if intent.route != "data" or not intent.sources or collector.read_registered_browser is None:
+    if (intent.route != "data" or not intent.sources or collector.read_registered_browser is None
+            or not context_tab_id or _origin_of(live_url) not in allowed_origins):
         return intent, api_choices, False
 
     targets: list[tuple[int, BrowserRead, dict[str, Any]]] = []
@@ -377,7 +422,7 @@ async def hydrate_page_tap_api_sources(
             (item for item in api_choices if item.get("tab_id") == src.tab_id and item.get("reqId") == src.req_id),
             None,
         )
-        if matched_entry is None or not _is_page_tap_only_entry(src, matched_entry):
+        if matched_entry is None or not is_page_tap_only_entry(matched_entry):
             continue
         targets.append((idx, src, matched_entry))
 
@@ -426,18 +471,19 @@ async def hydrate_page_tap_api_sources(
 
     rebound_map = _try_match_all(cdp_apis)
     reloaded = False
-    if len(rebound_map) < len(targets) and allow_reload:
-        if on_status is not None:
-            on_status("正在刷新当前页面以建立实时数据采集通道")
-        reload_ok, reload_seq, reloaded_url, unsafe_effect = await _safe_reload_current_page(
-            collector, allowed_origins=allowed_origins,
+    if len(rebound_map) < len(targets) and allow_reload and not trial_requested:
+        receipt = await safe_reload_current_page(
+            collector, allowed_origins=allowed_origins, context_tab_id=context_tab_id,
         )
-        reloaded = True
-        if unsafe_effect:
+        reloaded = receipt.ok
+        if receipt.unsafe_effect:
             return intent, api_choices, True
-        if reload_ok:
-            eff_url = reloaded_url or live_url
-            ok_after, fresh_cdp = await _list_cdp_apis(reload_seq)
+        if receipt.ok:
+            # Rebinding is document-scoped, even when the new observation fails.
+            rebound_map.clear()
+            api_choices = [item for item in api_choices if item.get("tab_id") != context_tab_id]
+            live_url = receipt.url
+            ok_after, fresh_cdp = await _list_cdp_apis(receipt.seq)
             if ok_after:
                 rebound_map = _try_match_all(fresh_cdp)
             if len(rebound_map) < len(targets):
@@ -445,13 +491,11 @@ async def hydrate_page_tap_api_sources(
                     if settle_interval_s > 0:
                         await asyncio.sleep(settle_interval_s)
                     await collector.check_runtime_access()
-                    ok_after, fresh_cdp = await _list_cdp_apis(reload_seq)
+                    ok_after, fresh_cdp = await _list_cdp_apis(receipt.seq)
                     if ok_after:
                         rebound_map = _try_match_all(fresh_cdp)
                         if len(rebound_map) == len(targets):
                             break
-            if eff_url != live_url:
-                live_url = eff_url
 
     if not rebound_map:
         return intent, api_choices, False
@@ -466,7 +510,7 @@ async def hydrate_page_tap_api_sources(
         fresh_catalog_items.append(hit)
 
     updated_intent = intent.model_copy(update={"sources": new_sources})
-    new_catalog_entries = api_catalog(context_tab_id, fresh_catalog_items, referenced_tabs, trial=trial_requested)
+    new_catalog_entries = api_catalog(context_tab_id, fresh_catalog_items, [], trial=trial_requested)
     existing_keys = {(item.get("tab_id"), item.get("reqId")) for item in new_catalog_entries}
     merged_choices = [
         *new_catalog_entries,

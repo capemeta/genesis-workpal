@@ -50,6 +50,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
 | [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
+| [jiuwenswarm/channels/web/frontend/src/i18n](#module-jiuwenswarm-channels-web-frontend-src-i18n) |
 | [jiuwenswarm/channels/web/frontend/src/i18n/locales](#module-jiuwenswarm-channels-web-frontend-src-i18n-locales) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
@@ -365,6 +366,9 @@ generated: true
 | [F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2](F_20261228_1228_workbench-rpa-4a-query-generation-and-recipe-v2.md) | F | 应用助理操作核验第 4A 轮（查询代次、常用任务 v2 与交付边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 7.1～7.4 节与分批交接文档第 4A 轮。 |
 | [F_20261228_1315_workbench-rpa-task-d-controlled-download](F_20261228_1315_workbench-rpa-task-d-controlled-download.md) | F | 应用助理操作核验独立任务 D（受控下载生命周期、防迟到串单与 4A 查询口径绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.7、4.4、7.3 节与分批交接文档独立任务 D。 |
 | [F_20261228_1525_workbench-rpa-final-integration](F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
+| [F_20261231_1419_workbench-reload-receipts](F_20261231_1419_workbench-reload-receipts.md) | F | 应用助理当前页刷新回执与异常收尾（A1a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_1430_workbench-reload-host-probe](F_20261231_1430_workbench-reload-host-probe.md) | F | 应用助理 A1b 宿主刷新保护能力验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_1453_workbench-reload-readonly-fallback](F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-channels-process_cli"></a>
 
@@ -522,6 +526,14 @@ generated: true
 | [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
 | [F_20261228_1525_workbench-rpa-final-integration](F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [F_20261231_1026_workbench-export-comparison](F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-i18n"></a>
+
+## jiuwenswarm/channels/web/frontend/src/i18n
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261231_1453_workbench-reload-readonly-fallback](F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-i18n-locales"></a>
 
@@ -786,6 +798,8 @@ generated: true
 | [F_20261228_1315_workbench-rpa-task-d-controlled-download](F_20261228_1315_workbench-rpa-task-d-controlled-download.md) | F | 应用助理操作核验独立任务 D（受控下载生命周期、防迟到串单与 4A 查询口径绑定）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.7、4.4、7.3 节与分批交接文档独立任务 D。 |
 | [F_20261228_1525_workbench-rpa-final-integration](F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [F_20261231_1026_workbench-export-comparison](F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
+| [F_20261231_1419_workbench-reload-receipts](F_20261231_1419_workbench-reload-receipts.md) | F | 应用助理当前页刷新回执与异常收尾（A1a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_1453_workbench-reload-readonly-fallback](F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-genesis_workbench-assistants"></a>
 
@@ -1113,6 +1127,7 @@ generated: true
 | [F_20261227_2340_workbench-automation-admission](F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0510_workbench-automation-group-a-closure](F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0530_workbench-automation-group-b](F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261231_1506_workbench-isolated-reload-host](F_20261231_1506_workbench-isolated-reload-host.md) | F | 应用助理专用视图原生刷新与收尾实验（A1b-2） | caoshouling | [D-20261231-1327-workbench-browser-reliability](../designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-tests-unit_tests-genesis_workbench"></a>
 

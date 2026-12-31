@@ -568,7 +568,7 @@ def test_dev_server_proxies_observed_recipes_get_post_and_delete(monkeypatch):
         upstream.server_close()
 
 
-async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu_and_turn2_followup(
+async def test_recipe_page_scenarios_page_tap_rejection_cold_page_missing_menu_and_turn2_followup(
     tmp_path: Path, monkeypatch,
 ):
     """Regression covering wb_61932b12 and all page-state scenarios when running an ObservedRecipe:
@@ -576,8 +576,8 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
        API matching the recipe path. Recipe MUST reject page_tap/wrong-page, navigate via menu_path,
        capture live CDP GET API, and complete with 0 LLM calls.
     2. S3: User starts ALREADY on /staging/proofApply after cold MCP restart where only page_tap exists.
-       Recipe MUST invoke workbench_reload_current_page (NOT workbench_nav_act), capture live CDP
-       GET API, and complete with 0 LLM calls.
+       Recipe MUST NOT reload, re-click the active menu, or replay page_tap data.
+       A subsequent user-initiated attempt with a warm CDP capture can complete.
     3. S4: User starts on /index for a recipe whose menu_path is empty and no matching visible link exists.
        Recipe MUST stop gracefully with workbenchPlan.navigationRequired + continue_on_current_page recovery
        (never crashing with API_RECORD_NOT_FOUND).
@@ -686,6 +686,8 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
             return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_reload_current_page":
             state["reload_calls"] += 1
+            if state.get("lose_reload_receipt"):
+                raise TimeoutError
             nav_start = state["seq"]
             state["cdp_captured"] = True
             state["seq"] += 1
@@ -696,6 +698,8 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
                 "new_apis": 1,
             })
         if tool_name == "workbench_page_profile":
+            if state.get("missing_profile"):
+                return False, ""
             if state["cdp_captured"]:
                 apis = [{
                     "reqId": "cdp-api-live-1",
@@ -727,7 +731,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
             return True, json.dumps({
                 "url": ORIGIN + state["url_path"],
                 "title": "证明申请" if state["url_path"] == "/staging/proofApply" else "首页",
-                "tables": [{"table_index": 1, "headers": ["颁证部门", "状态"], "row_count": 3}],
+                "tables": [] if state.get("no_table") else [{"table_index": 1, "headers": ["颁证部门", "状态"], "row_count": 3}],
                 "apis": apis,
             })
         if tool_name == "workbench_list_apis":
@@ -812,6 +816,8 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
         entry.planner_model = SimpleNamespace(invoke=invoke)
         collector.browser_snapshot_available = True
         collector.read_registered_browser = fake_read
+        if state.get("lose_reload_receipt"):
+            collector.protected_reload = lambda tab: fake_read("workbench_reload_current_page", {})
         return SimpleNamespace()
 
     monkeypatch.setattr(bridge, "_build_deep_agent", fake_build)
@@ -893,6 +899,8 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
             "nav_calls": 0,
             "menu_expanded": False,
             "reload_calls": 0,
+            "no_table": True,
+            "capture_calls": 0,
             "llm_calls": 0,
         })
         ctx2 = await _bind(client, "wb_recipe_s3")
@@ -909,12 +917,54 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
         )
         assert r2.status_code == 200
         frames2 = _parse_sse_frames(r2.text)
-        done2 = [d for ev, d in frames2 if ev == "turn.done"]
-        assert len(done2) == 1, frames2
-        assert done2[0]["verification"]["status"] == "observed"
-        assert state["reload_calls"] == 1, "S3 must trigger safe in-place reload on target page"
-        assert state["nav_calls"] == 0, "S3 must NOT re-navigate menu when already on target page"
-        assert state["llm_calls"] == 0, "S3 cold reload replay must still use 0 LLM calls"
+        blocked = [d for ev, d in frames2 if ev == "turn.incomplete"]
+        assert len(blocked) == 1 and blocked[0]["detail_key"] == "workbenchPlan.manualRefreshRequired", frames2
+        assert blocked[0]["discard_summary"] is True and not blocked[0].get("pending_operations")
+        assert "正在刷新" not in r2.text
+        assert not any(event in {"turn.done", "ui.artifact"} for event, _ in frames2)
+        assert state["reload_calls"] == state["nav_calls"] == state["capture_calls"] == state["llm_calls"] == 0
+
+        state.update(cdp_captured=True, no_table=False)
+        warm = await client.post(API + "/turn", json={
+            **ctx2, "turn_request_id": "req_s3_warm", "user_prompt": original_prompt,
+            "observed_recipe_id": recipe_with_menu.recipe_id,
+            "page_snapshot": {"url": ORIGIN + "/staging/proofApply"},
+        })
+        done = [d for ev, d in _parse_sse_frames(warm.text) if ev == "turn.done"]
+        assert len(done) == 1 and done[0]["verification"]["status"] == "observed"
+        assert state["capture_calls"] == 1
+        assert state["reload_calls"] == state["nav_calls"] == state["llm_calls"] == 0
+
+        # A stale client snapshot cannot justify clicking an already active menu.
+        state.update(missing_profile=True, capture_calls=0)
+        missing = await client.post(API + "/turn", json={
+            **ctx2, "turn_request_id": "req_s3_stale", "user_prompt": original_prompt,
+            "observed_recipe_id": recipe_with_menu.recipe_id,
+            "page_snapshot": {"url": ORIGIN + "/index"},
+        })
+        assert "event: turn.incomplete" in missing.text and "event: turn.done" not in missing.text
+        assert state["reload_calls"] == state["nav_calls"] == state["capture_calls"] == state["llm_calls"] == 0
+        state.pop("missing_profile")
+
+        # A dispatched reload with no receipt cannot fall back to further navigation or a report.
+        ctx_lost = await _bind(client, "wb_recipe_lost_reload")
+        state.update(cdp_captured=False, lose_reload_receipt=True, reload_calls=0, capture_calls=0)
+        lost = await client.post(API + "/turn", json={
+            **ctx_lost,
+            "turn_request_id": "req_lost_reload",
+            "user_prompt": original_prompt,
+            "observed_recipe_id": recipe_with_menu.recipe_id,
+            "page_snapshot": {"url": ORIGIN + "/staging/proofApply"},
+        })
+        frames = _parse_sse_frames(lost.text)
+        incomplete = [data for event, data in frames if event == "turn.incomplete"]
+        assert len(incomplete) == 1 and incomplete[0]["code"] == "WORKBENCH_PAGE_READ_UNVERIFIED", frames
+        assert incomplete[0]["discard_summary"] is True
+        assert incomplete[0]["pending_operations"][0]["tool"] == "workbench_reload_current_page"
+        assert not any(event in {"turn.done", "ui.artifact"} for event, _ in frames)
+        assert state["reload_calls"] == 1
+        assert state["nav_calls"] == state["capture_calls"] == state["llm_calls"] == 0
+        state.pop("lose_reload_receipt")
 
         # ── Scenario 3 (S4): on /index with recipe having no menu_path and no visible link ──
         state.update({
@@ -945,6 +995,74 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_reload_missing_menu
         assert blocked3[0]["recovery"]["action"] == "continue_on_current_page"
         assert state["reload_calls"] == 0
         assert state["llm_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    "reason,url,allowed",
+    [
+        ("page_path_mismatch", ORIGIN + "/home", True),
+        ("page_path_mismatch", "", False),
+        ("page_path_mismatch", "https://other.test/home", False),
+        ("no_live_apis", ORIGIN + "/list", False),
+        ("api_not_paginatable", ORIGIN + "/list", False),
+        ("api_path_changed", ORIGIN + "/list", False),
+        ("page_route_unknown", ORIGIN + "/list", False),
+        ("stale_query_generation", ORIGIN + "/list", False),
+    ],
+)
+def test_direct_and_callable_recipe_navigation_requires_live_mismatch(reason, url, allowed):
+    assert runtime_bridge._recipe_needs_navigation(reason, url, [ORIGIN]) is allowed
+
+
+async def test_callable_recipe_on_target_cannot_reclick_menu_for_cold_api(tmp_path: Path, monkeypatch):
+    from jiuwenswarm.genesis_workbench.task_planning import Goal, TaskIntent
+
+    owner = {"owner": "operator-callable-cold"}
+    bridge, app = _setup_runtime(tmp_path, monkeypatch, owner_box=owner)
+    store = ObservedRecipeStore(tmp_path, owner_key=owner["owner"], app_id=APP)
+    recipe = store.save(SaveObservedRecipeRequest(
+        app_id=APP, name="订单数", original_prompt="统计订单数", menu_path=["订单管理"],
+        target_url_path="/orders", api_url_path="/orders/list", items_path="rows",
+        full_scope=True, metrics=[{"metric": "count"}], deliverables=[],
+    ))
+    store.set_ai_callable(recipe.recipe_id, ai_callable=True)
+    calls = []
+    results = []
+
+    async def read(tool, args):
+        calls.append(tool)
+        if tool == "workbench_page_profile":
+            return True, json.dumps({"url": ORIGIN + "/orders", "tables": []})
+        if tool == "workbench_list_apis":
+            return True, '{"apis":[]}'
+        return False, "{}"
+
+    async def build(*, entry, agent, allowed_origins, collector):
+        entry.planner_model = SimpleNamespace(invoke=None)
+        collector.browser_snapshot_available = True
+        collector.read_registered_browser = read
+
+        async def stream(inputs):
+            results.append(await collector.invoke_callable_flow({"flow_id": f"recipe:{APP}:{recipe.recipe_id}"}))
+            yield {"type": "answer", "payload": {"content": "未找到目标列表。"}}
+
+        return SimpleNamespace(stream=stream)
+
+    async def interpret(model, prompt, ctx, **kwargs):
+        return TaskIntent(route="action", goals=[Goal(kind="action", quote=prompt)])
+
+    monkeypatch.setattr(bridge, "_build_deep_agent", build)
+    monkeypatch.setattr(runtime_bridge, "interpret", interpret)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        ctx = await _bind(client, "wb_callable_recipe_cold")
+        response = await client.post(API + "/turn", json={
+            **ctx, "turn_request_id": "req_callable_cold", "user_prompt": "请运行我的订单数流程",
+            "page_snapshot": {"url": ORIGIN + "/index"},
+        })
+    assert len(results) == 1 and results[0]["code"] == "RECIPE_API_NOT_READY", response.text[-500:]
+    assert results[0]["reason"] == "no_live_apis"
+    assert "workbench_list_apis" in calls
+    assert set(calls) <= {"workbench_page_profile", "workbench_list_apis"}
 
 
 def test_c7_capability_policy_backoff_avoids_repeated_timeouts_and_honors_force_refresh(tmp_path: Path):

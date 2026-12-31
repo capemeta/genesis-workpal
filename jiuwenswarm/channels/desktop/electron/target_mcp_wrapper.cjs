@@ -41,6 +41,9 @@ const WORKBENCH_READ_ONLY_TOOLS = new Set([
   'workbench_capture_screenshot_data',
 ]);
 
+// No production view can currently prove it is safe to discard and reload.
+const DISABLED_RELOAD_TOOLS = new Set(['workbench_prepare_reload', 'workbench_reload_current_page']);
+
 const WORKBENCH_SCOPED_ONLY_TOOLS = new Set([
   'workbench_nav_scan',
   'workbench_nav_act',
@@ -49,7 +52,6 @@ const WORKBENCH_SCOPED_ONLY_TOOLS = new Set([
   'workbench_read_visible_table',
   'workbench_follow_visible_link',
   'workbench_list_visible_links',
-  'workbench_reload_current_page',
   'workbench_page_profile',
   'workbench_frame_snapshot',
   'workbench_frame_click',
@@ -1153,16 +1155,6 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
             height: { type: 'number' },
           },
         },
-      },
-    },
-  },
-  {
-    name: 'workbench_reload_current_page',
-    description: 'Host-private safe same-origin reload of the active Workbench page to capture a fresh CDP networkRing list API.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        wait_ms: { type: 'integer', minimum: 500, maximum: 8000 },
       },
     },
   },
@@ -5870,53 +5862,74 @@ async function captureScopedScreenshotData(page, args, allowedOrigins) {
   }
 }
 
-async function reloadCurrentPage(page, networkRing, targetKey, allowedOrigins, args = {}) {
+async function reloadCurrentPage(page, networkRing, targetKey, allowedOrigins, args = {}, signal) {
   const beforeUrl = String(page.url?.() || '');
   if (!isWorkbenchUrlAllowed(beforeUrl, allowedOrigins)) {
-    return { ok: false, error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE', url: beforeUrl };
+    return { ok: false, error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE', unsafe_effect: false, url: beforeUrl };
   }
-  const navStartSeq = networkRing ? networkRing.getSeq() : 0;
+  const interrupted = () => signal?.aborted || page.isClosed?.();
+  if (interrupted()) return { ok: false, error: 'RELOAD_CANCELLED', unsafe_effect: false };
+
+  // Response and write sequences advance independently, even on the same target.
+  const unavailable = { ok: false, error: 'RELOAD_OBSERVATION_UNAVAILABLE', unsafe_effect: false };
+  let navStartSeq;
+  let writeStartSeq;
+  const readWrites = () => networkRing.listWriteRequestsSince(targetKey, writeStartSeq);
+  try {
+    navStartSeq = networkRing?.getSeq?.();
+    writeStartSeq = networkRing?.getWriteSeq?.();
+    if (!targetKey || !Number.isSafeInteger(navStartSeq) || navStartSeq < 1 ||
+        !Number.isSafeInteger(writeStartSeq) || writeStartSeq < 1 ||
+        typeof networkRing.listWriteRequestsSince !== 'function' ||
+        typeof networkRing.listNewListApisSince !== 'function' ||
+        !Array.isArray(readWrites())) return unavailable;
+  } catch {
+    return unavailable;
+  }
+
+  let failure;
+  let newListApis = [];
   try {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
+    const deadline = Date.now() + Math.max(800, Math.min(8000, Number(args.wait_ms) || 4500));
+    while (!interrupted() && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (interrupted()) break;
+      const writes = readWrites();
+      if (!Array.isArray(writes)) {
+        failure = 'RELOAD_OBSERVATION_UNAVAILABLE';
+        break;
+      }
+      if (writes.length) break;
+      newListApis = networkRing.listNewListApisSince(targetKey, navStartSeq);
+      if (newListApis.length) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        break;
+      }
+    }
   } catch (error) {
+    failure = error?.name === 'TimeoutError' ? 'RELOAD_TIMEOUT' : 'RELOAD_FAILED';
+  }
+
+  // Never return from the dispatch block. A late write outweighs a timeout or cancellation.
+  const unknown = { ok: false, unsafe_effect: true, nav_start_seq: navStartSeq };
+  try {
+    const writes = readWrites();
+    if (!Array.isArray(writes)) return { ...unknown, error: 'RELOAD_OBSERVATION_UNAVAILABLE' };
+    if (writes.length) {
+      return { ...unknown, error: 'UNSAFE_WRITE_REQUEST_DETECTED', methods: [...new Set(writes.map(w => w.method))] };
+    }
+    if (interrupted()) return { ...unknown, error: 'RELOAD_CANCELLED' };
+    const url = String(page.url?.() || '');
+    if (!isWorkbenchUrlAllowed(url, allowedOrigins)) return { ...unknown, error: 'OUT_OF_SCOPE_NAVIGATION', url };
+    if (failure) return { ...unknown, error: failure, url };
     return {
-      ok: false,
-      error: error?.name === 'TimeoutError' ? 'RELOAD_TIMEOUT' : 'RELOAD_FAILED',
-      url: String(page.url?.() || beforeUrl),
-      nav_start_seq: navStartSeq,
+      ok: true, reloaded: true, unsafe_effect: false, url,
+      nav_start_seq: navStartSeq, new_list_apis: newListApis.length,
     };
+  } catch {
+    return { ...unknown, error: 'RELOAD_OBSERVATION_UNAVAILABLE' };
   }
-  const waitBudgetMs = Math.max(800, Math.min(8000, Number(args.wait_ms) || 4500));
-  const deadline = Date.now() + waitBudgetMs;
-  let newListApis = [];
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const writes = networkRing ? networkRing.listWriteRequestsSince(targetKey, navStartSeq) : [];
-    if (writes.length > 0) {
-      return {
-        ok: false,
-        error: 'UNSAFE_WRITE_REQUEST_DETECTED',
-        unsafe_effect: true,
-        methods: [...new Set(writes.map(item => item.method))],
-      };
-    }
-    newListApis = networkRing ? networkRing.listNewListApisSince(targetKey, navStartSeq) : [];
-    if (newListApis.length > 0) {
-      await new Promise(resolve => setTimeout(resolve, 400));
-      break;
-    }
-  }
-  const finalUrl = String(page.url?.() || '');
-  if (!isWorkbenchUrlAllowed(finalUrl, allowedOrigins)) {
-    return { ok: false, error: 'OUT_OF_SCOPE_NAVIGATION', unsafe_effect: true, url: finalUrl };
-  }
-  return {
-    ok: true,
-    reloaded: true,
-    url: finalUrl,
-    nav_start_seq: navStartSeq,
-    new_list_apis: newListApis.length,
-  };
 }
 
 async function listVisibleLinks(page, query) {
@@ -6216,6 +6229,7 @@ function filterServerMessage(message, policy = resolveWorkbenchActionPolicy(), o
   if (!Array.isArray(tools)) return message;
   const visibleTools = tools.filter(tool => {
     const name = tool?.name;
+    if (DISABLED_RELOAD_TOOLS.has(name)) return false;
     if (BLOCKED_TOOLS.has(name) || (name === 'browser_handle_dialog' && isWorkbenchSession())) return false;
     if (policy === 'read_only' && !WORKBENCH_READ_ONLY_TOOLS.has(name)) return false;
     if (policy === 'guided_auto' && WORKBENCH_GUIDED_BLOCKED_TOOLS.has(name)) return false;
@@ -6248,6 +6262,13 @@ function blockedToolResponse(message, policy = resolveWorkbenchActionPolicy(), o
   const temporarySandbox = options?.temporarySandbox ?? isTemporarySandboxSession();
   const toolName = message?.params?.name;
   if (message?.method !== 'tools/call') return null;
+  if (DISABLED_RELOAD_TOOLS.has(toolName)) {
+    const refusal = { ok: false, error: 'READ_ONLY_POLICY_BLOCKED', unsafe_effect: false, dispatch: 'not_dispatched' };
+    return {
+      jsonrpc: '2.0', id: message.id,
+      result: { content: [{ type: 'text', text: JSON.stringify(refusal) }], isError: true },
+    };
+  }
   if (BLOCKED_TOOLS.has(toolName) || (toolName === 'browser_handle_dialog' && isWorkbenchSession())) {
     return {
       jsonrpc: '2.0',
@@ -6741,13 +6762,13 @@ class JsonLineStdioTransport {
     this._navigationTargets = new Map();
     this._actionBeforeState = new Map();
     this._paginationCalls = new Map();
-    this._navActCalls = new Map();
+    this._navigationCalls = new Map();
   }
 
   async _handleMessage(message) {
     if (message.method === 'notifications/cancelled') {
       const reqId = message.params?.requestId;
-      const controller = this._paginationCalls.get(reqId) || this._navActCalls.get(reqId);
+      const controller = this._paginationCalls.get(reqId) || this._navigationCalls.get(reqId);
       if (controller) {
         controller.abort();
         return;
@@ -6755,11 +6776,11 @@ class JsonLineStdioTransport {
     }
     if (message.method === 'tools/call' && message.params?.name === 'workbench_nav_act') {
       const controller = new AbortController();
-      this._navActCalls.set(message.id, controller);
+      this._navigationCalls.set(message.id, controller);
       try {
         return await this._dispatch(message, controller.signal);
       } finally {
-        this._navActCalls.delete(message.id);
+        this._navigationCalls.delete(message.id);
       }
     }
     if (message.method !== 'tools/call' || message.params?.name !== 'workbench_collect_paginated_table') {
@@ -6952,7 +6973,7 @@ class JsonLineStdioTransport {
 
   _stopPagination() {
     for (const controller of this._paginationCalls.values()) controller.abort();
-    for (const controller of this._navActCalls.values()) controller.abort();
+    for (const controller of this._navigationCalls.values()) controller.abort();
   }
 
   async close() {
@@ -7242,19 +7263,6 @@ async function main() {
               } catch {
                 data = { error: 'LINK_NAVIGATION_FAILED' };
               }
-              return {
-                jsonrpc: '2.0', id: message.id,
-                result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: Boolean(data.error) },
-              };
-            }
-            if (toolName === 'workbench_reload_current_page') {
-              if (!scopedWorkbench || currentPolicy === 'read_only') {
-                return {
-                  jsonrpc: '2.0', id: message.id,
-                  result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'READ_ONLY_POLICY_BLOCKED' }) }], isError: true },
-                };
-              }
-              const data = await reloadCurrentPage(selectedPage, networkRing, activeTargetId, allowedOrigins, args);
               return {
                 jsonrpc: '2.0', id: message.id,
                 result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: Boolean(data.error) },

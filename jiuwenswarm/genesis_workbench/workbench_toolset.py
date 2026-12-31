@@ -249,6 +249,8 @@ class WorkbenchTurnEventCollector:
     browser_snapshot_available: bool = False
     read_registered_browser: Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]] | None = None
     read_secondary_browser: Callable[[str, str, dict[str, Any]], Awaitable[tuple[bool, str] | None]] | None = None
+    # Host-owned capability only. The ordinary MCP browser reader must never be used as a substitute.
+    protected_reload: Callable[[str], Awaitable[tuple[bool, str]]] | None = field(default=None, kw_only=True, repr=False)
     release_registered_browser: Callable[[], Awaitable[None]] | None = None
     read_targets: dict[str, list[str]] = field(default_factory=dict)
     context_tab_id: str | None = None
