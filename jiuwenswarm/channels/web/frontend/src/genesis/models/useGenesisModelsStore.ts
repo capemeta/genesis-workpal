@@ -90,7 +90,7 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
     });
     if (res.error?.code === 'SESSION_EXPIRED') {
       notifyGenesisAuthStale();
-    } else if (res.error?.code === 'GOVERNANCE_NOT_READY') {
+    } else if (res.error?.code?.startsWith('GOVERNANCE_')) {
       notifyGovernanceRefreshNeeded();
     }
     if (prevIds !== nextIds) {
@@ -116,7 +116,7 @@ export const useGenesisModelsStore = create<GenesisModelsStoreState>((set, get) 
     });
     if (res.error?.code === 'SESSION_EXPIRED') {
       notifyGenesisAuthStale();
-    } else if (res.error?.code === 'GOVERNANCE_NOT_READY') {
+    } else if (res.error?.code?.startsWith('GOVERNANCE_')) {
       notifyGovernanceRefreshNeeded();
     }
     emitModelsSynced();

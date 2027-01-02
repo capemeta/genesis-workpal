@@ -104,6 +104,14 @@ test('A17–A22 A27 field events, live values and actual save requests', { skip:
     await page.evaluate(() => a.selectedOptions[0].textContent = 'Other');
     assert.equal(await save(['a']), false);
     await reset(select);
+    assert.equal((await write({ ...pick, selectMode: 'custom' })).ok, false);
+    assert.equal((await write({ ...pick, value: 'Same' })).ok, false);
+    assert.deepEqual(await events(), []);
+    await reset(select);
+    await page.evaluate(() => a.options[1].value = '20');
+    assert.equal((await write(pick)).ok, false);
+    assert.deepEqual(await events(), []);
+    await reset(select);
     await page.evaluate(() => a.options[2].disabled = true);
     assert.equal((await write(pick)).ok, false);
     assert.deepEqual(await events(), []);
@@ -113,7 +121,7 @@ test('A17–A22 A27 field events, live values and actual save requests', { skip:
       `document.body.insertAdjacentHTML('beforeend', '<div role="option" data-value="20" id="stale">Same</div>');
       a.onclick = () => {
         a.setAttribute('aria-expanded', 'true');
-        document.body.insertAdjacentHTML('beforeend', '<div id="options"><div id="real" role="option" data-value="20">Same</div></div>');
+        document.body.insertAdjacentHTML('beforeend', '<div id="options" role="listbox"><div id="real" role="option" data-value="20">Same</div></div>');
         real.onclick = () => setTimeout(() => {
           a.dataset.value = '20';
           a.textContent = 'Same';
@@ -179,11 +187,11 @@ test('A17–A22 A27 field events, live values and actual save requests', { skip:
   });
 
   await t.test('A19 a partial list, disabled option or unrelated popup never receives a selection', async () => {
-    for (const attrs of ['aria-setsize="100"', 'aria-disabled="true"']) {
+    for (const attrs of ['aria-setsize="100"', 'aria-disabled="true"', 'aria-busy="true"']) {
       await reset('<button type="button" id="a" role="combobox" data-value="x" aria-controls="choices" aria-expanded="false">Other</button>',
         `a.onclick = () => {
           a.setAttribute('aria-expanded', 'true');
-          document.body.insertAdjacentHTML('beforeend', '<div id="choices"><div id="partial" role="option" data-value="20" ${attrs}>Same</div></div>');
+          document.body.insertAdjacentHTML('beforeend', '<div id="choices" role="listbox"><div id="partial" role="option" data-value="20" ${attrs}>Same</div></div>');
           partial.onclick = save.onclick;
         }`);
       const attempt = await write(field('a', '20', 'browser.select', { ...local, optionBy: 'value', label: 'Same' }));

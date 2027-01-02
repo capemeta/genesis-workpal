@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from pydantic import Field
 
@@ -19,7 +19,8 @@ from .automation_dependencies import (
     apply_dependency_cleanup_and_diff,
 )
 from .flow_contract import FlowError, _check_json, fingerprint
-from .skills_recorder import RecordedControlHint, Teaching, TeachingStep
+from .page_observation import PRIVATE_FIELDS
+from .skills_recorder import RecordedControlHint, Teaching, TeachingStep, safe_test_attribute
 from .task_planning import digest
 from .verification import StrictModel
 
@@ -94,6 +95,7 @@ class AutomationRevisionRequest(StrictModel):
         "insert_download",
         "convert_pause_to_click",
         "insert_picked_click",
+        "insert_picked_field",
         "delete_step",
         "update_step",
         "set_ai_callable",
@@ -115,11 +117,24 @@ def is_safe_css_selector(selector: str) -> bool:
     return bool(_SAFE_CSS_CHARS_RE.fullmatch(cleaned))
 
 
+def _reject_turn_evidence(*nodes: object) -> None:
+    """Check structural fields only. Business keys and literal values belong to the author."""
+    for node in nodes:
+        if isinstance(node, dict) and not PRIVATE_FIELDS.isdisjoint(node):
+            raise FlowError("invalid_automation_document", stage="schema")
+
+
 def validate_strategy(strategy: dict[str, Any]) -> None:
     """Validate a single TargetLocator strategy entry against the strict whitelist."""
     if not isinstance(strategy, dict):
         raise FlowError("invalid_strategy", stage="schema")
+    _reject_turn_evidence(strategy)
     by = strategy.get("by")
+    if by == "test_id" or (by == "attr" and strategy.get("name") in {"data-test", "data-testid"}):
+        limit = 64 if strategy.get("name") == "data-test" else 80
+        value = strategy.get("value")
+        if not isinstance(value, str) or not safe_test_attribute(value, limit):
+            raise FlowError("invalid_test_attribute", stage="schema")
     if by in {"id", "test_id", "label", "alt"}:
         val = strategy.get("value")
         if not isinstance(val, str) or not val.strip() or len(val) > 120 or any(ord(c) < 32 for c in val):
@@ -175,6 +190,7 @@ def validate_condition(
     """Statically validate a structured 3-valued ConditionExpr AST (max depth 3)."""
     if depth > MAX_CONDITION_DEPTH or not isinstance(expr, dict):
         raise FlowError("invalid_condition", stage="schema")
+    _reject_turn_evidence(expr, expr.get("value"))
     op = expr.get("op")
     if op in {"all", "any"}:
         items = expr.get("items")
@@ -403,6 +419,8 @@ def build_target_from_hint(
     if hint is not None:
         if hint.testId:
             strategies.append({"by": "test_id", "value": hint.testId})
+        if hint.dataAttrs.get("data-test"):
+            strategies.append({"by": "attr", "name": "data-test", "value": hint.dataAttrs["data-test"]})
         if hint.idAttr:
             strategies.append({"by": "id", "value": hint.idAttr})
         if hint.role and _ASCII_KEY_RE.fullmatch(hint.role) and hint.accessibleName:
@@ -488,6 +506,7 @@ def _step_label_zh(step: TeachingStep, target_label: str) -> str:
         "click": "点击",
         "input": "填写",
         "select": "选择",
+        "select_popup": "选择",
         "check": "勾选",
         "uncheck": "取消勾选",
         "clear": "清空",
@@ -497,44 +516,30 @@ def _step_label_zh(step: TeachingStep, target_label: str) -> str:
     return f"{verb}「{target_label}」"
 
 
-def _collect_ops(steps: list[dict[str, Any]], out: set[str]) -> None:
+def _walk_steps(steps: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     for step in steps:
+        yield step
         op = step.get("op")
-        if isinstance(op, str):
-            out.add(op)
         if op in {"table.for_each_row", "dataset.for_each"}:
-            _collect_ops(step.get("body") or [], out)
+            yield from _walk_steps(step.get("body") or [])
         elif op == "flow.if":
-            _collect_ops(step.get("then") or [], out)
-            _collect_ops(step.get("else") or [], out)
+            yield from _walk_steps(step.get("then") or [])
+            yield from _walk_steps(step.get("else") or [])
 
 
 def _has_extract_required_aliases(steps: list[dict[str, Any]]) -> bool:
-    for step in steps:
-        if step.get("op") == "data.extract_fields" and (step.get("required_aliases") or []):
-            return True
-        if step.get("op") in {"table.for_each_row", "dataset.for_each"} and _has_extract_required_aliases(step.get("body") or []):
-            return True
-        if step.get("op") == "flow.if" and (
-            _has_extract_required_aliases(step.get("then") or [])
-            or _has_extract_required_aliases(step.get("else") or [])
-        ):
-            return True
-    return False
+    return any(
+        step.get("op") == "data.extract_fields" and step.get("required_aliases")
+        for step in _walk_steps(steps)
+    )
 
 
 def _collect_existing_extract_aliases(steps: list[dict[str, Any]], out: set[str]) -> None:
-    for step in steps:
-        op = step.get("op")
-        if op == "data.extract_fields":
-            for f in step.get("fields") or []:
-                if isinstance(f, dict) and isinstance(f.get("alias"), str) and f["alias"]:
-                    out.add(f["alias"])
-        elif op in {"table.for_each_row", "dataset.for_each"}:
-            _collect_existing_extract_aliases(step.get("body") or [], out)
-        elif op == "flow.if":
-            _collect_existing_extract_aliases(step.get("then") or [], out)
-            _collect_existing_extract_aliases(step.get("else") or [], out)
+    for step in _walk_steps(steps):
+        if step.get("op") == "data.extract_fields":
+            for field in step.get("fields") or []:
+                if isinstance(field, dict) and isinstance(field.get("alias"), str) and field["alias"]:
+                    out.add(field["alias"])
 
 
 def _build_lock(body: dict[str, Any], catalog: dict[str, Any]) -> list[dict[str, str]]:
@@ -542,10 +547,13 @@ def _build_lock(body: dict[str, Any], catalog: dict[str, Any]) -> list[dict[str,
         ("app", body["app_ref"]): catalog.get("entry_page") or {},
         ("verifier", AUTOMATION_VERIFIER): AUTOMATION_ABI,
     }
-    ops: set[str] = set()
-    _collect_ops(body["steps"], ops)
-    for op in ops:
+    for op in {step["op"] for step in _walk_steps(body["steps"])}:
         resources[("op", op)] = AUTOMATION_ABI
+    resources[("feature", "recording_identity_v2")] = AUTOMATION_ABI
+    if any(is_paged_read(step) for step in _walk_steps(body["steps"])):
+        resources[("feature", "verified_read_paging")] = AUTOMATION_ABI
+    if body.get("policy", {}).get("experience"):
+        resources[("feature", "verified_experience")] = AUTOMATION_ABI
     if _has_extract_required_aliases(body["steps"]):
         resources[("feature", "extract_required_aliases")] = AUTOMATION_ABI
     for target_id, target_spec in (catalog.get("targets") or {}).items():
@@ -576,6 +584,7 @@ def _validate_steps_recursive(
     for step in steps:
         if not isinstance(step, dict):
             raise FlowError("invalid_step", stage="schema")
+        _reject_turn_evidence(step, step.get("value_binding"), step.get("option_binding"), step.get("pagination"))
         step_id = step.get("id")
         op = step.get("op")
         if not isinstance(step_id, str) or not _ASCII_KEY_RE.fullmatch(step_id):
@@ -590,9 +599,35 @@ def _validate_steps_recursive(
             raise FlowError("too_many_steps", step_id, "schema")
 
         target_ref = step.get("target_ref")
-        if target_ref is not None and target_ref not in targets:
+        if target_ref is not None and (not isinstance(target_ref, str) or target_ref not in targets):
             raise FlowError("unknown_target_ref", str(target_ref), "compile")
 
+        if op in {"browser.fill", "browser.select", "browser.check"}:
+            if not target_ref:
+                raise FlowError("missing_field_target", step_id, "compile")
+            if op == "browser.check":
+                if type(step.get("checked")) is not bool:
+                    raise FlowError("invalid_check_state", step_id, "schema")
+            else:
+                binding = step.get("value_binding" if op == "browser.fill" else "option_binding")
+                if not isinstance(binding, dict):
+                    raise FlowError("invalid_field_binding", step_id, "schema")
+                source = binding.get("source")
+                if source in ("input", "row_field"):
+                    ref = binding.get("ref")
+                    if not isinstance(ref, str) or not _ASCII_KEY_RE.fullmatch(ref):
+                        raise FlowError("invalid_field_binding", step_id, "schema")
+                    if source == "input" and ref not in inputs:
+                        raise FlowError("unknown_input_ref", step_id, "compile")
+                elif source != "constant" or not isinstance(binding.get("value"), str):
+                    raise FlowError("invalid_field_binding", step_id, "schema")
+            if op == "browser.select":
+                if step.get("mode") not in ("native", "custom") or step.get("option_by") not in ("value", "label"):
+                    raise FlowError("invalid_option_mapping", step_id, "schema")
+                if step["mode"] == "custom" and step["option_by"] != "value":
+                    raise FlowError("invalid_option_mapping", step_id, "schema")
+                if source == "constant":
+                    raise FlowError("invalid_option_binding", step_id, "schema")
         if op == "flow.if":
             if depth >= MAX_NESTING_DEPTH:
                 raise FlowError("max_nesting_exceeded", step_id, "schema")
@@ -634,6 +669,8 @@ def _validate_steps_recursive(
             pagination = step.get("pagination") or {}
             if not isinstance(pagination, dict):
                 raise FlowError("invalid_pagination", step_id, "schema")
+            if pagination.get("mode", "current_page") not in ("current_page", "next_button", *READ_PAGERS):
+                raise FlowError("invalid_pagination_mode", step_id, "schema")
             if pagination.get("mode") == "next_button":
                 next_ref = pagination.get("next_ref")
                 if not isinstance(next_ref, str) or next_ref not in targets:
@@ -670,6 +707,7 @@ def _validate_steps_recursive(
             for f in fields:
                 if not isinstance(f, dict):
                     raise FlowError("invalid_extract_field", step_id, "schema")
+                _reject_turn_evidence(f)
                 alias = f.get("alias")
                 tref = f.get("target_ref")
                 if not isinstance(alias, str) or not _ASCII_KEY_RE.fullmatch(alias):
@@ -698,6 +736,47 @@ def _validate_steps_recursive(
     return total
 
 
+def _has_frame_chain(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(
+            (key in {"frame_chain", "frameChain"} and item != []) or _has_frame_chain(item)
+            for key, item in value.items()
+        )
+    return isinstance(value, list) and any(_has_frame_chain(item) for item in value)
+
+
+def recording_review_step(body: dict[str, Any]) -> str | None:
+    return next((
+        step["id"] for step in _walk_steps(body["steps"])
+        if step["op"] == "human.pause" and str(step.get("reason_code", "")).startswith("recording_")
+    ), None)
+
+
+def validate_automation_admission(document: dict[str, Any], namespace: str) -> None:
+    validate_automation_document(document, namespace)
+    step_id = recording_review_step(document["revision"]["definition"])
+    if step_id:
+        raise FlowError("recording_review_required", step_id, "admission")
+
+
+READ_PAGERS = ("read_next", "read_append")
+
+
+def is_paged_read(step: dict[str, Any]) -> bool:
+    return step.get("op") == "table.for_each_row" and (step.get("pagination") or {}).get("mode") in READ_PAGERS
+
+
+def parameterized_page(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Identify a single scoped table read with an explicit runtime filter."""
+    if len(steps) != 1 or steps[0]["op"] != "table.for_each_row":
+        return None
+    loop = steps[0]
+    condition = loop.get("filter") or {}
+    if condition.get("op") != "cell_compare" or (condition.get("value") or {}).get("source") != "input":
+        return None
+    return loop
+
+
 def validate_automation_document(document: dict[str, Any], namespace: str) -> None:
     """Validate structural, ASCII-key, strategy-whitelist, nesting, risk_tier and lock invariants."""
     _check_json(document)
@@ -710,14 +789,26 @@ def validate_automation_document(document: dict[str, Any], namespace: str) -> No
     lock = revision.get("lock")
     if not isinstance(body, dict) or not isinstance(ref, dict) or not isinstance(lock, list):
         raise FlowError("invalid_automation_revision", stage="schema")
+    _reject_turn_evidence(
+        document, revision, catalog, body, ref, document.get("edit_meta"), catalog.get("entry_page"),
+        body.get("policy"), body.get("scope"), body.get("require"),
+    )
+    for specs in (body.get("inputs"), catalog.get("dataset_columns")):
+        if isinstance(specs, dict):
+            _reject_turn_evidence(*specs.values())
     if body.get("schema_version") != 2 or body.get("purpose") != "automation":
         raise FlowError("invalid_automation_purpose", stage="schema")
+    if type(body.get("recording_contract")) is not int or body["recording_contract"] != 2:
+        raise FlowError("unsupported_recording_contract", stage="schema")
+    if _has_frame_chain(body) or _has_frame_chain(catalog):
+        raise FlowError("unsupported_frame_chain", stage="schema")
     targets = catalog.get("targets")
     if not isinstance(targets, dict):
         raise FlowError("invalid_targets_catalog", stage="schema")
     for target_id, target_spec in targets.items():
         if not _ASCII_KEY_RE.fullmatch(target_id) or not isinstance(target_spec, dict):
             raise FlowError("invalid_target_id", str(target_id), "schema")
+        _reject_turn_evidence(target_spec)
         cardinality = target_spec.get("cardinality", "one")
         if cardinality not in {"one", "many"}:
             raise FlowError("invalid_target_cardinality", target_id, "schema")
@@ -735,6 +826,7 @@ def validate_automation_document(document: dict[str, Any], namespace: str) -> No
     for col_id, col_spec in columns.items():
         if not _ASCII_KEY_RE.fullmatch(col_id) or not isinstance(col_spec, dict):
             raise FlowError("invalid_column_id", str(col_id), "schema")
+        _reject_turn_evidence(col_spec)
     inputs = body.get("inputs") or {}
     for key in inputs:
         if not _ASCII_KEY_RE.fullmatch(key):
@@ -746,6 +838,49 @@ def validate_automation_document(document: dict[str, Any], namespace: str) -> No
         targets=targets, columns=columns, inputs=inputs, seen_ids=seen_ids,
     )
 
+    dataset_columns = catalog.get("dataset_columns") or {}
+    scoped = {
+        child["id"]
+        for parent in body["steps"] if parent["op"] == "dataset.for_each"
+        for child in _walk_steps(parent["body"])
+    }
+    for step in _walk_steps(body["steps"]):
+        for key in ("value_binding", "option_binding"):
+            binding = step.get(key)
+            if isinstance(binding, dict) and binding.get("source") == "row_field" and (
+                step["id"] not in scoped or binding.get("ref") not in dataset_columns
+            ):
+                raise FlowError("unbound_row_field", step["id"], "compile")
+    page = parameterized_page(body["steps"])
+    if any(is_paged_read(item) for item in _walk_steps(body["steps"])) and not page:
+        raise FlowError("invalid_read_page", "pagination", "schema")
+    if page:
+        condition = page["filter"]
+        key_refs = page.get("key_column_refs") or []
+        if (
+            page.get("pagination", {}).get("mode") not in ("current_page", *READ_PAGERS)
+            or set(page["pagination"]) != {"mode"}
+            or (is_paged_read(page) and (
+                len(key_refs) != 1 or type(page["max_pages"]) is not int or type(page["max_rows"]) is not int
+                or not 1 <= page["max_pages"] <= 50 or not 1 <= page["max_rows"] <= 5000
+            ))
+            or not key_refs or len(set(key_refs)) != len(key_refs)
+            or page.get("post_assert") is not None
+            or condition["column_ref"] not in page["column_refs"]
+            or not set(key_refs).issubset(page["column_refs"])
+            or condition["comparator"] not in ("eq", "neq")
+            or condition.get("trim") is not True
+            or condition["value"].keys() != {"source", "ref"}
+            or inputs != {condition["value"]["ref"]: {"type": "string"}}
+            or len(page["body"]) != 1
+            or page["body"][0].get("target_ref") is not None
+            or page["body"][0]["op"] != "data.extract_fields"
+            or any(
+                field.get("extract") != "text" or targets[field["target_ref"]].get("within_ref") != "$current_row"
+                for field in page["body"][0]["fields"]
+            )
+        ):
+            raise FlowError("invalid_read_page", page["id"], "schema")
     policy = body.get("policy") or {}
     if policy.get("risk_tier") != derive_risk_tier(body["steps"]):
         raise FlowError("risk_tier_mismatch", "policy.risk_tier", "compile")
@@ -755,6 +890,10 @@ def validate_automation_document(document: dict[str, Any], namespace: str) -> No
         raise FlowError("invalid_max_pages", "policy.max_pages", "schema")
     if not isinstance(max_rows, int) or not (1 <= max_rows <= HARD_MAX_ROWS):
         raise FlowError("invalid_max_rows", "policy.max_rows", "schema")
+    if "experience" in policy:
+        from .experience import validate_projection
+
+        validate_projection(document)
     expected_lock = _build_lock(body, catalog)
     if lock != expected_lock:
         raise FlowError("lock_mismatch", "lock", "admission")
@@ -873,6 +1012,13 @@ def _apply_revision_mutation(
     body = updated["revision"]["definition"]
     catalog = updated["catalog"]
     payload = request.payload
+    if body.get("policy", {}).get("experience") and (
+        request.action != "update_target" or set(payload) != {"target_id", "strategies"}
+        or payload["target_id"] not in catalog["targets"]
+    ):
+        raise FlowError("invalid_experience_edit", "experience", "admission")
+    if _has_frame_chain(payload):
+        raise FlowError("unsupported_frame_chain", stage="schema")
 
     if request.action == "update_target":
         target_id = str(payload.get("target_id") or "").strip()
@@ -928,11 +1074,27 @@ def _apply_revision_mutation(
             forbidden_ops=frozenset({"table.for_each_row", "dataset.for_each"}),
         )
 
-        # Bind wrapped steps' targets to $current_row unless already scoped to a dialog/container
-        for s in wrapped:
+        if any(item["op"] == "table.for_each_row" for item in _walk_steps(top_steps)):
+            raise FlowError("duplicate_table_batch", "step_ids", "schema")
+        # Row scope belongs to the selected range. Other references retain the original locator.
+        selected = {item["id"] for item in _walk_steps(wrapped)}
+        outside_refs = {
+            item.get("target_ref") for item in _walk_steps(top_steps) if item["id"] not in selected
+        }
+        scoped_targets: dict[str, str] = {}
+        for s in _walk_steps(wrapped):
             tref = s.get("target_ref")
-            if tref and tref in catalog["targets"] and not catalog["targets"][tref].get("within_ref"):
-                catalog["targets"][tref]["within_ref"] = "$current_row"
+            if not tref or tref not in catalog["targets"] or catalog["targets"][tref].get("within_ref"):
+                continue
+            if tref in outside_refs:
+                if tref not in scoped_targets:
+                    scoped_id = f"row_{len(catalog['targets']) + 1}"
+                    while scoped_id in catalog["targets"]:
+                        scoped_id += "_r"
+                    catalog["targets"][scoped_id] = copy.deepcopy(catalog["targets"][tref])
+                    scoped_targets[tref] = scoped_id
+                tref = s["target_ref"] = scoped_targets[tref]
+            catalog["targets"][tref]["within_ref"] = "$current_row"
 
         # Register table / row / pagination targets
         table_strategies = payload.get("table_strategies") or [{"by": "css_safe", "selector": "table"}]
@@ -973,6 +1135,14 @@ def _apply_revision_mutation(
         filter_header = str(payload.get("filter_header") or "").strip()
         filter_comp = str(payload.get("filter_comparator") or "eq").strip()
         filter_val = payload.get("filter_value")
+        parameter = payload.get("filter_parameter", False)
+        if type(parameter) is not bool or (parameter and (
+            len(wrapped) != len(top_steps) or any(step["op"] != "data.extract_fields" for step in wrapped)
+            or payload.get("handle_confirm_dialog") or not filter_header or not key_header
+            or filter_comp not in ("eq", "neq")
+            or filter_val is not None or len(filter_header) > 64 or len(key_header) > 64
+        )):
+            raise FlowError("invalid_filter_parameter", "filter_parameter", "schema")
         if filter_header:
             columns["col_filter"] = {"by": "header_match", "header": filter_header[:64]}
             if "col_filter" not in col_refs:
@@ -980,11 +1150,24 @@ def _apply_revision_mutation(
             if filter_comp in {"is_empty", "not_empty"}:
                 filter_expr = {"op": "cell_compare", "column_ref": "col_filter", "comparator": filter_comp, "trim": True}
             else:
+                if parameter:
+                    inputs = body.setdefault("inputs", {})
+                    index = 1
+                    while f"arg_{index}" in inputs:
+                        index += 1
+                    ref = f"arg_{index}"
+                    inputs[ref] = {"type": "string"}
+                    catalog.setdefault("input_meta", {})[ref] = {
+                        "label": filter_header, "required": True, "origin": "compiler_generated",
+                    }
+                    binding = {"source": "input", "ref": ref}
+                else:
+                    binding = {"source": "constant", "value": str(filter_val if filter_val is not None else "")}
                 filter_expr = {
                     "op": "cell_compare",
                     "column_ref": "col_filter",
                     "comparator": filter_comp,
-                    "value": {"source": "constant", "value": str(filter_val if filter_val is not None else "")},
+                    "value": binding,
                     "trim": True,
                 }
         catalog["columns"] = columns
@@ -1030,8 +1213,13 @@ def _apply_revision_mutation(
             catalog["step_labels"][click_confirm_id] = f"点击弹窗「{dialog_text}」"
             catalog["step_labels"][wait_confirm_id] = "等待确认弹窗关闭"
 
-        pagination_mode = str(payload.get("pagination_mode") or "next_button")
-        pagination: dict[str, Any] = {"mode": "current_page"}
+        pagination_mode = payload.get("pagination_mode", "current_page")
+        if pagination_mode in READ_PAGERS and parameter:
+            pagination = {"mode": pagination_mode}
+        elif pagination_mode not in ("current_page", "next_button"):
+            raise FlowError("invalid_pagination_mode", "pagination_mode", "schema")
+        else:
+            pagination = {"mode": "current_page"}
         if pagination_mode == "next_button":
             next_strategies = payload.get("next_strategies") or [
                 {"by": "role", "role": "button", "name": "下一页", "exact": False},
@@ -1061,8 +1249,10 @@ def _apply_revision_mutation(
                 "stop_when_disabled": True,
             }
 
-        max_pages = int(payload.get("max_pages") or DEFAULT_MAX_PAGES)
-        max_rows = int(payload.get("max_rows") or DEFAULT_MAX_ROWS)
+        max_pages = payload.get("max_pages", 20 if pagination_mode in READ_PAGERS else DEFAULT_MAX_PAGES)
+        max_rows = payload.get("max_rows", 5000 if pagination_mode in READ_PAGERS else DEFAULT_MAX_ROWS)
+        if type(max_pages) is not int or type(max_rows) is not int:
+            raise FlowError("invalid_batch_limits", "max_rows", "schema")
         batch_id = "batch_rows_1"
         existing_ids = {s["id"] for s in top_steps}
         suffix = 1
@@ -1090,8 +1280,10 @@ def _apply_revision_mutation(
         body["steps"] = [*top_steps[:first_idx], batch_step, *top_steps[last_idx + 1:]]
         body.setdefault("policy", {})["max_pages"] = max(body.get("policy", {}).get("max_pages", DEFAULT_MAX_PAGES), max_pages)
         body["policy"]["max_rows"] = max(body.get("policy", {}).get("max_rows", DEFAULT_MAX_ROWS), max_rows)
-        title_cond = f"（{filter_header} {filter_comp} {filter_val}）" if filter_header else ""
-        catalog.setdefault("step_labels", {})[batch_id] = f"跨页表格批处理{title_cond}"
+        operand = ref if parameter else filter_val
+        title_cond = f"（{filter_header} {filter_comp} {operand}）" if filter_header else ""
+        scope_name = "当前页" if pagination_mode == "current_page" else "跨页"
+        catalog.setdefault("step_labels", {})[batch_id] = f"{scope_name}表格批处理{title_cond}"
 
     elif request.action == "upgrade_dataset_batch":
         top_steps = body["steps"]
@@ -1105,10 +1297,13 @@ def _apply_revision_mutation(
         if dataset_id and not re.fullmatch(r"^ds_[0-9a-f]{24}$", dataset_id):
             raise FlowError("invalid_dataset_id", dataset_id, "schema")
 
-        # Map step inputs (or explicit field_mapping: {step_id_or_arg_key: column_header}) to ASCII ds_col_* keys
+        # A field shared with another step stays a runtime input outside the selected range.
         raw_mapping = payload.get("field_mapping")
-        if not isinstance(raw_mapping, dict):
+        if raw_mapping is None:
             raw_mapping = {}
+        if not isinstance(raw_mapping, dict):
+            raise FlowError("invalid_field_mapping", "field_mapping", "schema")
+        unused_keys = set(raw_mapping)
         ds_columns = dict(catalog.get("dataset_columns") or {})
         header_to_col: dict[str, str] = {
             str(spec.get("header") or ""): col_id
@@ -1117,8 +1312,8 @@ def _apply_revision_mutation(
         }
 
         def ensure_ds_col(header_text: str) -> str:
-            hdr = str(header_text or "").strip()[:64]
-            if not hdr:
+            hdr = header_text.strip()
+            if not hdr or len(hdr) > 64 or hdr != header_text:
                 raise FlowError("empty_dataset_column", "field_mapping", "schema")
             if hdr in header_to_col:
                 return header_to_col[hdr]
@@ -1131,20 +1326,30 @@ def _apply_revision_mutation(
             header_to_col[hdr] = col_key
             return col_key
 
-        for s in wrapped:
+        for s in _walk_steps(wrapped):
             op_s = s.get("op")
             if op_s not in {"browser.fill", "browser.select"}:
                 continue
             b_key = "value_binding" if op_s == "browser.fill" else "option_binding"
             binding = s.get(b_key) or {}
             arg_ref = binding.get("ref") if binding.get("source") == "input" else None
-            mapped_header = raw_mapping.get(s["id"]) or (raw_mapping.get(arg_ref) if arg_ref else None)
-            if mapped_header:
-                col_key = ensure_ds_col(str(mapped_header))
+            keys = list(dict.fromkeys(k for k in (s["id"], arg_ref) if k in raw_mapping))
+            if len(keys) > 1:
+                raise FlowError("conflicting_field_mapping", s["id"], "schema")
+            if keys:
+                if not arg_ref or not isinstance(raw_mapping[keys[0]], str):
+                    raise FlowError("invalid_field_mapping", s["id"], "schema")
+                if keys[0] not in unused_keys:
+                    raise FlowError("conflicting_field_mapping", s["id"], "schema")
+                unused_keys.remove(keys[0])
+                col_key = ensure_ds_col(raw_mapping[keys[0]])
                 s[b_key] = {"source": "row_field", "ref": col_key}
 
-        key_header = str(payload.get("key_header") or "").strip()
-        key_col_ref = ensure_ds_col(key_header) if key_header else None
+        if unused_keys:
+            raise FlowError("unknown_field_mapping", "field_mapping", "schema")
+        key_col_ref = ensure_ds_col(payload["key_header"]) if isinstance(payload.get("key_header"), str) else None
+        if not key_col_ref:
+            raise FlowError("missing_dataset_key", "key_header", "schema")
         catalog["dataset_columns"] = ds_columns
 
         max_rows = int(payload.get("max_rows") or DEFAULT_MAX_ROWS)
@@ -1491,8 +1696,29 @@ def _apply_revision_mutation(
         def mutate(step_list: list[dict[str, Any]]) -> bool:
             for s in step_list:
                 if s["id"] == target_step_id:
+                    if "parameter_label" in payload:
+                        key = "option_binding" if s["op"] == "browser.select" else "value_binding"
+                        binding = s.get(key) or {}
+                        label = payload["parameter_label"]
+                        if (s["op"] not in {"browser.select", "browser.fill"} or binding.get("source") != "input"
+                                or not isinstance(label, str) or not label.strip() or len(label.strip()) > 60):
+                            raise FlowError("invalid_input_label", target_step_id, "schema")
+                        catalog.setdefault("input_meta", {}).setdefault(binding["ref"], {})["label"] = label.strip()
+                    if "option_by" in payload:
+                        if s["op"] != "browser.select":
+                            raise FlowError("invalid_option_mapping", target_step_id, "schema")
+                        s["option_by"] = payload["option_by"]
+                    if "checked" in payload:
+                        if s["op"] != "browser.check" or type(payload["checked"]) is not bool:
+                            raise FlowError("invalid_check_state", target_step_id, "schema")
+                        s["checked"] = payload["checked"]
+                        verb = "勾选" if s["checked"] else "取消勾选"
+                        target_label = catalog["targets"][s["target_ref"]]["label"]
+                        catalog.setdefault("step_labels", {})[target_step_id] = f"{verb}「{target_label}」"
                     if "mutating" in payload and s.get("op") == "browser.click":
-                        s["mutating"] = bool(payload["mutating"])
+                        if type(payload["mutating"]) is not bool:
+                            raise FlowError("invalid_click_effect", target_step_id, "schema")
+                        s["mutating"] = payload["mutating"]
                     if "label" in payload:
                         lbl = str(payload["label"] or "").strip()
                         if lbl and len(lbl) <= 80:
@@ -1520,7 +1746,7 @@ def _apply_revision_mutation(
         def convert_list(step_list: list[dict[str, Any]]) -> None:
             for idx, s in enumerate(step_list):
                 op_s = s.get("op")
-                if op_s == "human.pause":
+                if op_s == "human.pause" and s.get("reason_code") == "manual_step_review":
                     tref = s.get("target_ref")
                     matches_req = convert_all or (target_step_id and s.get("id") == target_step_id)
                     if matches_req and isinstance(tref, str) and tref in catalog["targets"]:
@@ -1548,7 +1774,7 @@ def _apply_revision_mutation(
             if not (item.get("code") == "MANUAL_STEP" and item.get("step_id") in converted_ids)
         ]
 
-    elif request.action == "insert_picked_click":
+    elif request.action in {"insert_picked_click", "insert_picked_field"}:
         raw_strategies = payload.get("strategies")
         if not isinstance(raw_strategies, list) or not raw_strategies or len(raw_strategies) > MAX_STRATEGIES_PER_TARGET:
             raise FlowError("invalid_target_strategies", "strategies", "schema")
@@ -1581,14 +1807,42 @@ def _apply_revision_mutation(
             "strategies": list(raw_strategies),
             "in_table": False,
         }
-        is_mut = bool(payload.get("mutating")) if "mutating" in payload else bool(_MUTATING_LABEL_RE.search(label))
-        new_step = {
-            "id": new_step_id,
-            "op": "browser.click",
-            "target_ref": new_target_id,
-            "mutating": is_mut,
-        }
-        catalog.setdefault("step_labels", {})[new_step_id] = f"点击「{label}」"
+        if request.action == "insert_picked_click":
+            mutating = payload.get("mutating", bool(_MUTATING_LABEL_RE.search(label)))
+            if type(mutating) is not bool:
+                raise FlowError("invalid_click_effect", new_step_id, "schema")
+            new_step = {"id": new_step_id, "op": "browser.click", "target_ref": new_target_id, "mutating": mutating}
+            caption = "点击"
+        else:
+            op = payload.get("op")
+            new_step = {"id": new_step_id, "op": op, "target_ref": new_target_id}
+            if op == "browser.check":
+                if type(payload.get("checked")) is not bool:
+                    raise FlowError("invalid_check_state", new_step_id, "schema")
+                new_step["checked"] = payload["checked"]
+                caption = "勾选" if new_step["checked"] else "取消勾选"
+            elif op in {"browser.fill", "browser.select"}:
+                args = body.setdefault("inputs", {})
+                index = 1
+                while f"arg_{index}" in args:
+                    index += 1
+                ref = f"arg_{index}"
+                args[ref] = {"type": "string"}
+                catalog.setdefault("input_meta", {})[ref] = {
+                    "label": label, "required": True, "origin": "compiler_generated",
+                }
+                key = "value_binding" if op == "browser.fill" else "option_binding"
+                new_step[key] = {"source": "input", "ref": ref}
+                if op == "browser.fill":
+                    new_step["clear_first"] = True
+                    caption = "填写"
+                else:
+                    new_step["mode"] = payload.get("mode")
+                    new_step["option_by"] = payload.get("option_by", "value")
+                    caption = "选择"
+            else:
+                raise FlowError("unsupported_picked_action", new_step_id, "schema")
+        catalog.setdefault("step_labels", {})[new_step_id] = f"{caption}「{label}」"
 
         def insert_into(step_list: list[dict[str, Any]]) -> bool:
             for idx, s in enumerate(step_list):
@@ -1606,6 +1860,8 @@ def _apply_revision_mutation(
                         return True
             return False
 
+        if before_step_id and after_step_id:
+            raise FlowError("ambiguous_insert_position", new_step_id, "schema")
         if before_step_id or after_step_id:
             if not insert_into(body["steps"]):
                 raise FlowError("unknown_step_id", before_step_id or after_step_id, "compile")
@@ -1696,37 +1952,12 @@ def apply_automation_revision(
     )
 
 
-def _is_custom_dropdown_trigger(hint: RecordedControlHint | None) -> bool:
-    if hint is None:
-        return False
-    if hint.role == "combobox":
+def _unproven_selection(hint: RecordedControlHint) -> bool:
+    markers = {"el-select", "ant-select", "el-cascader", "ant-cascader", "el-select-dropdown__item",
+               "ant-select-item-option", "el-cascader-node", "ant-cascader-menu-item"}
+    if hint.role in {"combobox", "option"} or markers.intersection(hint.stableClasses):
         return True
-    classes = set(hint.stableClasses or [])
-    if classes & {"el-select", "ant-select", "el-cascader", "ant-cascader"}:
-        return True
-    for node in (hint.pathDirs or []):
-        node_classes = set(node.classes or [])
-        if node_classes & {"el-select", "ant-select", "el-cascader", "ant-cascader"}:
-            return True
-    if hint.tag == "input":
-        ph = str((hint.dataAttrs or {}).get("placeholder") or "")
-        if ph.startswith(("请选择", "选择", "Select", "Choose")):
-            return True
-    return False
-
-
-def _is_custom_dropdown_option(hint: RecordedControlHint | None) -> bool:
-    if hint is None or not (hint.textExact or "").strip():
-        return False
-    if hint.role == "option":
-        return True
-    classes = set(hint.stableClasses or [])
-    if classes & {"el-select-dropdown__item", "ant-select-item-option", "el-cascader-node", "ant-cascader-menu-item"}:
-        return True
-    for node in (hint.pathDirs or []):
-        if set(node.classes or []) & {"el-select-dropdown__item", "ant-select-item-option", "el-cascader-node"}:
-            return True
-    return False
+    return any(markers.intersection(node.classes) for node in hint.pathDirs)
 
 
 def compile_teaching_note(
@@ -1742,8 +1973,6 @@ def compile_teaching_note(
     clean_name = name.strip()
     if not clean_name or len(clean_name) > 60:
         raise FlowError("invalid_name", "name", "schema")
-    if not teaching.steps:
-        raise FlowError("empty_teaching_steps", "steps", "compile")
 
     controls = teaching.controls or {}
     targets: dict[str, dict[str, Any]] = {}
@@ -1754,79 +1983,70 @@ def compile_teaching_note(
     review_items: list[dict[str, str]] = []
     steps: list[dict[str, Any]] = []
 
-    arg_seq = 0
-    step_seq = 0
-    raw_steps = list(teaching.steps)
-    i = 0
-    while i < len(raw_steps):
-        tstep = raw_steps[i]
-        step_seq += 1
-        step_id = f"step_{step_seq}"
-        control_key = tstep.control_ref or f"c_{tstep.frame}_{tstep.control}"
-        hint = controls.get(tstep.control_ref) if tstep.control_ref else None
+    def add_review(reason: str, label: str) -> None:
+        step_id = f"step_{len(steps) + 1}"
+        steps.append({"id": step_id, "op": "human.pause", "reason_code": reason})
+        step_labels[step_id] = label
+        review_items.append({"step_id": step_id, "target_ref": "", "code": reason, "message": label})
 
-        # Merge [click(custom dropdown trigger) + click/manual(dropdown option)] into a single
-        # parameterizable browser.select step so both single-step playback and Excel batch entry work!
-        next_step = raw_steps[i + 1] if (i + 1) < len(raw_steps) else None
-        next_hint = (
-            controls.get(next_step.control_ref)
-            if next_step is not None and next_step.control_ref
-            else None
-        )
-        if (
-            tstep.kind == "click"
-            and next_step is not None
-            and next_step.kind in {"click", "manual"}
-            and _is_custom_dropdown_trigger(hint)
-            and _is_custom_dropdown_option(next_hint)
-        ):
-            if control_key in control_to_target:
-                target_id = control_to_target[control_key]
-                target_spec = targets[target_id]
-            else:
-                target_id = f"t_{len(targets) + 1}"
-                fallback_label = f"页面 {tstep.frame} · 控件 {tstep.control}"
-                target_spec = build_target_from_hint(hint, fallback_label=fallback_label)
-                targets[target_id] = target_spec
-                control_to_target[control_key] = target_id
-                if not target_spec["strategies"]:
-                    review_items.append({
-                        "step_id": step_id,
-                        "target_ref": target_id,
-                        "code": "MISSING_LOCATOR",
-                        "message": f"步骤 {step_seq}（{target_spec['label']}）缺少稳定定位器，请在页面重新拾取并高亮验证。",
-                    })
-            option_text = str(next_hint.textExact or "").strip()[:80]
-            trigger_label = target_spec["label"]
-            step_labels[step_id] = f"选择「{trigger_label}」→ {option_text}"
-            steps.append({
-                "id": step_id,
-                "op": "browser.select",
-                "target_ref": target_id,
-                "option_binding": {"source": "constant", "value": option_text},
-                "mode": "custom",
-            })
-            i += 2
+    arg_seq = 0
+    raw_steps = teaching.steps
+    gap_positions = {gap.after for gap in teaching.gaps}
+    i = 0
+    while i <= len(raw_steps):
+        if i in gap_positions:
+            add_review("recording_gap_review", "录制存在缺口，请核对遗漏动作")
+        if i == len(raw_steps):
+            break
+        tstep = raw_steps[i]
+        hint = controls.get(tstep.control_ref) if tstep.control_ref else None
+        if tstep.frame_origin != "main":
+            add_review("recording_frame_review", "无法确认主页面归属，请重新拾取")
+            i += 1
+            continue
+        if tstep.kind == "enter":
+            add_review("recording_enter_review", "按下 Enter，请核对实际效果并重新编排")
+            i += 1
+            continue
+        if hint is None or not tstep.control_ref:
+            add_review("recording_locator_review", "缺少控件定位信息，请重新拾取")
+            i += 1
             continue
 
-        if control_key in control_to_target:
-            target_id = control_to_target[control_key]
-            target_spec = targets[target_id]
-        else:
+        step_seq = len(steps) + 1
+        step_id = f"step_{step_seq}"
+        if (
+            (tstep.kind in {"click", "manual", "input", "clear"} and _unproven_selection(hint))
+            or (tstep.kind in {"check", "uncheck"} and (
+                hint.tag != "input" or hint.role not in {"checkbox", "radio"}
+                or (hint.role == "radio" and tstep.kind == "uncheck")
+            ))
+            or (tstep.kind == "select" and hint.tag != "select")
+            or (tstep.kind == "select_popup" and (hint.tag == "select" or hint.role != "combobox"))
+        ):
+            add_review("recording_option_review", "无法确认下拉列表归属和选中结果，请重新录制或手工配置")
+            i += 1
+            continue
+        control_key = tstep.control_ref
+        if control_key not in control_to_target:
             target_id = f"t_{len(targets) + 1}"
-            fallback_label = f"页面 {tstep.frame} · 控件 {tstep.control}"
-            target_spec = build_target_from_hint(hint, fallback_label=fallback_label)
+            if tstep.kind == "select_popup":
+                hint = hint.model_copy(update={"accessibleName": None, "textExact": None, "labelText": None})
+            target_spec = build_target_from_hint(hint, fallback_label=f"页面 {tstep.frame} · 控件 {tstep.control}")
+            if not target_spec["strategies"]:
+                add_review("recording_locator_review", "缺少稳定定位器，请重新拾取")
+                i += 1
+                continue
+            if tstep.kind == "select_popup" and not (
+                hint.testId or hint.idAttr or hint.dataAttrs.get("data-test") or hint.dataAttrs.get("name")
+            ):
+                add_review("recording_locator_review", "缺少稳定定位器，请重新拾取")
+                i += 1
+                continue
             targets[target_id] = target_spec
             control_to_target[control_key] = target_id
-            if not target_spec["strategies"]:
-                review_items.append({
-                    "step_id": step_id,
-                    "target_ref": target_id,
-                    "code": "MISSING_LOCATOR",
-                    "message": f"步骤 {step_seq}（{target_spec['label']}）缺少稳定定位器，请在页面重新拾取并高亮验证。",
-                })
-
-        target_label = target_spec["label"]
+        target_id = control_to_target[control_key]
+        target_label = targets[target_id]["label"]
         step_labels[step_id] = _step_label_zh(tstep, target_label)
 
         if tstep.kind == "click":
@@ -1856,7 +2076,7 @@ def compile_teaching_note(
                 "value_binding": {"source": "input", "ref": arg_key},
                 "clear_first": True,
             })
-        elif tstep.kind == "select":
+        elif tstep.kind in {"select", "select_popup"}:
             arg_seq += 1
             arg_key = f"arg_{arg_seq}"
             inputs[arg_key] = {"type": "string"}
@@ -1866,7 +2086,8 @@ def compile_teaching_note(
                 "op": "browser.select",
                 "target_ref": target_id,
                 "option_binding": {"source": "input", "ref": arg_key},
-                "mode": "native",
+                "mode": "custom" if tstep.kind == "select_popup" else "native",
+                "option_by": "value",
             })
         elif tstep.kind in {"check", "uncheck"}:
             steps.append({
@@ -1883,13 +2104,6 @@ def compile_teaching_note(
                 "value_binding": {"source": "constant", "value": ""},
                 "clear_first": True,
             })
-        elif tstep.kind == "enter":
-            steps.append({
-                "id": step_id,
-                "op": "browser.click",
-                "target_ref": target_id,
-                "mutating": False,
-            })
         else:
             steps.append({
                 "id": step_id,
@@ -1905,17 +2119,13 @@ def compile_teaching_note(
             })
         i += 1
 
-    if teaching.gaps:
-        review_items.append({
-            "step_id": steps[0]["id"],
-            "target_ref": "",
-            "code": "RECORDING_GAPS",
-            "message": f"原始示教包含 {len(teaching.gaps)} 处录制中断/敏感提示，请核对步骤完整性。",
-        })
+    if len(steps) > MAX_STEP_COUNT:
+        raise FlowError("too_many_steps", "steps", "compile")
 
     risk_tier = derive_risk_tier(steps)
     body: dict[str, Any] = {
         "schema_version": 2,
+        "recording_contract": 2,
         "app_ref": "local_app",
         "purpose": "automation",
         "scope": {"filters": "explicit_only", "time_zone": "Asia/Shanghai"},
@@ -1977,6 +2187,16 @@ def describe_automation_draft(
     body = revision["definition"]
     catalog = doc["catalog"]
     analysis = analyze_automation_dependencies(doc)
+    # Studio displays the same whole-tree category checked again at execution.
+    from .automation_runner import automation_admission
+
+    blocked = recording_review_step(body) is not None
+    category = automation_admission(body["steps"])
+    check_role = None
+    if category == "guarded_paging":
+        from .order_check import projection_role
+
+        check_role = projection_role(body["steps"][0])
     parameters = [
         {
             "target": item["ref"],
@@ -2008,6 +2228,15 @@ def describe_automation_draft(
             "input_meta": catalog.get("input_meta") or {},
             "effective_inputs": analysis.effective_inputs,
             "review_items": catalog.get("review_items") or [],
+            "recording_blocked": blocked,
+            "admission_category": category,
+            "parameterized_page": parameterized_page(body["steps"]) is not None,
+            **({"read_paging": body["steps"][0]["pagination"]["mode"]} if is_paged_read(body["steps"][0]) else {}),
+            "check_role": check_role,
+            "experience": body["policy"].get("experience"),
+            "requires_batch": category == "write_or_interactive" and (
+                len(body["steps"]) != 1 or body["steps"][0]["op"] not in {"dataset.for_each", "table.for_each_row"}
+            ),
             "source_teaching_id": catalog.get("source_teaching_id"),
             "compile_mode": catalog.get("compile_mode", "direct"),
         },
@@ -2015,7 +2244,10 @@ def describe_automation_draft(
             "destination": "local",
             "name": doc["name"],
             "risk_tier": (body.get("policy") or {}).get("risk_tier", "readonly"),
-            "ai_callable": bool((body.get("policy") or {}).get("ai_callable", True)),
+            "ai_callable": (
+                head["active"] == key if body["policy"].get("experience")
+                else bool(body["policy"].get("ai_callable", True))
+            ),
             "ai_description": str((body.get("policy") or {}).get("ai_description") or ""),
             "parameters": parameters,
             "goals": [],

@@ -196,16 +196,9 @@ function inspectTargets(request) {
         return true;
       }
     };
-    let matched = [];
-    let strategyUsed = null;
-    for (const strat of strategies) {
-      const found = locate(roots[0], strat).filter(isVisibleNode);
-      if (found.length > 0) {
-        matched = found;
-        strategyUsed = strat;
-        if (found.length === 1 || request.cardinality === 'many') break;
-      }
-    }
+    const matched = selectStrategyMatches(strategies, spec => locate(roots[0], spec).filter(isVisibleNode),
+      request.cardinality === 'many');
+    const strategyUsed = matched.length ? strategies.find(spec => locate(roots[0], spec).includes(matched[0])) : null;
     const count = matched.length;
     const status = count === 0 ? 'none' : count === 1 ? 'unique' : (request.cardinality === 'many' ? 'multiple' : 'ambiguous');
     const boxes = [];
@@ -277,22 +270,35 @@ function inspectTargets(request) {
         session.document !== document || session.url !== location.href) return false;
     const item = session.items[request.index];
     if (!item || !usable(item.node) || item.bounds !== JSON.stringify(item.node.getBoundingClientRect())) return false;
-    const found = locate(document, item.locator);
+    const found = item.strategies
+      ? selectStrategyMatches(item.strategies, spec => locate(document, spec))
+      : locate(document, item.locator);
     return found.length === 1 && found[0] === item.node;
   }
   session?.observer.disconnect();
   const items = [];
   const valid = s => !!s && s === s.trim() && s.length <= 100 && !/[\x00-\x1f\u202a-\u202e\u2066-\u2069]|:\/\/|@|[?&]=?|\d{7,}|[a-f0-9]{20}/i.test(s);
-  const all = document.querySelectorAll(request.anchor ? '[id],[data-testid]' : control);
+  const all = document.querySelectorAll(request.anchor ? '[id],[data-testid]' :
+    request.automation ? control + ',[role=combobox],[data-testid],[data-test]' : control);
   if (all.length > 3000) return { reason: 'PICKER_LIMIT' };
   let conflicts = 0;
   for (const node of all) {
     if (!usable(node)) continue;
-    const text = request.anchor ? "" : name(node);
-    const testId = node.getAttribute('data-testid');
+    const fieldKind = !request.automation ? undefined
+      : node.matches('select:not([multiple])') ? 'native'
+        : node.matches('[role=combobox][data-value]') ? 'custom'
+          : node.matches('input[type=checkbox]') ? 'checkbox'
+            : node.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=number],textarea')
+              ? 'text' : undefined;
+    const text = request.anchor || fieldKind === 'custom' ? ''
+      : node.matches('select,textarea') ? label(node) : name(node);
+    const identity = request.automation ? testAttributes(node) : { testId: node.getAttribute('data-testid') };
+    if (!identity) continue;
+    const { testId, dataTest } = identity;
     const ph = clean(node.getAttribute('placeholder') || '');
     const candidateLocators = [];
     if (valid(testId)) candidateLocators.push({ by: 'test_id', value: testId });
+    if (valid(dataTest)) candidateLocators.push({ by: 'attr', name: 'data-test', value: dataTest });
     if (valid(node.id)) candidateLocators.push({ by: 'id', value: node.id });
     if (!request.anchor) {
       const lblVal = label(node);
@@ -304,12 +310,23 @@ function inspectTargets(request) {
         candidateLocators.push({ by: 'role', role: role(node), name: text });
       }
     }
-    const locator = candidateLocators.find(loc => locate(document, loc).length === 1) || null;
+    const identityStrategies = request.automation && (testId || dataTest)
+      ? candidateLocators.filter(loc => loc.by === 'test_id' || loc.name === 'data-test')
+      : [];
+    if (identityStrategies.length) {
+      const matched = selectStrategyMatches(identityStrategies, spec => locate(document, spec));
+      if (matched.length !== 1 || matched[0] !== node) { conflicts++; continue; }
+    }
+    const locator = identityStrategies[0] || candidateLocators.find(loc => locate(document, loc).length === 1);
     if (!locator) {
       if (candidateLocators.length) conflicts++;
       continue;
     }
-    items.push({node, locator, label:valid(text) ? text : (locator.value || locator.name), bounds:JSON.stringify(node.getBoundingClientRect())});
+    items.push({
+      node, locator, fieldKind, label: valid(text) ? text : (locator.value || locator.name),
+      ...(request.automation ? { strategies: identityStrategies.length ? identityStrategies : [locator] } : {}),
+      bounds: JSON.stringify(node.getBoundingClientRect()),
+    });
     if (items.length > 80) return { reason: 'PICKER_LIMIT' };
   }
   if (!items.length) return { reason: conflicts ? 'PICKER_AMBIGUOUS' : 'PICKER_NO_TARGET' };
@@ -317,7 +334,7 @@ function inspectTargets(request) {
   state.observer = new MutationObserver(() => { state.dirty = true; });
   state.observer.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
   globalThis[key] = state;
-  return { candidates: items.map(({label, locator}) => ({label, locator})) };
+  return { candidates: items.map(({ label, locator, strategies, fieldKind }) => ({ label, locator, strategies, fieldKind })) };
 }
 
 // Isolated world only. A short-lived observation is consumed before returning a locator.

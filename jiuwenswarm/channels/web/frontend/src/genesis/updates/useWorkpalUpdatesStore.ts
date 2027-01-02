@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { WorkpalUpdatesState } from '../../types/electron';
+import type { WorkpalUpdatesApi, WorkpalUpdatesState } from '../../types/electron';
 
 export type UpdatePromptTier =
   | 'none'
@@ -279,6 +279,7 @@ interface WorkpalUpdatesStoreState {
 }
 
 let unsubscribeListener: (() => void) | null = null;
+let subscribedApi: WorkpalUpdatesApi | null = null;
 
 export const useWorkpalUpdatesStore = create<WorkpalUpdatesStoreState>((set, get) => ({
   payload: null,
@@ -292,15 +293,25 @@ export const useWorkpalUpdatesStore = create<WorkpalUpdatesStoreState>((set, get
   initialized: false,
 
   init: () => {
-    if (get().initialized) return;
-    set({ initialized: true });
-    const api = window.jiuwenDesktop?.workpalUpdates;
+    const api = window.jiuwenDesktop?.workpalUpdates ?? null;
     if (!api?.getState) {
-      set({ loading: false, payload: null, loadError: 'UNAVAILABLE' });
+      if (unsubscribeListener) {
+        unsubscribeListener();
+        unsubscribeListener = null;
+      }
+      subscribedApi = null;
+      set({ initialized: true, loading: false, payload: null, loadError: 'UNAVAILABLE' });
       return;
     }
+    if (get().initialized && subscribedApi === api) return;
+    if (unsubscribeListener) {
+      unsubscribeListener();
+      unsubscribeListener = null;
+    }
+    subscribedApi = api;
+    set({ initialized: true });
     void get().refreshState();
-    if (api.onStateChanged && !unsubscribeListener) {
+    if (api.onStateChanged) {
       unsubscribeListener = api.onStateChanged((next) => {
         if (next && typeof next === 'object') {
           set({ payload: next, loadError: null, loading: false });

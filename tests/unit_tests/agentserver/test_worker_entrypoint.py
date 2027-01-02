@@ -359,3 +359,36 @@ def test_worker_entry_activation_appends_managed_site_packages_when_frozen(
     assert external_cli_runtime.sys.path[-len(cli_agents) :] == [
         str(_site_packages(cli_agent)) for cli_agent in cli_agents
     ]
+
+
+def test_worker_main_starts_early_import_before_reading_launch_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    restore_process_state: None,
+) -> None:
+    """SDK early import must overlap with parent source identity calculation."""
+    from jiuwenswarm.server.supervisor import identity as supervisor_identity
+    from jiuwenswarm.server.worker import early_import
+    from jiuwenswarm.server.worker import service as worker_service
+
+    order: list[str] = []
+    _patch_scaffolding(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["jiuwenswarm-runtime-worker", "--socket", "unused-ipc.sock", "--identity-from-parent"],
+    )
+    monkeypatch.setattr(worker_main, "_activate_managed_external_cli_paths", lambda: None)
+    monkeypatch.setattr(early_import, "start_early_import", lambda: order.append("early_import"))
+    monkeypatch.setattr(
+        supervisor_identity,
+        "read_launch_payload",
+        lambda: (order.append("read_launch_payload"), {"code_identity": "abc123"})[1],
+    )
+
+    async def _serve(*_args: object, **_kwargs: object) -> None:
+        order.append("serve")
+
+    monkeypatch.setattr(worker_service, "serve_worker", _serve)
+    worker_main.main()
+
+    assert order == ["early_import", "read_launch_payload", "serve"]

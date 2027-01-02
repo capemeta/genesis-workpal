@@ -11,6 +11,11 @@ import { mayProcessingTrueFrameRelight, ProcessingRoundGuard } from '../features
 import { settleTodosIfTurnEnded } from '../features/todoTerminalSettle';
 import { promptWaitsForModeSwitch, queueDrainsInMode } from '../features/sessionMode/modeSwitchGate';
 import { foldEnterpriseStreamText } from '../features/enterpriseStreamText';
+import {
+  GLOBAL_IDLE_RECONCILE_DELAY_MS,
+  collectGlobalIdleReconcileSessionIds,
+  isGlobalTaskIdleSignal,
+} from '../genesis/globalIdleReconcile';
 import { isReplayedFrame, isRestoredOutputReplay, readOutputOrder } from '../features/sessionOutput';
 import { isEnterprise } from '../edition';
 import { persistEnterpriseAttachments } from '../services/obsUpload';
@@ -3855,6 +3860,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     // 归档事件去抖句柄：同一时间窗内成串到达的事件只触发一次工作区刷新
     let archiveRefreshTimer: number | null = null;
     let archiveRefreshCron = false;
+    let globalIdleReconcileTimer: number | null = null;
+    const cancelGlobalIdleReconcile = () => {
+      if (globalIdleReconcileTimer !== null) {
+        window.clearTimeout(globalIdleReconcileTimer);
+        globalIdleReconcileTimer = null;
+      }
+    };
     const scheduleArchiveWorkspaceRefresh = (includeCron: boolean) => {
       archiveRefreshCron ||= includeCron;
       if (archiveRefreshTimer !== null) window.clearTimeout(archiveRefreshTimer);
@@ -6033,7 +6045,27 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         onModelsUpdatedRef.current?.();
       }),
       webClient.on('task.global_running', ({ payload }) => {
-        useChatStore.getState().setGlobalTaskRunning(Boolean(payload?.running));
+        const running = Boolean(payload?.running);
+        useChatStore.getState().setGlobalTaskRunning(running);
+        if (running) {
+          cancelGlobalIdleReconcile();
+          return;
+        }
+        if (!isGlobalTaskIdleSignal(payload) || !('reconcileIdleExecution' in webClient)) {
+          return;
+        }
+        cancelGlobalIdleReconcile();
+        globalIdleReconcileTimer = window.setTimeout(() => {
+          globalIdleReconcileTimer = null;
+          if (!('reconcileIdleExecution' in webClient)) return;
+          const candidateIds = collectGlobalIdleReconcileSessionIds(
+            useChatStore.getState().runtimes,
+            (sid) => useSessionStore.getState().getRuntime(sid)?.mode === 'team',
+          );
+          for (const sid of candidateIds) {
+            void webClient.reconcileIdleExecution(sid, { refreshHistory: true }).catch(() => {});
+          }
+        }, GLOBAL_IDLE_RECONCILE_DELAY_MS);
       }),
       webClient.on('chat.error', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
@@ -7204,6 +7236,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return () => {
       streamDeltaBatcherRef.current?.flushAll();
       if (archiveRefreshTimer !== null) window.clearTimeout(archiveRefreshTimer);
+      cancelGlobalIdleReconcile();
       unsubs.forEach((fn) => fn());
     };
   }, [

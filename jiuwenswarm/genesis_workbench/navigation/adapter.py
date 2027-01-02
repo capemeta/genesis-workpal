@@ -21,6 +21,7 @@ from jiuwenswarm.genesis_workbench.navigation.engine import NavigationEngine
 from jiuwenswarm.genesis_workbench.navigation.memory import NavFingerprint, NavMemoryStore
 from jiuwenswarm.genesis_workbench.navigation.models import NavResult
 from jiuwenswarm.genesis_workbench.navigation.primitives import BrowserPrimitives
+from jiuwenswarm.genesis_workbench.page_observation import PageReader
 from jiuwenswarm.genesis_workbench.navigation.strategies.llm import LlmStrategy
 from jiuwenswarm.genesis_workbench.navigation.strategies.vision import VisionCaller, VisionStrategy
 
@@ -64,6 +65,10 @@ def _preview(ok: bool, parsed: dict[str, Any]) -> str:
     return f"{err_code} ({safe_reason})" if safe_reason else err_code
 
 
+def _mark_unverified(collector: "WorkbenchTurnEventCollector", tab_id: str) -> None:
+    collector.evidence.pending_operations[f"nav_{uuid.uuid4().hex[:6]}"] = ("workbench_nav_act", tab_id)
+
+
 def _make_caller(
     collector: "WorkbenchTurnEventCollector",
     *,
@@ -97,9 +102,15 @@ def _make_caller(
             )
         ok = False
         parsed: dict[str, Any] = {}
+        attempted = False
         try:
             async with collector.browser_read_lock:
                 timeout_s = max(2.0, min(14.0, deadline - time.monotonic()))
+                if tool_name == "workbench_list_apis" and not args:
+                    baseline = await asyncio.wait_for(PageReader(collector, eff_tab_id).baseline(), timeout=timeout_s)
+                    if baseline is not None:
+                        ok = True
+                        return True, {"seq": baseline.seq, "baseline": baseline}
                 if use_secondary:
                     if read_secondary is None or tab_id is None:
                         parsed = {"error": "BROWSER_UNAVAILABLE"}
@@ -108,6 +119,7 @@ def _make_caller(
                     if not collector.origins_for_tab(target_app_id, tab_id):
                         parsed = {"error": "TARGET_NOT_AUTHORIZED"}
                         return False, parsed
+                    attempted = True
                     sec = await asyncio.wait_for(read_secondary(tab_id, tool_name, args), timeout=timeout_s)
                     if sec is None:
                         parsed = {"error": "BROWSER_UNAVAILABLE"}
@@ -115,13 +127,20 @@ def _make_caller(
                     raw_ok, raw_text = sec
                 else:
                     assert read_primary is not None  # checked by the public entry points
+                    attempted = True
                     raw_ok, raw_text = await asyncio.wait_for(read_primary(tool_name, args), timeout=timeout_s)
             parsed = _parse_payload(raw_text)
             ok = bool(raw_ok and not parsed.get("error") and parsed.get("ok") is not False)
             return ok, parsed
         except TimeoutError:
             parsed = {"error": "NAVIGATION_TIMEOUT"}
+            if not attempted:
+                parsed["dispatched"] = False
             return False, parsed
+        except (asyncio.CancelledError, Exception):
+            if tool_name == "workbench_nav_verify" or (attempted and tool_name == "workbench_nav_act"):
+                _mark_unverified(collector, eff_tab_id)
+            raise
         finally:
             if emit_events:
                 collector.emit_event(
@@ -214,8 +233,6 @@ async def run_guided_navigation(
     if result.ok or result.reason == "confirmMenu":
         if result.meta.get("via_click") is True:
             collector.evidence.navigation_via_spa_click = True
-    elif result.meta.get("unsafe_effect") is True:
-        collector.evidence.pending_operations[f"nav_{uuid.uuid4().hex[:6]}"] = (
-            "workbench_nav_act", tab_id or collector.context_tab_id or "",
-        )
+    elif result.meta.get("unsafe_effect") is True or result.meta.get("dispatch_unverified") is True:
+        _mark_unverified(collector, eff_tab_id)
     return result

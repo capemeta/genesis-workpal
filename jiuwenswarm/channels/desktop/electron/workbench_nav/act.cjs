@@ -1,8 +1,10 @@
 'use strict';
 
-const { listFrames } = require('./scan.cjs');
+const { listFrames, currentScan, withAction, issueReceipt } = require('./scan.cjs');
+const { captureLanding, expectedFrom } = require('./verify.cjs');
+const { collectNavCandidates } = require('./scan_dom.cjs');
 const {
-  hasSecretQueryKey, installWriteGuard, isFrameworkMetaApi, isOperationLabel, isUrlAllowed,
+  hasSecretQueryKey, installWriteGuard, isFrameworkMetaApi, isOperationLabel, isUrlAllowed, isWriteRequest,
 } = require('./safety.cjs');
 
 const POLL_INTERVAL_MS = 250;
@@ -11,8 +13,7 @@ const COLD_BOOT_DEADLINE_MS = 9500;
 const LIST_API_EXTRA_WAIT_MS = 5500;
 const SPA_COLD_BOOT_WAIT_MS = 5500;
 const SSR_TABLE_SETTLE_MS = 700;
-const ACTION_TIMEOUT_MS = 2000;
-const MIN_VISIBLE_PX = 8;
+const ACTION_TIMEOUT_MS = 3500;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -29,18 +30,12 @@ function actionFailureDetail(error) {
 
 // ---- in-page helpers (serialized by Playwright; keep self-contained) ----
 
-function lookupCandidate({ generation, id }) {
-  const registry = window[Symbol.for('workpal.nav.registry')];
-  if (!registry || registry.generation !== generation) return { status: 'stale' };
-  const item = registry.items.get(id);
-  if (!item || !item.el || !item.el.isConnected) return { status: 'gone' };
-  const anchor = item.anchor;
-  return {
-    status: 'ok',
-    label: item.label,
-    href: anchor ? String(anchor.href || '') : '',
-    target: anchor ? String(anchor.getAttribute('target') || '') : '',
-  };
+async function lookupCandidate(frame, check) {
+  try {
+    return await frame.evaluate(collectNavCandidates, { check });
+  } catch {
+    return { status: 'stale' };
+  }
 }
 
 function elementOf({ generation, id }) {
@@ -48,6 +43,32 @@ function elementOf({ generation, id }) {
   if (!registry || registry.generation !== generation) return null;
   const item = registry.items.get(id);
   return item && item.el && item.el.isConnected ? item.el : null;
+}
+
+function scrollOffsets(element) {
+  const offsets = [window.scrollX, window.scrollY, window.visualViewport?.offsetLeft, window.visualViewport?.offsetTop];
+  for (let node = element; node; node = node.parentElement || node.getRootNode()?.host) {
+    offsets.push(node.scrollLeft, node.scrollTop);
+  }
+  return offsets;
+}
+
+async function trialInput(element, via, inFrame) {
+  const previous = await element.evaluate(scrollOffsets);
+  await element[via]({ trial: true, timeout: ACTION_TIMEOUT_MS });
+  const current = await element.evaluate(scrollOffsets);
+  // A static trial already passed Playwright's stability check. Wait for queued scroll
+  // handlers only when an offset moved or an enclosing frame could have scrolled.
+  if (!inFrame && previous.length === current.length && current.every((value, i) => value === previous[i])) {
+    return true;
+  }
+  return element.evaluate(() => new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 500);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  }));
 }
 
 function stateOf({ generation, id }) {
@@ -155,17 +176,21 @@ async function waitForLoad(page, changedFrames = []) {
   }
 }
 
+function targetFrame(page, frames, entry, info) {
+  const name = info.target.trim();
+  if (['_blank', '_new', '_top'].includes(name.toLowerCase())) return page.mainFrame();
+  if (name.toLowerCase() === '_parent') return entry.frame.parentFrame() || entry.frame;
+  if (!name || name.toLowerCase() === '_self') return entry.frame;
+  return frames.find(f => f.frame.name() === name)?.frame;
+}
+
 async function gotoHref(page, frames, entry, info, allowedOrigins) {
   let url;
   try { url = new URL(info.href); } catch { return { error: 'LINK_REQUIRES_MANUAL_ACTION' }; }
   if (!isUrlAllowed(url.href, allowedOrigins)) return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
   if (hasSecretQueryKey(url.href)) return { error: 'LINK_REQUIRES_MANUAL_ACTION' };
-  const targetName = String(info.target || '').trim();
-  let frame = entry.frame;
-  const named = targetName && !targetName.startsWith('_')
-    ? frames.find(f => (f.frame.name?.() || '') === targetName) : null;
-  if (named) frame = named.frame;
-  else if (['_blank', '_new', '_top', '_parent'].includes(targetName.toLowerCase())) frame = page.mainFrame();
+  const frame = targetFrame(page, frames, entry, info);
+  if (!frame) return { error: 'LINK_REQUIRES_MANUAL_ACTION' };
   try {
     const response = await frame.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 10000 });
     if (response && !response.ok()) return { error: 'WORKBENCH_NAVIGATION_FAILED' };
@@ -175,67 +200,10 @@ async function gotoHref(page, frames, entry, info, allowedOrigins) {
   return { ok: true };
 }
 
-/**
- * Coordinate fallback when Playwright's actionability wait times out (animations,
- * overlay hit-testing, hover-driven menus). Still verifies the element is connected,
- * inside the viewport and receives the hit at its center before moving the mouse.
- * Adds the enclosing iframe's viewport offset when the target lives in a child frame.
- */
-async function coordinateFallback(page, frame, generation, id, via) {
-  let offsetX = 0;
-  let offsetY = 0;
-  const isChildFrame = typeof page.mainFrame === 'function' && frame !== page.mainFrame();
-  if (isChildFrame) {
-    if (typeof frame.frameElement !== 'function') return { ok: false, status: 'frame_box_unavailable' };
-    try {
-      const frameEl = await frame.frameElement();
-      const box = frameEl ? await frameEl.boundingBox() : null;
-      if (!box) return { ok: false, status: 'frame_box_unavailable' };
-      offsetX = box.x;
-      offsetY = box.y;
-    } catch {
-      return { ok: false, status: 'frame_box_unavailable' };
-    }
-  }
-  let target;
-  try {
-    target = await frame.evaluate(({ generation: gen, id: targetId, minPx }) => {
-      const registry = window[Symbol.for('workpal.nav.registry')];
-      if (!registry || registry.generation !== gen) return { status: 'stale' };
-      const item = registry.items.get(targetId);
-      if (!item || !item.el || !item.el.isConnected) return { status: 'gone' };
-      const el = item.el;
-      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch { /* best effort */ }
-      const rect = el.getBoundingClientRect();
-      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      if (!(rect.width >= minPx && rect.height >= minPx) || cx < 0 || cy < 0 || cx > vw || cy > vh) {
-        return { status: 'out_of_viewport' };
-      }
-      const hit = document.elementFromPoint(cx, cy);
-      if (!hit || (hit !== el && !el.contains(hit))) return { status: 'covered' };
-      return { status: 'ok', cx, cy };
-    }, { generation, id, minPx: MIN_VISIBLE_PX });
-  } catch {
-    return { ok: false, status: 'evaluate_failed' };
-  }
-  if (!target || target.status !== 'ok') return { ok: false, status: target?.status || 'failed' };
-  const pageX = target.cx + offsetX;
-  const pageY = target.cy + offsetY;
-  try {
-    await page.mouse.move(pageX, pageY);
-    if (via === 'hover') {
-      await sleep(80);
-    } else {
-      await sleep(40);
-      await page.mouse.click(pageX, pageY);
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, status: 'mouse_failed' };
-  }
+function checkFailure(info) {
+  if (info?.status === 'ok') return null;
+  if (info?.status === 'unsafe') return 'UNSAFE_ACTION_TARGET';
+  return 'STALE_SCAN';
 }
 
 /**
@@ -244,39 +212,89 @@ async function coordinateFallback(page, frame, generation, id, via) {
  * executes safely and reports observable effects.
  */
 async function act(page, args, ctx) {
-  const allowedOrigins = ctx.allowedOrigins;
-  const generation = Number(args?.generation);
-  const id = String(args?.candidate_id || '');
-  let via = ['click', 'hover', 'goto'].includes(args?.via) ? args.via : 'click';
-  if (!Number.isInteger(generation) || !id) return { ok: false, error: 'INVALID_ARGS' };
+  const generation = args?.generation;
+  const id = args?.candidate_id;
+  if (!Number.isSafeInteger(generation) || typeof id !== 'string' || !id ||
+      (args.via !== undefined && !['click', 'hover', 'goto'].includes(args.via))) {
+    return { ok: false, error: 'INVALID_ARGS', dispatched: false };
+  }
+  return withAction(page, args, ctx, async (frames, candidate) => {
+    const expected = expectedFrom(args.expected);
+    if (args.expected !== undefined || ctx.requireBinding) {
+      if (!expected || expected.labels.at(-1) !== candidate.label ||
+          expected.href_path !== (candidate.href_path || '') || candidate.attempt_eligible === false) {
+        return { ok: false, error: 'NAVIGATION_EXPECTED_MISMATCH', dispatched: false };
+      }
+    }
+    const entry = frames.find(f => f.frameId === candidate.frame);
+    const evidence = expected && {
+      expected, source: entry.frame, candidateId: id, explicit: Boolean(candidate.target),
+      target: targetFrame(page, frames, entry, candidate),
+    };
+    if (evidence) {
+      try {
+        evidence.before = await captureLanding(page, ctx, entry.frame, id, expected);
+      } catch {
+        return { ok: false, error: 'STALE_SCAN', dispatched: false };
+      }
+      if (!evidence.before.get(evidence.source)?.visible || !evidence.before.get(evidence.target)?.visible) {
+        return { ok: false, error: 'STALE_SCAN', dispatched: false };
+      }
+    }
+    const result = await performAction(page, args, ctx, frames, evidence);
+    if (!evidence || !result.dispatched || result.unsafe_effect ||
+        !(result.ok || ['NAVIGATION_NO_EFFECT', 'ACTION_FAILED', 'NOT_CLICKABLE'].includes(result.error))) return result;
+    try {
+      evidence.after = await captureLanding(page, ctx, entry.frame, id, expected);
+      const actionId = issueReceipt(page, ctx, evidence);
+      if (actionId) return { ...result, action_id: actionId };
+    } catch {
+      // The original input may have landed. Never repeat it to recover a missing receipt.
+    }
+    return { ok: false, error: 'NAVIGATION_RECEIPT_INVALID', dispatched: true };
+  });
+}
 
+async function performAction(page, args, ctx, frames, evidence) {
+  const { allowedOrigins } = ctx;
+  const { generation, candidate_id: id } = args;
+  let via = args.via || 'click';
   const beforeUrl = String(page.url?.() || '');
   if (!isUrlAllowed(beforeUrl, allowedOrigins)) return { ok: false, error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
-  const frames = (ctx.listFrames || listFrames)(page, allowedOrigins);
-  const frameKey = id.split(':')[0];
-  const entry = frames.find(f => f.frameId === frameKey);
-  if (!entry) return { ok: false, error: 'STALE_SCAN' };
-
-  let info;
-  try {
-    info = await entry.frame.evaluate(lookupCandidate, { generation, id });
-  } catch {
-    return { ok: false, error: 'STALE_SCAN' };
+  const entry = frames.find(f => f.frameId === id.split(':')[0]);
+  const reject = error => ({ ok: false, error, dispatched: false });
+  if (!entry || ctx.signal?.aborted) return reject(entry ? 'NAVIGATION_CANCELLED' : 'STALE_SCAN');
+  const info = await lookupCandidate(entry.frame, { generation, id });
+  if (evidence) evidence.href = info.href;
+  const failure = checkFailure(info);
+  if (failure) return reject(failure);
+  if (isOperationLabel(info.label)) return reject('UNSAFE_ACTION_TARGET');
+  if (info.baseTarget && !info.target) return reject('LINK_REQUIRES_MANUAL_ACTION');
+  const targetName = info.target.trim();
+  if (targetName && !/^_(?:self|top|parent|new|blank)$/i.test(targetName) &&
+      frames.filter(f => f.frame.name?.() === targetName).length !== 1) {
+    return reject('LINK_REQUIRES_MANUAL_ACTION');
   }
-  if (info.status === 'stale') return { ok: false, error: 'STALE_SCAN' };
-  if (info.status !== 'ok') return { ok: false, error: 'CANDIDATE_GONE' };
-  if (isOperationLabel(info.label)) return { ok: false, error: 'UNSAFE_ACTION_TARGET' };
-
+  if (info.href && /^https?:/i.test(info.href) &&
+      (!isUrlAllowed(info.href, allowedOrigins) || hasSecretQueryKey(info.href) || isWriteRequest('POST', info.href))) {
+    return reject('LINK_REQUIRES_MANUAL_ACTION');
+  }
+  if (info.href && !/^https?:/i.test(info.href) && !/^javascript:\s*(?:void\s*\(?\s*0\s*\)?)?\s*;?\s*$/i.test(info.href)) {
+    return reject('LINK_REQUIRES_MANUAL_ACTION');
+  }
   // D-02: a target=_blank anchor with a real HTTP(S) href cannot be followed by click
   // (new windows are not adopted), so open its href in the current page instead.
   const blankTarget = ['_blank', '_new'].includes(String(info.target || '').toLowerCase());
   const hasNavigableHref = Boolean(info.href && !/^\s*(?:javascript:|mailto:|tel:|#$)/i.test(info.href));
   if (via === 'click' && blankTarget && hasNavigableHref) via = 'goto';
 
+  if (via === 'goto' && info.kind !== 'link') return reject('LINK_REQUIRES_MANUAL_ACTION');
+  if (via !== 'goto' && !info.visible) return reject('STALE_SCAN');
   const navStartSeq = ctx.networkRing ? ctx.networkRing.getSeq() : 0;
   const navWriteSeq = ctx.networkRing
     ? (typeof ctx.networkRing.getWriteSeq === 'function' ? ctx.networkRing.getWriteSeq() : navStartSeq)
     : 0;
+  if (evidence) evidence.writeSeq = navWriteSeq;
   const before = await safeState(entry.frame, { generation, id });
   const beforeFrameEntries = (ctx.listFrames || listFrames)(page, allowedOrigins);
   const beforeFrameUrlMap = new Map(beforeFrameEntries.map(f => [f.frameId, f.url]));
@@ -299,42 +317,46 @@ async function act(page, args, ctx) {
   let docReplaced = false;
   let actionError = null;
   let actionReason = '';
-  let usedFallback = false;
+  let dispatched = false;
+  let handle;
   try {
-    if (via === 'goto') {
-      const gone = await gotoHref(page, frames, entry, info, allowedOrigins);
-      if (gone.error) actionError = gone.error;
-    } else {
-      let handle = null;
-      try {
-        handle = await entry.frame.evaluateHandle(elementOf, { generation, id });
-        const element = handle.asElement();
-        if (!element) {
-          actionError = 'CANDIDATE_GONE';
-        } else {
-          try {
-            if (via === 'hover') {
-              await element.hover({ timeout: ACTION_TIMEOUT_MS });
-            } else {
-              await element.click({ timeout: ACTION_TIMEOUT_MS });
-            }
-          } catch (error) {
-            const detail = actionFailureDetail(error);
-            const fallback = await coordinateFallback(page, entry.frame, generation, id, via);
-            if (fallback.ok) {
-              usedFallback = true;
-            } else {
-              actionError = error?.name === 'TimeoutError' ? 'NOT_CLICKABLE' : 'ACTION_FAILED';
-              actionReason = fallback.status === 'covered' ? 'covered' : detail;
-            }
+    if (!guard.active) return reject('NAVIGATION_GUARD_UNAVAILABLE');
+    try {
+      handle = await entry.frame.evaluateHandle(elementOf, { generation, id });
+      const element = handle.asElement();
+      if (!element) return stopBeforeDispatch('STALE_SCAN');
+      if (via !== 'goto') {
+        // Trial can scroll and run site handlers. A timeout is not proof the target is unchanged.
+        try {
+          const settled = await trialInput(element, via, entry.frame !== page.mainFrame());
+          if (!settled) {
+            actionReason = 'render_timeout';
+            return stopBeforeDispatch('STALE_SCAN');
           }
+        } catch (error) {
+          const check = await lookupCandidate(entry.frame, { generation, id, element });
+          if (checkFailure(check)) return stopBeforeDispatch('STALE_SCAN');
+          throw error;
         }
-      } catch (error) {
-        actionError = error?.name === 'TimeoutError' ? 'NOT_CLICKABLE' : 'ACTION_FAILED';
-        actionReason = actionFailureDetail(error);
-      } finally {
-        if (handle) await handle.dispose().catch(() => {});
       }
+      const checked = await lookupCandidate(entry.frame, { generation, id, element, hit: true });
+      const changed = checkFailure(checked);
+      if (changed || !currentScan(page, ctx, generation, id)) return stopBeforeDispatch(changed || 'STALE_SCAN');
+      if (ctx.signal?.aborted || dialogs.length || newPages.length || guard.blocked.length || guard.outOfScope.length) {
+        return finish(null);
+      }
+      if (via === 'goto') {
+        dispatched = true;
+        const gone = await gotoHref(page, frames, entry, checked, allowedOrigins);
+        if (gone.error) actionError = gone.error;
+      } else {
+        // Once native input is attempted, a timeout/detach is ambiguous. Never send a second action.
+        dispatched = true;
+        await element[via]({ timeout: ACTION_TIMEOUT_MS });
+      }
+    } catch (error) {
+      actionError = error?.name === 'TimeoutError' ? 'NOT_CLICKABLE' : 'ACTION_FAILED';
+      actionReason = actionFailureDetail(error);
     }
 
     if (!actionError) {
@@ -407,17 +429,23 @@ async function act(page, args, ctx) {
         }
         break;
       }
-      if (ctx.signal?.aborted) return await finish(null);
-      if (effect) return await finish(effect);
+      if (ctx.signal?.aborted) return finish(null);
+      if (effect) return finish(effect);
     }
-    return await finish(null);
+    return finish(null);
   } finally {
+    if (handle) await handle.dispose().catch(() => {});
     page.off('dialog', onDialog);
     page.context().off('page', onPage);
     await guard.stop();
   }
 
-  async function finish(effect) {
+  function stopBeforeDispatch(error) {
+    actionError = error;
+    return finish(null);
+  }
+
+  function finish(effect) {
     const finalUrl = String(page.url?.() || '');
     const outside = anyOutOfScope(page, allowedOrigins);
     if (outside || guard.outOfScope.length) {
@@ -438,23 +466,23 @@ async function act(page, args, ctx) {
         blocked: guard.blocked.slice(0, 4),
       };
     }
-    if (dialogs.length) return { ok: false, error: 'UNSAFE_DIALOG', url: finalUrl, nav_start_seq: navStartSeq, dialogs: dialogs.slice(0, 2) };
-    if (newPages.length) return { ok: false, error: 'NEW_PAGE_OPENED', url: finalUrl, nav_start_seq: navStartSeq };
-    if (ctx.signal?.aborted) return { ok: false, error: 'NAVIGATION_CANCELLED', url: finalUrl, nav_start_seq: navStartSeq };
+    if (dialogs.length) return { ok: false, error: 'UNSAFE_DIALOG', dispatched, url: finalUrl, nav_start_seq: navStartSeq, dialogs: dialogs.slice(0, 2) };
+    if (newPages.length) return { ok: false, error: 'NEW_PAGE_OPENED', dispatched, url: finalUrl, nav_start_seq: navStartSeq };
+    if (ctx.signal?.aborted) return { ok: false, error: 'NAVIGATION_CANCELLED', dispatched, url: finalUrl, nav_start_seq: navStartSeq };
     if (actionError) {
       return {
-        ok: false, error: actionError, url: finalUrl, nav_start_seq: navStartSeq,
+        ok: false, error: actionError, dispatched, url: finalUrl, nav_start_seq: navStartSeq,
         ...(actionReason ? { reason: actionReason } : {}),
       };
     }
-    if (!effect) return { ok: false, error: 'NAVIGATION_NO_EFFECT', url: finalUrl, nav_start_seq: navStartSeq };
+    if (!effect) return { ok: false, error: 'NAVIGATION_NO_EFFECT', dispatched, url: finalUrl, nav_start_seq: navStartSeq };
     return {
       ok: true,
       via,
       url: finalUrl,
       nav_start_seq: navStartSeq,
       effect,
-      ...(usedFallback ? { fallback: true } : {}),
+      dispatched,
       new_apis: ctx.networkRing ? ctx.networkRing.listNewListApisSince(ctx.targetKey, navStartSeq) : [],
     };
   }

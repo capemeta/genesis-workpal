@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Mapping
 
 from jiuwenswarm.common.process_identity import process_start_marker as process_start_marker
 from jiuwenswarm.common.process_identity import validate_process_identity
@@ -36,6 +37,35 @@ def deployment_scope() -> str:
     if instance:
         owner += f"\0{instance}"
     return hashlib.sha256(owner.encode()).hexdigest()
+
+
+_DESKTOP_RUNTIME_ENV_KEYS = (
+    "JIUWENSWARM_ELECTRON",
+    "JIUWENSWARM_ELECTRON_PID",
+    "PLAYWRIGHT_MCP_TARGET_RESOLVER",
+    "PLAYWRIGHT_MCP_CDP_ENDPOINT",
+    "GENESIS_ENV_CONFIG_PATH",
+    "JIUWENSWARM_BROWSER_FORCE_MANAGED",
+)
+
+
+def desktop_runtime_env_fingerprint(env: Mapping[str, str] | None = None) -> str:
+    """Return a non-secret fingerprint of Electron/desktop host bindings.
+
+    Returns an empty string when no desktop host binding is configured so
+    non-Electron resident workers are unaffected. When Electron restarts and
+    binds fresh ephemeral CDP/resolver ports (or a new genesis-env.json),
+    the Supervisor detects the mismatch on HELLO and retires the stale Worker.
+    """
+    source = os.environ if env is None else env
+    pairs = [
+        (key, (source.get(key) or "").strip())
+        for key in _DESKTOP_RUNTIME_ENV_KEYS
+    ]
+    if not any(value for _, value in pairs):
+        return ""
+    payload = json.dumps(pairs, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _identity_path() -> Path:

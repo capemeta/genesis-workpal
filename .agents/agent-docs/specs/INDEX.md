@@ -189,6 +189,7 @@ generated: true
 |---|---|---|---|---|
 | [S_01_app-market-browser-containers](jiuwenswarm/channels/desktop/app-market-browser-containers.md) | S | 应用市场分端展示契约 | default | — |
 | [S_01_workbench_read_only_execution](jiuwenswarm/genesis_workbench/S_01_read_only_execution.md) | S | 工作台本机统一执行契约 | caoshouling | — |
+| [S_02_workbench_session_datasets](jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_03_workbench_cross_system_reconciliation](jiuwenswarm/genesis_workbench/S_03_cross_system_reconciliation.md) | S | 工作台双系统只读核对与办公交付契约 | caoshouling | — |
 | [S_04_workbench_report_handoff_and_skills](jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
 | [S_05_workbench_write_effect_recovery](jiuwenswarm/genesis_workbench/S_05_write_effect_recovery.md) | S | 工作台表单复核与业务操作结果恢复契约 | caoshouling | — |

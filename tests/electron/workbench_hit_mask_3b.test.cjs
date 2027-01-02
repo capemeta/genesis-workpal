@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const {
+  automationScript,
   execAutomationStepDom,
   setExecutionMaskDom,
 } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
@@ -51,10 +52,10 @@ test('G1-16 / G1-17 / G2-18 / G2-19: real Chromium hit-test, trusted mask vs fak
     </html>
   `);
 
-  const runExec = (req) => page.evaluate(({ fnSrc, request }) => {
-    const fn = eval(`(${fnSrc})`);
-    return fn(request);
-  }, { fnSrc: execAutomationStepDom.toString(), request: req });
+  const runExec = (req) => page.evaluate(automationScript(execAutomationStepDom, req));
+
+
+
 
   const runMask = (req) => page.evaluate(({ fnSrc, request }) => {
     const fn = eval(`(${fnSrc})`);

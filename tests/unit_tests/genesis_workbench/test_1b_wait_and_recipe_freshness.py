@@ -213,6 +213,7 @@ def test_g1_20_public_readonly_wait_executes_and_unapproved_tail_confirm_refuses
         "schema_version": 2,
         "kind": "workbench_automation_flow",
         "purpose": "automation",
+        "recording_contract": 2,
         "app_ref": "app_orders",
         "inputs": {},
         "policy": {"risk_tier": "readonly", "max_pages": 1, "max_rows": 10},

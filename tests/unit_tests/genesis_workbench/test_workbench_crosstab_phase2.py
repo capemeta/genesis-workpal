@@ -247,11 +247,19 @@ def test_task_intent_fill_target_validation_and_permitted_tools() -> None:
     assert len(intent1.tab_plans) == 1
 
     # Gaps require source + fill_plan, NOT pointless SQL for 1 source
-    ev_missing = TurnEvidence(intent=intent1, sources={"ds_" + "1" * 32: {}})
+    from jiuwenswarm.genesis_workbench.collection_state import CollectionState
+
+    positions = CollectionState()
+    slot = positions.plan(TAB_A, "orders", "orders")
+    meta = {"dataset_id": "ds_" + "1" * 32, "source_tab_id": TAB_A, "source_app_id": "orders"}
+    positions.bind(slot, [meta])
+    ev_missing = TurnEvidence(intent=intent1, sources={meta["dataset_id"]: meta})
+    assert ev_missing.intent.gaps(ev_missing) == ["scope", "execution"]
+    ev_missing.planned_inputs = [slot]
     assert ev_missing.intent.gaps(ev_missing) == ["execution"]
     ev_ready = TurnEvidence(
         intent=intent1,
-        sources={"ds_" + "1" * 32: {}},
+        sources=ev_missing.sources, planned_inputs=[slot],
         fill_plan_target_tab=TAB_B,
         fill_plan_count=3,
     )
@@ -654,13 +662,13 @@ async def test_mt2_v_06_v_08_chained_resume_ticket_skips_completed_tabs_and_veri
                 if tool_name == "workbench_nav_scan":
                     return True, json.dumps({
                         "ok": True, "generation": 1, "url": "https://b.example.com/home",
-                        "stats": {"clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
+                        "stats": {"nav_binding_version": 1, "clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
                         "candidates": [{"id": "b1", "label": "发货台账列表", "path": [], "href_path": "/shipping/ledger", "kind": "link", "frame": "main", "region": "sidebar", "visible": True, "unsafe": False}],
                     })
                 if tool_name == "workbench_nav_act":
-                    return True, json.dumps({"ok": True, "via": "click", "url": "https://b.example.com/shipping/ledger", "effect": {"url_changed": True}})
+                    return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": "https://b.example.com/shipping/ledger", "effect": {"url_changed": True}})
                 if tool_name == "workbench_nav_verify":
-                    return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+                    return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
                 if tool_name == "workbench_page_profile":
                     return True, json.dumps({"ok": True, "url": "https://b.example.com/shipping/ledger", "tables": []})
                 if tool_name == "workbench_list_apis":
@@ -676,13 +684,13 @@ async def test_mt2_v_06_v_08_chained_resume_ticket_skips_completed_tabs_and_veri
                 if tool_name == "workbench_nav_scan":
                     return True, json.dumps({
                         "ok": True, "generation": 1, "url": "https://c.example.com/home",
-                        "stats": {"clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
+                        "stats": {"nav_binding_version": 1, "clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
                         "candidates": [{"id": "c1", "label": "结算单明细", "path": [], "href_path": "/settlement/detail", "kind": "link", "frame": "main", "region": "sidebar", "visible": True, "unsafe": False}],
                     })
                 if tool_name == "workbench_nav_act":
-                    return True, json.dumps({"ok": True, "via": "click", "url": "https://c.example.com/settlement/detail", "effect": {"url_changed": True}})
+                    return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": "https://c.example.com/settlement/detail", "effect": {"url_changed": True}})
                 if tool_name == "workbench_nav_verify":
-                    return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+                    return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
                 if tool_name == "workbench_page_profile":
                     return True, json.dumps({"ok": True, "url": "https://c.example.com/settlement/detail", "tables": []})
                 if tool_name == "workbench_list_apis":

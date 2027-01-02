@@ -25,7 +25,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any, Iterator, Literal, Protocol
+from typing import Any, Callable, Iterator, Literal, Protocol
 import uuid
 
 import httpx
@@ -34,15 +34,22 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from jiuwenswarm.common.paths import get_workspace_root_dir
 from jiuwenswarm.genesis_automation.run_state import RunStateStore
 from .automation_dataset import AutomationDatasetStore
+from .purchase_pilot import PurchasePilot
+from .read_pagination import Page, PageStop, ReadTraversal
 from .automation_flow import (
     DEFAULT_MAX_PAGES,
     DEFAULT_MAX_ROWS,
     evaluate_condition,
-    validate_automation_document,
+    parameterized_page,
+    is_paged_read,
+    _walk_steps,
+    validate_automation_admission,
     validate_strategy,
 )
 from .automation_safety import ConfirmationTokenStore, TrialEvidenceStore
 from .task_planning import digest
+from .order_check import page_contract, source_seal
+from .experience import matches, projection, selectors, valid_observation, validate_inputs
 from .errors import WorkbenchError
 from .extraction_contract import (
     build_extract_fields_payload,
@@ -128,7 +135,7 @@ class AutomationPreflightRequest(StrictModel):
     dataset_id: str | None = Field(default=None, pattern=r"^ds_[0-9a-f]{24}$")
     dataset_binding: DatasetBindingSpec | None = None
     resume_run_id: str | None = Field(default=None, pattern=r"^run_[A-Za-z0-9_-]{4,60}$")
-    resume_from_human: bool = False
+    checkpoint_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,62}$")
 
 
 class ResolveUnknownRowRequest(StrictModel):
@@ -202,6 +209,9 @@ class ConfirmHealRequest(StrictModel):
 
 
 class AutomationRunRequest(StrictModel):
+    order_run_id: str | None = Field(default=None, pattern=r"^run_[a-f0-9]{12}$")
+    confirm_page_turns: bool = Field(default=False, strict=True)
+    preview_run_id: str | None = Field(default=None, pattern=r"^run_[a-f0-9]{12}$")
     app_id: str
     agent_id: str
     mode: str
@@ -212,7 +222,7 @@ class AutomationRunRequest(StrictModel):
     confirm_write_batch: bool = False
     confirmation_token: str | None = Field(default=None, pattern=r"^wbc_[0-9a-f]{32}$")
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,80}$")
-    resume_from_human: bool = False
+    checkpoint_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,62}$")
     dataset_id: str | None = Field(default=None, pattern=r"^ds_[0-9a-f]{24}$")
     dataset_binding: DatasetBindingSpec | None = None
     single_step_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,62}$")
@@ -263,10 +273,51 @@ def is_strictly_readonly_flow(steps: list[dict[str, Any]]) -> bool:
     return True
 
 
+def _field_binding(step: dict[str, Any]) -> dict[str, Any] | None:
+    if step["op"] == "browser.fill":
+        return step["value_binding"]
+    if step["op"] == "browser.select":
+        return step["option_binding"]
+    return None
+
+
+def _validate_field_input(value: Any) -> None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise WorkbenchError(400, "WORKBENCH_INPUT_MISSING", "缺少必填运行输入参数")
+    if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
+        raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "字段需要有效的文本参数")
+
+
+def _validate_runtime_fields(steps: list[dict[str, Any]], inputs: dict[str, Any]) -> None:
+    page = parameterized_page(steps)
+    if page:
+        ref = page["filter"]["value"]["ref"]
+        value = inputs.get(ref)
+        _validate_field_input(value)
+        if set(inputs) != {ref} or len(value) > 120 or value != value.strip() or any(ord(c) < 32 for c in value):
+            raise WorkbenchError(400, "WORKBENCH_DRAFT_INVALID", "筛选参数必须是完整的短文本")
+    for step in _walk_steps(steps):
+        binding = _field_binding(step)
+        if binding and binding["source"] == "input":
+            _validate_field_input(inputs.get(binding["ref"]))
+
+
 def automation_admission(steps: list[dict[str, Any]]) -> str:
     """Classify the whole flow consistently across preflight and dispatch."""
+    page = parameterized_page(steps)
+    if page and is_paged_read(page) and len(page.get("body") or []) == 1 and page["body"][0]["op"] == "data.extract_fields":
+        return "guarded_paging"
     if is_strictly_readonly_flow(steps):
         return "strict_readonly"
+    # Only explicit, top-level handoffs followed by side-effect-free steps can resume.
+    pauses = [i for i, step in enumerate(steps) if step.get("op") == "human.pause"]
+    if pauses and all(
+        step.get("op") == "browser.wait_for"
+        or (step.get("op") == "human.pause" and step.get("reason_code") == "manual_verification")
+        or (step.get("op") == "data.extract_fields" and i > pauses[-1])
+        for i, step in enumerate(steps)
+    ):
+        return "manual_checkpoint"
     if _collect_controlled_export_step_ids(steps):
         return "controlled_export"
     return "write_or_interactive"
@@ -466,7 +517,8 @@ def decide_run_status(
         if err_all in (
             _SCOPE_STOP_CODES
             | _PAGINATION_PAUSE_CODES
-            | {"TIMEOUT", "WAIT_TIMEOUT", "INSTANCE_UNKNOWN", "DISPATCH_EXCEPTION", "MASK_PAUSED", "MASK_INTERRUPTED", "PERSISTENCE_OR_ACCESS_STOP"}
+            | {"WORKBENCH_PURCHASE_NOT_SUBMITTED", "TIMEOUT", "WAIT_TIMEOUT", "INSTANCE_UNKNOWN",
+               "DISPATCH_EXCEPTION", "MASK_PAUSED", "MASK_INTERRUPTED", "PERSISTENCE_OR_ACCESS_STOP"}
         ):
             return "paused", err_all
         return "failed", err_all
@@ -557,6 +609,13 @@ def build_run_receipt(run_id: str, state: dict[str, Any], ledger: RowLedger) -> 
         "exports": state.get("exports") or {},
         "ledger_preview": final_rows[-100:],
         "ledger_total": len(ledger.entries),
+        "sample_limit": state.get("sample_limit"),
+        "checkpoint_id": state.get("pending_pause_step_id") if status == "waiting_human" else None,
+        "interrupted_purchase": state.get("status") == "running" and bool(plan and plan.get("purchase")),
+        **({"read_page": state["read_page"]} if state.get("read_page") else {}),
+        **({"learnable": True, "learning_fields": state["learning_fields"]}
+           if state.get("experience_output") and state.get("learning_fields") and state.get("status") == "completed"
+           else {}),
     }
 
 
@@ -637,6 +696,7 @@ class ElectronAutomationBridgeClient:
             "credential": owner["credential"], "runId": run_id, "tabId": tab_id,
             "fieldProtocol": owner.get("fieldProtocol"),
             "documentKey": owner.get("documentKey"),
+            "contextKey": owner.get("contextKey"),
         })
         try:
             yield
@@ -651,6 +711,12 @@ class ElectronAutomationBridgeClient:
 
     def supports_field_receipts(self) -> bool:
         return (self._owner.get() or {}).get("fieldProtocol") == 1
+
+    def current_context_key(self) -> str:
+        key = (self._owner.get() or {}).get("contextKey")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9-]{36}", key):
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "无法核验原业务页面身份")
+        return key
 
     def current_document_key(self) -> str | None:
         dk = (self._owner.get() or {}).get("documentKey")
@@ -833,6 +899,7 @@ class WriteContract:
 
     action: str
     verify: Callable[[dict[str, Any]], dict[str, Any]]
+    purchase: PurchasePilot | None = None
 
 
 def build_readonly_write_contract(
@@ -918,6 +985,9 @@ class UnifiedAutomationRunner:
         sleep_fn=time.sleep,
         clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.order_source: dict[str, Any] | None = None
+        self.regression_version: str | None = None
+        self.begin_regression: Callable[[str], None] | None = None
         self.driver = driver or ElectronAutomationBridgeClient()
         self.run_store = run_store or RunStateStore()
         self.evidence_store = evidence_store
@@ -950,6 +1020,7 @@ class UnifiedAutomationRunner:
     @contextmanager
     def _claim_target(
         self, namespace: str, run_id: str, tab_id: str, origin: str | None, *, readonly: bool = False,
+        before_claim: Callable[[], None] | None = None,
     ) -> Iterator[None]:
         # Agent and policy changes must not partition the same account's writer lock.
         binding = self.application_binding
@@ -958,6 +1029,8 @@ class UnifiedAutomationRunner:
         writer = nullcontext() if readonly else self.run_store.claim_workbench_writer(identity)
         claim_tab = getattr(self.driver, "claim_tab", None)
         with writer, self.run_store.claim_workbench_execution(run_id):
+            if before_claim:
+                before_claim()
             with claim_tab(tab_id, run_id, origin, app_id) if claim_tab else nullcontext():
                 yield
 
@@ -1325,6 +1398,10 @@ class UnifiedAutomationRunner:
             run_dir = self.run_store._resolve_run_dir(run_id)
             ledger = RowLedger(run_dir / "ledger.jsonl", recover_dangling=True)
             current = ledger.latest_by_key.get(row_key_hash)
+            if plan.get("purchase") and (state.get("status") != "paused" or expected_seq is None
+                                         or row_key_hash not in plan["approved"]
+                                         or state.get("ledger_seq", 0) > ledger.seq):
+                raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "Purchase ledger changed")
             if not current or current.get("outcome") != "unknown_outcome":
                 raise WorkbenchError(409, "WORKBENCH_ROW_NOT_UNKNOWN", "该记录当前不处于待人工核实状态")
             if expected_seq is not None and int(current.get("seq") or 0) != expected_seq:
@@ -1334,7 +1411,10 @@ class UnifiedAutomationRunner:
                     "该行已产生更新的执行事件，旧处置卡片已失效，请刷新最新账本后再核对",
                 )
             contract = self.write_contracts.get((binding["owner"], binding["app_id"], plan["origin"], plan["definition"]))
-            if not contract or contract.action != plan["action"] or not current.get("operation_id") or not evidence_ref.strip():
+            if (not contract or contract.action != plan["action"] or not current.get("operation_id")
+                    or not evidence_ref.strip() or plan.get("purchase") != (
+                        contract.purchase.signature if contract.purchase else None
+                    )):
                 raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "缺少核对依据")
             verified = self._verify(ApprovedBatch(plan, {}, contract), row_key_hash, "resolve",
                                     current["operation_id"], evidence_ref)
@@ -1361,6 +1441,15 @@ class UnifiedAutomationRunner:
                 **extra,
             })
             state["ledger_seq"] = ledger.seq
+            if plan.get("purchase"):
+                complete = all(
+                    ledger.latest_by_key.get(key, {}).get("outcome") == "succeeded"
+                    for key in plan["approved"]
+                )
+                if complete:
+                    state.update(status="completed", stop_reason=None, error=None)
+                else:
+                    state.update(status="paused", stop_reason="WORKBENCH_PURCHASE_RESUME")
             snapshot = self.snapshot_result(run_id, namespace)
             counters = snapshot["counters"]
             if state.get("pending_field_row") == row_key_hash:
@@ -1399,31 +1488,21 @@ class UnifiedAutomationRunner:
         expected_origin: str | None = None,
     ) -> dict[str, Any]:
         """Step-Over helper: run exactly one leaf step on the live page for interactive authoring/debugging."""
-        validate_automation_document(document, namespace)
+        validate_automation_admission(document, namespace)
         body = document["revision"]["definition"]
         catalog = document["catalog"]
         targets = catalog.get("targets") or {}
         run_inputs = dict(inputs or {})
 
-        def find_step(step_list: list[dict[str, Any]]) -> dict[str, Any] | None:
-            for s in step_list:
-                if s.get("id") == step_id:
-                    return s
-                op_s = s.get("op")
-                if op_s in {"table.for_each_row", "dataset.for_each"}:
-                    hit = find_step(s.get("body") or [])
-                    if hit:
-                        return hit
-                elif op_s == "flow.if":
-                    hit = find_step(s.get("then") or []) or find_step(s.get("else") or [])
-                    if hit:
-                        return hit
-            return None
-
-        step = find_step(body.get("steps") or [])
+        step = next((item for item in _walk_steps(body["steps"]) if item["id"] == step_id), None)
         if step is None:
             raise WorkbenchError(404, "WORKBENCH_STEP_NOT_FOUND", f"未找到步骤 {step_id}")
         op = step.get("op")
+        binding = _field_binding(step)
+        if binding and binding["source"] == "input":
+            _validate_field_input(run_inputs.get(binding["ref"]))
+        if binding and binding["source"] == "row_field":
+            raise WorkbenchError(400, "WORKBENCH_SINGLE_STEP_UNSUPPORTED", "该字段需要绑定数据行")
         if op in {"table.for_each_row", "dataset.for_each", "flow.if", "human.pause"}:
             raise WorkbenchError(400, "WORKBENCH_SINGLE_STEP_UNSUPPORTED", "容器或人工接管节点不支持单步执行，请使用预演高亮或试跑前 3 条")
 
@@ -1446,11 +1525,6 @@ class UnifiedAutomationRunner:
 
         t0 = time.monotonic()
         self._check_access()
-        if op in _FIELD_OPS or op in {"browser.click", "browser.download"}:
-            # Reject unsafe single-step writes before acquiring a tab lease or touching any mask.
-            return self._execute_leaf(
-                tab_id, step, op, strategies, scope_payload, expected_origin, t0, targets, _has_fields(body["steps"]),
-            )
         if op == "data.extract_fields":
             # Pre-check per-field scope (e.g. $current_row or cyclic/missing within_ref) BEFORE claiming a lease (G1-19).
             _, scope_err, _, _ = build_extract_fields_payload(
@@ -1472,16 +1546,25 @@ class UnifiedAutomationRunner:
         with self._claim_target(namespace, f"run_{uuid.uuid4().hex[:12]}", tab_id, expected_origin, readonly=True):
             self._check_access()
             return self._execute_leaf(
-                tab_id, step, op, strategies, scope_payload, expected_origin, t0, targets, _has_fields(body["steps"]),
+                tab_id, step, op, strategies, scope_payload, expected_origin, t0, targets,
             )
 
     def _execute_leaf(
         self, tab_id: str, step: dict[str, Any], op: str, strategies: list[dict[str, Any]],
         scope_payload: dict[str, Any], expected_origin: str | None, t0: float,
-        targets: dict[str, Any], has_fields: bool,
+        targets: dict[str, Any],
     ) -> dict[str, Any]:
         observation_dict: dict[str, Any] | None = None
-        if op in _FIELD_OPS or op in {"browser.click", "browser.download"}:
+        if op in _FIELD_OPS or op == "browser.click":
+            res = self.driver.exec_step(tab_id, {
+                "op": op, "dryRun": True, "strategies": strategies,
+                "expectedOrigin": expected_origin, **scope_payload,
+            })
+            if res.get("ok") and (
+                res.get("status") != "dry_run_matched" or (res.get("observed") or {}).get("dispatch") != "not_dispatched"
+            ):
+                res = {"ok": False, "status": "preview_unverified"}
+        elif op == "browser.download":
             res = {"ok": False, "status": "field_context_missing"}
         elif op == "browser.wait_for":
             if step.get("until") == "network_idle":
@@ -1650,10 +1733,35 @@ class UnifiedAutomationRunner:
         self._validate_action_bindings(
             actions, loop["op"], document["catalog"].get("dataset_columns") or {}, context["inputs"],
         )
+        for item in actions:
+            if item["op"] == "browser.select":
+                rule = self.field_rules.get((namespace, origin, definition, item["id"]), {})
+                if rule.get("optionBy", item["option_by"]) != item["option_by"]:
+                    raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "选项匹配方式与字段规则冲突")
         if isinstance(self.driver, ElectronAutomationBridgeClient) and not self.driver.supports_field_receipts():
             raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "宿主缺少操作回执能力")
         identity = digest([binding["owner"], binding["app_id"]])
-        rows = self._batch_rows(document, loop, tab_id, origin, context, dataset_binding=dataset_binding)
+        rows = self._batch_rows(
+            document, loop, tab_id, origin, context, dataset_binding=dataset_binding, purchase=contract.purchase,
+        )
+        if contract.purchase:
+            contract.purchase.check_rows(rows, context)
+            self._check_access()
+            contract.purchase.check_capabilities()
+            self._check_access()
+            form = self.driver.exec_step(tab_id, {
+                "op": "browser.click", "dryRun": True, "expectedOrigin": origin,
+                "strategies": document["catalog"]["targets"][actions[-1]["target_ref"]]["strategies"],
+                "purchase": contract.purchase.form,
+            })
+            if not form.get("ok") or form.get("status") != "dry_run_matched" or (
+                form.get("observed") or {}
+            ).get("dispatch") != "not_dispatched":
+                raise WorkbenchError(409, "WORKBENCH_PURCHASE_UNVERIFIED", "Purchase form changed")
+            if any(self.field_rules.get((namespace, origin, definition, step["id"])) != {
+                "effect": "local", "purchase": contract.purchase.signature,
+            } for step in actions[:-1]):
+                raise WorkbenchError(409, "WORKBENCH_PURCHASE_UNVERIFIED", "Field rules changed")
         keys = {}
         for raw_key, data in rows.items():
             key = _hmac_row_key(namespace, raw_key)
@@ -1664,7 +1772,8 @@ class UnifiedAutomationRunner:
             )
             keys[key] = {
                 "object": _hmac_row_key(identity, raw_key),
-                "value": digest([context["inputs"], row_value_basis or {}]),
+                "value": (contract.purchase.value_digest(data["fields"]) if contract.purchase
+                          else digest([context["inputs"], row_value_basis or {}])),
             }
         prior, retry_grants = self._prior_confirmed(
             identity, namespace, contract, keys, exclude_run_id=context["resume"],
@@ -1674,6 +1783,8 @@ class UnifiedAutomationRunner:
         approved = remaining[:context["limit"]] if sample else remaining
         if context["resume"]:
             saved = self.run_store.get_state(context["resume"])
+            if saved.get("sample_limit") != context["limit"]:
+                raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "原批次试跑范围已变化")
             previous = saved.get("write_manifest") or {}
             run_dir = self.run_store._resolve_run_dir(context["resume"])
             saved_ledger = RowLedger(run_dir / "ledger.jsonl", recover_dangling=False)
@@ -1694,6 +1805,9 @@ class UnifiedAutomationRunner:
                     gid = rec.get("retry_grant_id")
                     if isinstance(gid, str) and gid and gid not in consumed_in_run:
                         retry_grants[rk] = gid
+            if contract.purchase and (previous.get("purchase") != contract.purchase.signature
+                                      or previous.get("keys") != keys or previous.get("action") != contract.action):
+                raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "Purchase rules changed")
             prev_approved = list(previous.get("approved") or [])
             remaining_in_run = [key for key in prev_approved if key not in already_done_in_run]
             if (saved.get("namespace") != namespace or saved.get("execution_mode") != context["mode"]
@@ -1711,8 +1825,13 @@ class UnifiedAutomationRunner:
             "definition": definition, "origin": origin, "app_id": binding["app_id"],
             "retry_grants": {k: retry_grants[k] for k in approved if k in retry_grants},
             **({"autosave_step_id": autosave_step_id} if autosave_step_id else {}),
+            **({"purchase": contract.purchase.signature} if contract.purchase else {}),
         }
         batch = ApprovedBatch(manifest, {_hmac_row_key(namespace, raw): data for raw, data in rows.items()}, contract)
+        if context["resume"] and contract.purchase:
+            for key in already_done_in_run:
+                if self._verify(batch, key, "prior", saved_ledger.latest_by_key[key]["operation_id"]) != "confirmed":
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "Purchase result changed")
         for key, operation_id in prior.items():
             if self._verify(batch, key, "prior", operation_id) != "confirmed":
                 raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "历史写入与业务状态不一致")
@@ -1845,6 +1964,11 @@ class UnifiedAutomationRunner:
         except (OSError, ValueError, TypeError) as exc:
             raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "数据源内容已损坏") from exc
 
+        required_refs = set()
+        for action in _walk_steps(loop["body"]):
+            binding = _field_binding(action)
+            if binding and binding.get("source") == "row_field":
+                required_refs.add(binding["ref"])
         rows: dict[str, dict[str, Any]] = {}
         for idx, row in row_iter:
             if not isinstance(row, dict) or idx > 20000 or set(row) != set(headers) or not all(
@@ -1852,6 +1976,8 @@ class UnifiedAutomationRunner:
             ):
                 raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "数据内容不完整")
             fields = {ref: row[hdr] for ref, hdr in col_to_header.items()}
+            for ref in required_refs:
+                _validate_field_input(fields.get(ref))
             key = row.get(key_header, "")
             if not key.strip() or key != key.strip() or key in rows:
                 raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "业务键缺失或重复")
@@ -1891,13 +2017,14 @@ class UnifiedAutomationRunner:
     def _batch_rows(
         self, document: dict[str, Any], loop: dict[str, Any], tab_id: str, origin: str, context: dict[str, Any],
         *, dataset_binding: DatasetBindingSpec | dict[str, Any] | None = None,
+        purchase: PurchasePilot | None = None,
     ) -> dict[str, dict[str, Any]]:
         catalog = document["catalog"]
         rows = {}
         if loop["op"] == "dataset.for_each":
             if not self.dataset_store:
                 raise WorkbenchError(400, "WORKBENCH_DATASET_REQUIRED", "需要明确的数据源")
-            ds_rows, _, _, _ = self._load_and_validate_dataset_rows(
+            ds_rows, _, _, mapping = self._load_and_validate_dataset_rows(
                 document=document,
                 loop=loop,
                 namespace=self.dataset_store.namespace,
@@ -1906,6 +2033,10 @@ class UnifiedAutomationRunner:
                 draft_id=context.get("draft_id"),
                 require_dynamic_binding=(context.get("draft_id") is not None),
             )
+            if purchase and any(
+                header != catalog["dataset_columns"][ref]["header"] for ref, header in mapping.items()
+            ):
+                raise WorkbenchError(409, "WORKBENCH_PURCHASE_UNVERIFIED", "Purchase column mapping changed")
             return ds_rows
 
         if context["dataset"] or (loop.get("pagination") or {}).get("mode", "current_page") != "current_page":
@@ -1970,7 +2101,7 @@ class UnifiedAutomationRunner:
                 if state.get("namespace") == namespace or state.get("identity") == identity:
                     # G5-17: Exclude ONLY proven strict-readonly executions with zero ledger dispatch evidence.
                     is_proven_readonly = (
-                        state.get("admission_category") == "strict_readonly"
+                        state.get("admission_category") in ("strict_readonly", "manual_checkpoint")
                         and state.get("status") != "running"
                         and state.get("stop_reason") != "DIALOG_OUTCOME_UNKNOWN"
                     )
@@ -2006,11 +2137,17 @@ class UnifiedAutomationRunner:
                 outcome = record.get("outcome")
                 if record.get("phase") == "dispatching" or outcome == "unknown_outcome":
                     raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "请先核对未决的业务结果")
+                if (old["object"] in by_object and contract.purchase
+                        and manifest.get("purchase") != contract.purchase.signature):
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "Purchase rules changed")
                 if outcome == "failed" and record.get("error_code") == "HUMAN_RETRY_APPROVED":
                     key = by_object.get(old["object"])
                     gid = record.get("retry_grant_id")
                     if key and isinstance(gid, str) and gid and gid not in consumed_grants:
                         pending_grants.append((key, gid))
+                    continue
+                if (contract.purchase and outcome == "failed" and record.get("mutated") is False
+                        and record.get("error_code") == "WORKBENCH_PURCHASE_NOT_SUBMITTED"):
                     continue
                 if outcome == "failed" and record.get("error_code") == "BUSINESS_REJECTED" and record.get("proof"):
                     # Proven business rejection had no side effect; do not count as confirmed.
@@ -2038,8 +2175,10 @@ class UnifiedAutomationRunner:
             "definition": manifest["definition"], "value": manifest["keys"][key]["value"],
             "evidence_ref": evidence_ref,
         }
+        self._check_access()
         try:
             result = batch.contract.verify({**request, "row": batch.rows.get(key)})
+            self._check_access()
             if not all(result.get(name) == value for name, value in request.items()):
                 return "unknown"
             if not isinstance(result.get("proof"), str) or not result["proof"].strip() or not result.get("version"):
@@ -2055,6 +2194,30 @@ class UnifiedAutomationRunner:
             return "unknown"
         return "unknown"
 
+    def _recover_purchase_checkpoint(
+        self, run_id: str, namespace: str, saved: dict[str, Any], ledger: RowLedger,
+    ) -> RowLedger:
+        """Reconcile an interrupted purchase under the writer and run locks, without claiming the page."""
+        binding = self.application_binding or {}
+        plan = saved["write_manifest"]
+        contract = self.write_contracts.get((
+            binding.get("owner"), binding.get("app_id"), saved.get("expected_origin"), saved.get("definition_digest"),
+        ))
+        if (saved.get("namespace") != namespace or not contract or not contract.purchase
+                or plan["purchase"] != contract.purchase.signature or saved.get("draft_id") != contract.purchase.draft_id
+                or plan["definition"] != saved.get("definition_digest") or plan["origin"] != saved.get("expected_origin")
+                or plan["identity"] != digest([binding.get("owner"), binding.get("app_id")])
+                or saved.get("ledger_seq", 0) > ledger.seq or ledger.has_unterminated_final_record
+                or any(v.get("row_key_hash") not in plan["approved"] or v.get("step_id") != plan["step_id"]
+                       for v in ledger.entries)):
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "Purchase checkpoint changed")
+        self._check_access()
+        recovered = RowLedger(ledger.path, recover_dangling=True)
+        saved.update(status="paused", ledger_seq=recovered.seq, stop_reason="WORKBENCH_PURCHASE_RESUME")
+        saved["counters"] = build_run_receipt(run_id, saved, recovered)["counters"]
+        self.run_store.save_state(run_id, saved)
+        return recovered
+
     def _validate_resume_preconditions(
         self,
         *,
@@ -2068,7 +2231,7 @@ class UnifiedAutomationRunner:
         dataset_id: str | None,
         draft_id: str | None,
         binding_digest: str | None,
-        resume_from_human: bool,
+        checkpoint_id: str | None,
     ) -> dict[str, Any]:
         """Validate resume eligibility, scope, version, and BOTH JSONL files BEFORE consuming any token (G2-14..17/G2-27)."""
         saved = self.run_store.get_state(resume_run_id)
@@ -2076,12 +2239,18 @@ class UnifiedAutomationRunner:
             raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无法跨账号或应用续跑")
 
         status = str(saved.get("status") or "")
+        plan = saved.get("write_manifest") or {}
+        interrupted = status == "running" and bool(plan.get("purchase")) and execution_mode in ("execute", "sample_trial")
+        if saved.get("admission_category") == "manual_checkpoint" and status != "waiting_human":
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "人工检查点已结束")
         if status == "waiting_heal":
             raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "当前存在待确认的局部定位建议，请先确认或拒绝后再续跑")
         if status == "waiting_human":
-            if not resume_from_human or not saved.get("pending_pause_step_id"):
+            if not checkpoint_id or saved.get("pending_pause_step_id") != checkpoint_id:
                 raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "当前运行处于人工暂停状态，请先完成人工步骤并明确续跑")
-        elif status != "paused":
+        elif checkpoint_id:
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "人工检查点已变化，请刷新运行详情")
+        elif status != "paused" and not interrupted:
             raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", f"当前运行状态（{status or 'unknown'}）不支持直接续跑")
 
         def_digest = document["revision"]["flow_ref"]["definition_digest"]
@@ -2118,6 +2287,8 @@ class UnifiedAutomationRunner:
             )
         if saved.get("ledger_seq", 0) > saved_ledger.seq:
             raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "原运行账本不完整，状态检查点领先于账本")
+        if interrupted:
+            saved_ledger = self._recover_purchase_checkpoint(resume_run_id, namespace, saved, saved_ledger)
         dialog_pending = saved.get("stop_reason") == "DIALOG_OUTCOME_UNKNOWN"
         for rec in saved_ledger.latest_by_key.values():
             if rec.get("phase") == "dispatching" or rec.get("outcome") == "unknown_outcome":
@@ -2132,14 +2303,53 @@ class UnifiedAutomationRunner:
             raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "原运行抽取记录不完整，状态检查点领先于抽取文件")
         return saved
 
+    def _resume_binding(
+        self, run_id: str | None, namespace: str, draft_id: str | None, dataset_id: str | None,
+        binding: DatasetBindingSpec | dict[str, Any] | None,
+    ) -> tuple[str | None, DatasetBindingSpec | dict[str, Any] | None]:
+        """Reuse only the original column mapping when a reopened batch has no local upload."""
+        if not run_id or dataset_id is not None or binding is not None:
+            return dataset_id, binding
+        try:
+            state = self.run_store.get_state(run_id)
+            if state.get("namespace") != namespace or state.get("draft_id") != draft_id:
+                raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "无法跨流程恢复数据绑定")
+            saved = state.get("runtime_binding")
+            if saved is not None:
+                return state["dataset_id"], DatasetBindingSpec.model_validate(saved)
+        except (FileNotFoundError, KeyError, ValueError) as exc:
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "原批次数据绑定不可用") from exc
+        return dataset_id, binding
+
+    def _validate_experience_run(
+        self, experience: dict, inputs: dict | None, execution_mode: str, expected_origin: str | None,
+        draft_id: str | None, resume_run_id: str | None, checkpoint_id: str | None, dataset_id: str | None,
+        dataset_binding: DatasetBindingSpec | dict | None,
+    ) -> None:
+        if (not draft_id or not self.reauthorize or not self.application_binding
+                or expected_origin != experience["origin"] or execution_mode not in ("dry_run", "execute")
+                or resume_run_id or dataset_id or dataset_binding or checkpoint_id):
+            raise WorkbenchError(409, "WORKBENCH_EXPERIENCE_CHANGED", "Invalid experience scope")
+        validate_inputs(experience, inputs or {})
+
     def preflight(
         self, *, document: dict[str, Any], namespace: str, tab_id: str, expected_origin: str | None,
         inputs: dict[str, Any] | None = None, execution_mode: str = "execute", sample_limit: int = 3,
         dataset_id: str | None = None, dataset_binding: DatasetBindingSpec | dict[str, Any] | None = None,
-        resume_run_id: str | None = None, resume_from_human: bool = False,
+        resume_run_id: str | None = None, checkpoint_id: str | None = None,
         draft_id: str | None = None,
     ) -> dict[str, Any]:
-        validate_automation_document(document, namespace)
+        validate_automation_admission(document, namespace)
+        _validate_runtime_fields(document["revision"]["definition"]["steps"], inputs or {})
+        experience = projection(document)
+        if experience:
+            self._validate_experience_run(
+                experience, inputs, execution_mode, expected_origin, draft_id, resume_run_id,
+                checkpoint_id, dataset_id, dataset_binding,
+            )
+        dataset_id, dataset_binding = self._resume_binding(
+            resume_run_id, namespace, draft_id, dataset_id, dataset_binding,
+        )
         binding_digest, _, resolved_dataset_id, _ = self._validate_document_dataset_precondition(
             document=document,
             namespace=namespace,
@@ -2148,6 +2358,10 @@ class UnifiedAutomationRunner:
             draft_id=draft_id,
         )
         category = automation_admission(document["revision"]["definition"]["steps"])
+        if category == "guarded_paging":
+            raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "请先预演首页并确认翻页范围")
+        if checkpoint_id and (not resume_run_id or category != "manual_checkpoint"):
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "人工检查点不匹配")
         if category != "write_or_interactive":
             self._check_access()
             if resume_run_id:
@@ -2155,16 +2369,17 @@ class UnifiedAutomationRunner:
                     resume_run_id=resume_run_id, document=document, namespace=namespace, tab_id=tab_id,
                     expected_origin=expected_origin, execution_mode=execution_mode, inputs=inputs or {},
                     dataset_id=resolved_dataset_id, draft_id=draft_id, binding_digest=binding_digest,
-                    resume_from_human=resume_from_human,
+                    checkpoint_id=checkpoint_id,
                 )
             return {"admission_category": category, "execution_mode": execution_mode}
         context = self._context(
             document, inputs or {}, execution_mode, sample_limit, resolved_dataset_id,
-            resume_run_id, resume_from_human, draft_id=draft_id, binding_digest=binding_digest,
+            resume_run_id, checkpoint_id, draft_id=draft_id, binding_digest=binding_digest,
         )
         rev_num = int(document["revision"]["flow_ref"]["revision"])
         use_rev_evidence = draft_id is not None or dataset_binding is not None
-        with self._claim_target(namespace, resume_run_id or f"run_{uuid.uuid4().hex[:12]}", tab_id, expected_origin):
+
+        def validate_checkpoint() -> None:
             self._check_access()
             if resume_run_id:
                 self._validate_resume_preconditions(
@@ -2178,8 +2393,13 @@ class UnifiedAutomationRunner:
                     dataset_id=resolved_dataset_id,
                     draft_id=draft_id,
                     binding_digest=binding_digest,
-                    resume_from_human=resume_from_human,
+                    checkpoint_id=checkpoint_id,
                 )
+        with self._claim_target(
+            namespace, resume_run_id or f"run_{uuid.uuid4().hex[:12]}", tab_id, expected_origin,
+            before_claim=validate_checkpoint,
+        ):
+            self._check_access()
             batch = self._batch(document, namespace, tab_id, expected_origin, context, dataset_binding=dataset_binding)
             plan = batch.manifest
             issued = self.token_store.issue(
@@ -2201,7 +2421,7 @@ class UnifiedAutomationRunner:
 
     def _context(
         self, document: dict[str, Any], inputs: dict[str, Any], mode: str, limit: int, dataset: str | None,
-        resume: str | None, human: bool, *, draft_id: str | None = None, binding_digest: str | None = None,
+        resume: str | None, human: str | None, *, draft_id: str | None = None, binding_digest: str | None = None,
     ) -> dict[str, Any]:
         if not self.token_store or mode not in {"execute", "sample_trial"} or not 1 <= limit <= 50:
             raise WorkbenchError(403, "WORKBENCH_WRITE_CONFIRMATION_REQUIRED", "请先预检确认")
@@ -2236,23 +2456,85 @@ class UnifiedAutomationRunner:
         resume_run_id: str | None = None,
         confirmation_token: str | None = None,
         request_id: str | None = None,
-        resume_from_human: bool = False,
+        checkpoint_id: str | None = None,
         dataset_id: str | None = None,
         dataset_binding: DatasetBindingSpec | dict[str, Any] | None = None,
         draft_id: str | None = None,
+        preview_run_id: str | None = None,
+        confirm_page_turns: bool = False,
     ) -> dict[str, Any]:
-        validate_automation_document(document, namespace)
+        validate_automation_admission(document, namespace)
         run_id = resume_run_id or f"run_{uuid.uuid4().hex[:12]}"
         dry = execution_mode == "dry_run"
         steps = document["revision"]["definition"]["steps"]
         admission_category = automation_admission(steps)
+        if admission_category == "manual_checkpoint" and not dry:
+            self._check_access()
+        if checkpoint_id and (not resume_run_id or admission_category != "manual_checkpoint"):
+            raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "人工检查点不匹配")
         readonly_flow = admission_category == "strict_readonly"
+        experience = projection(document)
+        if experience:
+            self._validate_experience_run(
+                experience, inputs, execution_mode, expected_origin, draft_id, resume_run_id,
+                checkpoint_id, dataset_id, dataset_binding,
+            )
+            if dry:
+                if not self.begin_regression or not self.regression_version:
+                    raise WorkbenchError(409, "WORKBENCH_EXPERIENCE_CHANGED", "Missing regression binding")
+                self.begin_regression(run_id)
+        page = parameterized_page(steps)
+        preview = None
+        paging = bool(page and is_paged_read(page))
+        if self.order_source and not paging:
+            raise WorkbenchError(409, "ORDER_CHECK_MAPPING", "Invalid source scope")
+        if confirm_page_turns is not (paging and not dry) or (paging and (
+            not self.reauthorize or not self.application_binding or self.application_binding.get("mode") != "guided_auto"
+            or admission_category != "guarded_paging"
+        )):
+            raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "请在协同模式下核对翻页范围并确认")
+        contract = None
+        if page:
+            _validate_runtime_fields(steps, inputs or {})
+            if paging:
+                contract = page_contract(
+                    page, inputs or {}, self.order_source and self.order_source["run_id"],
+                    document["catalog"]["columns"],
+                )
+            if (
+                not expected_origin or not draft_id or resume_run_id or checkpoint_id or dataset_id
+                or dataset_binding or confirmation_token or execution_mode == "sample_trial"
+                or dry == bool(preview_run_id)
+            ):
+                raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "请先预演当前页，再确认读取")
+            if preview_run_id:
+                try:
+                    preview = self.run_store.get_state(preview_run_id)
+                except (FileNotFoundError, ValueError) as exc:
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "预演范围已变化，请重新预演") from exc
+                ref = document["revision"]["flow_ref"]
+                if (
+                    preview.get("status") != "completed" or preview.get("execution_mode") != "dry_run"
+                    or preview.get("page_read") is not True or not preview.get("read_page")
+                    or preview.get("namespace") != namespace or preview.get("draft_id") != draft_id
+                    or preview.get("revision") != ref["revision"] or preview.get("definition_digest") != ref["definition_digest"]
+                    or preview.get("tab_id") != tab_id or preview.get("expected_origin") != expected_origin
+                    or preview.get("inputs_digest") != digest(inputs or {})
+                    or preview.get("read_binding") != digest(self.application_binding)
+                    or preview.get("order_source") != self.order_source
+                    or not preview.get("page_digest") or not preview.get("output_digest")
+                ):
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "预演范围已变化，请重新预演")
+        elif preview_run_id:
+            raise WorkbenchError(409, "WORKBENCH_DRAFT_INVALID", "预演与流程类型不符")
         if not dry and admission_category == "controlled_export" and (
             not expected_origin or self.export_session_dir is None
             or not set(collect_all_controlled_export_step_ids(steps)).issubset(self.authorized_export_steps)
         ):
             raise WorkbenchError(403, "EXPORT_NOT_AUTHORIZED", "该导出入口未获服务端授权，禁止触发受控下载")
         requires_write_admission = not dry and admission_category == "write_or_interactive"
+        if not requires_write_admission and not page:
+            _validate_runtime_fields(steps, inputs or {})
         binding_digest: str | None = None
         prevalidated_rows: dict[str, dict[str, Any]] | None = None
         resolved_dataset_id: str | None = dataset_id
@@ -2265,7 +2547,7 @@ class UnifiedAutomationRunner:
             request_digest = digest([
                 namespace, self.application_binding, document["revision"]["flow_ref"], draft_id,
                 inputs or {}, tab_id, expected_origin, execution_mode, sample_limit, dataset_id,
-                raw_binding, resume_run_id, resume_from_human,
+                raw_binding, resume_run_id, checkpoint_id,
             ])
             self._check_access()
             if not self.token_store:
@@ -2277,13 +2559,17 @@ class UnifiedAutomationRunner:
             )
             if replay:
                 return self._replay(original, namespace)
+            _validate_runtime_fields(steps, inputs or {})
+            dataset_id, dataset_binding = self._resume_binding(
+                resume_run_id, namespace, draft_id, dataset_id, dataset_binding,
+            )
             binding_digest, prevalidated_rows, resolved_dataset_id, _ = self._validate_document_dataset_precondition(
                 document=document, namespace=namespace, dataset_id=dataset_id,
                 dataset_binding=dataset_binding, draft_id=draft_id,
             )
             context = self._context(
                 document, inputs or {}, execution_mode, sample_limit, resolved_dataset_id,
-                resume_run_id, resume_from_human, draft_id=draft_id, binding_digest=binding_digest,
+                resume_run_id, checkpoint_id, draft_id=draft_id, binding_digest=binding_digest,
             )
             ticket = {
                 "definition_digest": document["revision"]["flow_ref"]["definition_digest"], "inputs": context,
@@ -2306,10 +2592,20 @@ class UnifiedAutomationRunner:
             )
         with self._claim_target(namespace, run_id, tab_id, expected_origin, readonly=(dry or readonly_flow)):
             self._check_access()
+            if paging and preview_run_id:
+                # Consume once across workers, including after a lost navigation reply.
+                marker = self.run_store._resolve_run_dir(preview_run_id) / "page-turn.claim"
+                try:
+                    with marker.open("x", encoding="ascii") as claim:
+                        claim.write(run_id)
+                        claim.flush()
+                        os.fsync(claim.fileno())
+                except FileExistsError as exc:
+                    raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "翻页预演已使用，请重新预演") from exc
             if requires_write_admission:
                 replay, original = self.token_store.consume(confirmation_token, **ticket, replay_only=True)
                 if replay:
-                    return self._replay(original, namespace)
+                    return self._replay(original, namespace, locked=original == run_id)
                 if resume_run_id:
                     self._validate_resume_preconditions(
                         resume_run_id=resume_run_id,
@@ -2322,7 +2618,7 @@ class UnifiedAutomationRunner:
                         dataset_id=resolved_dataset_id,
                         draft_id=draft_id,
                         binding_digest=binding_digest,
-                        resume_from_human=resume_from_human,
+                        checkpoint_id=checkpoint_id,
                     )
                 batch = self._batch(document, namespace, tab_id, expected_origin, context, dataset_binding=dataset_binding)
                 self._check_access()
@@ -2330,8 +2626,9 @@ class UnifiedAutomationRunner:
                     confirmation_token, **ticket, manifest_digest=digest(batch.manifest),
                 )
                 if replay:
-                    return self._replay(original, namespace)
+                    return self._replay(original, namespace, locked=original == run_id)
             elif resume_run_id:
+                self._check_access()
                 self._validate_resume_preconditions(
                     resume_run_id=resume_run_id,
                     document=document,
@@ -2343,7 +2640,7 @@ class UnifiedAutomationRunner:
                     dataset_id=resolved_dataset_id,
                     draft_id=draft_id,
                     binding_digest=binding_digest,
-                    resume_from_human=resume_from_human,
+                    checkpoint_id=checkpoint_id,
                 )
             return self._execute_locked(
                 batch=batch,
@@ -2356,17 +2653,37 @@ class UnifiedAutomationRunner:
                 inputs=inputs,
                 expected_origin=expected_origin,
                 resume_run_id=resume_run_id,
-                resume_from_human=resume_from_human,
+                checkpoint_id=checkpoint_id,
                 dataset_id=resolved_dataset_id,
                 draft_id=draft_id,
                 admission_category=admission_category,
                 binding_digest=binding_digest,
+                runtime_binding=dataset_binding,
                 use_binding_evidence=(draft_id is not None or dataset_binding is not None),
                 prevalidated_rows=prevalidated_rows,
+                page_preview=preview,
+                contract=contract,
             )
 
-    def _replay(self, run_id: str, namespace: str) -> dict[str, Any]:
+    def _replay(self, run_id: str, namespace: str, *, locked: bool = False) -> dict[str, Any]:
         try:
+            state = self.run_store.get_state(run_id)
+            plan = state.get("write_manifest") or {}
+            if plan.get("purchase"):
+                binding = self.application_binding or {}
+                contract = self.write_contracts.get((
+                    binding.get("owner"), binding.get("app_id"), plan["origin"], plan["definition"],
+                ))
+                if not contract or not contract.purchase or plan["purchase"] != contract.purchase.signature:
+                    raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Purchase authorization changed")
+                self._check_access()
+            if state.get("status") == "running" and plan.get("purchase"):
+                if not locked:
+                    identity = json.dumps([binding.get("owner"), binding.get("app_id")])
+                    with self.run_store.claim_workbench_writer(identity), self.run_store.claim_workbench_execution(run_id):
+                        return self._replay(run_id, namespace, locked=True)
+                path = self.run_store._resolve_run_dir(run_id) / "ledger.jsonl"
+                self._recover_purchase_checkpoint(run_id, namespace, state, RowLedger(path, recover_dangling=False))
             return {**self.snapshot_result(run_id, namespace), "replayed": True}
         except WorkbenchError as exc:
             if exc.code != "RUN_NOT_FOUND":
@@ -2387,13 +2704,16 @@ class UnifiedAutomationRunner:
         inputs: dict[str, Any] | None = None,
         expected_origin: str | None = None,
         resume_run_id: str | None = None,
-        resume_from_human: bool = False,
+        checkpoint_id: str | None = None,
         dataset_id: str | None = None,
         draft_id: str | None = None,
         admission_category: str = "write_or_interactive",
         binding_digest: str | None = None,
+        runtime_binding: DatasetBindingSpec | dict[str, Any] | None = None,
         use_binding_evidence: bool = False,
         prevalidated_rows: dict[str, dict[str, Any]] | None = None,
+        page_preview: dict[str, Any] | None = None,
+        contract: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         body = document["revision"]["definition"]
         catalog = document["catalog"]
@@ -2405,7 +2725,11 @@ class UnifiedAutomationRunner:
         policy = body.get("policy") or {}
         run_inputs = dict(inputs or {})
         dry_run = execution_mode == "dry_run"
-        use_mask = bool(policy.get("enable_execution_mask", True)) and not dry_run
+        read_page = parameterized_page(body["steps"])
+        paging = bool(read_page and is_paged_read(read_page))
+        experience = projection(document)
+        probe = bool(draft_id and expected_origin and self.application_binding and selectors(document))
+        use_mask = bool(policy.get("enable_execution_mask", True)) and not dry_run and not read_page and not experience
         def_digest = document["revision"]["flow_ref"]["definition_digest"]
         raw_max_heals = policy.get("max_heals_per_run")
         max_heals = 3 if raw_max_heals is None else max(0, int(raw_max_heals))
@@ -2450,7 +2774,7 @@ class UnifiedAutomationRunner:
             )
             state = self.run_store.create_run(
                 skill_slug=document["revision"]["flow_ref"]["task_id"],
-                params=run_inputs,
+                params={} if read_page or experience else run_inputs,
                 trigger=execution_mode,
                 run_id=run_id,
                 execution_context={
@@ -2466,14 +2790,22 @@ class UnifiedAutomationRunner:
                     **({"draft_id": draft_id} if draft_id else {}),
                     **({"binding_digest": binding_digest} if binding_digest else {}),
                     "inputs_digest": digest(run_inputs),
+                    **({"page_read": True} if read_page else {}),
+                    **({"order_source": self.order_source} if self.order_source else {}),
+                    "sample_limit": sample_limit,
                     "completed_pause_steps": [],
                     "human_instruction": None,
                 },
             )
 
         completed_pause_steps: set[str] = set(state.get("completed_pause_steps") or [])
-        if resume_from_human and state.get("pending_pause_step_id"):
-            completed_pause_steps.add(str(state["pending_pause_step_id"]))
+        if admission_category == "manual_checkpoint" and not dry_run:
+            context_key = self.driver.current_context_key()
+            if resume_run_id and state.get("checkpoint_context") != context_key:
+                raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "业务页面或组织已变化，请重新核对")
+            state["checkpoint_context"] = context_key
+        if checkpoint_id:
+            completed_pause_steps.add(checkpoint_id)
             state["pending_pause_step_id"] = None
             state["human_instruction"] = None
 
@@ -2532,6 +2864,8 @@ class UnifiedAutomationRunner:
             else:
                 pending_approved = set(batch.manifest["approved"])
                 state["write_manifest"] = json.loads(json.dumps(batch.manifest))
+                if runtime_binding is not None:
+                    state["runtime_binding"] = DatasetBindingSpec.model_validate(runtime_binding).model_dump()
         state["status"] = "running"
         state["active_heal"] = None
         state["completed_pause_steps"] = sorted(completed_pause_steps)
@@ -2672,6 +3006,9 @@ class UnifiedAutomationRunner:
                 active_heal = issued_card
                 return True
             return False
+
+        page_values: dict[str, dict[str, Any]] = {}
+        page_targets: dict[str, dict[str, str]] = {}
 
         def append_extracted_record(
             step_e: dict[str, Any],
@@ -2823,6 +3160,8 @@ class UnifiedAutomationRunner:
                     "op": candidate["op"],
                     "fieldId": field_id,
                     "fieldRule": rule,
+                    **({"purchase": batch.contract.purchase.form}
+                       if batch and batch.contract.purchase else {}),
                     "verifyOnly": field_id in readback,
                     **({"autosaveTracked": True} if is_authorized_autosave else {}),
                     "strategies": effective_strategies(ref),
@@ -2830,10 +3169,15 @@ class UnifiedAutomationRunner:
                     **resolve_within(targets[ref], row_ctx),
                 }
                 if candidate["op"] == "browser.check":
-                    request["checked"] = candidate.get("checked", True)
+                    request["checked"] = candidate["checked"]
                 else:
-                    key = "value_binding" if candidate["op"] == "browser.fill" else "option_binding"
-                    binding = candidate[key]
+                    if candidate["op"] == "browser.select":
+                        option_by = candidate["option_by"]
+                        if rule.get("optionBy", option_by) != option_by:
+                            return "OPTION_CONFLICT"
+                        request["fieldRule"] = {**rule, "optionBy": option_by}
+                        request["selectMode"] = candidate["mode"]
+                    binding = _field_binding(candidate)
                     source = binding.get("source")
                     if source == "constant":
                         request["value"] = binding.get("value")
@@ -2915,6 +3259,8 @@ class UnifiedAutomationRunner:
                 if run_budget.is_cancelled() or run_budget.is_expired():
                     return result
 
+        purchase_submit_started = False
+
         def run_step_list(
             steps: list[dict[str, Any]],
             *,
@@ -2928,7 +3274,7 @@ class UnifiedAutomationRunner:
             parent_path: tuple[str, ...] = (),
         ) -> tuple[bool, str | None, bool]:
             """Return (ok, error_code, mutated_any)."""
-            nonlocal pending_row, last_failure_detail
+            nonlocal pending_row, last_failure_detail, purchase_submit_started
             if row_boundary:
                 last_failure_detail = None
             mutated_any = False
@@ -3086,6 +3432,15 @@ class UnifiedAutomationRunner:
                             "actionCorrelationId": correlation,
                             "trackContainerStrategies": effective_strategies(following.get("target_ref")),
                         }
+                    if batch and batch.contract.purchase:
+                        if (self._verify(batch, row_hash, "before") != "ready"
+                                or batch.manifest["versions"][row_hash] != state["write_manifest"]["versions"][row_hash]):
+                            return False, "WORKBENCH_PURCHASE_NOT_SUBMITTED", False
+                        track["purchase"] = {
+                            **batch.contract.purchase.form,
+                            "operation": ledger.latest_by_key[row_hash]["operation_id"],
+                        }
+                        purchase_submit_started = True
                     res = self.driver.exec_step(tab_id, {
                         "op": "browser.click",
                         **track,
@@ -3097,6 +3452,10 @@ class UnifiedAutomationRunner:
                         **scope_payload,
                     })
                     self._check_access()
+                    if batch and batch.contract.purchase and res.get("ok") and (
+                        (res.get("observed") or {}).get("purchaseOperation") != track["purchase"]["operation"]
+                    ):
+                        return False, "WORKBENCH_PURCHASE_UNVERIFIED", True
                     if not res.get("ok"):
                         if batch and (res.get("observed") or {}).get("dispatch") != "not_dispatched":
                             mutated_any = True
@@ -3167,7 +3526,6 @@ class UnifiedAutomationRunner:
                     response = self.driver.exec_step(tab_id, {
                         **prepared.pop(field_id), "requiredFields": [*required_fields, field_id, *prepared],
                     })
-                    self._check_access()
                     evidence = response.get("observed") or {}
                     if is_autosave_commit and (evidence.get("dispatch") != "not_dispatched" or response.get("ok")):
                         # Once an authorized autosave input may have dispatched, persistence may have occurred.
@@ -3179,6 +3537,7 @@ class UnifiedAutomationRunner:
                     ):
                         pending_row = row_hash
                         required_fields.append(field_id)
+                    self._check_access()
                     if response.get("status") == "dialog_outcome_unknown":
                         _record_failure_detail(
                             failed_step_id=cur_step_id or None,
@@ -3442,7 +3801,9 @@ class UnifiedAutomationRunner:
                     )
                     if pre_err or dom_payload is None:
                         return False, pre_err or "EXTRACT_FAILED", mutated_any
-                    res = run_read(dom_payload, retry_safe=not mutated_any)
+                    if probe:
+                        dom_payload["experienceProbe"] = True
+                    res = run_read(dom_payload, retry_safe=not mutated_any and not experience)
                     validated = validate_extract_receipt(
                         declared_aliases=declared_aliases,
                         required_aliases=list(step.get("required_aliases") or []),
@@ -3456,7 +3817,7 @@ class UnifiedAutomationRunner:
                         if (
                             not validated.protocol_invalid
                             and validated.single_heal_target_ref
-                            and not dry_run
+                            and not dry_run and not read_page and not experience
                         ):
                             field_heal_scope, heal_scope_err = resolve_target_scope_payload(
                                 validated.single_heal_target_ref,
@@ -3490,8 +3851,49 @@ class UnifiedAutomationRunner:
                         )
                         return False, err_ext, mutated_any
 
+                    if probe:
+                        observed = res.get("observed") or {}
+                        evidence = observed.get("experience")
+                        if valid_observation(evidence, set(declared_aliases)) and observed.get("dispatch") == "not_dispatched" and (
+                            observed.get("effect") == "read" and not validated.missing
+                            and all(isinstance(v, str) and v.strip() for v in validated.values_by_alias.values())
+                        ):
+                            if experience:
+                                match_field = experience["match_field"]
+                                if not matches(experience, evidence) or (
+                                    match_field and validated.values_by_alias[match_field] != run_inputs["match_text"]
+                                ):
+                                    return False, "WORKBENCH_EXPERIENCE_CHANGED", False
+                                second = run_read(dom_payload, retry_safe=False)
+                                if (not second.get("ok") or second.get("observed") != observed
+                                        or second.get("status") != "applied"):
+                                    return False, "WORKBENCH_EXPERIENCE_CHANGED", False
+                                self._check_access()
+                            state["observation"] = evidence
+                            state["experience_binding"] = digest(self.application_binding)
+                            if dry_run:
+                                state["regression_version"] = self.regression_version
+                        elif experience:
+                            return False, "WORKBENCH_EXPERIENCE_CHANGED", False
+
                     # Flush & fsync BEFORE publishing variables (§5.4 / §3.5) when writing extracted records.
-                    if not dry_run and (validated.values_by_alias or validated.missing):
+                    if read_page:
+                        if not row_hash or validated.missing or any(
+                            not isinstance(value, str) or not value.strip() for value in validated.values_by_alias.values()
+                        ):
+                            return False, "READ_PAGE_INCOMPLETE", False
+                        observed = res.get("observed") or {}
+                        identities = observed.get("readTargets")
+                        if (
+                            observed.get("dispatch") != "not_dispatched" or observed.get("effect") != "read"
+                            or not isinstance(identities, dict) or set(identities) != set(declared_aliases)
+                            or any(not isinstance(value, str) or not value for value in identities.values())
+                            or len(set(identities.values())) != len(identities)
+                        ):
+                            return False, "READ_PAGE_INCOMPLETE", False
+                        page_targets[row_hash] = identities
+                        page_values[row_hash] = validated.values_by_alias
+                    elif not dry_run and (validated.values_by_alias or validated.missing):
                         append_extracted_record(
                             step,
                             validated.values_by_alias,
@@ -3511,6 +3913,7 @@ class UnifiedAutomationRunner:
             if batch and (self._verify(batch, key, "before") != "ready" or
                           batch.manifest["versions"][key] != state["write_manifest"]["versions"][key]):
                 raise WorkbenchError(409, "WORKBENCH_RESUME_MISMATCH", "业务对象状态已变化")
+            self._check_access()
             grant_id = retry_grants_map.pop(key, None)
             record_payload: dict[str, Any] = {
                 "step_id": step_id, "page_index": page, "row_key_hash": key, "display_label": label,
@@ -3548,7 +3951,10 @@ class UnifiedAutomationRunner:
             """
             effect: str | None = None
             if batch and (ok_body or mutated):
-                effect = verify_effect(rk_hash)
+                try:
+                    effect = verify_effect(rk_hash)
+                except WorkbenchError:
+                    effect = "unknown"
                 if ok_body:
                     if effect == "confirmed":
                         post_assert_status = "business_verified"
@@ -3589,6 +3995,8 @@ class UnifiedAutomationRunner:
                 "WAITING_HUMAN", "HEAL_SUGGESTED",
                 "MASK_INTERRUPTED", "MASK_ABORTED", "MASK_PAUSED",
             } and not mutated
+            if batch and batch.contract.purchase:
+                clean_pre_dispatch_fail = err_body == "WORKBENCH_PURCHASE_NOT_SUBMITTED" and not mutated
             if effect == "rejected" or clean_pre_dispatch_fail:
                 outcome = "failed"
                 counters["failed"] += 1
@@ -3654,12 +4062,12 @@ class UnifiedAutomationRunner:
                 or err_body in _SCOPE_STOP_CODES
                 or err_body in {"WAITING_HUMAN", "HEAL_SUGGESTED", "MASK_INTERRUPTED", "MASK_ABORTED", "MASK_PAUSED"}
                 or step.get("on_row_error") in {"abort", "pause_human"}
-                or (batch is not None and effect != "rejected")
+                or (batch is not None and (effect != "rejected" or batch.contract.purchase))
             )
             return False, must_stop, err_body
 
         def run_dataset_loop(step: dict[str, Any]) -> tuple[bool, str | None]:
-            nonlocal stop_reason
+            nonlocal stop_reason, purchase_submit_started
             step_id = step["id"]
             max_rows = int(step.get("max_rows") or DEFAULT_MAX_ROWS)
             row_limit = 5 if dry_run else (sample_limit if execution_mode == "sample_trial" else max_rows)
@@ -3737,6 +4145,7 @@ class UnifiedAutomationRunner:
 
                 attempted_in_run.add(rk_hash)
                 dispatch(step_id, rk_hash, label, 1)
+                purchase_submit_started = False
                 t0 = time.monotonic()
                 try:
                     ok_b, err_b, mutated = run_step_list(
@@ -3747,18 +4156,23 @@ class UnifiedAutomationRunner:
                         row_boundary=True,
                         parent_path=(step_id,),
                     )
-                except Exception:
-                    counters["unknown_outcome"] += 1
-                    ledger.append({
-                        "step_id": step_id, "page_index": 1,
-                        "row_key_hash": rk_hash, "display_label": label,
-                        "phase": "final", "filter_result": "true",
-                        "outcome": "unknown_outcome", "mutated": True,
-                        "error_code": "DISPATCH_EXCEPTION",
-                        "duration_ms": int((time.monotonic() - t0) * 1000),
-                    })
-                    stop_reason = "DISPATCH_EXCEPTION"
-                    return False, "DISPATCH_EXCEPTION"
+                except Exception as exc:
+                    # A lost reply after the sole submit call remains unknown.
+                    if (batch and batch.contract.purchase and not purchase_submit_started
+                            and isinstance(exc, WorkbenchError) and exc.code == "WORKBENCH_PERMISSION_CHANGED"):
+                        ok_b, err_b, mutated = False, "WORKBENCH_PURCHASE_NOT_SUBMITTED", False
+                    else:
+                        counters["unknown_outcome"] += 1
+                        ledger.append({
+                            "step_id": step_id, "page_index": 1,
+                            "row_key_hash": rk_hash, "display_label": label,
+                            "phase": "final", "filter_result": "true",
+                            "outcome": "unknown_outcome", "mutated": True,
+                            "error_code": "DISPATCH_EXCEPTION",
+                            "duration_ms": int((time.monotonic() - t0) * 1000),
+                        })
+                        stop_reason = "DISPATCH_EXCEPTION"
+                        return False, "DISPATCH_EXCEPTION"
 
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
                 succeeded, should_stop, stop_code = finalize_row_outcome(
@@ -3806,6 +4220,7 @@ class UnifiedAutomationRunner:
                     "expectedCells": dict(values),
                     "recordVersion": record.get("recordVersion"),
                     "tableInstance": record.get("tableInstance"),
+                    **({"readPage": True} if read_page else {}),
                 }
 
             def _scan_payload() -> dict[str, Any]:
@@ -3816,6 +4231,8 @@ class UnifiedAutomationRunner:
                     "columns": step_cols,
                     "keyColumnRefs": key_col_refs,
                     "nextStrategies": effective_strategies(next_ref) if next_spec else [],
+                    **({"readPage": True} if read_page else {}),
+                    **({"readPager": pagination["mode"]} if paging else {}),
                 }
 
             def _translate_scan_error(scan_obj: dict[str, Any]) -> str:
@@ -3911,6 +4328,163 @@ class UnifiedAutomationRunner:
                     if cur < pc and ns_val == "disabled":
                         return "COLLECTION_TOTAL_CONFLICT"
                 return None
+
+            if read_page:
+                mode = pagination["mode"]
+                route = ReadTraversal(mode, max_pages, max_rows, self._check_access, self.clock_fn, self.sleep_fn)
+
+                def scan_page() -> Page:
+                    route.check()
+                    scan = self.driver.scan_table(tab_id, _scan_payload())
+                    if (
+                        not isinstance(scan, dict) or not scan.get("ok")
+                        or not scan.get("pageId") or not scan.get("tableInstance")
+                    ):
+                        raise WorkbenchError(409, "READ_PAGE_INCOMPLETE", "无法核对表格身份")
+                    rows = scan.get("rows")
+                    pager = scan.get("pager") or {}
+                    if (
+                        not isinstance(rows, list) or type(scan.get("rowCount")) is not int
+                        or scan["rowCount"] != len(rows) or len(rows) > max_rows
+                        or scan.get("truncated") or scan.get("duplicateKeysDetected") is not False
+                        or not isinstance(pager, dict) or pager.get("busy") or not scan.get("pageUrl")
+                    ):
+                        raise WorkbenchError(409, "READ_PAGE_INCOMPLETE", "当前页不完整")
+                    seen: set[str] = set()
+                    for idx, row in enumerate(rows):
+                        if not isinstance(row, dict) or not isinstance(row.get("cells"), dict):
+                            raise WorkbenchError(409, "READ_PAGE_INCOMPLETE", "行数据格式不完整")
+                        cells = row["cells"]
+                        if contract:
+                            period = cells.get(step["filter"]["column_ref"])
+                            if not isinstance(period, str) or not re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", period):
+                                raise WorkbenchError(409, "ORDER_CHECK_SCOPE", "Unverified business month")
+                        parts = [cells.get(ref) for ref in key_col_refs]
+                        if (
+                            type(row.get("domIndex")) is not int or row["domIndex"] != idx
+                            or row.get("tableInstance") != scan["tableInstance"]
+                            or not parts or any(not isinstance(part, str) for part in parts)
+                            or row.get("cellMissing") or set(cells) != set(step_cols)
+                            or any(not isinstance(v, str) or not v.strip() for v in cells.values())
+                            or any("|" in part or re.search(r"[*…]|•{2}|[.]{3}", part) for part in parts)
+                            or row.get("rawKey") != "|".join(parts) or row["rawKey"] in seen
+                        ):
+                            raise WorkbenchError(409, "READ_PAGE_INCOMPLETE", "当前页行键或筛选列不完整")
+                        seen.add(row["rawKey"])
+                    signature = digest([scan["pageId"], scan["pageUrl"], pager.get("current"), rows])
+                    if paging:
+                        return Page.from_scan(scan, signature)
+                    return Page(signature, rows, {}, 1, 1, len(rows), "")
+
+                def preview_turn() -> Page | None:
+                    try:
+                        return scan_page()
+                    except WorkbenchError as exc:
+                        if exc.code == "READ_PAGE_INCOMPLETE":
+                            return None
+                        raise
+
+                def send_turn(receipt: dict[str, str]) -> dict[str, Any]:
+                    payload = {**_scan_payload(), **receipt, "op": "browser.turn_read_page", "dryRun": False}
+                    route.check()
+                    return self.driver.exec_step(tab_id, payload)
+
+                try:
+                    live = scan_page()
+                    first_digest = live.signature
+                    if page_preview and first_digest != page_preview["page_digest"]:
+                        return _stop_trav("blocked", "READ_PAGE_CHANGED")
+                    matched: dict[str, tuple[str, int]] = {}
+                    first_output = None
+                    page_number = 1
+                    observed_pages = []
+                    while True:
+                        offset = route.accept(live, page_number) if paging else 0
+                        rows = live.rows
+                        if contract:
+                            observed_pages.append({"rows": len(rows) - offset, "digest": live.signature})
+                        counters["pages_scanned"] += 1
+                        counters["rows_seen"] += len(rows) - offset
+                        trav.update(confirmed_pages=page_number, distinct_keys=counters["rows_seen"], last_page=page_number)
+                        for position, row in enumerate(rows):
+                            route.check()
+                            verdict = evaluate_condition(step["filter"], cells=row["cells"], inputs=run_inputs)
+                            if verdict == "false" and position < offset:
+                                continue
+                            if verdict == "false":
+                                counters["skipped_condition"] += 1
+                                continue
+                            if verdict != "true":
+                                return _stop_trav("blocked", "READ_PAGE_INCOMPLETE")
+                            key = _hmac_row_key(namespace, row["rawKey"])
+                            label = _row_display_label(row["rawKey"], key)
+                            if position >= offset:
+                                matched[key] = (label, page_number)
+                                counters["matched"] += 1
+                            prior = (page_values.get(key), page_targets.get(key))
+                            ok, error, _ = run_step_list(
+                                step["body"], row_cells=row["cells"], row_ctx=bind_row(row), row_hash=key,
+                                row_label=label, row_boundary=False, parent_path=(step_id,),
+                            )
+                            if position < offset and prior != (page_values.get(key), page_targets.get(key)):
+                                return _stop_trav("blocked", "READ_PAGE_CHANGED")
+                            if not ok or key not in page_values:
+                                counters["failed"] += 1
+                                return _stop_trav("blocked", error or "READ_PAGE_INCOMPLETE")
+                        if page_number == 1:
+                            first_output = digest([page_values, page_targets])
+                            if page_preview and page_preview["output_digest"] != first_output:
+                                return _stop_trav("blocked", "READ_PAGE_CHANGED")
+                        if scan_page().signature != live.signature:
+                            return _stop_trav("blocked", "READ_PAGE_CHANGED")
+                        if dry_run or page_number == live.pages:
+                            break
+                        live = route.advance(live, send_turn, preview_turn)
+                        page_number += 1
+
+                    route.check()
+                    for index, (key, (label, number)) in enumerate(matched.items()):
+                        if paging and index and index % 50 == 0:
+                            route.check()
+                        if not dry_run:
+                            append_extracted_record(step["body"][0], page_values[key], [], {}, label, scope_key_e=key)
+                            counters["succeeded"] += 1
+                        ledger.append({
+                            "step_id": step_id, "page_index": number, "row_key_hash": key, "display_label": label,
+                            "phase": "final", "filter_result": "true", "readonly": True, "mutated": False,
+                            "outcome": "dry_run_matched" if dry_run else "succeeded",
+                        })
+                    route.check()
+                    receipt = {"scope": "current_page", "rows": counters["rows_seen"], "matched": len(matched)}
+                    if paging:
+                        receipt.update(
+                            scope=mode, pages=page_number, expected_rows=live.total, expected_pages=live.pages,
+                            verified=not dry_run, max_pages=max_pages, max_rows=max_rows,
+                        )
+                        if contract:
+                            if self.order_source:
+                                contract["orders"] = {k: self.order_source[k] for k in ("app", "entity", "as_of", "count")}
+                            receipt["check"] = contract
+                        trav.update(scope="first_page" if dry_run else "all_pages", expected_rows=live.total)
+                    state.update(
+                        read_completed_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                        page_digest=first_digest, output_digest=first_output, read_binding=digest(self.application_binding),
+                        **({"read_export_digest": digest(list(extracted_by_output_id.values()))} if not dry_run else {}),
+                        read_page=receipt,
+                    )
+                    if paging and contract:
+                        state["source_app"] = self.application_binding["app_id"]
+                        state["check_pages"] = observed_pages
+                        state["check_seal"] = source_seal(state)
+                    reason = "READ_SCOPE_VERIFIED" if paging and not dry_run else "CURRENT_PAGE_COMPLETED"
+                    trav.update(state="exhausted" if not paging or not dry_run else "preview", reason=reason)
+                    return True, None
+                except PageStop as exc:
+                    return _stop_trav("blocked", str(exc))
+                except WorkbenchError as exc:
+                    if exc.code == "READ_PAGE_INCOMPLETE":
+                        return _stop_trav("blocked", exc.code)
+                    raise
 
             for page_idx in range(1, page_limit + 1):
                 counters["pages_scanned"] += 1
@@ -4239,6 +4813,11 @@ class UnifiedAutomationRunner:
 
                 if next_state == "disabled":
                     if (
+                        scope_name == "all_pages" and trav["expected_rows"] is not None
+                        and trav["distinct_keys"] is not None and trav["distinct_keys"] < trav["expected_rows"]
+                    ):
+                        return _stop_trav("blocked", "PAGES_MISSING")
+                    if (
                         trav["expected_rows"] is not None
                         and trav["distinct_keys"] is not None
                         and trav["distinct_keys"] > trav["expected_rows"]
@@ -4377,6 +4956,8 @@ class UnifiedAutomationRunner:
                 stop_reason = err_all
         except (OSError, WorkbenchError):
             ok_all, err_all = False, "PERSISTENCE_OR_ACCESS_STOP"
+            if read_page or (batch and batch.contract.purchase):
+                stop_reason = err_all
         finally:
             if use_mask:
                 if err_all in {"WAITING_HUMAN", "HEAL_SUGGESTED"} or stop_reason in {"WAITING_HUMAN", "HEAL_SUGGESTED"}:
@@ -4406,6 +4987,9 @@ class UnifiedAutomationRunner:
         else:
             state.pop("pending_field_ids", None)
             state.pop("pending_field_row", None)
+        if final_status == "completed" and state.get("observation") and not dry_run and not experience:
+            state["experience_output"] = digest(list(extracted_by_output_id.values()))
+            state["learning_fields"] = selectors(document)
         state["status"] = final_status
         state["counters"] = counters
         if traversal:

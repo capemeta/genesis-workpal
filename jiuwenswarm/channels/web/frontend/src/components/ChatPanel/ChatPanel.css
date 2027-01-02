@@ -1037,7 +1037,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 200px;
+  max-width: 260px;
 }
 
 .chat-input-chip-inline__remove {
@@ -1406,25 +1406,27 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  margin: 0 2px;
+  height: 24px;
+  margin: 0 6px 2px 0;
   padding: 0 8px 0 6px;
   border-radius: 6px;
-  border: 1px solid var(--color-border-default);
   background: var(--color-chat-accent-subtle);
   color: var(--color-chat-accent);
   font-size: 12px;
+  font-weight: 500;
   line-height: 1.4;
   user-select: none;
   vertical-align: middle;
   box-sizing: border-box;
 }
 
+.chat-message-skill-chip--after-text {
+  margin-left: 4px;
+}
+
 .chat-message-skill-chip__icon {
   width: 12px;
   height: 12px;
-  border: 1px solid var(--color-chat-accent);
-  border-radius: 6px;
   background: var(--color-chat-accent);
   flex: 0 0 auto;
   position: relative;
@@ -1437,7 +1439,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 200px;
+  max-width: 260px;
 }
 
 /* 用户气泡内 @成员 提及 chip（与 skill chip 同族、更强调：实线描边 + 加粗） */

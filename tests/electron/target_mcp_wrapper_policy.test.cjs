@@ -688,7 +688,7 @@ test('extractVisibleTable expands rectangular JSP rowspan cells, skips ElementUI
     window: { location: { href: 'https://cert.test/cert/apply' } },
     getComputedStyle: () => ({ visibility: 'visible' }),
     document: {
-      body: { innerText: '证明申请列表 共 156 条' },
+      body: { innerText: '共 156 条' },
       querySelectorAll: sel => {
         if (sel === 'table') return [mainTable, fixedClone];
         if (sel.includes('.el-pagination .number.active')) return [activePageEl];
@@ -705,6 +705,7 @@ test('extractVisibleTable expands rectangular JSP rowspan cells, skips ElementUI
   ]);
   assert.equal(out.pagination.page, 2);
   assert.equal(out.pagination.totalRowsOnly, 156);
+  assert.deepEqual(Array.from(out.sharedColumns), ['部门']);
 });
 
 test('a second in-flight, failed or evicted request cannot leave a unique replay receipt', async () => {
@@ -1363,7 +1364,7 @@ test('reloadCurrentPage uses independent response and write cursors in both dire
 test('reload is neither advertised nor forwarded, even with plausible protocol fields', async () => {
   const { JsonLineStdioTransport, filterServerMessage } =
     require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
-  const names = ['workbench_reload_current_page', 'workbench_prepare_reload'];
+  const names = ['workbench_reload_current_page', 'workbench_prepare_reload', 'workbench_close_reload'];
   for (const policy of ['guided_auto', 'read_only', 'unrestricted']) {
     const tools = names.map(name => ({ name }));
     const msg = filterServerMessage({ result: { tools } }, policy, { includeWorkbenchTools: true });
@@ -1385,6 +1386,38 @@ test('reload is neither advertised nor forwarded, even with plausible protocol f
     }
   }
   assert.equal(calls, 0);
+});
+
+test('navigation identity checks distinguish preflight rejection from lost action receipts', async () => {
+  const { JsonLineStdioTransport } = require('../../jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs');
+  const request = { method: 'tools/call', id: 1, params: { name: 'workbench_nav_act' } };
+  for (const preflight of [true, false]) {
+    let checks = 0;
+    let actions = 0;
+    const transport = new JsonLineStdioTransport({
+      checkIdentity: async () => !preflight && ++checks === 1,
+      async handleCustomTool(message) {
+        actions++;
+        return { id: message.id, result: { content: [{ type: 'text', text: '{"ok":true}' }] } };
+      },
+    });
+    const write = process.stdout.write;
+    let reply;
+    process.stdout.write = (chunk, done) => {
+      reply = JSON.parse(chunk);
+      done();
+      return true;
+    };
+    try {
+      await transport._handleMessage(request);
+    } finally {
+      process.stdout.write = write;
+    }
+    const payload = JSON.parse(reply.result.content[0].text);
+    assert.equal(payload.error, 'WORKBENCH_IDENTITY_CHANGED');
+    assert.equal(payload.dispatched, preflight ? false : undefined);
+    assert.equal(actions, preflight ? 0 : 1);
+  }
 });
 
 test('transport forwards cancellation to the matching navigation and releases its controller', async () => {

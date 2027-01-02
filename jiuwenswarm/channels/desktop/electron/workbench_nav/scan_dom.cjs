@@ -49,6 +49,12 @@ function collectNavCandidates(args) {
     return style;
   };
   const textOf = el => {
+    const refs = (el.getAttribute('aria-labelledby') || '').trim();
+    if (refs) {
+      const names = refs.split(/\s+/).map(id => document.getElementById(id)?.textContent || '');
+      const referenced = stripPua(names.join(' '));
+      if (referenced) return referenced;
+    }
     const aria = stripPua(el.getAttribute('aria-label') || '');
     if (aria) return aria;
     const raw = stripPua(el.innerText || el.textContent || '');
@@ -73,12 +79,20 @@ function collectNavCandidates(args) {
     }
   };
 
+  const controlSelector = [
+    'button', 'a[href]', '[role="button"]', '[role="link"]', '[role="tab"]', '[role="option"]',
+    '[role="menuitemcheckbox"]', '[role="menuitemradio"]', '[onclick]', '[aria-expanded]',
+    '[aria-controls]', '[aria-owns]', '[aria-selected]', '[aria-checked]', '[aria-pressed]', '[data-toggle]', '[data-bs-toggle]',
+  ].join(',');
+  const editSelector = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"]';
+  const nestedSelector = controlSelector + ',' + editSelector;
+  const independent = el => el.matches(controlSelector) || typeof el.onclick === 'function';
   const clickableCache = new WeakMap();
   const isClickable = el => {
     if (clickableCache.has(el)) return clickableCache.get(el);
     let result = false;
     const tag = el.tagName;
-    if (tag === 'BODY' || tag === 'HTML' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'OPTION') {
+    if (tag === 'BODY' || tag === 'HTML' || tag === 'OPTION' || el.closest(editSelector)) {
       result = false;
     } else if (tag === 'A') {
       result = el.hasAttribute('href') || el.hasAttribute('onclick') || el.hasAttribute('role')
@@ -89,8 +103,7 @@ function collectNavCandidates(args) {
       result = type !== 'submit' && type !== 'reset' && (!inForm || type === 'button');
     } else {
       const role = String(el.getAttribute('role') || '').toLowerCase();
-      if (CLICK_ROLES.has(role) || el.hasAttribute('onclick') || el.hasAttribute('data-toggle')
-          || el.hasAttribute('data-bs-toggle') || el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup')) {
+      if (CLICK_ROLES.has(role) || independent(el) || el.hasAttribute('aria-haspopup')) {
         result = true;
       } else if (cursorSignal && el.tagName !== 'LI' && styleOf(el).cursor === 'pointer') {
         result = true;
@@ -134,8 +147,7 @@ function collectNavCandidates(args) {
     for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
   }
 
-  // 2. Clickable roots: a clickable element is absorbed by a clickable ancestor (up to 2 levels)
-  //    that renders the same text (e.g. <a> wrapping a styled <div>, or <li role="menuitem"><div><a>).
+  // 2. A wrapper may provide region and label context, but never stands in for a native control.
   const sameText = (a, b) => norm(textOf(a)) === norm(textOf(b));
   const roots = [];
   const rootSet = new Set();
@@ -144,9 +156,10 @@ function collectNavCandidates(args) {
     stats.clickable += 1;
     const p1 = el.parentElement;
     const p2 = p1 ? p1.parentElement : null;
-    if ((p1 && isClickable(p1) && sameText(p1, el))
-        || (p2 && isClickable(p2) && sameText(p2, el) && !p2.querySelector('ul, [role="menu"], [role="menubar"], [role="tree"]'))) {
-      continue;
+    if (!independent(el)) {
+      if (p1 && isClickable(p1) && sameText(p1, el)) continue;
+      if (p2 && isClickable(p2) && sameText(p2, el) && !p2.querySelector('ul,[role="menu"],[role="menubar"],[role="tree"]')) continue;
+      if (el.querySelector(nestedSelector)) continue;
     }
     const label = firstLine(el);
     if (!label) continue;
@@ -154,7 +167,7 @@ function collectNavCandidates(args) {
     if (secretRe.test(label) || piiRe.test(label)) { stats.filtered += 1; continue; }
     // A wrapper that owns a nested menu (e.g. ElementUI li.el-submenu) is not the
     // click target when a clickable title descendant carries the same label.
-    if (el.querySelector('ul, [role="menu"], [role="menubar"], [role="tree"]')) {
+    if (!independent(el) && el.querySelector('ul, [role="menu"], [role="menubar"], [role="tree"]')) {
       const innerTarget = [...el.querySelectorAll('*')].find(child => isClickable(child) && firstLine(child) === label);
       if (innerTarget) { stats.filtered += 1; continue; }
     }
@@ -185,8 +198,9 @@ function collectNavCandidates(args) {
   // 3. Hierarchy: the toggle that owns a (possibly collapsed) group of items.
   const isToggleish = el => {
     if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup')
+        || el.hasAttribute('aria-controls') || el.hasAttribute('aria-owns')
         || el.hasAttribute('data-toggle') || el.hasAttribute('data-bs-toggle')) return true;
-    const anchor = el.tagName === 'A' ? el : el.querySelector('a');
+    const anchor = el.tagName === 'A' ? el : null;
     if (anchor) {
       const href = anchor.getAttribute('href');
       return href === null || NOOP_HREF.test(href);
@@ -199,10 +213,24 @@ function collectNavCandidates(args) {
     return inside.length === 1 ? inside[0] : null;
   };
   const PEER_ITEM_TAGS = new Set(['LI', 'DD', 'DT', 'TR']);
+  const controlled = new Map();
+  const ambiguous = new Set();
+  for (const owner of roots) {
+    const refs = [owner.getAttribute('aria-controls'), owner.getAttribute('aria-owns')].filter(Boolean);
+    for (const id of new Set(refs.join(' ').split(/\s+/).filter(Boolean))) {
+      const panel = document.getElementById(id);
+      if (!panel || panel.contains(owner)) continue;
+      controlled.set(panel, controlled.has(panel) ? null : owner);
+    }
+  }
   const parentToggleOf = child => {
     let anc = child.parentElement;
     for (let depth = 0; anc && depth < 10 && anc !== document.body; depth += 1, anc = anc.parentElement) {
-      if (rootSet.has(anc)) return null;
+      if (rootSet.has(anc)) return independent(anc) && isToggleish(anc) ? anc : null;
+      if (controlled.has(anc)) {
+        if (!controlled.get(anc)) ambiguous.add(child);
+        return controlled.get(anc);
+      }
       // Never treat a peer list item's previous sibling <li>/<dd> as its parent toggle
       // (fixes flat <ul><li><a href="javascript:void(0)">A</a></li><li><a ...>B</a></li></ul>).
       if (PEER_ITEM_TAGS.has(anc.tagName)) continue;
@@ -221,6 +249,13 @@ function collectNavCandidates(args) {
   for (const el of roots) {
     const parent = parentToggleOf(el);
     if (parent) {
+      // Cyclic aria-owns declarations must not create an unbounded parent chain.
+      let cursor = parent;
+      while (cursor && cursor !== el) cursor = parentOf.get(cursor);
+      if (cursor === el) {
+        ambiguous.add(el);
+        continue;
+      }
       parentOf.set(el, parent);
       childCount.set(parent, (childCount.get(parent) || 0) + 1);
     }
@@ -246,6 +281,90 @@ function collectNavCandidates(args) {
     }
     return true;
   };
+  // Keep raw attributes and node references private to this document. Changes in unrelated branches
+  // (e.g. clocks and counters) must not invalidate the entire navigation tree.
+  const identityAttributes = new Set([
+    'id', 'role', 'name', 'type', 'href', 'target', 'download', 'form', 'formaction', 'formtarget',
+    'onclick', 'onmousedown', 'onpointerdown', 'disabled', 'hidden', 'inert',
+    'aria-label', 'aria-labelledby', 'aria-controls', 'aria-owns', 'aria-expanded', 'aria-haspopup',
+    'aria-disabled', 'aria-hidden', 'aria-selected', 'aria-checked', 'aria-pressed',
+  ]);
+  const businessAttribute = /^data-(?:(?:[\w-]+-)?(?:id|key)|value|action|target|toggle|bs-toggle|bs-target|url|href|route|testid|danger|risk)$/i;
+  const riskClass = /(?:^|[-_])(?:danger|delete|remove|warning|disabled|hidden)(?:$|[-_])/i;
+  const identity = (item) => {
+    const { el, anchor } = item;
+    const nodes = [];
+    const facts = [location.href, document.baseURI, document.querySelector('base[target]')?.target || ''];
+    const capture = (node, action) => {
+      nodes.push(node);
+      const attrs = [...node.attributes].filter(({ name }) =>
+        identityAttributes.has(name) || businessAttribute.test(name)
+      ).map(({ name, value }) => [name, value]);
+      facts.push([node.tagName, attrs, [...node.classList].filter(token => riskClass.test(token))]);
+      if (action) facts.push([textOf(node), node.getAttribute('title'), node.innerText, node.href]);
+      if (action) nodes.push(node.onclick, node.onmousedown, node.onpointerdown);
+      for (const name of ['aria-controls', 'aria-owns', 'aria-labelledby']) {
+        const value = node.getAttribute(name);
+        if (!value) continue;
+        for (const id of value.trim().split(/\s+/)) {
+          const ref = document.getElementById(id);
+          nodes.push(ref);
+          if (ref && name === 'aria-labelledby') facts.push(textOf(ref));
+        }
+      }
+    };
+    for (let node = el; node; node = node.parentElement || node.getRootNode()?.host) {
+      capture(node, node === el || node.tagName === 'A');
+      if (node.matches('tr,[role="row"],[role="listitem"]')) facts.push(node.innerText);
+      if (node.matches('ul,ol,dl,[role="menu"],[role="group"],[role="tree"],[role="tablist"]')) {
+        nodes.push(node.previousElementSibling);
+      }
+    }
+    if (anchor && anchor !== el) capture(anchor, true);
+    // A submenu owner can be a sibling of the list, rather than an ancestor of its leaf.
+    for (const owner of item.owners) {
+      capture(owner, true);
+      if (!owner.isConnected) return null;
+      nodes.push(owner.parentElement, owner.nextElementSibling);
+    }
+    const controls = el.querySelectorAll(nestedSelector);
+    if (controls.length > 32) return null;
+    for (const node of controls) capture(node, true);
+    return { nodes, facts: JSON.stringify(facts) };
+  };
+  if (args.check) {
+    const { id, generation, element, hit } = args.check;
+    const registry = window[REGISTRY];
+    const item = registry?.generation === generation && registry.items.get(id);
+    const stale = { status: 'stale' };
+    if (!item?.binding || !item.el.isConnected || (element && element !== item.el)) return stale;
+    const { el, anchor, binding } = item;
+    const current = identity(item);
+    if (!current || current.facts !== binding.facts || current.nodes.length !== binding.nodes.length ||
+        current.nodes.some((node, index) => node !== binding.nodes[index])) return stale;
+    if (item.unsafe || el.closest(FORBIDDEN) || el.closest('[inert],[aria-disabled="true"],:disabled') ||
+        anchor?.hasAttribute('download') || el.closest('form') && el.matches('button:not([type="button"])')) {
+      return { status: 'unsafe' };
+    }
+    if (item.visible !== isVisible(el)) return stale;
+    if (hit && item.visible) {
+      if (el.closest('[hidden],[aria-hidden="true"]')) return stale;
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const root = el.getRootNode();
+      const node = root.elementFromPoint(x, y);
+      if (root.host && document.elementFromPoint(x, y) !== root.host) return stale;
+      if (!node || !el.contains(node)) return { status: 'covered' };
+      const child = node.closest(nestedSelector);
+      if (child && child !== el && child !== anchor && el.contains(child)) return stale;
+    }
+    return {
+      status: 'ok', label: item.label, href: anchor?.href || '',
+      target: anchor?.getAttribute('target') || '', kind: item.kind, visible: item.visible,
+      baseTarget: document.querySelector('base[target]')?.target || '',
+    };
+  }
   const activeRe = /(?:^|[-_ ])(?:active|current|selected|checked|cur|nav-on|menu-on|tab-on)(?:$|[-_ ])|(?:^|\s)on(?:\s|$)/i;
   // Only meaningful open-state tokens on the toggle or its direct menu item wrapper.
   // Wrapper classes such as metismenu's "mm-show" describe the whole sidebar, not a submenu.
@@ -256,7 +375,7 @@ function collectNavCandidates(args) {
     let open = el.getAttribute('aria-expanded') === 'true';
     const parent = el.parentElement;
     const scope = [el];
-    if (parent && parent.tagName === 'LI') scope.push(parent);
+    if (parent && parent.tagName === 'LI' && !independent(parent)) scope.push(parent);
     for (const node of scope) {
       const cls = String(node.getAttribute('class') || '');
       if (activeRe.test(cls)) active = true;
@@ -280,14 +399,9 @@ function collectNavCandidates(args) {
   for (const el of roots) {
     const id = ids.get(el);
     const label = firstLine(el);
-    let anchor = el.tagName === 'A' ? el : null;
-    if (!anchor && el.tagName === 'LI') {
-      const anchors = el.querySelectorAll('a[href]');
-      if (anchors.length === 1 && !el.querySelector('li, [role="menuitem"], [role="treeitem"], [role="tab"]')) {
-        anchor = anchors[0];
-      }
-    }
+    const anchor = el.tagName === 'A' ? el : null;
     const rawHref = anchor ? anchor.getAttribute('href') : null;
+    let complete = true;
     let hrefPath = null;
     let kind = 'unknown';
     if (anchor && rawHref && !NOOP_HREF.test(rawHref) && !/^\s*(?:javascript:|mailto:|tel:)/i.test(rawHref)) {
@@ -295,6 +409,7 @@ function collectNavCandidates(args) {
         const url = new URL(anchor.href);
         if (url.origin === location.origin) {
           const safeSearch = [...url.searchParams.keys()].some(k => secretRe.test(k)) ? '' : url.search;
+          if (safeSearch !== url.search) complete = false;
           let hashPart = '';
           const rawHash = String(url.hash || '');
           if (/^#(?:\/|!)/.test(rawHash)) {
@@ -303,23 +418,35 @@ function collectNavCandidates(args) {
               const hp = rawHash.slice(0, qIdx).replace(/\/+$/, '') || '#/';
               const hq = rawHash.slice(qIdx + 1);
               const hKeys = [...new URLSearchParams(hq).keys()];
-              hashPart = hKeys.some(k => secretRe.test(k)) ? hp : `${hp}?${hq}`;
+              if (hKeys.some(k => secretRe.test(k))) {
+                complete = false;
+                hashPart = hp;
+              } else {
+                hashPart = `${hp}?${hq}`;
+              }
             } else {
               hashPart = rawHash.replace(/\/+$/, '') || '#/';
             }
           }
           const basePath = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
-          hrefPath = (basePath + safeSearch + hashPart).slice(0, 300);
+          const route = basePath + safeSearch + hashPart;
+          if (route.length > 300) complete = false;
+          hrefPath = route.slice(0, 300);
           kind = 'link';
         }
       } catch { /* malformed href stays unknown */ }
     }
     if (kind !== 'link' && (childCount.get(el) || isToggleish(el) && (el.hasAttribute('aria-expanded')
+        || el.hasAttribute('aria-controls') || el.hasAttribute('aria-owns')
         || (anchor && NOOP_HREF.test(rawHref || ''))))) kind = 'toggle';
     const visible = isVisible(el);
     const state = stateOf(el);
     const chain = [];
-    for (let p = parentOf.get(el), n = 0; p && n < 4; p = parentOf.get(p), n += 1) chain.unshift(firstLine(p));
+    let ancestor = parentOf.get(el);
+    while (ancestor && chain.length < 4) {
+      chain.unshift(firstLine(ancestor));
+      ancestor = parentOf.get(ancestor);
+    }
     const parent = parentOf.get(el);
     const visibleOwnedChild = roots.some(r => parentOf.get(r) === el && isVisible(r));
     const hasOwnedChildren = (childCount.get(el) || 0) > 0;
@@ -340,10 +467,12 @@ function collectNavCandidates(args) {
       // Actual child visibility wins over class-name guesses (e.g. metismenu mm-show wrappers).
       expanded: hasOwnedChildren ? visibleOwnedChild : state.open,
       href_path: hrefPath,
+      attempt_eligible: complete && !ancestor,
       frame: args.frameKey,
       region: visible ? regionOf(el) : '',
       ...(rect ? { rect } : {}),
-      unsafe: isUnsafeText(label)
+      unsafe: ambiguous.has(el) || isUnsafeText(label) || isUnsafeText(textOf(el))
+        || Boolean(el.closest('[inert],[aria-disabled="true"],:disabled'))
         || isUnsafeText(el.getAttribute('title') || '')
         || isUnsafeText(el.getAttribute('aria-label') || ''),
       target: targetAttr,
@@ -389,15 +518,18 @@ function collectNavCandidates(args) {
     let matchedId = null;
     for (let cur = hit, d = 0; cur && d < 8 && cur !== document.body && cur !== document.documentElement; d += 1, cur = nextParent(cur)) {
       if (ids.has(cur)) { matchedId = ids.get(cur); break; }
+      if (independent(cur) || cur.matches(editSelector)) break;
     }
     if (!matchedId && hit) {
       // Unlabeled icon-only toggle (e.g. collapsed hamburger menu): resolve to clickable root
       // only if it passes every exclusion and safety check.
       let candidateEl = null;
       for (let cur = hit, d = 0; cur && d < 6 && cur !== document.body && cur !== document.documentElement; d += 1, cur = nextParent(cur)) {
+        if (cur.matches(editSelector)) break;
         if (isClickable(cur)) { candidateEl = cur; break; }
       }
-      if (candidateEl && isVisible(candidateEl) && !candidateEl.closest(FORBIDDEN)
+      if (candidateEl && !candidateEl.querySelector(nestedSelector) && !candidateEl.matches('a[href]')
+          && isVisible(candidateEl) && !candidateEl.closest(FORBIDDEN)
           && !candidateEl.closest('.pagination,[class*="pagination"],[class*="pager"],.layui-laypage')) {
         const cell = candidateEl.closest('td,th');
         const inDataTable = Boolean(cell && isDataTable(cell.closest('table')));
@@ -470,6 +602,18 @@ function collectNavCandidates(args) {
   const keptIds = new Set(kept.map(r => r.id));
   for (const [id] of registry.items) if (!keptIds.has(id)) registry.items.delete(id);
 
+  for (const rec of kept) {
+    const item = registry.items.get(rec.id);
+    item.kind = rec.kind;
+    item.visible = rec.visible;
+    item.owners = [];
+    for (let owner = rec._parent; owner; owner = parentOf.get(owner)) {
+      item.owners.push(owner);
+      if (byId.get(ids.get(owner))?.unsafe) rec.unsafe = true;
+    }
+    item.unsafe = rec.unsafe;
+    item.binding = identity(item);
+  }
   window[REGISTRY] = registry;
   stats.candidates = kept.length;
   stats.visible = kept.filter(r => r.visible).length;

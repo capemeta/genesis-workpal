@@ -29,8 +29,14 @@ verdict instead of re-probing.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
+import os
+import time
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.foundation.llm import Model
@@ -46,6 +52,7 @@ from jiuwenswarm.common.config import (
     get_configured_read_image_multimodal,
     get_default_models,
 )
+from jiuwenswarm.common.utils import get_user_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +61,11 @@ logger = logging.getLogger(__name__)
 # run concurrently, so this only guards against a model client that ignores
 # its own deadline -- server start-up must never hang on a probe.
 _WARMUP_TOTAL_TIMEOUT_SECONDS = 30.0
+_PROBE_RETRY_DELAY_SECONDS = 0.5
+_DISK_CACHE_FILENAME = "image_modality_probe.json"
+_DISK_CACHE_VERSION = 1
+_DISK_CACHE_TTL_SECONDS = 7 * 24 * 3600.0
+_DISK_CACHE_KEY_SEP = "\x00"
 
 
 def _format_probe_key(key: tuple[str, str]) -> str:
@@ -230,6 +242,135 @@ def _neutralize_contested_target(target: _ProbeTarget) -> bool:
     return True
 
 
+def _multimodal_vision_keys(config_base: dict[str, Any]) -> set[tuple[str, str]]:
+    """Collect ``(normalized_api_base, model_name)`` declared as vision understanding models.
+
+    ``config.yaml`` already declares vision-capable understanding models under
+    ``multimodal.models``. Reusing those declarations avoids redundant 5-second
+    startup probes for models the operator already registered for vision.
+    """
+    multimodal = config_base.get("multimodal")
+    if not isinstance(multimodal, dict):
+        return set()
+    entries = multimodal.get("models")
+    if not isinstance(entries, list):
+        return set()
+    keys: set[tuple[str, str]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        purpose = str(entry.get("purpose") or "").strip().lower()
+        if purpose != "understanding":
+            continue
+        capabilities = entry.get("capabilities")
+        if not isinstance(capabilities, (list, tuple, set)):
+            continue
+        if not any(str(cap).strip().lower() == "vision" for cap in capabilities):
+            continue
+        conn = entry.get("connection")
+        if not isinstance(conn, dict):
+            continue
+        model_name = str(conn.get("model_name") or "").strip()
+        if not model_name:
+            continue
+        api_base = str(conn.get("api_base") or "").strip().rstrip("/")
+        keys.add((api_base, model_name))
+    return keys
+
+
+def _disk_cache_path() -> Path:
+    """Return system-state cache file path under ``<data_root>/cache/``."""
+    return get_user_workspace_dir() / "cache" / _DISK_CACHE_FILENAME
+
+
+def _encode_disk_key(key: tuple[str, str]) -> str:
+    return f"{key[0].rstrip('/')}{_DISK_CACHE_KEY_SEP}{key[1]}"
+
+
+def _load_disk_probe_cache(*, now: float | None = None) -> dict[str, float]:
+    """Load non-expired confirmed ``image_input=True`` probe verdicts from disk."""
+    current = time.time() if now is None else now
+    path = _disk_cache_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or raw.get("version") != _DISK_CACHE_VERSION:
+        return {}
+    entries = raw.get("entries")
+    if not isinstance(entries, dict):
+        return {}
+    valid: dict[str, float] = {}
+    for encoded_key, meta in entries.items():
+        if not isinstance(encoded_key, str) or not isinstance(meta, dict):
+            continue
+        if meta.get("supported") is not True:
+            continue
+        updated_at = meta.get("updated_at")
+        if (
+            isinstance(updated_at, bool)
+            or not isinstance(updated_at, (int, float))
+            or not math.isfinite(float(updated_at))
+        ):
+            continue
+        age = current - float(updated_at)
+        if age < -300.0 or age > _DISK_CACHE_TTL_SECONDS:
+            continue
+        valid[encoded_key] = float(updated_at)
+    return valid
+
+
+def _save_disk_probe_verdicts(
+    confirmed_true_keys: list[tuple[str, str]],
+    *,
+    evict_keys: list[tuple[str, str]] | None = None,
+    now: float | None = None,
+) -> None:
+    """Persist confirmed ``image_input=True`` verdicts and evict ``False`` keys."""
+    evict_encoded = {_encode_disk_key(key) for key in (evict_keys or ())}
+    if not confirmed_true_keys and not evict_encoded:
+        return
+    current = time.time() if now is None else now
+    existing = _load_disk_probe_cache(now=current)
+    changed = False
+    for encoded in evict_encoded:
+        if encoded in existing:
+            existing.pop(encoded, None)
+            changed = True
+    for key in confirmed_true_keys:
+        existing[_encode_disk_key(key)] = current
+        changed = True
+    if not changed:
+        return
+    payload = {
+        "version": _DISK_CACHE_VERSION,
+        "entries": {
+            encoded_key: {"supported": True, "updated_at": updated_at}
+            for encoded_key, updated_at in existing.items()
+        },
+    }
+    path = _disk_cache_path()
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        logger.debug("[ImageModalityWarmup] persist disk cache failed: %s", exc)
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _clear_disk_probe_cache() -> None:
+    """Remove persisted probe cache on model reconfiguration."""
+    try:
+        _disk_cache_path().unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("[ImageModalityWarmup] clear disk cache failed: %s", exc)
+
+
 def _build_probe_models(config_base: dict[str, Any]) -> list[Model]:
     """Build one Model per distinct probe cache key in ``models.defaults``.
 
@@ -239,7 +380,8 @@ def _build_probe_models(config_base: dict[str, Any]) -> list[Model]:
     probe then sends none of their request configuration. See
     :func:`_neutralize_contested_target`.
 
-    Entries that declare ``supports_vision`` in ``model_client_config`` are not
+    Entries that declare ``supports_vision`` in ``model_client_config`` or
+    match a ``vision`` understanding entry in ``multimodal.models`` are not
     probed at all. The declared verdict is written into the cache instead.
 
     Args:
@@ -248,11 +390,10 @@ def _build_probe_models(config_base: dict[str, Any]) -> list[Model]:
     Returns:
         The models to probe, in configuration order.
     """
+    multimodal_vision_keys = _multimodal_vision_keys(config_base)
     models: list[Model] = []
     for target in _enumerate_probe_targets(config_base).values():
-        # The declaration is read first. A declared target is never probed, so
-        # its request configuration is never sent and there is nothing to
-        # neutralize.
+        # The explicit declaration on models.defaults is read first.
         declared = _declared_image_support(target)
         if declared is not None:
             set_cached_image_support(target.key, declared)
@@ -260,6 +401,19 @@ def _build_probe_models(config_base: dict[str, Any]) -> list[Model]:
                 "[ImageModalityWarmup] %s image_input=%s (declared via supports_vision)",
                 _format_probe_key(target.key),
                 declared,
+            )
+            continue
+
+        # Fall back to multimodal.models vision declaration only when no
+        # contradictory supports_vision declarations exist on models.defaults.
+        if (
+            not target.declarations
+            and (target.key[0].rstrip("/"), target.key[1]) in multimodal_vision_keys
+        ):
+            set_cached_image_support(target.key, True)
+            logger.info(
+                "[ImageModalityWarmup] %s image_input=True (declared via multimodal.models)",
+                _format_probe_key(target.key),
             )
             continue
 
@@ -316,23 +470,60 @@ async def warm_image_modality_cache(
         return True if report_status else None
 
     logger.info("[ImageModalityWarmup] probing %d model(s) (%s)", len(models), reason)
+    deadline = time.monotonic() + _WARMUP_TOTAL_TIMEOUT_SECONDS
     try:
-        verdicts = await asyncio.wait_for(
-            asyncio.gather(
-                *(probe_image_support(model) for model in models),
-                return_exceptions=True,
-            ),
-            timeout=_WARMUP_TOTAL_TIMEOUT_SECONDS,
+        verdicts = list(
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(probe_image_support(model) for model in models),
+                    return_exceptions=True,
+                ),
+                timeout=_WARMUP_TOTAL_TIMEOUT_SECONDS,
+            )
         )
     except asyncio.TimeoutError:
         logger.warning(
             "[ImageModalityWarmup] probe round timed out after %.0fs (%s); "
-            "agents fall back to probing on demand",
+            "restoring cached verdicts where available",
             _WARMUP_TOTAL_TIMEOUT_SECONDS,
             reason,
         )
+        disk_cache = _load_disk_probe_cache()
+        for model in models:
+            key = probe_cache_key(model)
+            if key is not None and _encode_disk_key(key) in disk_cache:
+                set_cached_image_support(key, True)
+                logger.info(
+                    "[ImageModalityWarmup] %s image_input=True "
+                    "(restored from disk cache after round timeout)",
+                    _format_probe_key(key),
+                )
         return False if report_status else None
 
+    # Retry inconclusive (None) probes sequentially once after a short backoff
+    # so transient startup bursts / gateway jitter do not leave vision-capable
+    # models permanently image-blind for the entire process lifetime.
+    retry_indices = [idx for idx, verdict in enumerate(verdicts) if verdict is None]
+    if retry_indices and (deadline - time.monotonic()) > _PROBE_RETRY_DELAY_SECONDS:
+        await asyncio.sleep(_PROBE_RETRY_DELAY_SECONDS)
+        for idx in retry_indices:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.5:
+                break
+            try:
+                retried = await asyncio.wait_for(
+                    probe_image_support(models[idx]),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                retried = None
+            except Exception as exc:  # noqa: BLE001
+                retried = exc
+            verdicts[idx] = retried
+
+    disk_cache: dict[str, float] | None = None
+    confirmed_true_keys: list[tuple[str, str]] = []
+    confirmed_false_keys: list[tuple[str, str]] = []
     available = True
     for model, verdict in zip(models, verdicts):
         key = probe_cache_key(model)
@@ -345,13 +536,31 @@ async def warm_image_modality_cache(
                 verdict,
             )
             continue
+        if verdict is True and key is not None:
+            confirmed_true_keys.append(key)
+        elif verdict is False and key is not None:
+            confirmed_false_keys.append(key)
         if verdict is None:
+            if key is not None:
+                if disk_cache is None:
+                    disk_cache = _load_disk_probe_cache()
+                if _encode_disk_key(key) in disk_cache:
+                    set_cached_image_support(key, True)
+                    logger.info(
+                        "[ImageModalityWarmup] %s image_input=True "
+                        "(restored from disk cache after inconclusive probe)",
+                        label,
+                    )
+                    continue
             available = False
         logger.info(
             "[ImageModalityWarmup] %s image_input=%s (probed)",
             label,
             "unknown (not cached)" if verdict is None else verdict,
         )
+
+    if confirmed_true_keys or confirmed_false_keys:
+        _save_disk_probe_verdicts(confirmed_true_keys, evict_keys=confirmed_false_keys)
     return available if report_status else None
 
 
@@ -372,6 +581,7 @@ async def refresh_image_modality_cache(
         reason: Short tag for the log line.
     """
     reset_image_support_cache()
+    _clear_disk_probe_cache()
     await warm_image_modality_cache(config_base, reason=reason)
 
 

@@ -58,7 +58,7 @@ def _binding(owner: str = "operator-a", app_id: str = "app_cert") -> dict[str, s
 
 def _compile_single_submit_doc(namespace: str = "b" * 64) -> dict[str, Any]:
     teaching = Teaching(
-        version=2,
+        version=3,
         page_path="/staging/proofApply",
         controls={
             "c_1_1": RecordedControlHint(
@@ -69,7 +69,7 @@ def _compile_single_submit_doc(namespace: str = "b" * 64) -> dict[str, Any]:
                 textExact="提交",
             ),
         },
-        steps=[TeachingStep(kind="click", frame=1, control=1, control_ref="c_1_1")],
+        steps=[TeachingStep(kind="click", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
         gaps=[],
     )
     _, doc = compile_teaching_note(
@@ -597,6 +597,25 @@ def test_wal_crash_recovery_and_idempotent_resume_never_double_submits(tmp_path:
     assert runner2.snapshot_result(first["run_id"], ns)["status"] == "paused"
 
 
+@pytest.mark.parametrize("mode", ["dry_run", "execute"])
+def test_ambiguous_table_layout_blocks_before_any_row_action(tmp_path: Path, mode: str):
+    class AmbiguousTableDriver(SimulatedTableDriver):
+        def scan_table(self, _tab_id, payload):
+            return {"ok": False, "status": "scope_ambiguous", "rows": []}
+
+    ns = "b" * 64
+    doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(ns), ns, with_dialog=False)
+    driver = AmbiguousTableDriver([{"id": "B", "status": "待提交"}], page_size=10)
+    runner = UnifiedAutomationRunner(
+        driver=driver,
+        run_store=RunStateStore(tmp_path / "runs"),
+        sleep_fn=lambda _: None,
+    )
+    result = run_interpreter(runner, document=doc, namespace=ns, tab_id="tab_cert", execution_mode=mode)
+    assert result["stop_reason"] == "SCOPE_AMBIGUOUS"
+    assert driver.write_calls == 0
+
+
 def test_duplicate_row_key_collision_hard_blocks_with_zero_writes(tmp_path: Path):
     ns = "b" * 64
     doc = _upgrade_to_conditional_batch(_compile_single_submit_doc(ns), ns, with_dialog=False)
@@ -670,11 +689,11 @@ async def test_http_routes_revise_and_run_with_concurrency_and_csrf_guards(tmp_p
                     "scope": scope_hash,
                     "name": "批量提交测试",
                     "read_only": False,
-                    "version": 2,
+                    "version": 3,
                     "controls": {
                         "c_1_1": {"tag": "button", "role": "button", "accessibleName": "提交", "testId": "btn-submit"},
                     },
-                    "steps": [{"kind": "click", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                    "steps": [{"kind": "click", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"}],
                     "gaps": [],
                 },
             )

@@ -32,7 +32,12 @@ export type TaskContract = {
   detail_schema?: string;
 };
 
-type Verdict = { outcome: 'completed' | 'observed' | 'reply' | 'incomplete'; text: string; candidate?: TaskContract };
+type Verdict = {
+  outcome: 'completed' | 'observed' | 'reply' | 'incomplete';
+  text: string;
+  candidate?: TaskContract;
+  collections?: import('./collectionPresentation').ReceiptCollections;
+};
 type Context = {
   turnId?: string;
   digest?: string;
@@ -589,6 +594,10 @@ export function verificationSummary(raw: unknown, answer: string, requested?: Ta
   const candidate = raw.candidate;
   return {
     outcome: verified ? 'completed' : 'observed',
+    collections: {
+      sources: raw.sources.map((source) => ({ id: source.dataset_id, rows: source.rows })),
+      facts: raw.facts.map((fact) => fact.dataset_id),
+    },
     text: sections.join('\n\n'),
     candidate: !verified && validPlan(candidate) && matches(raw, candidate, ctx, raw.sources, raw.facts) ? candidate : undefined,
   };

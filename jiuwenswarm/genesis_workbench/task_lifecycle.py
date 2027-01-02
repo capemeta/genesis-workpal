@@ -16,6 +16,7 @@ from .runtime_execution import ExecutionSession, WorkbenchExecution
 from .task_drafts import DraftStore, Trial
 from .task_entries import Entry, entries, entry_key, favorites
 from .read_plan import ReadPlan
+from .reload_operations import update_request
 from .read_workflow import VERIFIER, goal_coverage
 from .task_planning import _unique, digest
 from .verification import StrictModel
@@ -240,11 +241,10 @@ class Lifecycle:
                 raise rejected()
             self.execution.authorize(session.session_id, session.instance_id)
             run_id = self.execution.data_run_id(session, request_id)
-            journal = json.loads(request_path.read_bytes(), object_pairs_hook=_unique)
-            if journal.get("turn_id") != turn_id or "run_id" in journal or "preview_digest" in journal:
-                raise rejected()
-            journal.update(run_id=run_id, preview_digest=digest(preview), plan_digest=requirements.plan_digest)
-            atomic(request_path, json.dumps(journal).encode())
+            with update_request(request_path, turn_id) as journal:
+                if "run_id" in journal or "preview_digest" in journal:
+                    raise rejected()
+                journal.update(run_id=run_id, preview_digest=digest(preview), plan_digest=requirements.plan_digest)
             ref = Reference(session=session.session_id, instance=session.instance_id, run=run_id,
                             sample=ticket["sample"], provider=ticket["provider"], ticket_digest=digest(ticket),
                             admitted_at=datetime.now(timezone.utc).isoformat())

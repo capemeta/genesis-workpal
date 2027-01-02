@@ -58,6 +58,8 @@ import {
 } from '../../features/teamDispatch/leaderHarness';
 import { supportsPlanMode } from '../../features/planMode/wireMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
+import { ensureSkillDisplayNamesHydrated } from '../../utils/skillDisplayHydrator';
+import { resolveSkillDisplayName } from './skillChipDisplay';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
 import { applyGoalArm, evaluateGoalArm } from '../../features/goalMode/goalModeGate';
 import { queueOrAddGoalObjectiveMessage } from '../../features/goalPendingObjectiveBubble';
@@ -1240,6 +1242,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const inputValue = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.inputValue ?? '');
   const evolutionStatus = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.evolutionStatus ?? null);
   const selectedSkills = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedSkills ?? EMPTY_SKILLS);
+  const skillDisplayNames = useSessionStore((s) => s.skillDisplayNames);
   const teamMembers = useSessionStore(
     (s) => s.runtimes[conversationId]?.teamMembers ?? EMPTY_TEAM_MEMBERS,
   ) as InputAreaTeamMember[];
@@ -1747,6 +1750,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         );
         setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
+        useSessionStore.getState().registerSkillDisplayNames(skillData.skills ?? []);
       })
       .catch((error) => {
         if (!cancelled) console.error('Failed to load slash command catalog:', error);
@@ -2999,29 +3003,38 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
   }, [conversationId, extractPlainText]);
 
-  /** 从 contenteditable 提取富文本（chip 转成 {{skill:名称}} 标记，保留位置用于气泡交织渲染） */
+  /** 从 contenteditable 递归提取富文本（chip 转成 {{skill:名称}} 标记，保留位置用于气泡交织渲染） */
   const extractRichContent = useCallback((): string => {
     const el = inputRef.current;
     if (!el) return '';
-    let text = '';
-    el.childNodes.forEach((node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        text += node.textContent || '';
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const elem = node as HTMLElement;
-        if (elem.getAttribute('contenteditable') === 'false' && elem.dataset.slashCommand) {
-          text += `/${elem.dataset.slashCommand}`;
-        } else if (elem.getAttribute('contenteditable') === 'false' && elem.hasAttribute('data-skill')) {
-          text += `{{skill:${elem.getAttribute('data-skill')}}}`;
-        } else if (elem.getAttribute('contenteditable') === 'false' && elem.dataset.composerToken) {
-          const prefix = elem.dataset.composerToken === 'role' ? '$' : '@';
-          text += `${prefix}${elem.dataset.value || elem.textContent || ''}`;
-        } else {
-          text += elem.textContent || '';
+    const walk = (container: Node): string => {
+      let out = '';
+      container.childNodes.forEach((node, idx) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          out += node.textContent || '';
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const elem = node as HTMLElement;
+          if (elem.tagName === 'BR') {
+            out += '\n';
+          } else if (elem.getAttribute('contenteditable') === 'false' && elem.dataset.slashCommand) {
+            out += `/${elem.dataset.slashCommand}`;
+          } else if (elem.getAttribute('contenteditable') === 'false' && elem.hasAttribute('data-skill')) {
+            out += `{{skill:${elem.getAttribute('data-skill')}}}`;
+          } else if (elem.getAttribute('contenteditable') === 'false' && elem.dataset.composerToken) {
+            const prefix = elem.dataset.composerToken === 'role' ? '$' : '@';
+            out += `${prefix}${elem.dataset.value || elem.textContent || ''}`;
+          } else {
+            const isBlock = elem.tagName === 'DIV' || elem.tagName === 'P';
+            if (isBlock && idx > 0 && out.length > 0 && !out.endsWith('\n')) {
+              out += '\n';
+            }
+            out += walk(elem);
+          }
         }
-      }
-    });
-    return text.replace(/\u200B/g, '');
+      });
+      return out;
+    };
+    return walk(el).replace(/\u200B/g, '');
   }, []);
 
   const runGoalSlashAction = useCallback(
@@ -4059,15 +4072,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       // 删除选中的内容（如有）
       range.deleteContents();
 
-      // 创建 chip 节点
+      // 创建 chip 节点（data-skill 保留规范名供发送与协议路由，展示文本优先显示中文 display_name）
+      const chipLabel = useSessionStore.getState().skillDisplayNames?.[skillName] || skillName;
       const chip = document.createElement('span');
       chip.className = 'chat-input-chip-inline';
       chip.setAttribute('contenteditable', 'false');
       chip.setAttribute('data-skill', skillName);
-      chip.innerHTML = `
-      <span class="chat-input-chip-inline__icon" aria-hidden="true"></span>
-      <span class="chat-input-chip-inline__label">${skillName}</span>
-    `;
+      chip.setAttribute('title', chipLabel !== skillName ? `${chipLabel} (${skillName})` : skillName);
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'chat-input-chip-inline__icon';
+      iconSpan.setAttribute('aria-hidden', 'true');
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'chat-input-chip-inline__label';
+      labelSpan.textContent = chipLabel;
+      chip.append(iconSpan, labelSpan);
       // 删除按钮（覆盖在 icon 位置，悬浮时替换闪电）
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
@@ -4086,12 +4104,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
       });
       // 把 remove 按钮插入到 icon 容器内（覆盖闪电位置）
-      const iconEl = chip.querySelector('.chat-input-chip-inline__icon');
-      if (iconEl) {
-        iconEl.appendChild(removeBtn);
-      } else {
-        chip.appendChild(removeBtn);
-      }
+      iconSpan.appendChild(removeBtn);
 
       // 插入 chip
       range.insertNode(chip);
@@ -4237,6 +4250,28 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       if (!existing.has(skill)) insertSkillChip(skill);
     });
   }, [activeSessionId, insertSkillChip, selectedSkills]);
+
+  // 当已插入技能 chip 时按需拉取 display_name 映射，并在映射就绪后刷新 DOM 中已有 chip 的中文标签。
+  useEffect(() => {
+    if (selectedSkills.length > 0) {
+      ensureSkillDisplayNamesHydrated();
+    }
+    const el = inputRef.current;
+    if (!el) return;
+    el.querySelectorAll<HTMLElement>('[data-skill]').forEach((chip) => {
+      const slug = chip.getAttribute('data-skill');
+      if (!slug) return;
+      const label = resolveSkillDisplayName(slug, skillDisplayNames);
+      const labelEl = chip.querySelector('.chat-input-chip-inline__label');
+      if (labelEl && labelEl.textContent !== label) {
+        labelEl.textContent = label;
+      }
+      const nextTitle = label !== slug ? `${label} (${slug})` : slug;
+      if (chip.getAttribute('title') !== nextTitle) {
+        chip.setAttribute('title', nextTitle);
+      }
+    });
+  }, [selectedSkills, skillDisplayNames]);
 
   // const handleVoiceStart = useCallback(() => {
   //   if (isListening) return;

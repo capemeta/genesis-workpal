@@ -253,6 +253,7 @@ def test_g2_04_unknown_write_suppresses_heal_card_in_status_and_projection(tmp_p
         "schema_version": 2,
         "app_ref": "local_app",
         "purpose": "automation",
+        "recording_contract": 2,
         "scope": {"filters": "explicit_only", "time_zone": "Asia/Shanghai"},
         "inputs": {},
         "policy": {"risk_tier": "write_batch", "max_pages": 1, "max_rows": 10, "max_heals_per_run": 3, "enable_execution_mask": False},

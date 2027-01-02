@@ -16,6 +16,7 @@ function formatReviewReason(
     case 'incomplete_turn':
       return t('workbenchReview.reason.incompleteTurn');
     case 'partial_coverage':
+      if (!partialCoverage) return t('workbenchCollection.partialUnknownRows');
       if (partialCoverage && partialCoverage.expectedRows != null) {
         return t('workbenchReview.reason.partialCoverageTotal', {
           captured: partialCoverage.capturedRows,
@@ -23,7 +24,7 @@ function formatReviewReason(
         });
       }
       return t('workbenchReview.reason.partialCoverage', {
-        captured: partialCoverage?.capturedRows ?? 0,
+        captured: partialCoverage.capturedRows,
       });
     case 'visual_extract':
       return t('workbenchReview.reason.visualExtract');

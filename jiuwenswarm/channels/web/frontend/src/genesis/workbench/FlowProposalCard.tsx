@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowRight, ArrowUpRight, CheckCircle2, Play, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, ListChecks, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
 import type { WorkbenchFlowProposal } from './types';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
-import { automationStopReason, executeCallableFlowProposal, type CallableFlowProposalExecResult } from './workbenchApi';
+import { previewCallableFlowProposal } from './workbenchApi';
+import { proposalPreview, TRIAL_LIMIT } from './proposalPreview';
 
 export function FlowProposalCard({
   proposal,
@@ -11,6 +12,7 @@ export function FlowProposalCard({
   agentId,
   mode,
   disabled,
+  historical = false,
   expectedOrigin,
 }: {
   proposal: WorkbenchFlowProposal;
@@ -18,42 +20,56 @@ export function FlowProposalCard({
   agentId: string;
   mode: 'read_only' | 'guided_auto';
   disabled: boolean;
+  historical?: boolean;
   expectedOrigin?: string;
 }) {
   const { t } = useTranslation();
-  const [runningMode, setRunningMode] = useState<'sample_trial' | 'execute' | null>(null);
-  const [result, setResult] = useState<CallableFlowProposalExecResult | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<ReturnType<typeof proposalPreview>>(null);
+  const [error, setError] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
   const isBatch = proposal.mode === 'batch_from_dataset';
-  const busy = disabled || runningMode !== null;
-
-  const runProposal = async (executionMode: 'sample_trial' | 'execute') => {
-    if (busy || !sessionId) return;
-    setRunningMode(executionMode);
-    setErrorMsg(null);
+  const busy = disabled || checking;
+  const legacy = proposal.available_actions === undefined && proposal.execution_blocker === undefined;
+  const supportsCheck = legacy || (proposal.execution_blocker === 'preview_only' &&
+    Array.isArray(proposal.available_actions) && proposal.available_actions.includes('check_mapping'));
+  const canCheck = supportsCheck && !historical && mode === 'guided_auto' && !!sessionId && !!agentId && !!expectedOrigin;
+  const target = result?.target?.agent_id === agentId ? result?.target : undefined;
+  const checkMapping = async () => {
+    if (busy || !canCheck || pending.current || mode !== 'guided_auto') return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setChecking(true);
+    setResult(null);
+    setError(false);
     try {
-      const res = await executeCallableFlowProposal({
+      const receipt = await previewCallableFlowProposal({
         wb_session_id: sessionId,
         proposal_id: proposal.proposal_id,
         agent_id: agentId,
         mode,
-        execution_mode: executionMode,
-        sample_limit: 3,
+        sample_limit: TRIAL_LIMIT,
         tab_id: proposal.tab_id,
         expected_origin: expectedOrigin,
-      });
-      setResult(res);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('workbenchProposal.execFailed'));
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      const preview = proposalPreview(receipt, proposal);
+      setResult(preview);
+      setError(!preview);
+    } catch {
+      if (!controller.signal.aborted) setError(true);
     } finally {
-      setRunningMode(null);
+      pending.current = null;
+      if (!controller.signal.aborted) setChecking(false);
     }
   };
 
   return (
     <section
       className="gwb-flow-proposal"
+      aria-busy={checking}
       data-testid={`workbench-flow-proposal-${proposal.proposal_id}`}
     >
       <header className="gwb-flow-proposal__head">
@@ -133,96 +149,56 @@ export function FlowProposalCard({
         <span>{t('workbenchProposal.guardNote')}</span>
       </div>
 
-      <div className="gwb-flow-proposal__actions">
-        {isBatch ? (
-          <>
-            <button
-              type="button"
-              className="gwb-btn-secondary gwb-btn-sm"
-              disabled={busy}
-              data-testid={`workbench-proposal-trial-${proposal.proposal_id}`}
-              onClick={() => void runProposal('sample_trial')}
-            >
-              <Play size={11.5} aria-hidden="true" />
-              <span>
-                {runningMode === 'sample_trial'
-                  ? t('workbenchProposal.running')
-                  : t('workbenchProposal.trialFirst3')}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="gwb-btn-primary gwb-btn-sm"
-              disabled={busy}
-              data-testid={`workbench-proposal-exec-${proposal.proposal_id}`}
-              onClick={() => void runProposal('execute')}
-            >
-              <Play size={11.5} aria-hidden="true" />
-              <span>
-                {runningMode === 'execute'
-                  ? t('workbenchProposal.running')
-                  : t('workbenchProposal.confirmBatch', { count: proposal.source_row_count })}
-              </span>
-            </button>
-          </>
-        ) : (
+      {canCheck ? (
+        <div className="gwb-flow-proposal__actions">
           <button
             type="button"
             className="gwb-btn-primary gwb-btn-sm"
             disabled={busy}
-            data-testid={`workbench-proposal-exec-${proposal.proposal_id}`}
-            onClick={() => void runProposal('execute')}
+            data-testid={`workbench-proposal-check-${proposal.proposal_id}`}
+            aria-busy={checking}
+            onClick={() => void checkMapping()}
           >
-            <Play size={11.5} aria-hidden="true" />
-            <span>
-              {runningMode === 'execute'
-                ? t('workbenchProposal.running')
-                : t('workbenchProposal.confirmSingle')}
-            </span>
+            <ListChecks size={13} aria-hidden="true" />
+            {t(checking ? 'workbenchProposal.checking' : 'workbenchProposal.checkMapping')}
           </button>
-        )}
-        <button
-          type="button"
-          className="gwb-portal-jump-btn"
-          disabled={runningMode !== null}
-          onClick={() => dispatchOpenWorkflowsStudio({ appId: proposal.app_id, taskId: proposal.task_id })}
-        >
-          <Workflow size={12} className="gwb-portal-jump-btn__icon" aria-hidden="true" />
-          <span>{t('workbenchSkills.openStudio')}</span>
-          <ArrowUpRight size={12} strokeWidth={2.2} className="gwb-portal-jump-btn__arrow" aria-hidden="true" />
-        </button>
-      </div>
-
-      {errorMsg ? (
-        <div className="gwb-automation-row__status is-warn" role="alert">
-          <span>{errorMsg}</span>
+          {target && (
+            <button
+              type="button"
+              className="gwb-portal-jump-btn"
+              disabled={busy}
+              onClick={() => dispatchOpenWorkflowsStudio({ appId: target.app_id, proposalTarget: target })}
+            >
+              <Workflow size={12} className="gwb-portal-jump-btn__icon" aria-hidden="true" />
+              {t('workbenchProposal.locateDraft')}
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </button>
+          )}
         </div>
-      ) : null}
+      ) : (
+        <small>{t(historical ? 'workbenchProposal.history' :
+          mode === 'read_only' ? 'workbenchProposal.readOnly' : 'workbenchProposal.reselect')}</small>
+      )}
 
-      {result ? (
+      {error && <div role="alert">{t('workbenchProposal.checkFailed')}</div>}
+      {result && (
         <div
-          className={`gwb-automation-row__status ${result.ok && result.status === 'completed' ? 'is-ok' : 'is-warn'}`}
+          className="gwb-flow-proposal__report"
           role="status"
           data-testid={`workbench-proposal-result-${proposal.proposal_id}`}
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            {result.ok && result.status === 'completed' ? <CheckCircle2 size={13} aria-hidden="true" /> : null}
-            {result.waiting_human
-              ? result.human_instruction || t('workbenchSkills.quickRunWaitingHuman')
-              : result.ok && result.status === 'completed'
-                ? t('workbenchProposal.execDone', {
-                    succeeded: result.succeeded_rows,
-                    total: result.processed_rows,
-                  })
-                : t('workbenchProposal.execRestricted', {
-                    succeeded: result.succeeded_rows,
-                    failed: result.failed_rows,
-                    notStarted: result.not_started ?? Math.max(0, result.total_rows - result.processed_rows),
-                    reason: automationStopReason(result.stop_reason || result.status || 'WORKBENCH_WRITE_CONFIRMATION_REQUIRED'),
-                  })}
-          </span>
+          <strong>{t(result.failed ? 'workbenchProposal.missing' : 'workbenchProposal.requiredPresent')}</strong>
+          <div>{t('workbenchProposal.coverage', { total: result.total, failed: result.failed })}</div>
+          {isBatch && <div>{t('workbenchProposal.trialScope', { rows: result.trial })}</div>}
+          {result.missing.length > 0 && <div>{t('workbenchProposal.fields', { fields: result.missing.join(', ') })}</div>}
+          {isBatch && result.failed > 0 && (
+            <div>{t(result.truncated ? 'workbenchProposal.firstRows' : 'workbenchProposal.rows',
+              { rows: result.indices.join(', '), shown: result.indices.length })}</div>
+          )}
+          {result.failed > 0 && <div>{t('workbenchProposal.correct')}</div>}
+          {!target && <div>{t('workbenchProposal.reselect')}</div>}
         </div>
-      ) : null}
+      )}
     </section>
   );
 }

@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { getGenesisProviderIconUrl } from '../../components/ModelProviderIcon';
 import { GENESIS_LOGO_URL } from '../brandConfig';
 import { useGenesisAuthStore } from '../auth/useGenesisAuthStore';
-import { notifyGovernanceRefreshNeeded } from '../governance/governanceStatus';
+import { notifyGovernanceRefreshNeeded, useGovernanceStatus } from '../governance/governanceStatus';
 import { isGenesisPersonalModel, type GenesisEnterpriseModel } from './genesisModelsApi';
 import { useGenesisModelsStore } from './useGenesisModelsStore';
 import './GenesisOrgModelsSection.css';
@@ -44,6 +44,7 @@ export function GenesisOrgModelsSection({
   actionsDisabled?: boolean;
 }) {
   const { t } = useTranslation();
+  const governanceStatus = useGovernanceStatus();
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const session = useGenesisAuthStore((s) => s.session);
   const studioWebUrl = useGenesisAuthStore((s) => s.config?.studio_web_url ?? '');
@@ -240,7 +241,22 @@ export function GenesisOrgModelsSection({
             </div>
           </header>
 
-          {error ? (
+          {error &&
+          error.code === 'GOVERNANCE_HANDSHAKING' &&
+          models.length === 0 &&
+          !governanceStatus.actionRequired ? (
+            <div className="genesis-org-models__empty" role="status" data-testid="genesis-org-models-handshaking">
+              <Loader2 size={16} className="genesis-auth-spin" aria-hidden />
+              <span>{error.message}</span>
+            </div>
+          ) : null}
+
+          {error &&
+          !(
+            error.code === 'GOVERNANCE_HANDSHAKING' &&
+            models.length === 0 &&
+            !governanceStatus.actionRequired
+          ) ? (
             <div className="genesis-org-models__alert" role="alert" data-testid="genesis-org-models-error">
               <AlertCircle size={16} className="genesis-org-models__alert-icon" aria-hidden />
               <div className="genesis-org-models__alert-copy">
@@ -248,13 +264,28 @@ export function GenesisOrgModelsSection({
                 {error.hint ? <p>{error.hint}</p> : null}
               </div>
               <div className="genesis-org-models__alert-actions">
-                {error.code === 'GATEWAY_UNAUTHORIZED' ? (
+                {error.code === 'GATEWAY_UNAUTHORIZED' ||
+                error.code === 'GOVERNANCE_REAUTH_REQUIRED' ||
+                error.code === 'SESSION_EXPIRED' ||
+                governanceStatus.actionRequired === 'reauth_required' ? (
                   <button
                     type="button"
                     className="genesis-org-models__chip-btn genesis-org-models__chip-btn--primary"
                     onClick={() => openLoginDialog('login')}
+                    data-testid="genesis-org-models-relogin-btn"
                   >
                     {t('genesis.models.relogin')}
+                  </button>
+                ) : null}
+                {error.code === 'GOVERNANCE_NOTICE_REQUIRED' ||
+                governanceStatus.actionRequired === 'notice_required' ? (
+                  <button
+                    type="button"
+                    className="genesis-org-models__chip-btn genesis-org-models__chip-btn--primary"
+                    onClick={() => notifyGovernanceRefreshNeeded()}
+                    data-testid="genesis-org-models-notice-btn"
+                  >
+                    {t('genesis.models.reviewGovernanceNotice')}
                   </button>
                 ) : null}
                 <button
@@ -265,14 +296,16 @@ export function GenesisOrgModelsSection({
                   <ServerCog size={12} aria-hidden />
                   <span>{t('genesis.auth.serverConfigShort')}</span>
                 </button>
-                <button
-                  type="button"
-                  className="genesis-org-models__chip-btn"
-                  onClick={() => void handleSync()}
-                  disabled={syncing}
-                >
-                  {t('genesis.auth.retry')}
-                </button>
+                {error.code !== 'GOVERNANCE_REAUTH_REQUIRED' ? (
+                  <button
+                    type="button"
+                    className="genesis-org-models__chip-btn"
+                    onClick={() => void handleSync()}
+                    disabled={syncing}
+                  >
+                    {t('genesis.auth.retry')}
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : null}

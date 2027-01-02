@@ -977,6 +977,12 @@ interface SessionState {
   clearTeamConnectionPresentation: (sessionId: string, memberId?: string, preserveUnavailable?: boolean) => void;
   setTeamLeaderMemberIds: (sessionId: string, memberIds: string[]) => void;
   addTeamLeaderMemberId: (sessionId: string, memberId: string) => void;
+  /** 技能 canonical name -> 展示名映射（由 skills.list 填充，供输入栏与消息气泡统一展示中文名） */
+  skillDisplayNames: Record<string, string>;
+  skillDisplayNamesHydrated: boolean;
+  registerSkillDisplayNames: (
+    skills: ReadonlyArray<{ name?: unknown; display_name?: unknown }>,
+  ) => void;
   /** 输入栏已选技能：追加（去重） */
   addSelectedSkill: (sessionId: string, skill: string) => void;
   /** 输入栏已选技能：移除指定项 */
@@ -1109,6 +1115,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   swarmflowGate: null,
   // 企业 default_enabled 的全局镜像：true 时欢迎页 runtime 创建即开（见上）。
   swarmflowDefaultEnabled: false,
+  skillDisplayNames: {},
+  skillDisplayNamesHydrated: false,
 
   runtimes: {},
 
@@ -1835,6 +1843,27 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...state.runtimes,
           [sessionId]: { ...runtime, teamLeaderMemberIds: [...runtime.teamLeaderMemberIds, normalized] },
         },
+      };
+    });
+  },
+
+  registerSkillDisplayNames: (skills) => {
+    set((state) => {
+      let changed = !state.skillDisplayNamesHydrated;
+      const next = { ...state.skillDisplayNames };
+      for (const item of skills) {
+        const name = typeof item?.name === 'string' ? item.name.trim() : '';
+        const displayName = typeof item?.display_name === 'string' ? item.display_name.trim() : '';
+        if (!name || !displayName) continue;
+        if (next[name] !== displayName) {
+          next[name] = displayName;
+          changed = true;
+        }
+      }
+      if (!changed) return state;
+      return {
+        skillDisplayNames: next,
+        skillDisplayNamesHydrated: true,
       };
     });
   },

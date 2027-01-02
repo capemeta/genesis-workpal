@@ -128,8 +128,10 @@ export function SkillPickerPanel({
         { with_installed: true },
         { timeoutMs: 30_000 },
       );
-      setSkills(data.skills || []);
+      const nextSkills = data.skills || [];
+      setSkills(nextSkills);
       setPlugins(data.plugins || []);
+      useSessionStore.getState().registerSkillDisplayNames(nextSkills);
     } catch (err) {
       console.error('Failed to load installed skills:', err);
       setErrorMessage(t('skills.listError'));

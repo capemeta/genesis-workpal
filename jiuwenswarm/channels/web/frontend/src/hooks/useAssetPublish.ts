@@ -5,6 +5,7 @@ import { assetPublishApi } from '../services/assetPublishApi';
 import {
   createCommitAttempt,
   publishTimestamp,
+  isPrivateHubUrl,
   isSubmissionLocked,
   shouldPollPublish,
   canRetrySkillPack,
@@ -94,15 +95,17 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
   const refresh = useCallback(async () => {
     const version = generation.current;
     try {
+      let activeHubUrl = description?.hub_url || '';
       if (!description || !description.can_publish) {
         const next = await assetPublishApi.describe(reference);
         if (!current(version)) return;
         setDescription(next);
+        activeHubUrl = next.hub_url || '';
         if (!edited.current) {
           setMetadata(normalizePublishMetadata(reference, { ...emptyMetadata, ...next.defaults }));
         }
       }
-      if (!getStoredOAuthToken()) {
+      if (!getStoredOAuthToken() && !isPrivateHubUrl(activeHubUrl)) {
         setError('');
         return;
       }
@@ -305,10 +308,8 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
       }
     }
   };
-  const hubUrl = description?.hub_url || '';
   // 私有 Hub（企业自建网关）不要求 GitCode 登录，提交身份由启元账号令牌承载
-  const isPrivateHub =
-    !!hubUrl && !hubUrl.includes('swarmskills.openjiuwen.com') && !hubUrl.includes('agentichub.openjiuwen.com');
+  const isPrivateHub = isPrivateHubUrl(description?.hub_url);
   return {
     metadata,
     edit,

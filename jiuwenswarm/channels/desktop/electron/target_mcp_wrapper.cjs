@@ -14,6 +14,7 @@ const readline = require('node:readline');
 const { createRequire } = require('node:module');
 // Menu-navigation browser primitives live in their own module (design D-20261224-0905).
 const workbenchNav = require('./workbench_nav/index.cjs');
+const { inspectAuthentication } = require('./workbench_handoff.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 
 const BLOCKED_TOOLS = new Set([
@@ -42,7 +43,11 @@ const WORKBENCH_READ_ONLY_TOOLS = new Set([
 ]);
 
 // No production view can currently prove it is safe to discard and reload.
-const DISABLED_RELOAD_TOOLS = new Set(['workbench_prepare_reload', 'workbench_reload_current_page']);
+const DISABLED_RELOAD_TOOLS = new Set([
+  'workbench_prepare_reload',
+  'workbench_reload_current_page',
+  'workbench_close_reload',
+]);
 
 const WORKBENCH_SCOPED_ONLY_TOOLS = new Set([
   'workbench_nav_scan',
@@ -94,6 +99,13 @@ const OFFSET_PARAM_KEYS = new Set([
 ]);
 const HIGH_RISK_QUERY_KEY_RE = /^(?:del|delete|remove|drop|destroy|purge|approve|reject|audit_?pass|pay|payment|transfer|submit|commit|save|update|insert|create|modify|edit|cancel|void|revoke|reset|logout|signout|login|auth|token|csrf|nonce|sig|signature|op|act|action|cmd|command|do|method|func|function|exec|run|redirect|return_?url|callback|next_?url|goto_?url|download|export)$/i;
 const HIGH_RISK_SCRIPT_RE = /(?:delete|remove|drop|destroy|purge|approve|reject|pay|checkout|transfer|cancel|void|revoke|logout|signout|commit|save|update|insert|create|submit(?:order|pay|approve|delete|form)|删除|彻底删除|审批通过|批准|驳回|支付|付款|打款|转账|作废|注销|归档并关闭|确认报送)/i;
+const observation = require('./workbench_observation.cjs');
+const sourceBinding = require('./workbench_source.cjs');
+const observedPost = require('./workbench_observed_post.cjs');
+const postTracker = observedPost.createObservedPostTracker({
+  parseJson: parseSnapshotJson, canonical: canonicalRow,
+  positions: ALLOWED_PAGE_PARAM_KEYS, offsets: OFFSET_PARAM_KEYS, sizes: PAGE_SIZE_PARAM_KEYS, secret: SECRET_JSON_KEY_RE,
+});
 const MAX_RING_ENTRIES = 30;
 const MAX_RING_SINGLE_BYTES = 2 * 1024 * 1024;
 const MAX_RING_TOTAL_BYTES = 16 * 1024 * 1024;
@@ -661,6 +673,20 @@ function createNetworkRingCollector(allowedOrigins = null) {
   const queryStateByTarget = new Map();
   const docGenByTarget = new Map();
   const requestKey = url => createHash('sha256').update(url).digest('hex');
+  // Extra invalidation only. Never use this fingerprint to prove page continuity or replayability.
+  const requestScope = (request, method, url, start) => {
+    const query = new URL(url).search.slice(1).split('&');
+    if (method === 'POST') {
+      const body = request.postData?.();
+      return body && body.length <= 16384 ? requestKey(JSON.stringify([query, body])) : `unknown:${start}`;
+    }
+    const positions = query.filter(segment => /^(?:page|pageNum|pageNo|pageIndex|offset|skip)=\d+$/i.test(segment));
+    if (positions.length === 1) {
+      const pos = query.indexOf(positions[0]);
+      query[pos] = query[pos].split('=')[0] + '=';
+    }
+    return requestKey(JSON.stringify(query));
+  };
   const NONCE_KEYS = new Set(['_', '_t', 't', 'ts', 'timestamp', 'nocache', 'cachebust', '_csrf', 'csrf', 'nonce', 'rnd', 'rand']);
   const PAGE_KEYS = new Set(['page', 'pagenum', 'pageno', 'pageindex', 'current', 'currentpage', 'p', 'pagesize', 'limit', 'per_page', 'perpage', 'size', 'rows', 'offset', 'skip', 'cursor', 'after', 'next_cursor', 'nextcursor']);
   const SORT_KEYS = new Set(['sort', 'sortby', 'sort_by', 'orderby', 'order_by', 'order', 'dir', 'direction', 'asc', 'desc']);
@@ -704,6 +730,7 @@ function createNetworkRingCollector(allowedOrigins = null) {
   let seq = 1;
   let startSeqCounter = 1;
   let writeSeq = 1;
+  const observations = new Map();
 
   const pushEntry = (targetKey, record) => {
     if (!ringsByTarget.has(targetKey)) ringsByTarget.set(targetKey, []);
@@ -716,12 +743,51 @@ function createNetworkRingCollector(allowedOrigins = null) {
     while (ring.length > MAX_RING_ENTRIES || totalBytes > MAX_RING_TOTAL_BYTES) {
       const dropped = ring.shift();
       if (!dropped) break;
+      observations.get(targetKey)?.lost(dropped.startSeq);
       totalBytes -= Number(dropped.sizeBytes || 0);
     }
   };
 
+  let suspended = false;
+  const suspend = () => {
+    suspended = true;
+    for (const state of observations.values()) state.retire();
+    observations.clear();
+    ringsByTarget.clear();
+    startsByTarget.clear();
+    docGenByTarget.clear();
+    queryStateByTarget.clear();
+    writeRequestsByTarget.clear();
+  };
+
   const attachPage = (page, targetKey) => {
     if (!page || typeof page.on !== 'function') return;
+    const state = new observation.PageObservation(page);
+    const active = () => !suspended && observations.get(targetKey) === state;
+    observations.get(targetKey)?.retire();
+    const handlers = new Map();
+    const on = (name, handler) => {
+      handlers.set(name, handler);
+      page.on(name, handler);
+    };
+    state.retire = () => {
+      retireBoundStream(page, state.bindingId);
+      state.reset();
+      for (const [name, handler] of handlers) page.off?.(name, handler);
+      handlers.clear();
+    };
+    observations.set(targetKey, state);
+    ringsByTarget.delete(targetKey);
+    on('close', () => {
+      if (!active()) return;
+      state.retire();
+      observations.delete(targetKey);
+      ringsByTarget.delete(targetKey);
+      queryStateByTarget.delete(targetKey);
+      docGenByTarget.delete(targetKey);
+      startsByTarget.delete(targetKey);
+      writeRequestsByTarget.delete(targetKey);
+    });
     let generation = 0;
     let pendingReads = 0;
     const requestPages = new WeakMap();
@@ -729,8 +795,10 @@ function createNetworkRingCollector(allowedOrigins = null) {
     startsByTarget.set(targetKey, starts);
     docGenByTarget.set(targetKey, generation);
     queryStateByTarget.set(targetKey, { queryGeneration: 1, byPath: new Map() });
-    page.on('framenavigated', frame => {
-      if (page.mainFrame?.() !== frame) return;
+    on('framenavigated', frame => {
+      if (!active() || page.mainFrame?.() !== frame) return;
+      retireBoundStream(page, state.bindingId);
+      state.reset();
       generation += 1;
       docGenByTarget.set(targetKey, generation);
       const prevQ = queryStateByTarget.get(targetKey);
@@ -738,8 +806,11 @@ function createNetworkRingCollector(allowedOrigins = null) {
       ringsByTarget.delete(targetKey);
       starts.clear();
     });
-    page.on('request', request => {
+    on('request', request => {
+      if (!active()) return;
       let root = false;
+      let observedRoot = false;
+      let post = null;
       const myStartSeq = startSeqCounter++;
       let qMeta = { apiPath: '', scopeDigest: '', sortSig: '', pagePos: '' };
       let reqQueryGen = queryStateByTarget.get(targetKey)?.queryGeneration || 1;
@@ -753,29 +824,47 @@ function createNetworkRingCollector(allowedOrigins = null) {
           if (list.length > 64) list.shift();
         }
         root = !!page.mainFrame?.() && request.frame?.() === page.mainFrame();
+        const resource = request.resourceType?.();
+        observedRoot = root && (!resource || resource === 'fetch' || resource === 'xhr') &&
+          ['GET', 'POST'].includes(method) && new URL(reqUrl).origin === new URL(page.url()).origin;
+        if (observedRoot) state.begin(myStartSeq);
         if (root && request.url) {
           const key = requestKey(request.url());
           if (starts.has(key)) starts.set(key, 2);
           else if (starts.size < 4096) starts.set(key, 1);
         }
-        if (reqUrl && (!allowedOrigins || isWorkbenchUrlAllowed(reqUrl, allowedOrigins))) {
+        if (root && (!resource || ['fetch', 'xhr'].includes(resource)) && reqUrl &&
+            (!allowedOrigins || isWorkbenchUrlAllowed(reqUrl, allowedOrigins))) {
           qMeta = computeQueryMeta(reqUrl);
           const qs = queryStateByTarget.get(targetKey);
           if (qs && qMeta.apiPath) {
             const pathSig = `${method}:${new URL(reqUrl).origin}${qMeta.apiPath}`;
-            const prevScope = qs.byPath.get(pathSig)?.scope;
-            const curScope = `${qMeta.scopeDigest}|${qMeta.sortSig}`;
-            if (prevScope && prevScope !== curScope) {
+            const previous = qs.byPath.get(pathSig);
+            if (observedRoot && method === 'POST') {
+              post = postTracker.begin(request, reqUrl, myStartSeq, previous?.post);
+            }
+            const fingerprint = post?.scope || requestScope(request, method, reqUrl, myStartSeq);
+            const curScope = `${qMeta.scopeDigest}|${qMeta.sortSig}|${fingerprint}`;
+            const continuous = previous?.scope === curScope && !post?.first;
+            if (previous && !continuous) {
               // Filter or sort changed for this endpoint -> advance queryGeneration (page-turn alone keeps same gen!)
               qs.queryGeneration += 1;
             }
-            if (qs.byPath.size > 256 && !qs.byPath.has(pathSig)) qs.byPath.clear();
-            reqQueryGen = prevScope === curScope ? qs.byPath.get(pathSig).generation : qs.queryGeneration;
-            qs.byPath.set(pathSig, { scope: curScope, startSeq: myStartSeq, generation: reqQueryGen });
+            if (qs.byPath.size >= 256 && !qs.byPath.has(pathSig)) {
+              qs.byPath.clear();
+              state.lost();
+            }
+            reqQueryGen = continuous ? previous.generation : qs.queryGeneration;
+            qs.byPath.set(pathSig, { scope: curScope, startSeq: myStartSeq, generation: reqQueryGen, post });
           }
         }
-      } catch { /* Unattributed requests cannot prove a workflow condition. */ }
+      } catch {
+        state.lost();
+        if (observedRoot) queryStateByTarget.get(targetKey)?.byPath.clear();
+      }
       requestPages.set(request, {
+        post,
+        observedRoot,
         generation,
         queryGeneration: reqQueryGen,
         startSeq: myStartSeq,
@@ -787,11 +876,21 @@ function createNetworkRingCollector(allowedOrigins = null) {
         pagePosition: qMeta.pagePos,
       });
     });
-    page.on('response', async response => {
+    on('requestfailed', request => {
+      const doc = requestPages.get(request);
+      if (active() && doc?.generation === generation && doc.observedRoot) {
+        doc.failed = true;
+        state.finish(doc.startSeq, false);
+      }
+    });
+    on('response', async response => {
+      if (!active()) return;
+      let document;
+      let accepted = false;
       try {
         const fullUrl = String(response.url?.() || '');
         const req = response.request ? response.request() : null;
-        const document = req && requestPages.get(req);
+        document = req && requestPages.get(req);
         const responseGeneration = generation;
         if (document && document.generation !== responseGeneration) return;
         if (allowedOrigins && !isWorkbenchUrlAllowed(fullUrl, allowedOrigins)) return;
@@ -810,7 +909,7 @@ function createNetworkRingCollector(allowedOrigins = null) {
         } finally {
           pendingReads--;
         }
-        if (generation !== responseGeneration) return;
+        if (!active() || document?.failed || generation !== responseGeneration || !Number.isSafeInteger(seq)) return;
         if (!text || Buffer.byteLength(text, 'utf8') > MAX_RING_SINGLE_BYTES) return;
         // Chromium CDP already decodes declared charset (including GBK/GB18030) to UTF-8 and inserts U+FFFD on corruption.
         const parsed = parseSnapshotJson(text, { contentType: 'application/json; charset=utf-8' });
@@ -825,13 +924,14 @@ function createNetworkRingCollector(allowedOrigins = null) {
         let reqBodyJson = null;
         let reqBodyForm = null;
         let reqContentType = '';
+        let postData;
         let replayHeaders = {};
         try {
           const reqHeaders = req?.headers?.() || {};
           reqContentType = String(reqHeaders['content-type'] || '');
           // Keep live auth/custom headers in-memory ONLY for same-origin pagination replay; never expose to LLM.
           replayHeaders = extractReplayHeaders(reqHeaders);
-          const postData = req?.postData?.();
+          postData = req?.postData?.();
           if (postData && postData.length <= 16384) {
             if (reqContentType.toLowerCase().includes('application/x-www-form-urlencoded') || (!postData.trim().startsWith('{') && !postData.trim().startsWith('[') && postData.includes('='))) {
               const formParams = new URLSearchParams(postData);
@@ -847,10 +947,27 @@ function createNetworkRingCollector(allowedOrigins = null) {
         } catch {}
         const pageParams = detectApiPaginationParams(fullUrl, reqBodyJson, reqBodyForm);
         const inferredMeta = inferApiMeta(safeData);
+        if (document?.post) {
+          pageParams.pageParam = document.post.param;
+          if (!inferredMeta.itemsPath) {
+            const graph = observedPost.graphItems(safeData);
+            if (graph) Object.assign(inferredMeta, inferApiMeta(graph.rows), { itemsPath: graph.itemsPath });
+          }
+        }
+        const envelope = inferredMeta.itemsPath && inspectPage(safeData, inferredMeta.itemsPath);
+        const post = observedPost.complete(document?.post, postData, envelope);
+        if (post && post.total !== undefined) inferredMeta.totalCount = post.total;
+        const totalConflict = Boolean(inferredMeta.itemsPath && (!envelope || envelope.reason ||
+          envelope.total < inferredMeta.itemCount || (envelope.more && envelope.total === 0) ||
+          (inferredMeta.totalCount != null && inferredMeta.totalCount !== envelope.total)));
+        const observedRoot = document?.observedRoot === true && !req.redirectedFrom?.() && req.url() === fullUrl;
         const verifiedEmpty = Boolean(
           inferredMeta.itemsPath && inferredMeta.itemCount === 0 && inferredMeta.totalCount === 0 && !limits.truncated
         );
         pushEntry(targetKey, {
+          post,
+          observedRoot,
+          totalConflict,
           seq,
           reqId: `cdp-api-${seq++}`,
           targetKey,
@@ -882,8 +999,15 @@ function createNetworkRingCollector(allowedOrigins = null) {
           sizeBytes: Buffer.byteLength(text, 'utf8'),
           capturedAt: Date.now(),
         });
+        accepted = observedRoot && status === 200;
       } catch {
         // Never disrupt target page lifecycle.
+      } finally {
+        if (active() && document?.generation === generation && document.observedRoot) {
+          state.finish(document.startSeq, accepted);
+        } else if (active() && !document) {
+          state.lost();
+        }
       }
     });
   };
@@ -906,14 +1030,14 @@ function createNetworkRingCollector(allowedOrigins = null) {
       .map(r => ({reqId:r.reqId, method:r.method, urlPath:r.urlPath, status:r.status, truncated:r.truncated}));
   };
 
-  const listApis = (targetKey, keyword = '', sinceSeq = 0) => {
+  const listApis = (targetKey, keyword = '', sinceSeq = 0, complete = false) => {
     const ring = ringsByTarget.get(targetKey) || [];
     const kw = String(keyword || '').trim().toLowerCase();
     const minSeq = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Number(sinceSeq)) : 0;
     return ring
       .filter(r => Number(r.seq || 0) >= minSeq)
       .filter(r => !kw || String(r.urlPath || '').toLowerCase().includes(kw) || (r.sampleKeys || []).some(k => k.toLowerCase().includes(kw)))
-      .slice(-20)
+      .slice(complete ? -MAX_RING_ENTRIES : -20)
       .reverse()
       .map(r => ({
         reqId: r.reqId,
@@ -981,10 +1105,32 @@ function createNetworkRingCollector(allowedOrigins = null) {
   const getCurrentDocumentGeneration = (targetKey) => docGenByTarget.get(targetKey) ?? 0;
 
   return {
+    suspend,
+    resume(page, targetKey) {
+      if (!suspended) return;
+      suspended = false;
+      attachPage(page, targetKey);
+    },
     attachPage, exactResponses, isCurrentQuery, listApis, getApiRecord, getAllRecords, pushEntry, getSeq, getWriteSeq,
+    cursors: () => ({ seq, startSeq: startSeqCounter }),
+    observationFor: target => observations.get(target),
+    discoverObservedChains: (target, candidates) => observedPost.discover(
+      candidates, id => getApiRecord(target, id), record => isCurrentQuery(target, record),
+    ),
     listNewListApisSince, listWriteRequestsSince, getCurrentQueryGeneration, getCurrentDocumentGeneration,
   };
 }
+
+const NAV_EXPECTED_SCHEMA = {
+  type: 'object',
+  properties: {
+    href_path: { type: 'string' },
+    labels: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8 },
+    known_href_paths: { type: 'array', items: { type: 'string' }, maxItems: 200 },
+  },
+  required: ['href_path', 'labels', 'known_href_paths'],
+  additionalProperties: false,
+};
 
 const CUSTOM_WORKBENCH_MCP_TOOLS = [
   {
@@ -993,6 +1139,7 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...observation.fields,
         keyword: { type: 'string' },
         since_seq: { type: 'integer', minimum: 0 },
       },
@@ -1025,6 +1172,7 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...sourceBinding.captureFields,
         req_id: { type: 'string' },
         expected_scope_digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
         observed_page_ids: { type: 'array', minItems: 1, maxItems: 29, items: { type: 'string', maxLength: 120 } },
@@ -1056,7 +1204,12 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
         table_index: { type: 'integer', minimum: 1 },
         required_headers: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 120 } },
         next_target: nextTargetSchema,
-        resume_state: { type: 'object' },
+        resume_state: { type: 'object', properties: {
+          version: { type: 'integer', enum: [1] },
+          captured_pages: { type: 'integer' }, captured_rows: { type: 'integer' }, expected_rows: { type: 'integer' },
+          scope_digest: { type: 'string' }, last_page_fingerprint: { type: 'string' }, canonical_url: { type: 'string' },
+          columns: { type: 'array' }, seen_keys: { type: 'array' }, seen_fingerprints: { type: 'array' },
+        } },
         allow_notice_dialog_dismiss: { type: 'boolean' },
         record_layout: recordLayoutSchema,
         mode: { enum: ['detail', 'page_total', 'count', 'project'] },
@@ -1119,8 +1272,9 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
         via: { type: 'string', enum: ['click', 'hover', 'goto'] },
         kind_hint: { type: 'string' },
         expect_list_api: { type: 'boolean' },
+        expected: NAV_EXPECTED_SCHEMA,
       },
-      required: ['generation', 'candidate_id'],
+      required: ['generation', 'candidate_id', 'expected'],
     },
   },
   {
@@ -1129,15 +1283,10 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        expected: {
-          type: 'object',
-          properties: {
-            href_path: { type: 'string' },
-            labels: { type: 'array', items: { type: 'string' }, maxItems: 8 },
-            known_href_paths: { type: 'array', items: { type: 'string' }, maxItems: 200 },
-          },
-        },
+        expected: NAV_EXPECTED_SCHEMA,
+        action_id: { type: 'string' },
       },
+      required: ['action_id', 'expected'],
     },
   },
   {
@@ -1186,6 +1335,7 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...observation.listFields,
         keyword: { type: 'string' },
         expected_url: { type: 'string' },
         since_seq: { type: 'integer', minimum: 0 },
@@ -1198,6 +1348,7 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...sourceBinding.fields,
         req_id: { type: 'string' },
         keyword: { type: 'string' },
       },
@@ -1231,7 +1382,8 @@ const CUSTOM_WORKBENCH_MCP_TOOLS = [
 function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqueTable = false, recognizeClassicHeaders = requireUniqueTable, totalOnly = false, nominated, pin = false, layout, rule, keys }) {
   if (expectedUrl && window.location.href !== expectedUrl) return { error: 'WORKBENCH_PAGE_CHANGED' };
   const visible = element => Boolean(element && element.getClientRects && element.getClientRects().length)
-    && getComputedStyle(element).visibility === 'visible';
+    && !element.closest?.('[hidden],[aria-hidden="true"],[inert]')
+    && getComputedStyle(element).visibility === 'visible' && getComputedStyle(element).opacity !== '0';
   const FIXED_CLONE_SEL = '.el-table__fixed, .el-table__fixed-right, .el-table__fixed-left, .ant-table-fixed-left, .ant-table-fixed-right, .vxe-table--fixed-wrapper';
   const allVisibleTables = [...document.querySelectorAll('table')].filter(visible);
   const nonFixedTables = allVisibleTables.filter(el => !(typeof el.closest === 'function' && el.closest(FIXED_CLONE_SEL)));
@@ -1267,12 +1419,23 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     const hasOwnTh = directRows.some(r => [...r.cells].some(c => ownsNode(c, candidate) && c.tagName === 'TH'));
     return !hasOwnTh;
   };
+  const validIndex = (el, attr, value) => {
+    const raw = el.getAttribute?.(attr);
+    return raw == null || (/^[1-9]\d*$/.test(raw) && Number(raw) === value);
+  };
+  const validSpan = (cell, name, value) => Number.isSafeInteger(value) && value > 0 &&
+    validIndex(cell, name, value) && validIndex(cell, 'aria-' + name, value);
   const resolveHeaderGrid = (hdrRows) => {
+    if (hdrRows.some(row => [...row.cells].some(cell => !visible(cell) ||
+        !validSpan(cell, 'rowspan', cell.rowSpan) || !validSpan(cell, 'colspan', cell.colSpan)))) {
+      return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+    }
     if (!hdrRows.length || hdrRows.length > 3) return { error: 'TABLE_HEADER_REQUIRED' };
     const checkboxSelector = 'input[type="checkbox"], [role="checkbox"]';
     if (hdrRows.length === 1) {
       const cells = [...hdrRows[0].cells].filter(visible);
-      if (!cells.length || cells.some(cell => cell.colSpan !== 1 || cell.rowSpan !== 1)) {
+      if (!cells.length || cells.some((cell, i) => cell.colSpan !== 1 || cell.rowSpan !== 1 ||
+          !validIndex(cell, 'aria-colindex', i + 1))) {
         return { error: 'TABLE_HEADERS_UNSUPPORTED' };
       }
       const selectionColumns = new Set(cells.flatMap((cell, position) =>
@@ -1294,7 +1457,9 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         while (grid[r][col] !== undefined) col++;
         const cs = Math.max(1, Number(cell.colSpan) || 1);
         const rs = Math.max(1, Number(cell.rowSpan) || 1);
-        if (r + rs > hdrRows.length || col + cs > 48) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+        if (r + rs > hdrRows.length || col + cs > 48 || !validIndex(cell, 'aria-colindex', col + 1)) {
+          return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+        }
         const txt = cell.innerText.trim();
         const isChk = !txt && Boolean(cell.querySelector(checkboxSelector));
         for (let dr = 0; dr < rs; dr++) {
@@ -1323,6 +1488,7 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         selectionColumns.add(c);
         continue;
       }
+      if (parts.some(part => part.includes(' / '))) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
       const label = parts.join(' / ');
       if (!label || label.length > 120) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
       columns.push(label);
@@ -1456,56 +1622,126 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       }
     }
     const scoped = nominated?.root && nominated.root !== document ? nominated.root : panel;
+    const belongs = el => {
+      const owner = el.closest?.('[data-for-table],[aria-controls]');
+      if (owner) {
+        const id = owner.getAttribute('data-for-table') || owner.getAttribute('aria-controls');
+        if (id && (id !== tableRef?.id || document.getElementById(id) !== tableRef)) return false;
+      }
+      const footer = el.closest?.('tfoot');
+      return !footer || footer.closest('table') === tableRef;
+    };
     if (scoped !== panel && (!panel.contains(scoped) || inRow(scoped))) return { ambiguous: true };
     const current = [...new Set(
       [...scoped.querySelectorAll(activeSelectors)]
-        .filter(el => visible(el) && !inRow(el))
+        .filter(el => visible(el) && !inRow(el) && belongs(el) && !el.closest?.('[hidden],[aria-hidden="true"],[inert]'))
         .map(element => (element.textContent || '').trim())
         .filter(value => /^\d+$/.test(value))
         .map(Number),
     )];
-    // A cell can itself contain a snippet such as "Total 99 records". Only read
-    // declarations outside data rows; fall back to unknown on an oversized view.
+    // Keep declarations local to their block. Inline formatting may split a number,
+    // but cells, hidden subtrees and independent controls are hard boundaries.
     const panelBody = panel === document ? document.body : panel;
-    let bodyText = '';
+    const competing = panelBody?.querySelectorAll?.('[role="grid"],[role="table"],[role="list"],[role="treegrid"]') || [];
+    if ([...competing].some(el => el !== tableRef && visible(el) && !tableRef?.contains?.(el))) {
+      return { ambiguous: true };
+    }
+    const zones = 'nav,[role="navigation"],.pagination,.pager,.el-pagination,.ant-pagination,.layui-laypage,.ivu-page';
+    const totalZone = '.el-pagination__total,.ant-pagination-total-text';
+    const pageCounts = new Set();
+    const rowCounts = new Set();
+    const number = '(?:\\d{1,3}(?:,\\d{3})+|\\d+)';
+    const rowsPattern = new RegExp('^(?:共(?:计|有)?\\s*(' + number + ')\\s*条(?:记录|结果|数据)?|Total\\s+(' + number +
+      ')\\s+(?:records?|results?|items?))$', 'i');
+    const dedicatedPattern = new RegExp('^(?:共|Total)\\s*(' + number + ')$', 'i');
+    const englishPage = new RegExp('^Page\\s+(\\d+)\\s+of\\s+(\\d+)(?:\\s*[,·–-]\\s*(' + number +
+      ')\\s+(?:records?|results?|items?))?$', 'i');
+    const chinesePage = new RegExp('^(?:第\\s*(\\d+)\\s*(?:页\\s*)?)?(?:[/／]\\s*|共(?:有)?\\s*)(\\d+)\\s*页' +
+      '(?:[\\s，,、]*共(?:计|有)?\\s*(' + number + ')\\s*条(?:记录|结果|数据)?)?$');
+    const readNumber = value => Number(value.replaceAll(',', ''));
+    const addCurrent = value => { if (!current.includes(value)) current.push(value); };
+    const parseDeclaration = (raw, owner) => {
+      const value = raw.replace(/\s+/g, ' ').trim();
+      if (!value || value.length > 256) return;
+      const zone = owner?.closest?.(zones);
+      const dedicated = zone && owner.closest(totalZone);
+      const footer = owner?.closest?.('tfoot');
+      const page = value.match(englishPage) || value.match(chinesePage);
+      if (page) {
+        if (footer && !zone && (!page[1] || !page[3])) return;
+        if (page[1]) addCurrent(Number(page[1]));
+        pageCounts.add(Number(page[2]));
+        if (page[3]) rowCounts.add(readNumber(page[3]));
+        return;
+      }
+      if (footer && !zone) return;
+      const single = value.match(/^第\s*(\d+)\s*页$/);
+      if (single) addCurrent(Number(single[1]));
+      const count = value.match(rowsPattern) || (dedicated && value.match(dedicatedPattern));
+      if (count) rowCounts.add(readNumber(count[1] || count[2]));
+    };
     if (document.createTreeWalker && panelBody) {
       const walker = document.createTreeWalker(panelBody, NodeFilter.SHOW_TEXT);
       let visited = 0;
+      let size = 0;
+      let block = null;
+      let segment = '';
+      const flush = () => {
+        if (segment) parseDeclaration(segment, block);
+        segment = '';
+      };
       while (walker.nextNode()) {
-        if (++visited > 30000 || bodyText.length > 120000) return { ambiguous: true };
         const node = walker.currentNode;
         const parent = node.parentElement;
-        if (!parent || !node.textContent.trim() ||
-            inRow(parent) || parent.closest('script,style,template,textarea,select,[aria-hidden="true"]') ||
-            !visible(parent)) continue;
-        bodyText += ' ' + node.textContent.trim();
+        if (++visited > 30000 || (size += node.textContent.length) > 120000) return { ambiguous: true };
+        if (!parent || inRow(parent) || parent.closest('script,style,template,textarea,select,button,a,[hidden],[aria-hidden="true"],[inert],.ant-table-summary,.summary-row,[data-row-type="summary"]') ||
+            !visible(parent) || !belongs(parent) || (scoped !== panel && !scoped.contains(parent))) {
+          flush();
+          continue;
+        }
+        if (parent.matches('span') && parent.parentElement?.matches(zones) && /^\d+$/.test(node.textContent.trim()) &&
+            !parent.closest(totalZone) && !parent.matches(activeSelectors) && !segment.trim()) {
+          // A standalone page marker beside a declaration is not part of the count.
+          if (/^(?:共|第|Page|Total)\b|^[共第]/i.test(parent.nextSibling?.textContent?.trim() || '')) {
+            flush();
+            continue;
+          }
+        }
+        if (parent.matches('.cur') && /^\d+$/.test(node.textContent.trim())) {
+          flush();
+          continue;
+        }
+        const owner = parent.closest(totalZone + ',' + activeSelectors + ',td,th,div,p,li,section,nav,footer,main,article,form,body,' + zones) || parent;
+        if (block !== owner) flush();
+        block = owner;
+        if (!owner.matches(activeSelectors)) segment += node.textContent;
       }
-    } else bodyText = (panelBody?.innerText || '').slice(-120000);
-    bodyText = bodyText.replace(/\b\d{1,3}(?:,\d{3})+\b/g, value => value.replaceAll(',', ''));
-    for (const match of bodyText.matchAll(/(?:第\s*(\d+)\s*(?:页|\/\s*\d+\s*页)|Page\s+(\d+)\s+of\s+\d+)/gi)) {
-      const value = Number(match[1] || match[2]);
-      if (!current.includes(value)) current.push(value);
+      flush();
+    } else if (panelBody && !panelBody.children?.length) {
+      // A text-only host can establish a single declaration, never a concatenation of cells.
+      const raw = panelBody.innerText || '';
+      if (raw.length <= 120000) parseDeclaration(raw, panelBody);
     }
-    const fullMatches = [...new Set([...bodyText.matchAll(
-      /(?:共(?:有)?\s*(\d+)\s*页[\s，,、]*[共有]?\s*(\d+)\s*条(?:记录|结果|数据)?|第\s*\d+\s*\/\s*(\d+)\s*页[\s，,、]*共\s*(\d+)\s*条|(?:Page\s+\d+\s+of\s+(\d+))[\s,·–-]*(\d+)\s+(?:records|results|items))/gi,
-    )].map(match => `${match[1] || match[3] || match[5]}:${match[2] || match[4] || match[6]}`))];
-    const rowOnlyMatches = [...new Set([...bodyText.matchAll(
-      /(?:共(?:计|有)?\s*(\d+)\s*条(?:记录|结果|数据)?|\bTotal\s+(\d+)(?![\d,.])\s*(?:records|results|items)?)/gi,
-    )].map(match => Number(match[1] || match[2])).filter(n => Number.isSafeInteger(n) && n >= 0))];
-    const pageCounts = new Set([...bodyText.matchAll(
-      /(?:共(?:有)?\s*(\d+)\s*页|第\s*\d+\s*\/\s*(\d+)\s*页|Page\s+\d+\s+of\s+(\d+)\b)/gi,
-    )].map(match => Number(match[1] || match[2] || match[3])).filter(Number.isSafeInteger));
+    const rowOnlyMatches = [...rowCounts];
+    const fullMatch = pageCounts.size === 1 && rowCounts.size === 1
+      ? [...pageCounts][0] + ':' + rowOnlyMatches[0] : null;
+    if (current.length > 1 || pageCounts.size > 1 || rowCounts.size > 1 ||
+        [...current, ...pageCounts].some(n => !Number.isSafeInteger(n) || n < 1) ||
+        rowOnlyMatches.some(n => !Number.isSafeInteger(n)) ||
+        (current.length && pageCounts.size && current[0] > [...pageCounts][0])) {
+      return { ambiguous: true, totalConflict: true };
+    }
     const disabled = el => el.disabled || el.closest(
       '[aria-disabled="true"],.disabled,.is-disabled,.ant-pagination-disabled,.layui-disabled,.ivu-page-disabled',
     );
-    const eligible = el => visible(el) && !disabled(el) && !el.closest('[inert]') && !inRow(el);
+    const eligible = el => visible(el) && belongs(el) && !disabled(el) && !el.closest('[inert],[hidden],[aria-hidden="true"]') && !inRow(el);
     const direct = [...scoped.querySelectorAll([
       '.el-pagination .btn-next', '.ant-pagination-next button', '.ant-pagination-next a',
       '.layui-laypage-next', '.ivu-page-next a', 'a[rel~="next"]',
     ].join(', '))];
     const candidates = [...scoped.querySelectorAll(actions)].filter(nextName)
       .map(el => el.closest('a[href],button') || el);
-    const controls = [...new Set([...direct, ...candidates])].filter(el => visible(el) && !inRow(el));
+    const controls = [...new Set([...direct, ...candidates])].filter(el => visible(el) && !inRow(el) && belongs(el));
     const next = controls.filter(eligible);
     const inactive = controls.filter(el => disabled(el) && !el.closest('[inert]'));
     if (!next.length && current.length === 1) {
@@ -1513,7 +1749,7 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
         '.pagination a, .el-pagination .number, .ant-pagination-item a, .layui-laypage a',
       )].filter(el => eligible(el) && el.innerText.trim() === String(current[0] + 1)));
     }
-    if (!next.length && current.length === 1 && (fullMatches.length || rowOnlyMatches.length || pageCounts.size)) {
+    if (!next.length && current.length === 1 && (rowOnlyMatches.length || pageCounts.size)) {
       const numericNext = [...scoped.querySelectorAll('a[href], button')].filter(el => {
         if (!eligible(el) || el.innerText.trim() !== String(current[0] + 1)) return false;
         const holder = el.parentElement?.parentElement || el.parentElement;
@@ -1528,9 +1764,8 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     // Keep independently verified page and filter evidence when only the controls conflict.
     const conflictingControls = nominated?.ambiguous || next.length > 1 || inactive.length > 1 ||
       (inactive.length && next.length);
-    const zones = 'nav,[role="navigation"],.pagination,.pager,.el-pagination,.ant-pagination,.layui-laypage,.ivu-page';
     if (scoped === panel && [...panel.querySelectorAll(zones)]
-      .filter(zone => visible(zone) && !inRow(zone) && zone.querySelector(actions) &&
+      .filter(zone => visible(zone) && belongs(zone) && !inRow(zone) && zone.querySelector(actions) &&
         !zone.querySelector(zones)).length > 1) return { ambiguous:true };
     const rawTarget = nominated ? nominated.target : next[0];
     const sameNextControl = Boolean(
@@ -1580,9 +1815,7 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       numbered: current.length === 1,
       ...(pageCounts.size === 1 ? { declaredPages: [...pageCounts][0] } : {}),
       ...(visibleMaxPage !== null ? { visibleMaxPage } : {}) };
-    if (current.length > 1 || pageCounts.size > 1 || fullMatches.length > 1 || rowOnlyMatches.length > 1 ||
-        (fullMatches.length && rowOnlyMatches.length && Number(fullMatches[0].split(':')[1]) !== rowOnlyMatches[0]) ||
-        (next.length && target && next[0] !== target)) return { ambiguous: true };
+    if (next.length && target && next[0] !== target) return { ambiguous: true };
     if (conflictingControls) {
       Object.assign(known, { ambiguous: true, diagnostic: 'NEXT_TARGET_CONFLICT', canRefresh: false });
     } else if (target && !invalid && !atEnd) {
@@ -1668,14 +1901,11 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
     const rawGen = genHost ? Number(genHost.getAttribute('data-query-gen')) : NaN;
     if (Number.isInteger(rawGen)) known.queryGen = rawGen;
     const tablePos = layout ? 1 : tableRef ? tables.indexOf(tableRef) + 1 : 1;
-    if (current.length === 1 && fullMatches.length === 1) {
-      return { page: current[0], totals: fullMatches[0], table: tablePos, ...known };
-    }
-    if (current.length === 1 && rowOnlyMatches.length === 1) {
-      return { page: current[0], totalRowsOnly: rowOnlyMatches[0], table: tablePos, ...known };
-    }
+    const declared = rowOnlyMatches[0];
     return { page: current[0] || 1, table: tablePos, ...known,
-      declared: fullMatches.length ? Number(fullMatches[0].split(':')[1]) : rowOnlyMatches[0] };
+      ...(declared !== undefined ? { declared } : {}),
+      ...(current.length === 1 && fullMatch ? { totals: fullMatch }
+        : current.length === 1 && declared !== undefined ? { totalRowsOnly: declared } : {}) };
   };
 
   // One snapshot and one loop over record containers. Never zip independent field arrays.
@@ -1799,7 +2029,9 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       return readCell(cell);
     };
     const matchGrid = (grid) => {
-      const hdrs = [...grid.querySelectorAll('[role="columnheader"]')]
+      const allHeaders = [...grid.querySelectorAll('[role="columnheader"]')].filter(el =>
+        !el.closest('.fixed-column-clone, [data-fixed-clone="true"]'));
+      const hdrs = allHeaders
         .filter(el => visible(el) && !el.closest('[aria-hidden="true"], .fixed-column-clone, [data-fixed-clone="true"]'))
         .map(el => el.innerText.trim());
       if (!hdrs.length || hdrs.length > 40 || hdrs.some(h => !h || h.length > 120) || new Set(hdrs).size !== hdrs.length) {
@@ -1809,9 +2041,26 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       const rows = [...grid.querySelectorAll('[role="row"]')].filter(
         el => visible(el) && !el.closest('[aria-hidden="true"], .fixed-column-clone, [data-fixed-clone="true"]'),
       );
+      const validColumn = (cell, i) => validIndex(cell, 'aria-colindex', i + 1) &&
+        validIndex(cell, 'aria-rowspan', 1) && validIndex(cell, 'aria-colspan', 1) &&
+        validIndex(cell, 'rowspan', 1) && validIndex(cell, 'colspan', 1);
+      const headerRows = rows.filter(row => row.querySelector('[role="columnheader"]'));
+      if (headerRows.length !== 1 || rows[0] !== headerRows[0] || !validIndex(rows[0], 'aria-rowindex', 1) ||
+          !validIndex(grid, 'aria-colcount', hdrs.length) || allHeaders.length !== hdrs.length ||
+          !allHeaders.every(validColumn) || grid.querySelector('[role="grid"],[role="table"],table')) {
+        return { error: 'TABLE_HEADERS_UNSUPPORTED' };
+      }
+      if (totalOnly) {
+        const pagination = detectPagination(grid);
+        if (pagination?.declared === 0 && rows.length > 1) return { error: 'FULL_SCOPE_UNVERIFIED' };
+        return { columns: hdrs, records: [], pagination };
+      }
       const rawRowCount = grid.getAttribute('aria-rowcount');
       const rowCount = rawRowCount !== null && rawRowCount !== '' ? Number(rawRowCount) : NaN;
       const indices = rows.map(row => Number(row.getAttribute('aria-rowindex'))).filter(n => Number.isInteger(n) && n > 0);
+      if (rawRowCount !== null && (!Number.isSafeInteger(rowCount) || (rowCount !== -1 && rowCount < rows.length))) {
+        return { error: 'TABLE_ROWS_UNSUPPORTED' };
+      }
       const virtual = (!Number.isFinite(rowCount) && grid.scrollHeight > grid.clientHeight) || rowCount === -1 || rowCount > rows.length || (indices.length > 0 &&
         (indices[0] > 2 || indices.some((index, i) => i > 0 && index !== indices[i - 1] + 1)));
       const recs = [];
@@ -1822,12 +2071,20 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       for (const r of rows) {
         if (r.querySelector('[role="columnheader"]')) continue;
         const cells = [...r.querySelectorAll('[role="gridcell"], [role="cell"]')].filter(visible);
-        if (cells.length !== hdrs.length) return { error: 'TABLE_ROWS_UNSUPPORTED' };
+        if (cells.length !== hdrs.length || !cells.every(validColumn) || !validIndex(r, 'aria-colindex', 1) ||
+            r.querySelector('[role="rowheader"],[role="row"]') ||
+            r.querySelectorAll('[role="gridcell"], [role="cell"]').length !== cells.length) {
+          return { error: 'TABLE_ROWS_UNSUPPORTED' };
+        }
         const vals = cells.map(readGridCell);
         if (vals.includes(null)) return { error: 'TABLE_ROWS_UNSUPPORTED' };
         size += vals.reduce((acc, v) => acc + v.length + 8, 0);
         if (recs.length >= 2000 || size > 256 * 1024) return { error: 'TABLE_READ_LIMIT' };
         const rawIdx = r.getAttribute('aria-rowindex');
+        if (rawIdx !== null && (!/^[1-9]\d*$/.test(rawIdx) || !Number.isSafeInteger(Number(rawIdx)) ||
+            Number(rawIdx) < 2 || (rowCount > 0 && Number(rawIdx) > rowCount))) {
+          return { error: 'TABLE_ROWS_UNSUPPORTED' };
+        }
         const idxNum = rawIdx !== null && rawIdx !== '' ? Number(rawIdx) : NaN;
         const recObj = Object.fromEntries(hdrs.map((h, i) => [h, vals[i]]));
         if (!Number.isInteger(idxNum) || idxNum < 2) {
@@ -1835,9 +2092,7 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
           positions.push(NaN);
           recs.push(recObj);
         } else if (seenRowIndex.has(idxNum)) {
-          if (JSON.stringify(seenRowIndex.get(idxNum)) !== JSON.stringify(recObj)) {
-            return { error: 'COLLECTION_DATA_CHANGED' };
-          }
+          return { error: 'COLLECTION_DATA_CHANGED' };
         } else {
           seenRowIndex.set(idxNum, recObj);
           positions.push(idxNum - 1);
@@ -1886,10 +2141,10 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
   const resolvedHeaders = resolveHeaderGrid(headers);
   if (resolvedHeaders.error) return { error: resolvedHeaders.error };
   const { columns, totalCols, selectionColumns } = resolvedHeaders;
-  const cells = { length: totalCols };
+  if (!validIndex(table, 'aria-colcount', totalCols)) return { error: 'TABLE_HEADERS_UNSUPPORTED' };
   const rowOverhead = columns.reduce((size, column) => size + column.length + 6, 0);
   const records = [];
-  if (totalOnly) return { columns, records, pagination: detectPagination(table) };
+  const shared = new Set();
   let textSize = 0;
   let bodies = [...table.tBodies];
   if (recognizeClassicHeaders && !bodies.some(body => body.rows.length)) {
@@ -1904,28 +2159,40 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
       bodies = [...bodyTables[0].tBodies];
     }
   }
-  // Support clean rectangular rowspan/colspan expansion (common in legacy JSP tables)
-  // while still rejecting ragged/malformed rows with TABLE_ROWS_UNSUPPORTED.
+  if (totalOnly) {
+    const pagination = detectPagination(table);
+    if (pagination?.declared === 0 && (pagination.hasNext || pagination.declaredPages > 1 ||
+        bodies.some(body => [...body.rows].some(row => row !== implicitHeader)) ||
+        table.closest?.('.el-table,.ant-table,.layui-table-box,.vxe-table') ||
+        table.querySelector?.('.el-loading-mask,.ant-spin-spinning,[aria-busy="true"]'))) {
+      return { error: 'FULL_SCOPE_UNVERIFIED' };
+    }
+    return { columns, records, pagination };
+  }
+  // Preserve the source column of every vertical span until the host checks the requested mode.
   for (const body of bodies) {
     const activeSpans = [];
     for (const row of body.rows) {
-      if (row === implicitHeader || !visible(row)) continue;
+      if (row === implicitHeader) continue;
+      const spanning = activeSpans.some(span => span?.remaining);
+      if (!visible(row)) return { error: 'TABLE_ROWS_UNSUPPORTED' };
       if (recognizeClassicHeaders && typeof row.matches === 'function' && row.matches('[aria-hidden="true"], .ant-table-measure-row, .ant-table-placeholder, .el-table__empty-block, tr.summary-row, tr[data-row-type="summary"], tr.el-table__row--summary, tr.ant-table-summary')) {
+        if (spanning || [...row.cells].some(cell => cell.rowSpan !== 1)) return { error: 'TABLE_ROWS_UNSUPPORTED' };
         continue;
       }
-      const rowCells = [...row.cells].filter(visible);
-      if (rowCells.length === 1 && rowCells[0].colSpan === cells.length && !rowCells[0].innerText.trim() &&
-          !rowCells[0].querySelector('input, select, textarea')) {
+      const rowCells = [...row.cells];
+      if (rowCells.some(cell => !visible(cell) || !validSpan(cell, 'rowspan', cell.rowSpan) ||
+          !validSpan(cell, 'colspan', cell.colSpan))) return { error: 'TABLE_ROWS_UNSUPPORTED' };
+      if (rowCells.length === 1 && rowCells[0].colSpan === totalCols && !rowCells[0].innerText.trim() &&
+          !rowCells[0].querySelector('input, select, textarea, button, a, [role="button"]')) {
+        if (spanning || rowCells[0].rowSpan !== 1) return { error: 'TABLE_ROWS_UNSUPPORTED' };
         continue;
       }
-      if (rowCells.length === 1 && cells.length > 1 && rowCells[0].colSpan === cells.length) {
-        return { error:'TABLE_ROWS_UNSUPPORTED' };
-      }
-      const expanded = new Array(cells.length);
+      const expanded = new Array(totalCols);
       let colCursor = 0;
       let cellIdx = 0;
       let invalid = false;
-      while (colCursor < cells.length) {
+      while (colCursor < totalCols) {
         if (activeSpans[colCursor] && activeSpans[colCursor].remaining > 0) {
           expanded[colCursor] = activeSpans[colCursor].text;
           activeSpans[colCursor].remaining -= 1;
@@ -1937,26 +2204,21 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
           break;
         }
         const cell = rowCells[cellIdx++];
-        const cs = Math.max(1, Number(cell.colSpan) || 1);
-        const rs = Math.max(1, Number(cell.rowSpan) || 1);
-        if (colCursor + cs > cells.length) {
+        const cs = cell.colSpan;
+        const rs = cell.rowSpan;
+        if (cs !== 1 || rs > body.rows.length || (rs > 1 && selectionColumns.has(colCursor)) ||
+            !validIndex(cell, 'aria-colindex', colCursor + 1)) {
           invalid = true;
           break;
         }
         const textVal = selectionColumns.has(colCursor) ? cell.innerText.trim() : readCell(cell);
         if (textVal === null) return { error: 'TABLE_ROWS_UNSUPPORTED' };
-        for (let k = 0; k < cs; k += 1) {
-          if (activeSpans[colCursor + k] && activeSpans[colCursor + k].remaining > 0) {
-            invalid = true;
-            break;
-          }
-          expanded[colCursor + k] = textVal;
-          if (rs > 1) {
-            activeSpans[colCursor + k] = { remaining: rs - 1, text: textVal };
-          }
+        expanded[colCursor] = textVal;
+        if (rs > 1) {
+          shared.add(colCursor);
+          activeSpans[colCursor] = { remaining: rs - 1, text: textVal };
         }
-        if (invalid) break;
-        colCursor += cs;
+        colCursor += 1;
       }
       if (invalid || cellIdx !== rowCells.length) {
         return { error: 'TABLE_ROWS_UNSUPPORTED' };
@@ -1975,7 +2237,8 @@ function extractVisibleTable({ index, expectedUrl, expectedHeaders, requireUniqu
   }
   if (!records.length) return {error:'FULL_SCOPE_UNVERIFIED'};
   const pagination = detectPagination(table);
-  return { columns, records, ...(pagination && { pagination }) };
+  const sharedColumns = [...shared].map(index => columns[index - [...selectionColumns].filter(pos => pos < index).length]);
+  return { columns, records, ...(sharedColumns.length && { sharedColumns }), ...(pagination && { pagination }) };
 }
 
 function listSameOriginFrames(page, allowedOrigins) {
@@ -2087,6 +2350,13 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
     if (pager) pager.rule = result.rule;
     delete result.rule;
   }
+  const sharedColumns = Object.hasOwn(result, 'sharedColumns') ? result.sharedColumns : [];
+  delete result.sharedColumns;
+  if (!Array.isArray(sharedColumns) || new Set(sharedColumns).size !== sharedColumns.length ||
+      sharedColumns.some(name => typeof name !== 'string' || !result.columns?.includes(name))) {
+    return { error: 'TABLE_ROWS_UNSUPPORTED' };
+  }
+  const sharedPositions = sharedColumns.map(name => result.columns.indexOf(name)).sort((a, b) => a - b);
   if (result.columns) {
     const secret = /(?:^|[^a-z0-9])(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|authorization|cookies?|credentials?|pin|cvv|passcode)(?:$|[^a-z0-9])|密码|口令/i;
     const originalCount = result.columns.length;
@@ -2095,6 +2365,19 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
     result.records = result.records.map(record => Object.fromEntries(result.columns.map(label => [label, record[label]])));
   }
   if (result.error) return result;
+  if (sharedColumns.length) {
+    const mode = pager?.mode ?? 'detail';
+    const needed = [...keys, ...requiredHeaders, ...(pager?.columns || [])];
+    if ((mode !== 'project' && mode !== 'count') || !keys.length ||
+        needed.some(name => sharedColumns.includes(name))) return { error: 'TABLE_ROWS_UNSUPPORTED' };
+  }
+  if (result.pagination && !pager?.totalOnly && !result.virtual &&
+      (result.pagination.declared < result.records.length ||
+       (result.pagination.declared === result.records.length && result.pagination.hasNext) ||
+       (result.pagination.numbered && result.pagination.page === result.pagination.declaredPages && result.pagination.hasNext))) {
+    result.pagination = { ambiguous: true, totalConflict: true, table: result.pagination.table,
+      queryGen: result.pagination.queryGen, page: result.pagination.page };
+  }
   if (expectedRow !== undefined) {
     const { column, value } = expectedRow || {};
     if (!expectedUrl || typeof column !== 'string' || typeof value !== 'string' || !value.trim()
@@ -2112,7 +2395,7 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
       seen.add(key);
     }
   }
-  const binding = [resolved.frameId, tableIndex, result.pagination?.table, layout, keys];
+  const binding = ['dom-table-evidence-v2', resolved.frameId, tableIndex, result.pagination?.table, layout, keys, sharedPositions];
   const pageFingerprint = result.columns
     ? createHash('sha256').update(JSON.stringify([start.href, binding, result.columns, result.records])).digest('hex')
     : undefined;
@@ -2143,9 +2426,19 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
     if (pager) {
       // Persist only a digest of the non-page query, frame, table and filter state.
       const filters = Object.entries(pagination.queryFormValues || {}).filter(([key]) => !isPageParam(key)).sort();
-      pager.scopeDigest = createHash('sha256').update(JSON.stringify([scope, filters, pagination.queryGen, pagination.numbered])).digest('hex');
+      // URL transitions validate the canonical resource separately. The first JSP page
+      // can acquire parameters already proven by sibling links and form values.
+      const evidence = [binding, table.columns, filters, pagination.queryGen, pagination.numbered,
+        pagination.declaredPages, pagination.declared];
+      pager.evidenceDigest = createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
+      pager.scopeDigest = createHash('sha256').update(JSON.stringify([scope, pager.evidenceDigest])).digest('hex');
     }
-    if (pagination.totals) {
+    // The transition probe runs before the pager contract is committed. A disappearing
+    // next button must not erase independent totals for a numbered final page.
+    const terminalWithoutNext = pager?.nextTarget && pagination.diagnostic === 'NEXT_TARGET_NOT_FOUND' &&
+      !pagination.hasNext && pagination.numbered && pagination.page > 1 && pagination.page === pagination.declaredPages;
+    if (pagination.totals && !pagination.ambiguous && (!pagination.invalid || terminalWithoutNext) &&
+        !pager?.totalOnly && !result.virtual) {
       const [totalPages, totalRows] = pagination.totals.split(':').map(Number);
       const urlMatches = pageParams.length <= 1 && (pageParams.length
         ? /^\d+$/.test(pageParams[0][1]) && (
@@ -2164,16 +2457,7 @@ async function readVisibleTable(page, tableIndex, allowedOrigins, requiredHeader
           ...(urlMatches ? {} : { pagination_mode: 'ui' }),
         };
       }
-    } else if (Number.isSafeInteger(pagination.totalRowsOnly) && pagination.totalRowsOnly >= table.records.length) {
-      const perPage = Math.max(1, table.records.length);
-      const inferredTotalPages = Math.max(pagination.page, Math.ceil(pagination.totalRowsOnly / perPage));
-      pageEvidence = {
-        page: pagination.page,
-        total_pages: inferredTotalPages,
-        total_rows: pagination.totalRowsOnly,
-        scope,
-        pagination_mode: 'ui',
-      };
+    
     }
   }
   return {
@@ -2288,7 +2572,7 @@ async function listMergedApis(page, networkRing, targetKey, keyword, allowedOrig
   return merged.slice(0, 20);
 }
 
-async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, keyword = '', sinceSeq = 0) {
+async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, keyword = '', sinceSeq = 0, observed = null) {
   const mainUrl = String(page.url?.() || '');
   if (!isWorkbenchUrlAllowed(mainUrl, allowedOrigins)) {
     return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
@@ -2385,9 +2669,7 @@ async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, 
         )].find(el => vis(el) && /^\d+$/.test((el.textContent || '').trim()));
         const hasUrlPager = [...document.querySelectorAll('.pagination a[href], nav a[href]')].some(el => vis(el) && /^(下一页|下页|Next|\d+)$/i.test((el.innerText || '').trim()));
         const hasJsPager = Boolean(document.querySelector('.el-pagination, .ant-pagination, .layui-laypage, .ivu-page'));
-        const bodyText = (document.body?.innerText || '').slice(-120000);
-        const totalMatch = bodyText.match(/共(?:计|有)?\s*(\d+)\s*条|Total\s+(\d+)/i);
-        const pagesMatch = bodyText.match(/共(?:有)?\s*(\d+)\s*页|第\s*\d+\s*\/\s*(\d+)\s*页|Page\s+\d+\s+of\s+(\d+)/i);
+        // Profile hints have no verified table binding. Leave counts to the table reader.
         const hasPwd = [...document.querySelectorAll('input[type="password"]')].some(vis);
         const pagKind = hasUrlPager ? 'url_link' : (hasJsPager || activeEl ? 'js_button' : 'none');
         const selectDicts = [];
@@ -2428,11 +2710,12 @@ async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, 
           title: document.title || '',
           tables: tables.slice(0, 8),
           selectDicts: selectDicts.slice(0, 8),
-          pagination: pagKind !== 'none' || totalMatch ? {
+          pagination: pagKind !== 'none' ? {
             kind: pagKind,
-            current_page: activeEl ? Number(activeEl.textContent.trim()) : 1,
-            total_pages: pagesMatch ? Number(pagesMatch[1] || pagesMatch[2] || pagesMatch[3]) : null,
-            total_rows: totalMatch ? Number(totalMatch[1] || totalMatch[2]) : null,
+            current_page: activeEl && Number.isSafeInteger(Number(activeEl.textContent.trim()))
+              ? Number(activeEl.textContent.trim()) || null : null,
+            total_pages: null,
+            total_rows: null,
           } : null,
           hasPwd,
         };
@@ -2468,7 +2751,7 @@ async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, 
     }
   }
 
-  const rawApis = await listMergedApis(page, networkRing, targetKey, keyword, allowedOrigins, sinceSeq);
+  const rawApis = observed || await listMergedApis(page, networkRing, targetKey, keyword, allowedOrigins, sinceSeq);
   const ringRecords = [];
   const apis = rawApis.map(api => {
     const rec = networkRing ? networkRing.getApiRecord(targetKey, api.reqId) : null;
@@ -2478,7 +2761,7 @@ async function inspectPageProfile(page, networkRing, targetKey, allowedOrigins, 
     const alignment = alignDomTablesWithApi(domTablesForAlign, apiItems, api.sampleKeys);
     return alignment ? { ...api, tableAlignment: alignment } : api;
   });
-  const allRingRecords = networkRing && typeof networkRing.getAllRecords === 'function'
+  const allRingRecords = !observed && networkRing && typeof networkRing.getAllRecords === 'function'
     ? networkRing.getAllRecords(targetKey)
     : ringRecords;
   const apiDicts = extractEnumDictionaries(allRingRecords.length ? allRingRecords : ringRecords);
@@ -2730,7 +3013,7 @@ function parseSnapshotJson(body, options = {}) {
   ));
 }
 
-async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxPages, maxRecords) {
+async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxPages, maxRecords, checkpoint) {
   // This contract is enabled by the actual HTTP source. DOM text and tool input cannot enable it.
   const originUrl = new URL(rec.url);
   const documentUrl = page.url();
@@ -2757,7 +3040,7 @@ async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxP
       || JSON.stringify(sortedScopeFilters(scope)) !== JSON.stringify(sortedScopeFilters(requested))) {
     return { error: 'COLLECTION_SCOPE_MISMATCH' };
   }
-  if (isCursor && start === '') originUrl.searchParams.delete(pageParam);
+  if (isCursor && start === '') setPosition(originUrl, pageParam, null);
   const streaming = args.stream_pages === true;
   const rows = streaming ? { length: 0 } : [];
   const pageRows = [];
@@ -2789,8 +3072,9 @@ async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxP
       }
       seenPositions.add(position);
       const url = new URL(originUrl);
-      if (position !== null && position !== '') url.searchParams.set(pageParam, position);
-      if (snapshot) url.searchParams.set('workpal_snapshot', snapshot);
+      if (position !== null && position !== '') setPosition(url, pageParam, position);
+      if (snapshot) setPosition(url, 'workpal_snapshot', snapshot);
+      if (checkpoint) await checkpoint();
       const timeout = Math.min(8000, deadline - Date.now());
       if (timeout <= 0) { cut('COLLECTION_TIMEOUT'); break; }
       let response;
@@ -2812,6 +3096,7 @@ async function* captureSnapshotPages(page, rec, args, itemsPath, pageParam, maxP
         break;
       } finally {
         await response?.dispose().catch(() => {});
+        if (checkpoint) await checkpoint();
       }
       if (reason || page.isClosed() || page.url() !== documentUrl) { cut('WORKBENCH_PAGE_CHANGED'); break; }
       const info = payload?.workpal_collection;
@@ -3086,15 +3371,20 @@ async function* scanOrdinary(page, plan) {
   while (pages < maxPages) {
     if (changed()) return finish('WORKBENCH_PAGE_CHANGED');
     const url = new URL(start);
-    if (position !== null) url.searchParams.set(pageParam, position);
+    if (position !== null) {
+      if (plan.checkpoint) setPosition(url, pageParam, position);
+      else url.searchParams.set(pageParam, position);
+    }
     if (seen.has(position)) return finish('CURSOR_LOOP');
     seen.add(position);
     let batch = null;
     for (let attempt = 0; attempt <= retryBackoffMs.length; attempt++) {
       if (changed()) return finish('WORKBENCH_PAGE_CHANGED');
+      if (plan.checkpoint) await plan.checkpoint();
       const timeout = Math.min(pageTimeoutMs, deadline - Date.now());
       if (timeout <= 0) return finish('COLLECTION_TIMEOUT');
       batch = await readOrdinaryPage(page, url, plan.headers, timeout, plan.itemsPath);
+      if (plan.checkpoint) await plan.checkpoint();
       if (changed()) return finish('WORKBENCH_PAGE_CHANGED');
       if (!batch.reason) break;
       if (!RETRYABLE_ORDINARY_PAGE_REASONS.has(batch.reason) || attempt >= retryBackoffMs.length) {
@@ -3142,7 +3432,7 @@ async function* scanOrdinary(page, plan) {
   return finish('PAGE_LIMIT_REACHED');
 }
 
-async function* captureOrdinaryPages(page, rec, args, itemsPath, pageParam, maxPages, maxRecords) {
+async function* captureOrdinaryPages(page, rec, args, itemsPath, pageParam, maxPages, maxRecords, checkpoint) {
   const start = new URL(rec.url);
   const documentUrl = page.url();
   if (start.origin !== new URL(documentUrl).origin || rec.documentUrl !== documentUrl) {
@@ -3164,12 +3454,15 @@ async function* captureOrdinaryPages(page, rec, args, itemsPath, pageParam, maxP
       JSON.stringify(scope) !== JSON.stringify(sortedScopeFilters(Object.entries(supplied))))) {
     return { error: 'COLLECTION_SCOPE_MISMATCH' };
   }
-  const digest = createHash('sha256').update(JSON.stringify([start.origin, start.pathname, itemsPath, scope, args.record_key, pageParam])).digest('hex');
+  const fixed = args.observation_version === 1
+    ? start.search.slice(1).split('&').filter(segment => segment.split('=')[0] !== pageParam)
+    : scope;
+  const digest = createHash('sha256').update(JSON.stringify([start.origin, start.pathname, itemsPath, fixed, args.record_key, pageParam])).digest('hex');
   if (args.expected_scope_digest && args.expected_scope_digest !== digest) return { error: 'COLLECTION_SCOPE_MISMATCH' };
   let moved = false;
   const navigate = frame => { if (frame === page.mainFrame()) moved = true; };
   const changed = () => moved || page.isClosed() || page.url() !== documentUrl;
-  const plan = { start, pageParam, cursor, offset, base: position === '0' ? 0 : 1,
+  const plan = { start, pageParam, cursor, offset, base: position === '0' ? 0 : 1, checkpoint,
     itemsPath, maxPages, maxRecords, deadline: Date.now() + 110000, headers: rec.replayHeaders, changed };
   page.on('framenavigated', navigate);
   try {
@@ -3218,16 +3511,26 @@ async function* captureOrdinaryPages(page, rec, args, itemsPath, pageParam, maxP
 // Native POST/GraphQL pagination is evidence only. This path has no network client.
 function readObservedPostPages(first, ring, targetKey, args, itemsPath, documentUrl) {
   const ids = args.observed_page_ids;
-  if (args.fetch_all_pages || !Array.isArray(ids) || !ids.length || ids.length > 29 ||
+  if ((args.fetch_all_pages !== undefined && args.fetch_all_pages !== false) ||
+      args.stream || args.continuation || !Array.isArray(ids) || !ids.length || ids.length > 29 ||
+      ids.some(id => typeof id !== 'string' || !id || id.length > 120) ||
       new Set([first.reqId, ...ids]).size !== ids.length + 1 || first.method !== 'POST') {
     return { error: 'POST_PAGINATION_BLOCKED' };
   }
   const pages = [first, ...ids.map(id => ring.getApiRecord(targetKey, id))];
   const url = new URL(first.url);
-  const param = args.page_param || detectApiPaginationParams(first.url, first.reqBodyJson, first.reqBodyForm).pageParam;
-  if (!param || !ALLOWED_PAGE_PARAM_KEYS.has(param.toLowerCase())) return { error: 'INVALID_PAGE_PARAM' };
+  const param = args.page_param || first.post?.param || detectApiPaginationParams(first.url, first.reqBodyJson, first.reqBodyForm).pageParam;
+  if (typeof param !== 'string' || !ALLOWED_PAGE_PARAM_KEYS.has(param.toLowerCase())) return { error: 'INVALID_PAGE_PARAM' };
+  if (args.observation_version !== undefined || ring.observationFor?.(targetKey)) {
+    const error = observedPost.verify(pages, record => ring.isCurrentQuery(targetKey, record));
+    if (error) return { error };
+    if (first.post.param !== param || first.itemsPath !== itemsPath ||
+        !args.scope_filters || typeof args.scope_filters !== 'object' || Array.isArray(args.scope_filters)) {
+      return { error: 'COLLECTION_SCOPE_MISMATCH' };
+    }
+  }
   const cursor = /^(cursor|after)$/i.test(param);
-  const offset = /^(offset|skip)$/i.test(param);
+  const offset = OFFSET_PARAM_KEYS.has(param.toLowerCase());
   const records = [];
   let total;
   let expected;
@@ -3290,29 +3593,113 @@ function readObservedPostPages(first, ring, targetKey, args, itemsPath, document
 
 // The host pulls one bounded page per authorized call. No source cursor leaves this process.
 const pageStreams = new WeakMap();
-async function pullPage(page, target, args, create) {
+// Changing URL.searchParams also normalizes unrelated query bytes. Keep the original filters intact.
+function setPosition(url, param, position) {
+  const parts = url.search ? url.search.slice(1).split('&') : [];
+  const index = parts.findIndex(part => part.split('=')[0] === param);
+  if (index >= 0) parts.splice(index, 1);
+  if (position != null) parts.splice(index < 0 ? parts.length : index, 0, param + '=' + encodeURIComponent(position));
+  url.search = parts.join('&');
+}
+
+function matchesGetScope(rec, args) {
+  const url = new URL(rec.url);
+  const param = args.page_param || detectApiPaginationParams(rec.url).pageParam || 'pageNum';
+  const position = url.searchParams.get(param);
+  if (!ALLOWED_PAGE_PARAM_KEYS.has(param.toLowerCase()) || url.searchParams.getAll(param).length > 1 ||
+      (position !== null && !url.search.slice(1).split('&').some(p => p.split('=')[0] === param)) ||
+      [...url.searchParams.keys()].some(k => k !== param && ALLOWED_PAGE_PARAM_KEYS.has(k.toLowerCase()))) return false;
+  if (args.fetch_all_pages && position !== null && (/^(cursor|after)$/i.test(param) ? !!position :
+      position !== '0' && (position !== '1' || OFFSET_PARAM_KEYS.has(param.toLowerCase())))) return false;
+  if (args.scope_filters === undefined) return true;
+  const scope = [...url.searchParams].filter(([key]) => key !== param && !PAGE_SIZE_PARAM_KEYS.has(key.toLowerCase()));
+  return args.scope_filters && typeof args.scope_filters === 'object' && !Array.isArray(args.scope_filters) &&
+    !scope.some(([key]) => SECRET_JSON_KEY_RE.test(key)) &&
+    JSON.stringify(sortedScopeFilters(scope)) === JSON.stringify(sortedScopeFilters(Object.entries(args.scope_filters)));
+}
+
+async function executeBoundSource(name, args, { page, ring, target, current, identity, origins, policy }) {
+  const failure = error => ({ ok: false, error });
+  if (!page || !isWorkbenchUrlAllowed(page.url(), origins)) return failure('WORKBENCH_PAGE_OUTSIDE_SCOPE');
+  const capture = name === 'workbench_capture_api';
+  const streaming = capture && args.stream_pages === true;
+  try {
+    if (args.release_stream === true && capture && args.observation_version === 1 &&
+        args.bindingId === ring.observationFor(target)?.bindingId && /^[0-9a-f]{32}$/.test(args.stream_id)) {
+      await releaseStream(page, args.stream_id);
+      return { ok: true, observation_version: 1, released: true };
+    }
+    const bound = sourceBinding.bind(page, ring, target, args, current, identity);
+    await bound.checkpoint();
+    if (!bound.valid() || (args.expected_url !== undefined && args.expected_url !== page.url()) ||
+        (capture && (args.observed_page_ids || args.fetch_all_pages) && policy !== 'guided_auto') ||
+        (capture && bound.rec.method === 'GET' && (args.fetch_all_pages || args.scope_filters !== undefined) &&
+          !matchesGetScope(bound.rec, args))) throw new Error();
+    let data;
+    if (!capture) {
+      data = inspectApiSchema(ring, target, args.req_id, args.keyword || '', 400, origins);
+    } else if (args.verify_only === true) {
+      data = {};
+    } else {
+      data = await captureApiDataset(page, ring, target, args, origins, policy, bound.checkpoint);
+    }
+    await bound.checkpoint();
+    if (!bound.valid() || !data || data.error || (capture && !args.verify_only && data.ok !== true)) {
+      if (streaming && data?.continuation) await releaseStream(page, args.stream_id);
+      return failure(data?.error || 'WORKBENCH_QUERY_SCOPE_CHANGED');
+    }
+    return { ...data, ...bound.receipt, ok: true };
+  } catch {
+    if (streaming) await releaseStream(page, args.stream_id).catch(() => {});
+    return failure('WORKBENCH_QUERY_SCOPE_CHANGED');
+  }
+}
+
+function retireBoundStream(page, bindingId) {
+  const state = pageStreams.get(page);
+  if (state?.bindingId === bindingId) releaseStream(page, state.id).catch(() => {});
+}
+
+async function releaseStream(page, id) {
+  const state = pageStreams.get(page);
+  if (!state || !id || state.id !== id) return;
+  state.cancelled = true;
+  clearTimeout(state.timer);
+  if (state.busy) return;
+  pageStreams.delete(page);
+  await state.iterator.return();
+}
+
+async function pullPage(page, target, args, create, checkpoint) {
   const { continuation, ...plan } = args;
   const binding = JSON.stringify([target, page.url(), plan]);
   let state = pageStreams.get(page);
   if (continuation) {
-    if (!state || state.busy || state.binding !== binding || state.token !== continuation) {
+    if (!state || state.busy || state.cancelled || state.binding !== binding || state.token !== continuation) {
       return { error: 'COLLECTION_SCOPE_MISMATCH' };
     }
     clearTimeout(state.timer);
   } else {
-    if (state?.busy) return { error: 'DATASET_BUSY' };
+    if (state?.busy || state?.id) return { error: 'DATASET_BUSY' };
     if (state) {
+      state.busy = true;
       clearTimeout(state.timer);
       await state.iterator.return();
     }
-    state = { binding, iterator: create(), busy: false, sequence: 0 };
+    state = { binding, bindingId: args.bindingId, id: args.stream_id, busy: false, sequence: 0 };
+    state.iterator = create(checkpoint && (async () => {
+      await state.checkpoint();
+      if (state.cancelled) throw new Error('COLLECTION_INTERRUPTED');
+    }));
     pageStreams.set(page, state);
   }
+  state.checkpoint = checkpoint;
   state.busy = true;
   try {
     const { done, value } = await state.iterator.next();
+    if (state.cancelled) throw new Error('COLLECTION_INTERRUPTED');
     if (done) {
-      pageStreams.delete(page);
+      if (pageStreams.get(page) === state) pageStreams.delete(page);
       return { ...value, done: true, sequence: state.sequence };
     }
     state.token = randomUUID();
@@ -3325,14 +3712,15 @@ async function pullPage(page, target, args, create) {
     state.timer.unref?.();
     return { ok: true, ...value, sequence: state.sequence++, continuation: state.token, done: false };
   } catch (error) {
-    pageStreams.delete(page);
+    if (pageStreams.get(page) === state) pageStreams.delete(page);
+    await state.iterator.return().catch(() => {});
     throw error;
   } finally {
     state.busy = false;
   }
 }
 
-async function captureApiDataset(page, networkRing, targetKey, args, allowedOrigins, policy) {
+async function captureApiDataset(page, networkRing, targetKey, args, allowedOrigins, policy, checkpoint) {
   const reqId = String(args.req_id || '').trim();
   if (!reqId) return { error: 'API_REQ_ID_REQUIRED' };
   const sourcePage = page.url?.();
@@ -3352,6 +3740,7 @@ async function captureApiDataset(page, networkRing, targetKey, args, allowedOrig
   let rec = networkRing ? networkRing.getApiRecord(targetKey, reqId) : null;
   let fromPageTap = false;
   if (!rec) {
+    if (args.observation_version !== undefined || reqId.startsWith('cdp-api-')) return { error: 'API_RECORD_NOT_FOUND' };
     rec = await page.evaluate((targetReqId) => {
       const ring = Array.isArray(window.__genesisApiRing) ? window.__genesisApiRing : [];
       const hit = ring.find(item => item && item.reqId === targetReqId);
@@ -3388,7 +3777,8 @@ async function captureApiDataset(page, networkRing, targetKey, args, allowedOrig
   }
   const stillCurrent = () => page.url?.() === sourcePage &&
     (fromPageTap || !networkRing?.isCurrentQuery || networkRing.isCurrentQuery(targetKey, rec));
-  if (!stillCurrent()) return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+  // A POST chain proves currentness through its last start, never by promoting the first to a current single page.
+  if (args.observed_page_ids === undefined && !stillCurrent()) return { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
   // G4-08 / G4-12: Re-verify bound document/query generation & initiation evidence right before reading (fail-closed)!
   if (args.expected_document_generation !== undefined &&
       (rec.documentGeneration === undefined ||
@@ -3465,9 +3855,9 @@ async function captureApiDataset(page, networkRing, targetKey, args, allowedOrig
   const maxRecords = Math.max(1, Math.min(stream ? 1000000 : 10000, Number(args.max_records) || 10000));
   if (fromPageTap) return { error: 'API_RECORD_NOT_FOUND' };
   if (rec.snapshotProtocol && args.expected_scope_digest) return { error: 'COLLECTION_SCOPE_MISMATCH' };
-  const create = () => (rec.snapshotProtocol ? captureSnapshotPages : captureOrdinaryPages)(
-    page, rec, args, itemsPath, pageParam, maxPages, maxRecords);
-  const result = stream ? await pullPage(page, targetKey, args, create) : (await create().next()).value;
+  const create = guard => (rec.snapshotProtocol ? captureSnapshotPages : captureOrdinaryPages)(
+    page, rec, args, itemsPath, pageParam, maxPages, maxRecords, guard);
+  const result = stream ? await pullPage(page, targetKey, args, create, checkpoint) : (await create(checkpoint).next()).value;
   return stillCurrent() ? result : { error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
 }
 
@@ -4987,7 +5377,14 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
     page.url() !== mainUrl ? 'WORKBENCH_PAGE_CHANGED' : '';
 
   try {
-    const readOnce = () => readVisibleTable(page, args.table_index, allowedOrigins, requiredHeaders, frameId, undefined, undefined, undefined, undefined, args.record_key);
+    const readOnce = async () => {
+      const pager = {};
+      const result = await readVisibleTable(page, args.table_index, allowedOrigins, requiredHeaders, frameId,
+        undefined, undefined, pager, undefined, args.record_key);
+      if (pager.next?.totalConflict) return { error: 'COLLECTION_TOTAL_CONFLICT' };
+      if (pager.next?.declared !== undefined) result.declaredRows = pager.next.declared;
+      return result;
+    };
     let view = await readOnce();
     if (stopped()) return { error: stopped() };
     if (view.error) return { error: view.error };
@@ -5038,7 +5435,9 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
         if (clickOutcome.status === 'risk_blocked') { reason = 'REQUIRES_HUMAN_CONFIRMATION'; break; }
         if (clickOutcome.status === 'unverified') { reason = 'WORKBENCH_TARGET_UNVERIFIED'; break; }
         if (clickOutcome.status === 'missing') {
-          if (clickOutcome.hasMore === 'false' || (view.page_evidence?.total_rows != null && records.length === view.page_evidence.total_rows)) {
+          if (view.declaredRows != null && records.length !== view.declaredRows) {
+            reason = records.length < view.declaredRows ? 'PAGES_MISSING' : 'COLLECTION_TOTAL_CONFLICT';
+          } else if (clickOutcome.hasMore === 'false' || records.length === view.declaredRows) {
             traversal = 'exhausted';
             status = 'unknown';
             reason = 'FULL_SCOPE_UNVERIFIED';
@@ -5057,7 +5456,15 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
           if (stopped()) { reason = stopped(); break; }
           await page.waitForTimeout(40);
           const probe = await readOnce();
-          if (probe.error) continue;
+          if (probe.error) {
+            if (['TABLE_ROWS_UNSUPPORTED', 'TABLE_HEADERS_UNSUPPORTED', 'COLLECTION_TOTAL_CONFLICT'].includes(probe.error)) {
+              reason = probe.error;
+              break;
+            }
+            stable = 0;
+            continue;
+          }
+          if (probe.declaredRows !== view.declaredRows) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
           const sig = JSON.stringify(probe.records);
           if (sig === JSON.stringify(records)) continue;
           if (sig === lastSig) stable++;
@@ -5102,6 +5509,7 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
         const probe = await readOnce();
         if (stopped()) { reason = stopped(); break; }
         if (probe.error) { reason = probe.error; break; }
+        if (probe.declaredRows !== view.declaredRows) { reason = 'COLLECTION_SNAPSHOT_CHANGED'; break; }
         const nextKeys = extractKeys(probe.records);
         if (nextKeys.some((k) => !k)) { reason = 'COLLECTION_KEY_MISSING'; break; }
         if (new Set(nextKeys).size !== nextKeys.length) { reason = 'COLLECTION_DUPLICATE_KEY'; break; }
@@ -5111,6 +5519,10 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
         const added = probe.records.filter((_, idx) => !prevKeys.includes(nextKeys[idx]));
         if (added.length) {
           if (records.length + added.length > maxRecords) { reason = 'ROW_LIMIT_REACHED'; break; }
+          if (view.declaredRows != null && records.length + added.length > view.declaredRows) {
+            reason = 'COLLECTION_TOTAL_CONFLICT';
+            break;
+          }
           records = [...records, ...added];
           prevKeys = [...prevKeys, ...nextKeys.filter((k) => !prevKeys.includes(k))];
           noGrowthAtBottom = 0;
@@ -5118,7 +5530,7 @@ async function collectIncrementalList(page, args, allowedOrigins, signal) {
         } else if (scrollInfo.atBottomAfter) {
           noGrowthAtBottom++;
           if (noGrowthAtBottom >= 2) {
-            if (scrollInfo.endConfirmed && (view.page_evidence?.total_rows == null || records.length === view.page_evidence.total_rows)) {
+            if (scrollInfo.endConfirmed && (view.declaredRows == null || records.length === view.declaredRows)) {
               traversal = 'exhausted';
               status = 'unknown';
               reason = 'FULL_SCOPE_UNVERIFIED';
@@ -5232,6 +5644,23 @@ async function collectPaginatedTable(page, args, allowedOrigins, signal) {
   }
 }
 
+// A v1 request must survive validation intact. Never downgrade a malformed checkpoint to a fresh read.
+function validResumeV1(state, mode, keyColumns) {
+  const { captured_pages: pages, captured_rows: rows, expected_rows: total, seen_fingerprints: fps,
+    seen_keys: keys, last_page_fingerprint: last, columns } = state;
+  const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  const unique = (values, count) => Array.isArray(values) && values.length === count &&
+    values.every(digest) && new Set(values).size === count;
+  return state.version === 1 && Number.isSafeInteger(pages) && pages > 0 && pages < 200 &&
+    Number.isSafeInteger(rows) && rows >= pages && rows < 10000 &&
+    (total === undefined || (Number.isSafeInteger(total) && total >= rows)) &&
+    typeof state.canonical_url === 'string' && state.canonical_url.length > 0 && state.canonical_url.length < 240 &&
+    digest(state.scope_digest) && digest(last) && unique(fps, pages) && fps.at(-1) === last &&
+    unique(keys, keyColumns.length ? rows : 0) && (mode === 'project' ? columns === undefined :
+      Array.isArray(columns) && columns.length > 0 && columns.length <= 40 && new Set(columns).size === columns.length &&
+      columns.every(c => typeof c === 'string' && c.trim() && c.length <= 120));
+}
+
 async function collectObservedPages(page, args, allowedOrigins, signal, handles) {
   const frameId = String(args.frame_id || '').trim();
   const tableIndex = args.table_index;
@@ -5266,6 +5695,11 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   const dialogBudget = { count: 0 };
   const rawResume = args.resume_state && typeof args.resume_state === 'object' &&
     !args.record_layout && mode !== 'page_total' && mode !== 'count' ? args.resume_state : null;
+  const versioned = args.resume_state != null && Object.hasOwn(args.resume_state, 'version');
+  if (args.resume_state != null && !rawResume) return { error: 'COLLECTION_SCOPE_MISMATCH' };
+  if (versioned && !validResumeV1(rawResume, mode, keyColumns)) {
+    return { error: 'COLLECTION_SCOPE_MISMATCH' };
+  }
   const resumeState = (() => {
     if (!rawResume) return null;
     const cp = Number(rawResume.captured_pages);
@@ -5275,6 +5709,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
     }
     const er = rawResume.expected_rows != null && Number.isSafeInteger(Number(rawResume.expected_rows)) && Number(rawResume.expected_rows) >= cr
       ? Number(rawResume.expected_rows) : null;
+    if (rawResume.expected_rows != null && er === null) return null;
     const cols = Array.isArray(rawResume.columns)
       ? rawResume.columns.slice(0, 40).filter(c => typeof c === 'string' && c.length <= 120) : [];
     const hexRe = /^[0-9a-f]{64}$/;
@@ -5306,7 +5741,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   const pagerContractState = { contract: null, scope: null, tier: null };
   const read = async () => {
     const pager = {
-      nextTarget, handles, rule, totalOnly: mode === 'page_total', allowInteractive,
+      nextTarget, handles, rule, mode, columns: requested, totalOnly: mode === 'page_total', allowInteractive,
       contract: pagerContractState.contract,
     };
     const view = await readVisibleTable(page, tableIndex, allowedOrigins, requiredHeaders, frameId, undefined, undefined, pager,
@@ -5324,6 +5759,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   let duplicates = 0;
   let missing = 0;
   let resumedFromPages = 0;
+  let resumeReceipt;
   let resumeHandled = false;
   let lastPageFingerprint = '';
   let lastScopeDigest = '';
@@ -5343,7 +5779,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       ['button', 'link', 'listitem'].includes(hint.role) && /^(下一页|下一頁|下页|next(?:\s*page)?)$/iu.test(hint.name);
     const missingNext = !nextTarget && observed?.numbered && !observed.hasNext && !observed.diagnostic &&
       (observed.visibleMaxPage > observed.page || observed.declaredPages > observed.page ||
-       current.view.page_evidence?.total_rows > captured + (current.view.records?.length || 0));
+       observed.declared > captured + (current.view.records?.length || 0));
     if (!refreshedPager && (missedHint || missingNext) && allowInteractive &&
         args.interactive_pager_policy === 'auto_safe' && !stopped()) {
       refreshedPager = true;
@@ -5381,12 +5817,14 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         coverage: { status: 'unknown', reason: 'FULL_SCOPE_UNVERIFIED', channel: 'visible_table',
           captured_rows: 0, captured_pages: 1, expected_rows: expected } };
     }
+    if (nav?.totalConflict) { reason = 'COLLECTION_TOTAL_CONFLICT'; break; }
     // Never infer a page count from the first page size. The final page can
     // be short and some systems change page sizes as the query progresses.
     const declaredRows = evidence?.total_rows ?? nav?.declared ?? view.grid_total;
     if (!pages && (declaredRows >= maxRecords || nav?.declaredPages >= maxPages)) {
       return { error: 'DOM_LIMIT_PREDICTED', expected_pages: nav?.declaredPages, expected_rows: declaredRows };
     }
+    if (versioned && view.virtual) return { error: 'COLLECTION_SCOPE_MISMATCH' };
     if (!pages && view.virtual && args.record_key) {
       const grid = await collectVirtualGrid(page, args, allowedOrigins, view, maxPages, maxRecords, signal, budget);
       if (stopped()) return {error:stopped()};
@@ -5401,7 +5839,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       const sameResource = !resumeState.canonicalUrl || curCanonical0 === resumeState.canonicalUrl;
       const sameColumns = !resumeState.columns.length || JSON.stringify(view.columns) === JSON.stringify(resumeState.columns);
       const curExpected0 = evidence?.total_rows ?? nav?.declared ?? null;
-      const sameExpected = resumeState.expectedRows == null || curExpected0 === resumeState.expectedRows;
+      const sameExpected = resumeState.expectedRows === curExpected0;
       const onLastCapturedPage = (nav?.numbered && nav.page === resumeState.capturedPages) ||
         (!nav?.numbered && resumeState.lastPageFingerprint && curFingerprint === resumeState.lastPageFingerprint);
       const onNextExpectedPage = Boolean(nav?.numbered && nav.page === resumeState.capturedPages + 1);
@@ -5413,11 +5851,8 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
       if (onLastCapturedPage) {
         if (!sameColumns) { reason = 'COLUMNS_CHANGED'; break; }
         if (resumeState.lastPageFingerprint && curFingerprint !== resumeState.lastPageFingerprint) {
-          if (resumeState.capturedPages > 1) {
-            reason = 'COLLECTION_SNAPSHOT_CHANGED';
-            break;
-          }
-          // Page 1 data changed while paused: fall back cleanly to a fresh full capture from page 1.
+          reason = 'COLLECTION_SNAPSHOT_CHANGED';
+          break;
         } else {
           first = current;
           pages = resumeState.capturedPages;
@@ -5438,10 +5873,19 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         for (const fp of resumeState.seenFingerprints) fingerprints.add(fp);
         for (const k of resumeState.seenKeys) keys.add(k);
       }
-      // Only an explicit first page can restart without merging stored rows.
-      if (!onLastCapturedPage && !onNextExpectedPage && !nav?.numbered) {
-        reason = 'COLLECTION_SCOPE_MISMATCH';
+      if (!onLastCapturedPage && !onNextExpectedPage) {
+        reason = nav?.numbered ? (versioned ? 'COLLECTION_PAGE_GAP' : 'COLLECTION_START_REQUIRED') : 'COLLECTION_SCOPE_MISMATCH';
         break;
+      }
+      if (versioned) {
+        if (!resumedFromPages) {
+          return { error: 'COLLECTION_SCOPE_MISMATCH' };
+        }
+        resumeReceipt = {
+          resume_mode: onNextExpectedPage ? 'next_page' : 'same_page',
+          resumed_from_pages: resumedFromPages,
+          resume_scope_digest: pager.scopeDigest,
+        };
       }
     }
     first ||= current;
@@ -5463,16 +5907,19 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         reason = 'COLUMNS_CHANGED';
         break;
       }
-      if (Boolean(initial) !== Boolean(evidence) || first.pager.next?.numbered && !nav?.numbered) {
+      if ((initial && !evidence) || (first.pager.next?.numbered && !nav?.numbered) ||
+          (expectedRows != null && nav?.declared == null) ||
+          (first.pager.next?.declaredPages != null && nav?.declaredPages == null)) {
         reason = 'COLLECTION_PAGE_EVIDENCE_LOST';
         break;
       }
-      if (expectedRows !== (evidence?.total_rows ?? nav?.declared) ||
+      if (Boolean(initial) !== Boolean(evidence) || expectedRows !== (evidence?.total_rows ?? nav?.declared) ||
           nav?.declaredPages !== first.pager.next?.declaredPages) {
         reason = 'COLLECTION_SNAPSHOT_CHANGED';
         break;
       }
-      if (pager.url === first.pager.url && pager.scopeDigest !== first.pager.scopeDigest) {
+      if (pager.evidenceDigest !== first.pager.evidenceDigest ||
+          ((versioned || pager.url === first.pager.url) && pager.scopeDigest !== first.pager.scopeDigest)) {
         reason = 'COLLECTION_SCOPE_MISMATCH';
         break;
       }
@@ -5480,8 +5927,13 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         reason = keyColumns.length ? 'COLLECTION_DUPLICATE_KEY' : 'REPEATED_PAGE';
         break;
       }
-      fingerprints.add(curFingerprint);
-      lastPageFingerprint = curFingerprint;
+      const afterPage = captured + view.records.length;
+      if ((expectedRows != null && (afterPage > expectedRows || (afterPage === expectedRows && nav?.hasNext))) ||
+          (nav?.declaredPages != null && (pages + 1 > nav.declaredPages ||
+            (pages + 1 === nav.declaredPages && nav.hasNext)))) {
+        reason = 'COLLECTION_TOTAL_CONFLICT';
+        break;
+      }
       selected = view.records.slice(0, maxRecords - captured);
       const output = project(selected);
       if (!budget.append(output)) {
@@ -5504,6 +5956,8 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
         reason = duplicates ? 'COLLECTION_DUPLICATE_KEY' : 'COLLECTION_KEY_MISSING';
         break;
       }
+      fingerprints.add(curFingerprint);
+      lastPageFingerprint = curFingerprint;
       for (const key of pageKeys) keys.add(key);
       records.push(...output);
       pages++;
@@ -5782,7 +6236,10 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   if (!pages) return { error: reason || 'COLLECTION_PAGE_EVIDENCE_LOST', ...(issue && {issue}) };
   const expected = first.view.page_evidence?.total_rows ?? first.pager.next?.declared;
   const canonicalUrl = canonicalResourcePath(first.pager.url || first.view.source_url, pagerContractState.contract);
-  const resumeCheckpoint = reason ? {
+  const canResume = ['WORKBENCH_TARGET_UNVERIFIED', 'COLLECTION_NEXT_AMBIGUOUS', 'PAGES_MISSING',
+    'REQUIRES_HUMAN_CONFIRMATION', 'COLLECTION_TIMEOUT', 'COLLECTION_INTERRUPTED',
+    'NO_PAGE_PROGRESS', 'NEXT_CLICK_FAILED'].includes(reason);
+  const resumeCheckpoint = canResume && !args.record_layout && mode !== 'count' && lastScopeDigest ? {
     captured_pages: pages,
     captured_rows: captured,
     ...(expected != null ? { expected_rows: expected } : {}),
@@ -5794,7 +6251,7 @@ async function collectObservedPages(page, args, allowedOrigins, signal, handles)
   return {
     ok: true, mode, records, columns: mode === 'project' ? projected : first.view.columns,
     source_url: first.view.source_url, frame_id:first.view.frame_id, pages_fetched: pages,
-    ...(resumedFromPages > 0 ? { resumed_from_pages: resumedFromPages } : {}),
+    ...(resumeReceipt || (resumedFromPages > 0 ? { resumed_from_pages: resumedFromPages } : {})),
     ...(resumeCheckpoint ? { resume_checkpoint: resumeCheckpoint } : {}),
     ...(args.record_layout ? {record_evidence:tally} : {}),
     ...(issue && {issue}),
@@ -6738,8 +7195,10 @@ function createIdentityGuard(pages, directory = '', tab = '') {
   return guard;
 }
 
-function identityError(id, failure = null) {
+function identityError(id, failure = null, { beforeNavigation = false } = {}) {
   const payload = { error: 'WORKBENCH_IDENTITY_CHANGED' };
+  // A failed post-action check can replace a successful receipt. Only preflight proves no input.
+  if (beforeNavigation) payload.dispatched = false;
   if (failure && typeof failure.reason === 'string' && failure.reason) {
     payload.reason = failure.reason;
   }
@@ -6774,7 +7233,7 @@ class JsonLineStdioTransport {
         return;
       }
     }
-    if (message.method === 'tools/call' && message.params?.name === 'workbench_nav_act') {
+    if (message.method === 'tools/call' && ['workbench_nav_act', 'workbench_nav_verify'].includes(message.params?.name)) {
       const controller = new AbortController();
       this._navigationCalls.set(message.id, controller);
       try {
@@ -6806,6 +7265,32 @@ class JsonLineStdioTransport {
     if (message.method === 'tools/call' && message.params?.arguments && typeof message.params.arguments === 'object') {
       normalizeTargetArgs(message.params.name, message.params.arguments);
     }
+    if (message.method === 'tools/call' && this._hooks?.controlHandoff) {
+      const name = message.params?.name;
+      const respond = data => this.send({
+        jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] },
+      });
+      if (name === 'workbench_auth_handoff') {
+        try {
+          return await respond(await this._hooks.controlHandoff(message.params.arguments?.action));
+        } catch {
+          return respond({ state: 'unavailable' });
+        }
+      }
+      if (this._hooks.isPaused()) return respond({ error: 'HANDOFF_PENDING' });
+      if (this._hooks.needsInspection() && name !== 'browser_snapshot') {
+        return respond({ error: 'FRESH_SNAPSHOT_REQUIRED' });
+      }
+      const active = this._hooks.getActivePage();
+      if (this._hooks.canReadPage()) {
+        const state = await active.evaluate(inspectAuthentication, false).catch(() => ({ state: 'unknown' }));
+        if (state.state === 'unknown') return respond({ error: 'PAGE_NOT_READY' });
+        if (state.state === 'sensitive') return respond({ error: 'SECRET_FIELD_BLOCKED' });
+        if (['sign_in', 'verification'].includes(state.state)) {
+          return respond({ error: 'AUTHENTICATION_REQUIRED', state: state.state });
+        }
+      }
+    }
     const blockedResponse = blockedToolResponse(
       message,
       resolveWorkbenchActionPolicy(),
@@ -6816,9 +7301,12 @@ class JsonLineStdioTransport {
       return;
     }
     if (message.method === 'tools/call' && this._hooks) {
+      if (message.params?.name !== 'workbench_nav_verify') this._hooks.invalidateNavigation?.();
       if (this._hooks.checkIdentity) {
         if (!await this._hooks.checkIdentity()) {
-          return this.send(identityError(message.id, this._hooks.checkIdentity.getLastFailure?.()));
+          return this.send(identityError(message.id, this._hooks.checkIdentity.getLastFailure?.(), {
+            beforeNavigation: message.params?.name === 'workbench_nav_act',
+          }));
         }
         this._identityChecks.add(message.id);
       }
@@ -6870,6 +7358,9 @@ class JsonLineStdioTransport {
           return;
         }
       }
+      if (this._hooks.needsInspection?.() && toolName === 'browser_snapshot' && !args.target && message.id != null) {
+        this._hooks.trackSnapshot(message.id);
+      }
       if (this._hooks.canReadPage && message.id != null) this._scopeCheckedCalls.add(message.id);
       if (this._hooks.canReadPage && message.id != null && toolName === 'browser_navigate') {
         this._navigationTargets.set(message.id, new URL(args.url).href);
@@ -6908,6 +7399,20 @@ class JsonLineStdioTransport {
   async send(message) {
     const destination = this._navigationTargets.get(message.id);
     this._navigationTargets.delete(message.id);
+    if (this._scopeCheckedCalls.has(message.id) && this._hooks?.controlHandoff && this._hooks.canReadPage()) {
+      const page = this._hooks.getActivePage();
+      const proof = await page.evaluate(inspectAuthentication, false).catch(() => null);
+      // Discard post-navigation snapshots before any action diagnostics can consume them.
+      if (!proof || proof.state !== 'clear' || this._hooks.isPaused()) {
+        this._actionBeforeState.delete(message.id);
+        const challenge = proof?.state === 'sign_in' || proof?.state === 'verification';
+        const reason = challenge ? { error: 'AUTHENTICATION_REQUIRED', state: proof.state } : { error: 'PAGE_NOT_READY' };
+        message = {
+          jsonrpc: '2.0', id: message.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(reason) }] },
+        };
+      }
+    }
     if (this._scopeCheckedCalls.delete(message.id) && !this._hooks.canReadPage()) {
       this._actionBeforeState.delete(message.id);
       message = this._outsideScope(message.id);
@@ -6954,6 +7459,10 @@ class JsonLineStdioTransport {
         message = identityError(message.id, this._hooks.checkIdentity.getLastFailure?.());
       }
     }
+    if (this._hooks?.consumeFreshSnapshot?.(message.id) && !message?.result?.isError &&
+        message?.result?.content?.some(item => typeof item.text === 'string' && item.text.includes('### Snapshot'))) {
+      this._hooks.markInspected();
+    }
     const filteredMessage = filterServerMessage(message, resolveWorkbenchActionPolicy(), {
       includeWorkbenchTools: Boolean(this._hooks?.includeWorkbenchTools),
     });
@@ -6974,6 +7483,7 @@ class JsonLineStdioTransport {
   _stopPagination() {
     for (const controller of this._paginationCalls.values()) controller.abort();
     for (const controller of this._navigationCalls.values()) controller.abort();
+    this._hooks?.invalidateNavigation?.();
   }
 
   async close() {
@@ -7009,12 +7519,36 @@ async function acquireTarget(env = process.env) {
   }
   url.search = params.toString();
   const headers = { Authorization: `Bearer ${env.PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN || ''}` };
-  const response = await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(15_000) });
+  let response;
+  try {
+    response = await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    const cause = error?.cause;
+    const causeCode = cause?.code ? String(cause.code) : '';
+    const causeMessage = cause?.message ? String(cause.message) : '';
+    const detail = [causeCode, causeMessage].filter(Boolean).join(': ');
+    const wrapped = new Error(
+      `Electron target resolver unreachable (${url.origin})${detail ? `: ${detail}` : ''}`,
+      { cause: error },
+    );
+    wrapped.resolverOrigin = url.origin;
+    if (causeCode) wrapped.causeCode = causeCode;
+    throw wrapped;
+  }
   if (!response.ok) throw new Error(`Electron target acquisition failed: HTTP ${response.status}`);
   const payload = await response.json();
   if (!payload.targetId) throw new Error('Electron resolver returned no TargetID');
   return {
     targetId: payload.targetId,
+    handoff: async action => {
+      const response = await fetch(new URL('/automation/handoff', url), {
+        method: 'POST', headers, signal: AbortSignal.timeout(4000),
+        body: JSON.stringify({ action, tabId: sid.slice('workbench:'.length),
+          leaseId: params.get('lease'), targetId: payload.targetId }),
+      });
+      if (!response.ok) throw Error('Handoff unavailable');
+      return response.json();
+    },
     release: async () => {
       await fetch(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(3_000) }).catch(() => {});
     },
@@ -7024,7 +7558,7 @@ async function acquireTarget(env = process.env) {
 async function main() {
   const endpoint = String(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT || '').trim();
   if (!endpoint) throw new Error('PLAYWRIGHT_MCP_CDP_ENDPOINT is required');
-  const { targetId, release } = await acquireTarget();
+  const { targetId, release, handoff } = await acquireTarget();
   writeDiagnostic('startup', { endpoint, targetId });
   let connection;
   let closing;
@@ -7048,7 +7582,7 @@ async function main() {
     browser.once('disconnected', () => void shutdown().finally(() => process.exit(1)));
     writeDiagnostic('cdp-connected');
     const { context, page } = await findTargetPage(browser, targetId);
-    writeDiagnostic('target-resolved', { url: page.url() });
+    writeDiagnostic('target-resolved', { targetId });
     const workbenchMode = isWorkbenchSession();
     const scopedWorkbench = workbenchMode && resolveWorkbenchActionPolicy() !== 'unrestricted';
     const allowedOrigins = new Set(String(process.env.WORKBENCH_ALLOWED_ORIGINS || '').split(',').filter(Boolean));
@@ -7088,6 +7622,33 @@ async function main() {
       [...allowedPagesById.values()], process.env.WORKBENCH_IDENTITY_DIR, process.env.PLAYWRIGHT_MCP_SESSION_ID,
     );
     if (checkIdentity) await checkIdentity();
+    let paused = false;
+    let needsInspection = false;
+    const snapshots = new Set();
+    const controlHandoff = async action => {
+      const unavailable = { state: 'unavailable' };
+      if (!handoff || !checkIdentity || activeTargetId !== targetId || extraPages.length ||
+          !isWorkbenchUrlAllowed(page.url(), allowedOrigins)) return unavailable;
+      if (action === 'begin') {
+        if (paused) return unavailable;
+        paused = true;
+        networkRing.suspend();
+      } else if (!paused || !['verify', 'finish'].includes(action)) return unavailable;
+      if (action === 'finish') {
+        if (!await checkIdentity() || (await handoff(action)).state !== 'closed') return unavailable;
+        networkRing.resume(page, targetId);
+        snapshots.clear();
+        needsInspection = true;
+        paused = false;
+        return { state: 'closed' };
+      }
+      const result = await handoff(action);
+      if (result.state !== 'ready') return result;
+      if (action !== 'verify' || !await checkIdentity() || !isWorkbenchUrlAllowed(page.url(), allowedOrigins)) {
+        return unavailable;
+      }
+      return result;
+    };
     const transportHooks = workbenchMode
       ? {
           ...(scopedWorkbench && {
@@ -7097,6 +7658,17 @@ async function main() {
             canNavigateTo: url => isWorkbenchUrlAllowed(url, allowedOrigins),
           }),
           includeWorkbenchTools: true,
+          ...(scopedWorkbench && {
+            controlHandoff,
+            isPaused: () => paused,
+            needsInspection: () => needsInspection,
+            trackSnapshot: id => snapshots.add(id),
+            consumeFreshSnapshot: id => snapshots.delete(id),
+            markInspected: () => { needsInspection = false; },
+          }),
+          invalidateNavigation: () => {
+            for (const bound of allowedPagesById.values()) workbenchNav.invalidate(bound);
+          },
           getActivePage: () => allowedPagesById.get(activeTargetId) || page,
           captureActionBefore: scopedWorkbench ? () => ({
             url: String((allowedPagesById.get(activeTargetId) || page).url?.() || ''),
@@ -7120,6 +7692,43 @@ async function main() {
           handleCustomTool: async (message, signal) => {
             const toolName = message?.params?.name;
             const args = message?.params?.arguments || {};
+            if (scopedWorkbench && sourceBinding.requested(toolName, args)) {
+              const target = activeTargetId;
+              const bound = allowedPagesById.get(target);
+              const data = await executeBoundSource(toolName, args, {
+                page: bound, ring: networkRing, target, identity: checkIdentity,
+                origins: allowedOrigins, policy: resolveWorkbenchActionPolicy(),
+                current: () => activeTargetId === target && allowedPagesById.get(target) === bound && !signal?.aborted,
+              });
+              return {
+                jsonrpc: '2.0', id: message.id,
+                result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: !data.ok },
+              };
+            }
+            if (scopedWorkbench && observation.requested(toolName, args)) {
+              const target = activeTargetId;
+              const bound = allowedPagesById.get(target);
+              const state = networkRing.observationFor(target);
+              let data;
+              try {
+                if (!bound || state?.page !== bound || !isWorkbenchUrlAllowed(bound.url(), allowedOrigins)) {
+                  throw new Error('WORKBENCH_PAGE_OUTSIDE_SCOPE');
+                }
+                data = await state.read(toolName, args, {
+                  target, ring: networkRing,
+                  current: () => activeTargetId === target && allowedPagesById.get(target) === bound &&
+                    networkRing.observationFor(target) === state && !signal?.aborted,
+                  profile: apis => inspectPageProfile(bound, networkRing, target, allowedOrigins, '', 0, apis),
+                  taps: () => readPreCapturedPageApis(bound, allowedOrigins, ''),
+                });
+              } catch {
+                data = { ok: false, error: 'WORKBENCH_QUERY_SCOPE_CHANGED' };
+              }
+              return {
+                jsonrpc: '2.0', id: message.id,
+                result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: !data.ok },
+              };
+            }
             const selectedPage = allowedPagesById.get(activeTargetId) || page;
             const currentPolicy = resolveWorkbenchActionPolicy();
             if (scopedWorkbench && toolName === 'workbench_page_profile') {
@@ -7225,7 +7834,7 @@ async function main() {
             if (scopedWorkbench && ['workbench_nav_scan', 'workbench_nav_act', 'workbench_nav_verify', 'workbench_nav_shot'].includes(toolName)) {
               let data;
               try {
-                const navCtx = { allowedOrigins, networkRing, targetKey: activeTargetId, signal };
+                const navCtx = { allowedOrigins, networkRing, targetKey: activeTargetId, signal, connection, requireBinding: true };
                 data = toolName === 'workbench_nav_scan'
                   ? await workbenchNav.scan(selectedPage, args, navCtx)
                   : toolName === 'workbench_nav_act'
@@ -7408,9 +8017,13 @@ async function main() {
 
 if (require.main === module) {
   main().catch(error => {
+    const causeCode = String(error?.causeCode || error?.cause?.code || '').trim();
+    const resolverOrigin = String(error?.resolverOrigin || '').trim();
     writeDiagnostic('fatal', {
       message: String(error?.message || error),
       stack: String(error?.stack || error),
+      ...(causeCode ? { causeCode } : {}),
+      ...(resolverOrigin ? { resolverOrigin } : {}),
     });
     process.stderr.write(`[playwright-target-mcp] ${error?.stack || error}\n`);
     process.exit(1);
@@ -7420,6 +8033,7 @@ if (require.main === module) {
 module.exports = {
   createIdentityGuard,
   captureApiDataset,
+  executeBoundSource,
   readOrdinaryPage,
   scanOrdinary,
   captureScopedScreenshotData,

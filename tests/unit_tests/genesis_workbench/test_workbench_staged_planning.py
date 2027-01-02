@@ -388,15 +388,15 @@ async def test_staged_data_guided_navigation_to_data_execution_and_stage_events(
                     "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/cert/apply",
@@ -521,7 +521,7 @@ async def test_staged_data_unsafe_menu_write_effect_blocks_data_stage(tmp_path, 
                     "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             return False, json.dumps({
@@ -867,11 +867,12 @@ async def test_staged_navigation_blocked_logs_sanitized_subreason_without_leakin
                     "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             return False, json.dumps({
                 "error": "WORKBENCH_IDENTITY_CHANGED",
+                "dispatched": False,
                 "reason": "localStorage_changed",
                 "changed_keys": ["vuex_state"],
             })
@@ -1477,15 +1478,15 @@ async def test_source_binding_experiments_b_c_d_e_prevent_multi_source_and_phant
                         "path": ["云证明工作台"], "href_path": "/cert/apply", "frame": "main", "region": "sidebar",
                         "unsafe": False,
                     }],
-                    "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                    "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
                 }, ensure_ascii=False)
             if tool_name == "workbench_nav_act":
                 return True, json.dumps({
-                    "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
+                    "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/cert/apply", "nav_start_seq": 6,
                     "effect": {"url_changed": True},
                 })
             if tool_name == "workbench_nav_verify":
-                return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+                return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
             if tool_name == "workbench_page_profile":
                 return True, json.dumps({
                     "url": ORIGIN + "/cert/apply",
@@ -2015,15 +2016,15 @@ async def test_observed_exhausted_api_delivers_docx_with_human_note_supports_fol
                     "path": ["云证明工作台"], "href_path": "/staging/proofApply", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 6,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 6,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/staging/proofApply",
@@ -3655,15 +3656,15 @@ async def test_staged_discovering_settles_past_meta_only_getrouters_and_stops_wi
             return True, json.dumps({
                 "generation": 1,
                 "candidates": [{"id": "main:1", "label": "证明申请", "kind": "link", "visible": True, "href_path": "/staging/proofApply"}],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             })
         if tool == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "goto", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
+                "action_id": "fixture-action", "ok": True, "via": "goto", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
                 "effect": {"doc_replaced": True, "url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             profile_calls["n"] += 1
             if profile_calls["n"] == 1:
@@ -3798,16 +3799,16 @@ async def test_m2_choose_menu_and_confirm_menu_roundtrip_with_one_time_nav_token
                     {"id": "main:2", "label": "首页", "kind": "link", "visible": True, "href_path": "/home", "region": "sidebar"},
                     {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
                 ],
-                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
             })
         if tool == "workbench_nav_act":
             acted_ids.append(str(args.get("candidate_id")))
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/cloudvideoappointeviewedlist", "nav_start_seq": 5,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/cloudvideoappointeviewedlist", "nav_start_seq": 5,
                 "effect": {"url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/cloudvideoappointeviewedlist", "title": "云视频预约已审核",
@@ -3939,16 +3940,16 @@ async def test_m2_confirm_menu_open_then_confirm_resumes_on_opened_page(tmp_path
                     {"id": "main:2", "label": "首页", "kind": "link", "visible": True, "href_path": "/home", "region": "sidebar"},
                     {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
                 ],
-                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
             })
         if tool == "workbench_nav_act":
             nav_acts.append(str(args.get("candidate_id")))
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/org", "nav_start_seq": 8,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/org", "nav_start_seq": 8,
                 "effect": {"url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/org", "title": "机构信息",
@@ -4086,15 +4087,15 @@ async def test_m3_reject_confirm_menu_persists_rejection_and_disabling_memory_sk
                     {"id": "main:2", "label": "办事大厅", "kind": "link", "visible": True, "href_path": "/hall", "region": "sidebar"},
                     {"id": "main:3", "label": "后台管理", "kind": "link", "visible": True, "href_path": "/admin", "region": "top"},
                 ],
-                "stats": {"candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 3, "visible": 3, "collapsed": 0, "clusters": 1, "frames": 1},
             })
         if tool == "workbench_nav_act":
             cid = str(args.get("candidate_id"))
             clicked.append(cid)
             url = ORIGIN + ("/hall" if cid == "main:2" else "/org")
-            return True, json.dumps({"ok": True, "via": "click", "url": url, "nav_start_seq": 9, "effect": {"url_changed": True}})
+            return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": url, "nav_start_seq": 9, "effect": {"url_changed": True}})
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/hall", "title": "办事大厅",
@@ -4255,7 +4256,7 @@ async def test_non_data_routes_reuse_nav_engine_with_generalized_planning_copy(t
                     {"id": "main:3", "label": "机构信息", "kind": "link", "visible": True, "href_path": "/org", "region": "sidebar"},
                     {"id": "main:4", "label": "审批通过", "kind": "link", "visible": True, "href_path": "/approved", "region": "sidebar"},
                 ],
-                "stats": {"candidates": 4, "visible": 4, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 4, "visible": 4, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool == "workbench_nav_act":
             cid = str(args.get("candidate_id"))
@@ -4267,11 +4268,11 @@ async def test_non_data_routes_reuse_nav_engine_with_generalized_planning_copy(t
                 "main:4": "/approved",
             }
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + url_map.get(cid, "/home"), "nav_start_seq": 10,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + url_map.get(cid, "/home"), "nav_start_seq": 10,
                 "effect": {"url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             last_cid = acted_ids[-1] if acted_ids else ""
             if last_cid == "main:3":
@@ -4489,15 +4490,15 @@ async def test_spa_post_nav_settles_past_stale_home_table_and_binding_clarify_ma
             return True, json.dumps({
                 "generation": 1,
                 "candidates": [{"id": "main:1", "label": "证明申请", "kind": "link", "visible": True, "href_path": "/staging/proofApply"}],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             })
         if tool == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 10,
                 "effect": {"doc_replaced": False, "url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "medium"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "medium"}], "contradictions": []})
         if tool == "workbench_page_profile":
             probe_n["n"] += 1
             if probe_n["n"] == 1:

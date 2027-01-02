@@ -151,6 +151,8 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
   const activeApp = activeTab?.appId ? allAppsById.get(activeTab.appId) ?? null : null;
   const activeRunEntry = useMemo(() => {
     if (!activeTab) return null;
+    const waiting = Object.entries(automationRunByTab).find(([, run]) => run.pendingApproval?.handoff);
+    if (waiting) return { ownerTabId: waiting[0], run: waiting[1] };
     for (const [ownerTabId, run] of Object.entries(automationRunByTab)) {
       if (
         ownerTabId === activeTab.tabId
@@ -808,14 +810,15 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
                 ) : null}
               </div>
               <div className="gwb-ai-live-bar__actions">
-                {aiDrawerYieldedForRun ? (
+                {aiDrawerYieldedForRun || (!drawerVisible && activeRunEntry.run.pendingApproval?.handoff) ? (
                   <button
                     type="button"
                     className="gwb-live-bar-btn gwb-live-bar-btn--ghost-light"
-                    onClick={() => setAiDrawerYieldedForRun(false)}
+                    onClick={() => setAiDrawerOpen(true)}
+                    data-testid="workbench-reopen-drawer"
                   >
                     <PanelRightOpen size={12} />
-                    展开对话
+                    {t('workbenchHandoff.reopen')}
                   </button>
                 ) : null}
                 <button
@@ -921,7 +924,7 @@ export function WorkbenchEmbeddedView({ isPageActive, allAppsById }: WorkbenchEm
             ) : null}
 
             {aiDrawerOpen && drawerTab ? (
-              <WorkbenchAiDrawer key={drawerTab.tabId} tab={drawerTab} app={drawerApp} hidden={!drawerVisible} />
+              <WorkbenchAiDrawer apps={allAppsById} key={drawerTab.tabId} tab={drawerTab} app={drawerApp} hidden={!drawerVisible} />
             ) : null}
           </div>
         </div>

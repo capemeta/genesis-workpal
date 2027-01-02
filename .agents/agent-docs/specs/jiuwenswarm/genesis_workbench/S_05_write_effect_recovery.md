@@ -4,9 +4,16 @@ type: S
 title: 工作台表单复核与业务操作结果恢复契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-28
+updated: 2027-01-02
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/genesis_automation, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web/frontend/src/genesis/workbench]
 files:
+  - jiuwenswarm/genesis_workbench/experience.py
+  - jiuwenswarm/genesis_workbench/callable_flows.py
+  - jiuwenswarm/genesis_workbench/task_drafts.py
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/ExperienceReview.tsx
+  - jiuwenswarm/genesis_workbench/purchase_deployment.py
+  - jiuwenswarm/genesis_workbench/purchase_target.py
+  - jiuwenswarm/genesis_workbench/purchase_pilot.py
   - jiuwenswarm/genesis_workbench/automation_runner.py
   - jiuwenswarm/genesis_workbench/automation_safety.py
   - jiuwenswarm/genesis_workbench/automation_dataset.py
@@ -16,12 +23,26 @@ files:
   - jiuwenswarm/genesis_workbench/jsonl_integrity.py
   - jiuwenswarm/genesis_auth/dev_server.py
   - jiuwenswarm/genesis_workbench/navigation/engine.py
+  - jiuwenswarm/genesis_workbench/navigation/memory.py
+  - jiuwenswarm/genesis_workbench/navigation/models.py
+  - jiuwenswarm/genesis_workbench/navigation/strategies/llm.py
+  - jiuwenswarm/genesis_workbench/navigation/strategies/vision.py
+  - jiuwenswarm/genesis_workbench/navigation/adapter.py
+  - jiuwenswarm/genesis_workbench/navigation/primitives.py
+  - jiuwenswarm/genesis_workbench/navigation/landing.py
+  - jiuwenswarm/genesis_workbench/tab_opening.py
+  - jiuwenswarm/genesis_workbench/datasets.py
   - jiuwenswarm/genesis_workbench/callable_flows.py
   - jiuwenswarm/genesis_workbench/runtime_execution.py
   - jiuwenswarm/channels/desktop/electron/main.cjs
   - jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs
   - jiuwenswarm/channels/desktop/electron/workbench_element_evidence.cjs
   - jiuwenswarm/channels/desktop/electron/workbench_nav/scan_dom.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_nav/scan.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_nav/act.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_nav/verify.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_nav/index.cjs
+  - jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
   - jiuwenswarm/genesis_workbench/runtime_execution.py
   - jiuwenswarm/genesis_workbench/task_planning.py
@@ -34,18 +55,38 @@ files:
   - jiuwenswarm/channels/desktop/electron/workbench_views.cjs
   - jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/workbenchApi.ts
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/useWorkbenchStore.ts
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/verification.ts
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/automationAdmission.ts
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/AutomationBatchModal.tsx
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/TaskMaintenance.tsx
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/BatchRecovery.tsx
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/FlowProposalCard.tsx
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/TaskDraftCards.tsx
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchSkillRunnerView.tsx
+  - jiuwenswarm/genesis_workbench/skills_recorder.py
+  - jiuwenswarm/genesis_workbench/task_drafts.py
+  - jiuwenswarm/channels/desktop/electron/workbench_recording.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_targets.cjs
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/TeachingPanel.tsx
 ---
 
 # 工作台表单复核与业务操作结果恢复契约
 
+- **导航回执与落地（B3、B4）**：工作台扫描声明 `stats.nav_binding_version=1`。动作提交预期标签、路径与已知其他路径，核验携带同一预期和宿主签发的 `action_id`。回执只在原连接、目标和页面有效，十秒内消费一次。换页、后续调用、断连、取消或过期使其失效。目标区域的地址、来源和变化必须一致，无地址菜单需有激活与内容变化。已在目标需明确激活。标题只作辅助。
+- **临时标签（B6）**：`open_sandbox_tabs_complete` 仅在上报完整时为真。缺省、过滤损失或截断时保留遗漏项的待核实元数据，本轮不授权。关闭、撤权、来源变化及容量淘汰移除对应授权。数据集和派生项追溯原始标签与来源，禁止借用同源其他标签。见 [实施记录](../../../features/F_20270102_0517_workbench-nav-receipts-and-tabs.md)。
+- **Navigation receipts (B3, B4)**. A scan advertises `stats.nav_binding_version=1`. The action and verification use the same expected target. The host issues an `action_id` for one verification within ten seconds on the same connection, page and target. Later calls, navigation, disconnects and cancellation invalidate the receipt. Only the selected region can establish a landing. A title alone cannot establish success.
+- **Temporary tabs (B6)**. Only a complete `open_sandbox_tabs_complete` report proves absence. Omitted tabs in partial reports retain dormant metadata without access. Closure, revoked permission, origin changes and eviction remove access. Dataset lineage must match the original live tab and origin.
+
+- **导航尝试与控件归属（B1、B5）**：同一次导航中，已成功展开的目标按标签、完整路径、类型、链接、target 和 frame 上下文唯一匹配，投影到本轮编号。模型、视觉与按点补扫共享记录。缺失稳定子帧身份、扫描截断、帧错误、歧义及不完整路径不参与排重。仅有结构作用的外层保留区域上下文，独立动作分别呈现。多重控制归属、危险或禁用控件阻断。派发仍需 B2 复核。见 [B1、B5 实施记录](../../../features/F_20270101_2258_workbench-navigation-attempts.md)。
+- **Navigation attempts and ownership (B1, B5)**. Within one navigation, a successful expansion maps to the current candidate ID only on a unique match of label, complete path, kind, link, target and frame context. Model and visual selection share the history, including point rescans. Ambiguous or incomplete scans and unbound child frames cannot establish a match. Structural wrappers provide context. Independent controls remain separate. Conflicting ownership, unsafe or disabled controls block input. B2 checks still apply.
+
+- **导航派发（B2）**：同一宿主内的扫描代次绑定页面、目标及 frame。每次受理最多消费一次。派发前核对文档内节点、业务键、角色、名称、真实链接、归属和控制关系。试探滚动后复核，漂移或旧代次返回 `STALE_SCAN`，停止本次导航。仅凭同名或同路径不可自动重绑。超时、断连或回执缺失按效果待核验处理，禁止补点、坐标回退和失败后改用旧链接。无变化仅允许只读核验。见 [B2 实施记录](../../../features/F_20270101_2240_workbench-navigation-target.md)。
+- **Navigation dispatch (B2)**. A scan is bound to the host page, target and frames. An accepted action consumes it once. The host rechecks the node, business keys, role, name, full link, ownership and control relations before input and after trial scrolling. Drift or supersession stops navigation with `STALE_SCAN`. A matching label or path cannot authorize rebinding. Timeouts, lost connections and missing receipts require reconciliation without another click, coordinate fallback or a retry through an old link. A no-effect response permits read-only verification.
+
 - 新版桌面的预填建议附带宿主签发的单次页面校验标识。宿主核对页签目标、文档代次、字段存在性、原始值和类型。导航、重载、重复使用、表单字段变化或页面切换导致原建议失效，有保护标识的预填先核对全部引用，旧值预览有损或有字段失效时整组停止。缺少保护标识的旧手工入口仅接受空字段。预填后由用户确认提交。
+- 普通 GET 重采使旧数据失效后，`workbench_propose_fill_plan` 只接受明确指定且当前可交付的数据集，沿真实父项拒绝旧派生结果，并保留人工提交。先前的预填建议与页面校验标识不能转移到新输入。原有字段来源标识、跨应用授权与目标检查仍独立生效。
+- After an ordinary GET recovery, a new fill proposal requires an explicit eligible input and human submission. Superseded inputs, including their derived results, cannot carry a previous approval or page guard into a new proposal.
 - 工作台交互浏览器的高风险审批关联真实待点击控件、文档和当前表单。宿主消费一次审批标识，页面或表单内容变化时拒绝执行。工作台协同服务的审批还必须匹配当前回合。审批未被服务端接受时，前端保留待确认卡片。
 - 工作台服务端可接受显式 `request_id`。同一运行目录内，相同请求标识和输入返回原运行记录。相同标识用于不同输入时返回冲突。同一运行每次只允许一个执行者持锁。审批放行要求对应当前检查点标识；后续检查点需要单独确认。
 - 服务端在派发点击、表单操作或批量行写入前记录 `operation_id`。业务调用中断或 worker 停在派发期间时，运行进入待核对。重复请求和续跑会读取这个状态。批量行按步骤与业务键记录完成项，输入中同一个业务键对应不同记录时先失败。没有业务键的待写入记录无法可靠去重。
@@ -55,7 +96,13 @@ files:
 
 ## 桌面录制流程的执行权与行定位
 
-- 自动化草稿、可调用流程和单步的宿主调用使用同一套本地桥。执行请求先核当前应用绑定，每个可能写入的任务按工作空间内的账号和应用互斥。具体运行仍持有自己的执行锁。试跑与单步纳入写者互斥，预演同样占用目标页签。
+- 表格扫描在生成行键前校验整张目标表，包括未选中的前置行。单层表头及正文须逐列对应。跨度、隐藏错位、混入汇总行、嵌套表、列数或显式索引冲突等无法证明列身份的结构返回 `scope_ambiguous`，不产出行或高亮。行重定位时结构失效返回 `precondition_changed`。宿主在租约内以表节点和布局共同分配 `tableInstance`，重排保持有效，布局变化使原绑定失效。行内抽取先校验所有行作用域，失效时整步拒绝。已经派发的操作仍按独立业务核验和未决账本处理。
+
+录制输入和自动化定义的结构字段均拒绝本轮观测头、候选、导航绑定及私有读取控制参数。重新计算摘要不改变此限制。脚本输入名称、列名和业务常量按原规则处理。
+
+Recordings and automation structure reject turn-local observations, candidates, navigation bindings and private read controls even when a revision is resealed. Input names, column names and business literals retain their existing rules.
+
+- 自动化草稿、可调用流程和单步的宿主调用使用同一套本地桥。执行请求先核当前应用绑定，每个可能写入的任务按工作空间内的账号和应用互斥。具体运行仍持有自己的执行锁。试跑纳入写者互斥，单步和预演占用目标页签。
 - 已认证的桌面解析服务通过 `/automation/begin` 获取排他页签租约。与页签绑定的本次运行标识、宿主签发的临时凭据仅在内部桥上传输。四个自动化调用和 `/automation/end` 都检查这一对值。旧桥、无凭据、同名运行的旧凭据、页签对象或文档代次变化均拒绝继续。按请求排空在途操作后再释放。空闲超时为 60 秒，清理失败时按宿主状态重新检查。
 - 宿主在隔离世界记录本轮文档和可见的身份线索，最后一次等待或滚动后重新定位。业务表和静态容器须唯一。行级操作使用批准的键列、完整字符串键、参与检查的列值和可用版本定位。`domIndex` 仅用于显示及预演提示。模糊、缺失或重复键和前置值漂移均停止，候选修复不得扩大范围。拒绝原因按已有运行状态返回，派发后无法确认时保留原账本中的未知结果。
 - 键值与比较原值只用于本机校验。历史账本按原键哈希读取，新增展示标签只保留脱敏数字或短摘要。外部并发仍依赖目标系统版本检查与回查。对缺少身份或版本标记的页面，当前保护范围以实际可观测证据为限。
@@ -70,13 +117,18 @@ files:
 ## 录制流程写入的后端与前端受理保护
 
 - 草稿路由（`preflight`、`run`、`resolve-row`）共用服务端绑定、写模式校验（`mode == "guided_auto"`）与受信任应用来源校验（`_verify_automation_origin`，空来源表亦默认拒绝）。试跑（`sample_trial`）、放量（`execute`）与写入续跑都要求预检、明确确认（`confirm_write_batch`）、单次令牌和稳定 `request_id`。预检绑定账号、应用、页签、来源、定义、输入、数据集、模式、样本上限及恢复参数；写锁内重新生成清单并核对摘要后消费令牌。同票同请求只读原记录；同账号应用的已消费令牌缺失 `state.json` 快照时（含跨命名空间扫描），原请求返回 `ADMISSION_UNKNOWN`（只核对不重派），新请求阻断派发。
-- 受信服务端通过 `WorkbenchExecution.register_automation_write_contract` / `register_automation_field_rule` 与 `build_readonly_write_contract` 按账号、应用、来源、定义摘要注册只读业务核对（默认空注册、失败关闭）。当前保留单页/单数据集循环、每行唯一提交边界与本地编辑字段限制；仅当字段规则声明 `effect == "autosave"` + `autosaveAuthorized == True` 且作为唯一提交边界、写前落盘 `dispatching` 并透传 `autosaveTracked: true` 时允许跟踪自动保存，未授权自动保存默认关闭零输入。严格只读流程（仅 `browser.wait_for`、`data.extract_fields` 及其 `flow.if` 分支）可独立运行无需写确认；单步仅允许 `wait_for` 与 `extract_fields`（不计入试跑证据），危险动作在抢占租约和蒙层前即拒绝。
+- 受信服务端通过 `WorkbenchExecution.register_automation_write_contract` / `register_automation_field_rule` 与 `build_readonly_write_contract` 按账号、应用、来源、定义摘要注册只读业务核对（默认空注册、失败关闭）。当前保留单页/单数据集循环、每行唯一提交边界与本地编辑字段限制；仅当字段规则声明 `effect == "autosave"` + `autosaveAuthorized == True` 且作为唯一提交边界、写前落盘 `dispatching` 并透传 `autosaveTracked: true` 时允许跟踪自动保存，未授权自动保存默认关闭零输入。严格只读流程（仅 `browser.wait_for`、`data.extract_fields` 及其 `flow.if` 分支）可独立运行无需写确认；单步允许 `wait_for`、`extract_fields` 以及点击和字段的定位检查，不计入试跑证据。依赖当前行的单步和未支持的操作不得派发。
 - 首次可能写入前写 `dispatching` 与 `operation_id`（`RowLedger.append` 仅在 `flush + fsync` 成功后推进内存态），诊断日志异常不得改变已核对结果。业务核对要求匹配对象、组织、动作、操作标识、值摘要和版本证据。点击成功、行消失或假空均不足以证明保存。明确拒绝（`BUSINESS_REJECTED`）带业务证据记录为失败且不在本轮重选；未知结果暂停后续派发。人工核对必须提供非空 `evidence_ref` 并通过同一受信核对；允许重试签发全局一次性 `retry_grant_id` 且必须重新预检批准。
 - 桌面端蒙层绑定宿主代次（`data-generation`），旧代次 `mode=off` 拒绝清除新蒙层；在途等待期间的蒙层中止信号（`abort_requested` / `human_requested` / `pause_requested`）沿 `execAutomationStepDom -> runAutomationDom` 原样透传。
 - 前端 Flow Studio（`TaskMaintenance.tsx`、`AutomationBatchModal.tsx`）区分试跑/放量/续跑确认范围、已确认数与本次脱敏键集；预检与执行复用同一参数集合并持久化待核对受理（取消、刷新、断网后复用原 `request_id` 与令牌核对，禁止自动新建请求）；自愈确认后不自动续跑；未决行核对必须填写证据引用；快捷执行仅开放严格只读流程；旧客户端缺失 `outcome_summary` 时展示未核实提示。缺少持久父级协调器的跨系统提案路由仅做映射校验并返回 `not_started` 预览；`CallableProposalBatchRunner` 提供受保护父级协调（全量映射预检、任一行异常即停且第 3 行零派发、同请求回放与互斥计数）。
+- 聊天提案只开放 `check_mapping`。卡片、提示与工具回执使用 `preview_only` 描述执行限制。仅明确的协同模式可发起预览。历史消息与只读模式只展示。旧提案 HTTP 路由即使收到 `sample_trial` 或 `execute` 也永久零派发，回执保留 `ok=false` 与 `execution_mode=dry_run`。全量检查必填值，缺值行按原始数据集从 1 编号，示例最多 20 个。拟试跑范围单列，派发数为 0。旧回执须满足原有零处理、零成功及提案和记录数相符的条件，不能推导执行授权。新提案核对来源摘要、行数及当前版本，工作台仅按重新核验的标签页、应用、助理、模式、任务、草稿、版本和定义摘要定位，失配须手动重选。
+- The legacy proposal endpoint always checks mappings only. The proposed trial size never limits required-field checks. No children are dispatched. A Studio link carries an exact draft reference, grants no permission to run and drops to manual selection when the binding cannot be verified.
 - 以上是 A-3 当前有效契约。实际验证证据、受限能力与生产业务回查接入前提见 [A-3 记录](../../../features/F_20261227_2340_workbench-automation-admission.md)。生产真实业务放行仍依赖按业务系统注册受信只读 `WriteContract` 与跨端端到端实测。
 
 ## 翻页停止条件、多来源全量意图与跨端回执一致（A-4～A-6）
+
+- 表循环仅采信已关联分页区的明确总页声明。滑动页码窗口不能推算总页数。全量遍历中按钮禁用且唯一键数少于声明总量时暂停，保留 `PAGES_MISSING`。已知页码、总数与控件矛盾按原冲突规则停止。当前页预演只核对本页。
+- Table loops require explicit page totals from the associated pager. A disabled next button with fewer distinct keys than the declared count pauses full traversal.
 
 - 表格分页循环（`run_table_loop`）与扫描（`scanTablePageDom`）输出可选 `pager` 遥测并保持 `nextButtonState` 兼容；使用 `effective_strategies(next_ref)` 覆盖扫描与翻页点击。翻页最多派发一次，之后以可注入单调时钟（`clock_fn`）与 `sleep_fn` 只读轮询直至连续两次非 busy 的页码和去重业务键集均稳定，期间每次采样复核取消、权限与蒙层信号。未获准的跨页写请求在公开入口拒绝。
 - 明确末页（`disabled` 且无总数冲突，或 `missing` 同时具备页码与总数一致的末页证据）返回 `LAST_PAGE_CONFIRMED`；其余异常明确区分为 `PAGES_MISSING`、`PAGER_NOT_FOUND`、`PAGER_AMBIGUOUS`、`PAGER_ACTION_FAILED` / `WORKBENCH_TARGET_UNVERIFIED`、`NO_PAGE_PROGRESS`、`COLLECTION_PAGE_GAP`、`COLLECTION_TOTAL_CONFLICT`、`COLLECTION_SNAPSHOT_CHANGED`、`COLLECTION_SCOPE_MISMATCH`、`PAGE_LIMIT_REACHED`、`MAX_ROWS_REACHED`、`RESCAN_LIMIT_REACHED` 并进入暂停/受限态，短路后续步骤且绝不报 `completed`。不命中过滤条件的跳过行在当前页扫描内原地评估而不触发冗余重扫，仅在真实执行命中行后重扫以保持缩表安全。
@@ -129,6 +181,16 @@ files:
 - 临时修复与正式修订隔离（`automation_runner.py`、`automation_flow.py`、`automation_safety.py`）：同版本确定性回放模型调用恒为 0（F01）；`resolve_heal` 确认的临时修复仅存运行态 `healed_targets`，正式流程 `definition_digest` 不变（F02）；`apply_automation_revision` 产生新修订后，旧版本的试跑证据、确认令牌、字段规则与写契约均无法沿用到新版本，切回旧版本亦拒收新版本令牌，且编辑草稿绝不消除旧版本运行账本中的未决写入 `unknown_outcome`（F03、F07）。
 - 条件工作包 F-1（F01～F07）验收证据见 [F-1 实施记录](../../../features/F_20261228_0611_workbench-automation-f1.md)。
 
+## 只读经验草稿与发布
+
+仅接受用户选定的成功正式读取，单页 1 至 8 个必填行外文本字段，精确受信来源和静态页面路径。来源运行须在 24 小时内，授权、当前版本、单条抽取文件摘要、真实宿主回执均有效。候选重建通用字段和目标，保留来源编号、版本、路径和元素结构。原始值、用户标签、截图、登录信息和模型内容不进入候选。
+
+`policy.experience` 绑定来源运行及源草稿版本，`verified_experience` 进入定义锁。候选只允许修改已有字段的定位器。编辑新版本清除发布，普通 AI 开关和恢复旧版本不能启用。回归使用 `dry_run`，启动前替换本任务最近回归记录，核验两次读取的路径、节点、结构和非空文本一致。发布需要最近十分钟内成功的同版本回归和明确复核。已经启用时须先撤销再试验。
+
+多字段创建时通过 `match_field` 选择源字段。单字段无输入。多字段只接受 `inputs.match_text`，长度 1 至 120，首尾无空白，逐字匹配目标读数。AI 调用须取当前用户完整请求或其中唯一一段引号内文本。运行参数不写入草稿或运行参数快照。每次读取须返回全部必填字段、互异节点和一致的路径、结构、内容。两次读取间的节点替换也阻断交付。全部通过后才写一条完整结果。编辑和回归沿用版本和发布指针保护。[多字段实施记录](../../../features/F_20270102_1838_workbench-multi-field-experience.md)
+
+`POST /task-drafts/automation/experience/{action}/{key}` 以 `expected_edit_version` 检查并发修改。创建使用 `create` 和来源运行号，发布与撤销使用 `publish` 或 `revoke` 和候选草稿号。发布额外传递 `reviewed=true` 与 `regression_run_id`。发布指针保存到同一任务头，每次启用建立新标识。发现和运行重验源草稿、当前授权和启用标识。撤销阻断后续自动读取，已完成的文件仍受原访问权限约束。[实施记录](../../../features/F_20270102_1211_workbench-experience.md)
+
 ## 运行时主链路接线边界（D-2 / D-3 / E-1～E-2 / F-1）
 
 - **D-2 Electron 下载绑定与公开 Runner 入口**：`workbench_views.cjs` 在 `owned()` 租约保护下暴露 `beginControlledDownload` / `consumeControlledDownload` 并升级 `recordDownload(contents, item)`（`main.cjs` 注册 `/automation/download-begin`、`/automation/download-consume` 与 `will-download` 传入 `item`），在 `will-download` 阶段即阻断并 `cancel()` 错域（`EXPORT_ORIGIN_MISMATCH`）、可执行后缀（`FORBIDDEN_FILE_TYPE`）、路径逃逸（`EXPORT_PATH_OUTSIDE_ROOT`）与重复到达，按 `${bindingId}_<safeName>` 隔离落盘并在 `releaseAutomation` 释放租约时清理残留绑定；`UnifiedAutomationRunner.execute` 对纯受控导出流程（`_collect_controlled_export_step_ids`）在派发前强制校验服务端 `authorized_export_steps`、`expected_origin` 与 `export_session_dir`，未授权 0 点击拒绝，已授权走 `begin -> exec_step -> consume(含 EXPORT_PENDING 轮询与重复到达拒绝) -> table_ingest.bind_and_verify_export`。
@@ -160,7 +222,67 @@ files:
 - **受控下载生命周期、防迟到串单与 4A 查询口径绑定（独立任务 D：G2-20～21）**：生产默认保持 `authorized_export_steps = set()` 失败关闭；`workbench_views.cjs` 与 `main.cjs` 增设 `/automation/download-close` 与 `closeControlledDownloadAttempt`，在超时、取消、新绑定覆盖、导航、关 tab 或释放租约时关闭尝试并取消在途下载，迟到 `will-download` / `done` 回调绝不串入新绑定，下载先落 `.staging/<bindingId>_<safeName>` 并区分 `awaiting_event` / `downloading` / 终态；`table_ingest.py` 新增跨平台 `publish_unique_download`（优先 `os.link`、跨卷回退 `O_CREAT|O_EXCL` 独占写入 + `fsync`，永不覆盖同名原件）与支持磁盘原子持久化的 `DownloadReceiptRegistry`（跨重启防重、损坏 fail-closed 返 `EXPORT_RECEIPT_CORRUPTED`）；`bind_and_verify_export` 细分 `cancelled`/`interrupted`/`failed`/`rejected`/`pending`/未知态（`EXPORT_STATE_UNVERIFIED`），强验字节数、`query_generation` 与非占位 `query_digest`（`require_verified_query_scope` 或 `current_filter`），先 `import_table` 校验入库、通过后再无覆盖发布并标记消费，覆盖口径保持 `FILE_SCOPE_ONLY`/`partial`；`automation_runner.py` 严格区分缺省 10s 等待（受桥接与运行预算约束）与显式 0（单次轮询且 0 重点），落盘真实 `run_id`。详见 [独立任务 D 实施记录](../../../features/F_20261228_1315_workbench-rpa-task-d-controlled-download.md)。
 - **用户自有流程受控导出的自动授权（方案 A）**：`runtime_bridge.py::automation_runner_for` 新增 `allow_controlled_exports` 与 `document`。仅当本次为 `guided_auto`、携带受信 `expected_origin`（经 `_verify_automation_origin` 校验）、用户从自己的账号主动运行，且流程由“严格只读步骤 + 受控导出步骤”构成时，才把该流程声明的 `controlled_export` 步骤填入本次 `runner.authorized_export_steps`，并把 `export_session_dir` 固定为 `<workspace>/automation_exports/<namespace>`。授权按每次运行临时计算，不持久化，也无需管理员白名单。`read_only`、来源缺失或越界、混合写入流程、循环内导出、`dry_run` 与 `single_step_id` 均不授权，生产默认仍是 `authorized_export_steps = set()`。纯导出流程无需 `confirm_write_batch`，混合写入流程仍须确认令牌。任务 D 的下载安全核验（同源、禁止后缀、路径约束、迟到隔离、先校验后无覆盖发布、跨重启防重、4A 查询口径）不受影响。
 
+## 录制身份与自动化准入（C1～C7）
+
+示教入口使用 Teaching v3。宿主确认主 frame 后才记录 `frame_origin: main`，子框架事件只产生缺口。帧编号用于片段内分组，重新编号时同时更新控件引用。原始测试属性按来源记录，`data-testid` 用 `test_id`，`data-test` 用 `attr`。作用域内的强身份缺失或冲突时停止定位。执行器和拾取高亮统一检查。非空 frame 链禁止下发。
+
+自动化定义要求 `recording_contract: 2` 和 `recording_identity_v2` 特性锁。未决的 Enter、缺口、未知来源和缺失定位器生成 `human.pause` 复核节点。预检、单步、预演、回放、续跑和模型调用均受阻断。编辑者必须显式修订，普通暂停批量转换不处理录制复核节点。开发阶段拒绝旧契约，旧数据不迁移。详见 [C1～C4 实施记录](../../../features/F_20270102_0607_workbench-recording-identity.md)。
+
+原生勾选使用最终 `checked`，一次标签操作归并为一次目标状态设置。复合选择只接受已核对的受控列表、唯一业务值和收起后的回读。未证明的选项及缺口阻断回放。原生下拉使用 `mode: native`，`option_by` 明确指定 `value` 或 `label`。复合选择用 `mode: custom` 和 `option_by: value`。两个入口都使用 `option_binding`。选项值来自运行输入或映射列，不保存现场值。服务端在签票前核对匹配方式及全量映射字段。录制和手工拾取共用定义与校验。单步只接受 `dry_run_matched` 和 `dispatch: not_dispatched` 作为字段或点击的定位回执。详见 [C5～C7 实施记录](../../../features/F_20270102_0703_workbench-recording-fields.md)。
+
+有明确页码和总量的末页可以保留独立计数证据，即使指定的下一页控件已消失。采集仍须验证页序、范围、总量与键集合，末页缺少按钮不能单独证明完成。
+
+## 参数化当前页只读复用
+
+工作台基于当前草稿修订生成一个 `table.for_each_row`，限定 `pagination.mode=current_page`、明确业务键、`cell_compare` 输入绑定和一个行内文本抽取步骤。表格升级通过 `filter_parameter: true` 选择运行时填写，服务端分配引用。限定等于或不等于比较，值必填且不超过 120 个字符。没有有效业务键、完整字段或受信页面来源时停止。
+
+`dry_run` 使用只读租约，按键重新定位并校验命中行。预演不落抽取文件。正式读取须提供 `preview_run_id`，核对当前草稿、定义摘要、版本、账号、应用、助理、权限、页签、来源及参数。表节点、行键、顺序、筛选值、抽取节点或结果发生变化时中止。验证通过才写出独立结果，已验证的零命中按当前页零行呈现。
+
+单页 `read_page` 回执只含范围、行数和命中数。运行状态保留输入摘要及本次结果摘要。历史按完成时间列出当前版本最近十条成功读取，重新查看只读历史记录。导出须核对完成状态、作用域、行数和摘要。详见 [当前页实施记录](../../../features/F_20270102_0737_workbench-read-page.md)。
+
+## 跨会话参数化分页读取
+
+保存的草稿在本次上下文中重新检查所有者、目录、应用、助理、执行模式、授权来源和当前版本。重开需要重新预演。不得传递对话授权或把上次的读取文件作为本次输入。
+
+- 表循环的 `pagination.mode` 可选 `read_next` 或 `read_append`。锁定 `verified_read_paging`，运行分类为 `guarded_paging`。仅允许已参数化的单表行内文本抽取，唯一键列一列。限制 1～50 页、1～5000 行。原 `current_page` 与批处理 `next_button` 的权限沿用各自契约。
+- 预演只检查第 1 页。执行需协同模式、作用域相同的 `preview_run_id` 和严格布尔 `confirm_page_turns=true`。消费一次。每次翻页重新核对权限、页签、查询和表格。只允许指向该表的唯一分页按钮。执行未收到确定回执时不自动补点。停止不会撤销已发出的翻页请求。
+- 替换模式拒绝旧键。追加模式保留前缀键、筛选内容与所有匹配行的目标及抽取值。只核算新增行。两次稳定观测后逐页前进，总行数、总页数与查询保持一致。仅在到达禁用末页、核对所有唯一行后完成。未完成时禁止导出。
+- 分页 `read_page` 增加 `scope=read_next|read_append`、`pages`、`expected_pages`、`expected_rows`、`max_pages`、`max_rows`、`verified`。预演只展示首页行数和声明范围，`verified=false`。完成后返回本轮核对范围，历史按同一版本呈现。[分页实施与复核记录](../../../features/F_20270102_1106_workbench-verified-pagination.md)。
+
+## 采购单受控写入与批次恢复
+
+部署端通过 `WorkbenchExecution.register_purchase_pilot` 注册精确草稿、应用、组织、来源、路径、规则版本及 `PurchaseTarget`。当前仅支持一个数据集循环，单号与金额两列，两个本地字段和一个提交按钮。单号保留前导零，金额限正数人民币，按整数分比较。每批最多 100 行，受流程上限约束。注册前须验证唯一约束、操作号关联和编辑无自动保存。缺少注册时拒绝正式执行。
+
+工作台服务端可通过 `WORKPAL_PURCHASE_BINDING_FILE` 和 `WORKPAL_PURCHASE_TOKEN_FILE` 加载单个受信采购授权。配置与凭据使用部署端管理的独立绝对路径。绑定限制账号、应用、助理、草稿、来源及单号前缀。授权文件缺失、内容变化或与程序注册冲突时阻断执行。读取时重新取得凭据，重发和人工处置也须匹配原绑定。字段已确认且提交调用尚未开始时撤权，记录未提交，恢复须重新预检并回读字段。调用开始后结果仍需独立核对。[部署与验收记录](../../../features/F_20270102_1300_workbench-purchase-deployment.md)。
+
+独立查询采用 `POST /v1/purchase/verify`，只读令牌由服务端按请求获取。生产使用独立 HTTPS 来源，隔离测试允许回环不同端口。请求携带 `org`、`principal`、`grant`、`nonce`、`id` 和 `op`。响应回显组织、主体、授权版本及随机请求号，并提供 `contract=purchase.v1`、`unique_key=org,id`、`field_effect=local`、`can_read` 和 `can_write`。两号为空时注册要求 `ready` 与人民币。写前按单号查询，要求可写及 `absent`。核对按操作号查询，要求可读、有效回执和一致的单号、金额与币种。拒绝须明确 `no_effect=true`。凭据不进入草稿、账本或页面。
+
+预检和执行核对整批映射、授权及原始数据，逐行编辑前及点击前再次检查业务键和查询版本。字段编辑后的写前核验失败时停止点击，保留字段回读要求。派发记录先于字段编辑持久化。宿主校验组织、币种、页面、操作号控件、字段回读及提交按钮。查询按组织与单号或操作号返回状态、版本及凭据，提交成功须核实同一操作号、业务键和金额。缺席、查询失败或证据冲突均不能授权重试。
+
+中断后重发原请求或续跑预检，在写锁和运行锁内核对原始清单及流水，悬空派发转为待人工核对。核对需匹配最新行序号和独立凭据。确认成功后重验已完成项，只对原范围内剩余行重新签票。重新写入须取得独占页签。已明确拒绝的操作才可按原账本规则申请一次重试。详见[采购单试点记录](../../../features/F_20270102_1235_workbench-purchase.md)及[适配器与验收记录](../../../features/F_20270102_1249_workbench-purchase-target.md)。
+
+## 人工检查点与历史批次
+
+`history` 首页展示当前草稿与固定修订的最近十次批次或人工检查点，按命名空间、草稿、版本和定义摘要先过滤。仅返回运行号、更新时间、模式和状态。恢复入口读取独立详情和账本。事件序号与行键绑定人工核对，待核对总数按完整账本计算。详情和账本不一致时刷新后再操作。采购最后一行经独立回执核实且批准范围内全部成功时直接结束。其他续跑重新核验原始列绑定、业务状态和权限，重新确认剩余项。历史列表不提供列映射、参数或执行票据。
+
+`manual_checkpoint` 仅允许顶层人工核验、等待和最后一个暂停后的字段读取。录制缺口和混合写入仍按原准入约束处理。用户明确完成后提交 `resume_run_id` 和当前 `checkpoint_id`，服务端在运行锁内验证原页签、来源、参数、修订、权限和当前待办步骤。跨租约核验原文档根节点及宿主观察到的账号、组织等身份信号。重载、身份变化或关闭页签时保留暂停。旧卡重复提交不能消费下一步。审批与导航选择沿用各自的会话标识和令牌。
+
 ## English summary
+
+The first history page lists up to ten batches or manual checkpoints for the exact draft revision and namespace. The client checks the ledger snapshot against the run detail. Resolution requires the latest row sequence and independent evidence. A purchase batch closes when every approved row has succeeded. Other resumes revalidate the stored upload mapping, permissions and business results before a new confirmation of remaining rows.
+
+Manual checkpoints allow explicit top-level verification steps, waits and field reads after the last pause. A resume must identify both the run and the current checkpoint. The server rechecks the original tab, origin, inputs, version and permissions under the run lock. A host-generated context key binds the document root and observable account and organization signals across leases. Recording gaps and mixed writes retain their admission rules.
+
+Purchase entry requires a trusted, revision-specific registration and an independent business lookup. The HTTP adapter binds the organization, principal, grant and request nonce. A server-managed binding can restrict the account, assistant, draft, origin and order prefix. Revocation before the submit call stops dispatch and requires field readback on resume. The host checks the form identity, and the runner rechecks write access after editing and before clicking. A rejected operation needs explicit proof of no effect. The pilot validates up to 100 rows, compares positive CNY amounts in integer cents, and journals the operation before editing. A replay or resume preflight reconciles interrupted dispatches under both locks. An unknown outcome requires an exact receipt and current ledger sequence. A new approval and a fresh tab lease are required for remaining rows. Production deployment requires separate verification of the target system.
+
+
+A selected read of one to eight required text fields can become a local draft. Multi-field reads require a user-selected field and an exact match_text parameter. AI calls use the entire current user request or its sole quoted value. Both reads must agree on every node, shape and value before a result is written. Publication requires explicit review and the latest successful regression for the exact revision. Automatic reuse rechecks the source revision, current grants and publication identity. Revocation blocks subsequent reads and invalidates cached calls.
+
+A guarded table traversal requires guided mode, a new preview and explicit confirmation. It checks authorization, query identity, consecutive page numbers, row keys and final counts. Append also requires an unchanged visible prefix. Incomplete reads cannot be exported.
+
+A parameterized current-page read requires an exact draft, a valid origin and a successful preview bound to the same account, tab and inputs. Execution checks table identity, row keys, order, target identities and values before publishing. A verified empty result is distinct from an incomplete read. History is scoped to the exact draft and exports require matching record counts and content digests.
+
+Teaching v3 records main-frame provenance and preserves the distinction between `data-testid` and `data-test`. Automation requires recording contract 2 and the recording_identity_v2 feature lock. Native changes record the desired state once. A custom selection needs a linked list, a unique business value and verified readback. Recorded and manually picked fields use the same bindings. Preflight checks all mapped rows before a sample can be approved. Single-step field and click previews require a locator match with zero dispatch. Enter, capture gaps, uncertain provenance, and missing locators block execution until an explicit revision. Unsupported frame chains and obsolete automation definitions are rejected. A numbered final page retains independently observed totals when its next button disappears. Scope, sequence, counts and key checks still apply.
 
 Recorded trials and full runs require separate approvals. The backend checks the exact batch again under the writer lock. A consumed ticket can only replay the original run. A trusted business verifier must confirm each outcome. Missing verification blocks writes. Single-step inspection is read-only, and proposals without durable parent admission return a preview. Table pagination dispatches next-page clicks at most once, waits for page and key-set stability with monotonic clock checks, and never reports completed on gaps, limits, missing controls, or unclosed scope. Multi-source collection enforces original scope and permissions before browser bridge calls, preventing both silent full-scope downgrade and current-page widening. All run consumers, exports, and UI surfaces share the canonical `build_run_receipt` projection and preserve explicit `0`, `false`, `null`, missing, and legacy unknown states. Shared element evidence (`workbench_element_evidence.cjs`) provides self-contained read-only observation, fragment hit-testing, strategy-conflict blocking, and prompt-injection sanitization; menu navigation rejects explicit parent-path conflicts; and legacy compatibility supports hop-verified nested same-origin frames/framesets, layout-table isolation, multi-row headers, explicit-header `<td>` tables, and strict raw-byte UTF-8/GBK/GB18030 decoding. Cross-end pagination (`classify_page_transition` / `classifyPageTransition`) enforces page-1 start checks, query-generation matching, duplicate/loop blocking, summary-row exclusion, and selection-scope verification; MCP calls strip privileged interactive/incremental flags so unauthorized clicks stay zero; authorized interactive pagers dispatch at most once without unknown-outcome retries; load-more enforces strict prefix invariance; infinite scroll without end proof reports unknown; and virtual grids require verified row indices, ignore fixed-column clones and live timers while preserving real status diffs, and use bounded anchor backtracking for variable-height rows. Source eligibility (`resolve_source_candidates`) filters wrong-scope, stale, `page_tap`, unapproved POST, and unauthorized sources before ranking; controlled export (`bind_and_verify_export`) and server-registered `authorized_export_steps` fail closed by default and reject stale same-name files, origin/query mismatches, cancelled or current-page-only downloads, truncation, duplicate arrivals, and failed attachment parses; and purchase-order reconciliation (`reconcile_purchase_payment_difference`) enforces exact `Decimal` unit conversion without silent rounding, allowlisted key normalization with leading-zero preservation and collision blocking, capture-time/coverage gating, and strict exception isolation from prefill candidates. Controlled recovery (`recovery_policy.py`, `mcp_executor.py::_classify_mcp_error`, `automation_runner.py::resolve_heal`) separates real HTTP 401/403/disconnects from `#order401`/`login_time` substrings, enforces thread-safe non-refundable shared budgets and host stagnation/oscillation guards, routes unknown writes to read-only verification only, blocks screenshots on security gates or vision egress denial without switching providers, strictly validates constrained model outputs against injection/stale-generation/out-of-bound targets, preserves modal error multiplicity and tail-failure summaries without leaking raw cursors, and rejects aborted/expired/cross-account heal confirmations. Cross-system OA draft prefill (`build_oa_draft_prefill_plan`, `execute_oa_draft_prefill`) enforces authorized sources, one-time account-bound resume tickets, form-rebuild and focus/DPI invalidation, manual-edit preservation, cascade/homonym/rollback/special-control guards, zero unapproved submits, and read-only verification on submit timeout. Experience reuse and versioning (`NavMemoryStore.record_landing_failure`, `validate_reusable_parameterization`, `apply_automation_revision`) isolate tenant/app memory, preserve valid mappings across transient loading/permission failures while evicting confirmed drift, block literal IDs/names/ephemeral selectors/query URLs/static positions, keep temporary heals separate from formal `definition_digest`, reject cross-revision trial/token reuse, and preserve prior-version `unknown_outcome` ledgers independently. Production rollout requires registered read-only business verifiers and cross-client verification.
 

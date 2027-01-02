@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from itertools import islice
 import sqlite3
+import time
 from tempfile import TemporaryDirectory
 from .batch_store import BatchWriter, DatasetRows, before_publish, check_export, check_disk, desktop_job, encode
 from .session_storage import check_storage_growth, temporary_index
@@ -579,12 +580,25 @@ def generate_report(session_dir: Path, dataset_id: str, file_format: str) -> Pat
     with TemporaryDirectory(prefix=".pending-", dir=folder) as temp_dir:
         staged = Path(temp_dir) / destination.name
         writer(staged, metrics, rows, sources)
-        check_export(0, 0, staged.stat().st_size)
-        if not _matches_report(staged, file_format, metrics, rows, sources):
-            raise WorkbenchError(500, "INVALID_REPORT", "报告文件校验失败")
-        check_storage_growth(session_dir, 0)
-        before_publish()
-        staged.replace(destination)
+        # A short-lived Windows reader can block an otherwise valid atomic rename.
+        # Retry only the local publish, with fresh content and authority checks each time.
+        retries = iter((0.05, 0.15))
+        while True:
+            if staged.resolve() != staged:
+                raise WorkbenchError(403, "INVALID_OUTPUT_PATH", "工作台交付文件路径无效")
+            check_export(0, 0, staged.stat().st_size)
+            if not _matches_report(staged, file_format, metrics, rows, sources):
+                raise WorkbenchError(500, "INVALID_REPORT", "报告文件校验失败")
+            check_storage_growth(session_dir, 0)
+            before_publish()
+            try:
+                staged.replace(destination)
+                break
+            except OSError as exc:
+                delay = next(retries, None)
+                if delay is None or getattr(exc, "winerror", None) not in (32, 33):
+                    raise
+                time.sleep(delay)
     return destination
 
 

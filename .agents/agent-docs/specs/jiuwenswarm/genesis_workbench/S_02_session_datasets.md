@@ -4,10 +4,11 @@ type: S
 title: 工作台会话数据集契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-31
-modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/genesis_automation]
+updated: 2027-01-01
+modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/genesis_automation, jiuwenswarm/channels/desktop/electron]
 files:
   - jiuwenswarm/genesis_workbench/dom_read.py
+  - jiuwenswarm/genesis_workbench/dom_resume.py
   - jiuwenswarm/genesis_workbench/read_sources.py
   - jiuwenswarm/genesis_workbench/session_storage.py
   - jiuwenswarm/genesis_workbench/vision_ocr.py
@@ -17,8 +18,16 @@ files:
   - jiuwenswarm/channels/desktop/electron/workbench_targets.cjs
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchAiDrawer.tsx
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/useWorkbenchStore.ts
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/collectionPresentation.ts
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchCollectionCard.tsx
   - jiuwenswarm/genesis_workbench/batch_store.py
   - jiuwenswarm/genesis_workbench/page_stream.py
+  - jiuwenswarm/genesis_workbench/source_binding.py
+  - jiuwenswarm/genesis_workbench/collection_state.py
+  - jiuwenswarm/genesis_workbench/delivery_selection.py
+  - jiuwenswarm/genesis_workbench/task_execution.py
+  - jiuwenswarm/channels/desktop/electron/workbench_source.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_observed_post.cjs
   - jiuwenswarm/genesis_workbench/table_ingest.py
   - jiuwenswarm/genesis_workbench/sql_query.py
   - jiuwenswarm/genesis_workbench/datasets.py
@@ -86,6 +95,30 @@ ReadResult 从宿主核实的数据集元信息派生 dataset_id、kind、rows�
 - 直接登记的记录保留 raw_json_path 单文件契约。其余 v1 数据集超过 2000 行以每批 1000 行存放，元数据按顺序记录批次摘要。先写暂存区再整体发布。读取时检查批次路径、行数、逐批和整体摘要。保留旧版单文件读取。v1 不续用未提交的半成品。
 - 普通 GET 中断返回了可用批次后，`retry_dataset_id` 指向同会话内原始数据集。重新授权并确认应用、标签、查询摘要和业务键后，重新从起点读取，不复用旧游标。只在新结果复读相符时逐键比对旧记录是否仍存在且值相同，`previous_rows` 单列 matched、changed 或 unchecked。重采保存新 ID。权限、范围、时点及内容冲突不能经重采自动升级为已核验。
 
+### 普通 GET 的恢复资格 / Ordinary GET recovery
+
+1. 直接工具只能选本轮任务已登记的中断数据集或用户明确指定的历史 ID，正式计划仍要求显式 ID。授权、应用、原标签、域、完整来源路径、记录摘要和实际数量均须通过检查。只允许有行、可核验范围摘要及业务键的普通 `api_capture` 部分数据。中断原因限定为 `COLLECTION_INTERRUPTED`、`COLLECTION_TIMEOUT`、`PAGE_LIMIT_REACHED`、`ROW_LIMIT_REACHED`。普通分文件存储可以重采。流式、快照、POST 序列和派生表不适用。
+2. 同一回合同一前驱只允许一次在途，已恢复后不再派发。再次中断仍须核对最初的前驱。仅使用当前标签的原生 GET，显式提供固定筛选（无筛选传 `{}`）和一至八个互异的键路径。站点请求前由宿主核对原范围摘要。从起点重读，最多 50 页、10,000 行，同轮沿用较低预算。跨回合重新准入，历史普通数据集没有原自定义上限时不能推断旧预算。
+3. 只有规范化后遍历耗尽、当前两遍一致、计数无冲突且逐键核实全部旧行时才结算后继。允许重排与新增，保留整数和字符串的区别。缺键、重复键、遮蔽、路径冲突、旧行变更或核验不足均不解除阻断。成功也仅证明本次观察，不能获得快照、核对或写入权限。
+
+An explicit ordinary GET retry starts from the origin on the authorized native tab. The host checks the original scope digest before fetching pages. Only one retry per predecessor may be in flight within a turn. The effective budget cannot increase during that turn. Both fresh passes must agree and all previous redacted rows must still match by unique typed keys. The immutable successor remains an observation. No old cursor, write action or POST is replayed.
+
+### 重采后的计算依赖 / Recomputing after recovery
+
+- 宿主先核实本轮原始依赖图。已核准替代的前驱及每个直接或间接依赖它的节点停止用于新计算和交付。缺少父项、依赖环、身份冲突或派生证据不一致时拒绝使用。原始数据与回执不改写，已消费的旧来源仍参与权限复查。
+- 允许受核验回合使用新 ID 分步重算。旧终端目标需要本轮唯一匹配的新结果，以完整 SQL、表角色、有序父项、计算定义、单位、粒度及各自输入摘要核对。未被替代的独立输入要保持身份。旧结果不能通过更名、重复导出或返回相同数字恢复资格。
+- 多源联合分析需要按计划逐位置匹配，重算分支的 SQL 输入需覆盖要求的位置。装载的数据表范围不能证明每张表都影响了结果。仍按观察等级反馈。重采不继承严格核对、预填、写入或流程确认。
+
+Only an authorized, verified runtime turn can use new computations to satisfy earlier goals. The host checks the complete dependency graph and matches new results by their full definitions and ordered inputs. A superseded input and its descendants stay in the original evidence. Multi-source coverage describes the tables supplied to the query. It does not establish their contribution to the result or grant write access.
+
+### 当前回合的恢复提示 / Same-turn recovery cards
+
+- 普通 API 重采在同一回合成功替代前驱时，若宿主已发原卡，后继的 `ui.collection` 和来源补充帧可在顶层带 `recovered_dataset_id`，指向原卡。两端均为 `ds_` 加 32 位小写十六进制。例子中 Q 的 `dataset_id` 指向本次读取，`recovered_dataset_id` 指向 P，原有覆盖证据各自保留。历史重采、DOM 续采或中途失败不产生此关系。旧客户端可忽略。
+- 前端按流保留最近 12 张卡、至多 12 对临时关系及有界淘汰 ID。重复和乱序不按名称关联。冲突、串联、关系超限、基础证据矛盾或无法再核实的重放均不确认。终态必须通过当前请求、回合、计划、摘要及验证检查，且两卡仍在、范围与行数证据一致、有效来源含 Q 不含 P。此时才在 P 标注恢复，保留原始局限、Q 的观察等级、字段损失、图表及其他失败。只有当前回执包含的计算事实才可显示对应预览。
+- `collectionView` 仅随当前消息在内存中显示。卡片关系不产生重试、录制、编排、审批或续采权限。取消、未完成、断流、失效请求与历史消息均不能确认。写入消息时去除临时字段，历史重开和跨会话继续时忽略伪造关系并按原记录重新校验附件。
+
+An ordinary API retry may link its new `ui.collection` to an earlier card by the optional top-level `recovered_dataset_id`. The UI marks the earlier card only after validating the current turn and its receipt, with both cards present and only the successor selected as a source. The original row count, coverage, and unrelated warnings remain visible. History, cancellation, interrupted turns and ambiguous links cannot restore a current verification badge or grant execution rights. Older clients can ignore this display-only field.
+
 ## English summary
 
 The local workpal.snapshot.v1 reader requires typed filter equality, a stable snapshot, contiguous offsets, unique keys, consistent units, an explicit end and a matching ordered record digest. It publishes one checked dataset or discards the staged read. Imported files prove file scope only. A provider's self-consistent omission requires an independent reference to detect.
@@ -122,6 +155,14 @@ Numbered HTML batches may carry page evidence. Contiguous page numbers and match
 ### Desktop batch processing
 
 The host profile limits rows, serialized bytes and session dataset storage independently. A v2 reader checks ordered blocks, the manifest and the original compact-array digest. Only an unchanged CSV or TSV can resume from its last verified record boundary. Live API reads restart at the beginning. Ordinary DOM tables use the separate recovery rules below. Two matching passes through an ordinary system do not establish full coverage. Limit errors withhold the result. These limits do not guarantee a fixed process RSS.
+
+### API 读取与发布 / API capture and publication
+
+- v1 采集逐次核对选中记录。普通和快照遍历每个实际 GET 前后都检查来源、身份和停止信号，重试和复读也适用。普通遍历使用包含原始非位置参数的范围摘要，分页大小变化后不可拼接旧行。流式续读固定计划，每包仅改变一次性凭据。忙时拒绝，定向关闭或空闲 30 秒回收。
+- 已观察 POST 限同一目标、文档、端点和固定请求结构。首条加后续 1–29 条，按发起顺序逐项验证，缺页、冲突、重复位置或最新发起变化即拒绝。只读取缓存，不重发。保留观察覆盖度，未到末页不得宣称完整。
+- 普通与流式保存共用发布前检查。取消时等待写入线程退出。撤权或来源失效阻断未发布工作，提交后失效保留存储事实并停止本轮交付。后台撤权通知可能晚于已经发出的请求。
+
+Each GET, retry and second pass checks the bound source before and after dispatch. Stream tokens are single-use and tied to one plan. A cached POST sequence contains 2–30 requests in initiation order, with no gaps, replay or snapshot promotion. Both save paths verify authority before publication and delivery. Cancellation waits for the writer. A committed dataset survives a later delivery failure.
 
 ## 分页和字段证据
 
@@ -164,14 +205,21 @@ Use one host call for a bounded local traversal. A displayed total and a travers
 
 ## 标准分页和断点恢复 / Table pagination and recovery
 
+- 页码、总页数、总行数分别取自当前表关联的可见声明。独立总数须有记录单位，专用总数节点允许无单位整数。表尾金额、跨格拼文、窗口最大页码和本页行数不能生成完整页证据。单页合并要求三项齐备。仅有条数可显式读取页面声明，覆盖仍为未知。冲突不产生续采资格。
+- DOM 明细拒绝共享列。投影只允许明确独立的字段、必需列及业务键。计数遇共享列须有独立且逐行唯一的键。原始共享值仅用于内部结构和指纹校验。垂直跨度不得跨组、穿越跳过行或覆盖选择列。表体横向合并、非法跨度和稀疏错位列拒绝。范围摘要绑定解析规则、列布局和总量，旧新页不可混合。
+- DOM page evidence requires an observed page number, page count and record count. A record count alone remains a declaration. Merged body cells prevent detail delivery. Projection and keyed counting require independent fields and keys. A changed page, scope or count requires a fresh user-initiated collection.
+
 - 标准表格优先省略 `next_target`。宿主在同一表格分页区确认唯一候选。协同模式的 `auto_safe` 在语义提示未命中或应有的下一页暂时缺失时，最多重读一次。重读须保持地址、页码、表格指纹和查询范围一致。显式范围、歧义及相互矛盾的定位不能降级为猜测点击。点击前仍核验节点、遮挡、权限及操作风险。同地址翻页时，若可观察的筛选条件改变，则在接收新页记录前停止。
 - 只有明确的禁用态与当前页相符且没有更大页码、总量等反证，或声明总量和采集量吻合且无后续页，才接受相应的终止依据。数字分页器无故丢失控件时停止。连续翻页且核验通过的 `traversal=exhausted` 允许按实际观察范围复核分析，仍不得声称固定快照。手工点击的独立页面不能替代连续遍历。`record_layout` 的卡片样例无法证明所有匹配项均已识别，正常走到末页也保留 `traversal=unknown`，中断则为 `interrupted`。
 - 可恢复的中断返回 `turn.incomplete`。存在可复核断点的普通明细或投影采集可提供 `resume_collection`。会话仍归原上下文标签，`target_tab_id` 指向数据集来源。用户在原标签排除阻断，保持在最后已采页或紧邻下一页。服务端用本会话的 `resume_dataset_id` 加载已校验的读取参数，重验来源标签、应用、域名、表格、筛选和权限。已关闭、未授权或同源另一标签不能替代来源。旧断点缺少读取参数、原预算或范围摘要时需重新采集。
 - 同一回合的分页请求串行执行。发生可恢复的部分采集时，宿主保留已采记录并返回 `retryable=false`，阻止排队的重复采集。界面在请求期间禁用继续按钮。协同模式再次受理时，宿主复核读页和翻页权限，先执行断点读取，成功后仅向模型开放获准的结果处理工具。恢复失败时停止，不隐式切换为当前页读取。
-- `resume_dataset_id` 为 `ds_` 加 32 位小写十六进制字符。服务端从该数据集取得 `read_plan`、投影列（仅投影模式）、`scope_digest`、末页指纹、已采页数和行数。范围摘要绑定表格结构、资源及可观察筛选条件。原页指纹一致时跳过重复入库，紧邻下一页须有连续页码。只有首页已采且其内容变化时，在范围与已知总量仍一致的前提下从首页重新采集，不合并旧行。跳页、范围变化或声明总量冲突均停止。重采与续采保留首次生效的 `max_pages`、`max_records` 上限，仍受当前较低预算约束。合并时复核来源、页数、列、累计行数和累计载荷字节数，发布新数据集，原始记录不覆盖。
+- `resume_dataset_id` 为 `ds_` 加 32 位小写十六进制字符。服务端从该数据集取得 `read_plan`、投影列（仅投影模式）、`scope_digest`、末页指纹、已采页数和行数。范围摘要绑定表格结构、资源及可观察筛选条件。原页指纹一致时跳过重复入库，紧邻下一页须有连续页码。首页内容变化时停止续采，保留原数据集，由用户另行发起采集。跳页、范围变化或声明总量冲突均停止。重采与续采保留首次生效的 `max_pages`、`max_records` 上限，仍受当前较低预算约束。合并时复核来源、页数、列、累计行数和累计载荷字节数，发布新数据集，原始记录不覆盖。
+- 新端只使用实际主槽或次槽所声明的 WorkPal 续采 v1。在浏览器锁内核对 `resume_state.properties.version` 为整数且枚举仅含 1，并检查本次调用字段。无能力时在翻页前停止。恢复只接受单个成功 JSON 对象，必须同时有 `resume_mode`、严格整数 `resumed_from_pages` 及匹配的 `resume_scope_digest`。无版本旧调用保持原协议，不能提供 v1 证明。
+- `same_page` 和 `next_page` 的基数为已采页数，仅追加新增行。旧宿主返回 `restart_first` 时拒绝拼接与发布。无进展且未明确耗尽时不生成新断点。多页断点须保留完整且唯一的已见页指纹，有业务键时校验每行键并按宿主字符串数组编码生成摘要。投影按原字段和键校验，完整表结构由宿主范围摘要约束。累计达到 3 MiB、页数或行数上限时不发布明细。保存时重验权限和原文件摘要。
 - 分页诊断只提取约定的失败或结束类别和有效页码，排查目标匹配无需输出选择器、筛选值或表格行。
 - Standard pagers use a unique host-verified control. A single pre-click refresh can recover a missing semantic hint. Conflicting or scoped targets are never replaced. A disabled control requires corroborating page evidence. An exhausted traversal supports observed analysis only. To resume, clear the blocker on the original tab and stay on the last captured page or the immediately following page. A closed tab, a different source or missing checkpoint evidence requires a fresh capture.
 - A pause blocks queued retries in the turn. The host rechecks permissions, the stored plan and original page and row limits before reading. A changed filter on the same URL stops ingestion. The byte budget applies to the merged rows. It skips the matching last page, checks continuity and publishes a new dataset after validating the merged rows. Changed first-page content can restart a one-page capture without reusing old rows. Sample-derived card layouts cannot establish exhausted traversal. Diagnostics use bounded page numbers and approved reason codes.
+- DOM continuation requires v1 on the selected live WorkPal connection. Check the original plan, page fingerprints, row keys and scope before accepting a single JSON receipt. Only `same_page` and `next_page` append new rows. Reject legacy `restart_first` receipts and retain the predecessor. No progress without proven exhaustion produces no successor. Refuse unsupported hosts before dispatch and recheck permissions and predecessor integrity at publication.
 - 复现及回归见 [分页采集故障记录](../../../bugfix/jiuwenswarm/genesis_workbench/B_20261231_0915_workbench-pagination-resume.md)。
 
 ## P5.7 当轮 DOM 观察 / Turn-local DOM observation

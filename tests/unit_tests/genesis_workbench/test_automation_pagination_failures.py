@@ -173,6 +173,8 @@ class PagedFaultDriver:
             next_state = "enabled"
         elif self.fault == "total_conflict_disabled_early" and self.current_page == 1 and page1_done:
             next_state = "disabled"
+        elif self.fault == "short_last_page":
+            total_rows = len(self.records) + 7
         elif self.fault == "snapshot_total_changed" and self.current_page == 2:
             total_rows = len(self.records) + 5
 
@@ -448,6 +450,7 @@ def test_a09_limits_and_total_or_snapshot_conflicts_never_report_completed(tmp_p
 
     # 3. Total/last-page conflicts & snapshot total change -> paused
     for fault, code in [
+        ("short_last_page", "PAGES_MISSING"),
         ("total_conflict_enabled_on_last", "COLLECTION_TOTAL_CONFLICT"),
         ("total_conflict_disabled_early", "COLLECTION_TOTAL_CONFLICT"),
         ("snapshot_total_changed", "COLLECTION_SNAPSHOT_CHANGED"),

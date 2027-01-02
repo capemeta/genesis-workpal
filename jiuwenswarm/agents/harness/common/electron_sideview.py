@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 from jiuwenswarm.common.paths import get_runtime_state_dir, get_user_workspace_dir
 
@@ -29,6 +29,7 @@ DISCOVERY_MAX_AGE_S = 30.0
 # Set in the launcher environment to keep the external managed browser.
 FORCE_MANAGED_ENV = "JIUWENSWARM_BROWSER_FORCE_MANAGED"
 DISCOVERY_OPT_IN_ENV = "JIUWENSWARM_ELECTRON_BROWSER"
+ELECTRON_HOST_PID_ENV = "JIUWENSWARM_ELECTRON_PID"
 _discovery_lock = threading.RLock()
 _discovery_original: dict[str, str | None] = {}
 _discovery_applied: dict[str, str] = {}
@@ -123,6 +124,21 @@ def _candidate_discovery_paths() -> list[Path]:
     return [primary, legacy]
 
 
+def electron_spawn_host_stale(env_map: Mapping[str, str] | None = None) -> bool:
+    """Return True when an Electron-spawned process outlived its spawning Electron host."""
+    source = os.environ if env_map is None else env_map
+    if (source.get("JIUWENSWARM_ELECTRON") or "").strip() != "1":
+        return False
+    raw_pid = (source.get(ELECTRON_HOST_PID_ENV) or "").strip()
+    if not raw_pid:
+        return False
+    try:
+        pid = int(raw_pid)
+    except ValueError:
+        return False
+    return pid <= 0 or not _pid_alive(pid)
+
+
 def load_electron_browser_endpoints(
     *,
     max_age_s: float = DISCOVERY_MAX_AGE_S,
@@ -132,13 +148,14 @@ def load_electron_browser_endpoints(
     """Return the fresh Electron browser endpoints payload, or None.
 
     跳过条件（返回 None）：
-    - 本进程由 Electron 亲自 spawn（env 已是权威，无需发现）
+    - 本进程由当前存活的 Electron 亲自 spawn（env 已是权威，无需发现）；
+      若原宿主 Electron 进程已退出（如常驻 Worker 跨重启残留），则允许读取最新发现文件自愈
     - 逃生开关 JIUWENSWARM_BROWSER_FORCE_MANAGED=1
     - require_opt_in=True 时未开启 JIUWENSWARM_ELECTRON_BROWSER
     - ignore_driver_mode=False 时当前 BROWSER_DRIVER 不由 Electron 驱动
     - 文件缺失/损坏、心跳超时、pid 已退出
     """
-    if (os.getenv("JIUWENSWARM_ELECTRON") or "").strip() == "1":
+    if (os.getenv("JIUWENSWARM_ELECTRON") or "").strip() == "1" and not electron_spawn_host_stale():
         return None
     if _enabled(FORCE_MANAGED_ENV) or (require_opt_in and not _enabled(DISCOVERY_OPT_IN_ENV)):
         return None
@@ -181,19 +198,25 @@ def load_electron_browser_endpoints(
 def apply_electron_discovery_browser_env() -> bool:
     """Apply explicit discovery, restoring only our own overrides when stale."""
     with _discovery_lock:
-        # Spawned and explicitly configured remote runtimes are authoritative.
+        stale_host = electron_spawn_host_stale()
+        # Spawned and explicitly configured remote runtimes are authoritative,
+        # unless the spawning Electron host has already exited (e.g. reattached Worker).
         explicit_resolver = os.environ.get("PLAYWRIGHT_MCP_TARGET_RESOLVER")
-        if explicit_resolver and explicit_resolver != _discovery_applied.get("PLAYWRIGHT_MCP_TARGET_RESOLVER"):
+        if (
+            not stale_host
+            and explicit_resolver
+            and explicit_resolver != _discovery_applied.get("PLAYWRIGHT_MCP_TARGET_RESOLVER")
+        ):
             _restore_discovery_env()
             return False
-        if _apply_discovered_env():
+        if _apply_discovered_env(require_opt_in=not stale_host):
             return True
         _restore_discovery_env()
         return False
 
 
-def _apply_discovered_env() -> bool:
-    endpoints = load_electron_browser_endpoints()
+def _apply_discovered_env(*, require_opt_in: bool = True) -> bool:
+    endpoints = load_electron_browser_endpoints(require_opt_in=require_opt_in)
     if endpoints is None:
         return False
     cdp_endpoint = str(endpoints.get("cdp_endpoint") or "").strip()
@@ -285,10 +308,12 @@ def apply_session_sideview_target(
 
 
 __all__ = [
+    "ELECTRON_HOST_PID_ENV",
     "apply_electron_discovery_browser_env",
     "apply_session_sideview_target",
     "electron_discovery_file_path",
     "electron_browser_selected",
+    "electron_spawn_host_stale",
     "electron_target_resolver_base",
     "load_electron_browser_endpoints",
 ]

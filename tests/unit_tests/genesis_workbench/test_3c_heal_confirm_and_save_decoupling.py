@@ -220,12 +220,12 @@ def _create_readonly_extract_draft(tmp_path: Path, scope: dict[str, str]) -> dic
         scope=store.namespace,
         name="订单状态读取示教",
         read_only=False,
-        version=2,
+        version=3,
         page_path="/orders/detail",
         controls={
             "c_1_1": RecordedControlHint(tag="span", accessibleName="订单状态", testId="order-status-v1"),
         },
-        steps=[TeachingStep(kind="manual", frame=1, control=1, control_ref="c_1_1")],
+        steps=[TeachingStep(kind="manual", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
         gaps=[],
     ))
     draft = store.compile_teaching_note(note["draft_id"], app_id=scope["app_id"], compile_mode="direct")

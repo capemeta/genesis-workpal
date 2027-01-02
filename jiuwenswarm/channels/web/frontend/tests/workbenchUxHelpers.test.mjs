@@ -9,6 +9,8 @@ import {
   isPdfFilename,
   collectionResumeOptions,
   mergeCollectionCoverage,
+  CollectionStream,
+  collectionPresentation,
   parseWorkbenchTurnRecovery,
   resolveActiveMicroStep,
   resolveLiveStageRail,
@@ -31,6 +33,108 @@ test('a late conflict supersedes a richer calculation preview and resets the obs
   const updated = mergeCollectionCoverage(prior, { status: prior.status, reason: prior.reason });
   assert.equal(updated.total, '45');
   assert.equal(updated.observed_calculation, undefined);
+});
+
+function pair(n = 1) {
+  const id = (k) => 'ds_' + k.toString(16).padStart(32, '0');
+  const p = id(n * 2);
+  const q = id(n * 2 + 1);
+  const base = { channel: 'api_capture', scope_digest: 'a'.repeat(64) };
+  return {
+    p, q,
+    before: { dataset_id: p, name: 'orders', coverage: { ...base, status: 'partial', reason: 'COLLECTION_TIMEOUT',
+      captured_rows: 1, traversal: 'interrupted' } },
+    after: { dataset_id: q, recovered_dataset_id: p, name: 'orders', coverage: {
+      ...base, status: 'unknown', captured_rows: 2, reason: 'FULL_SCOPE_UNVERIFIED', traversal: 'exhausted',
+      previous_rows: 'matched', consistency: 'matched', passes: 2, distinct_keys: 2, missing_keys: 0, duplicate_keys: 0,
+      fields: { status: 'partial', missing_fields: 1 },
+    } },
+    receipt: { sources: [{ id: q, rows: 2 }], facts: [] },
+  };
+}
+
+test('recovery is turn-local, order independent and does not promote coverage or hide unrelated warnings', (t) => {
+  const { before, after, p, receipt } = pair();
+  for (const order of [[before, after], [after, before]]) {
+    const stream = new CollectionStream();
+    order.forEach((event) => stream.accept(event));
+    const start = performance.now();
+    for (let i = 0; i < 5000; i++) stream.accept(after);
+    const extra = { ...after.coverage, provenance: { source_kind: 'api' } };
+    stream.accept({ dataset_id: after.dataset_id, coverage: extra });
+    assert.equal(stream.cards.length, 2);
+    assert.deepEqual(stream.finish(receipt).recovered, [p]);
+    const msg = { role: 'assistant', turnOutcome: 'observed', collections: stream.cards, collectionView: stream.finish(receipt) };
+    const view = collectionPresentation(msg);
+    assert.equal(view.rows, 2);
+    assert.deepEqual(view.pending.map((item) => item.coverage), [extra]);
+    assert.deepEqual(stream.cards.find((item) => item.dataset_id === p).coverage, before.coverage);
+    assert.equal(resolveWorkbenchReviewNotice(msg).primaryReason, 'data_deliverable');
+    for (const patch of [{ historyVerification: 'unknown' }, { continuedFromSessionId: 'elsewhere' },
+      { error: true }, ...['incomplete', 'failed', 'blocked', 'cancelled', 'reply'].map(turnOutcome => ({ turnOutcome }))]) {
+      assert.equal(collectionPresentation({ ...msg, ...patch }).recovered.size, 0);
+    }
+    const chart = { coverage: { status: 'partial', capturedRows: 17 } };
+    assert.equal(resolveWorkbenchReviewNotice({ ...msg, pageTrend: chart }).partialCoverage.capturedRows, 17);
+    for (let i = 0; i < 2; i++) stream.accept({ name: 'orders', coverage: { status: 'partial', captured_rows: 4 } });
+    assert.equal(resolveWorkbenchReviewNotice(msg).partialCoverage.capturedRows, 4);
+    assert.equal(stream.cards.length, 4);
+    t.diagnostic('5000 duplicate frames and checks in ms: ' + (performance.now() - start).toFixed(1));
+  }
+});
+
+test('missing, contradictory and evicted evidence never yields recovery, including after a replay', () => {
+  const { before, after, p, q, receipt } = pair();
+  const other = pair(2);
+  const results = (events, selected = receipt) => {
+    const stream = new CollectionStream();
+    for (const event of events) stream.accept(event);
+    assert.ok(stream.cards.length <= 12);
+    return stream.finish(selected).recovered;
+  };
+  for (const source of [[], [{ id: p, rows: 1 }, ...receipt.sources], [{ id: q, rows: 1 }]]) {
+    assert.deepEqual(results([before, after], { sources: source, facts: [] }), []);
+  }
+  for (const event of [
+    { ...after, recovered_dataset_id: q }, { ...after, recovered_dataset_id: 'bad' },
+    { ...after, recovered_dataset_id: other.p }, { ...other.after, recovered_dataset_id: p },
+    { ...other.after, recovered_dataset_id: q }, { ...other.after, dataset_id: p },
+    { ...before, coverage: { ...before.coverage, captured_rows: 3 } },
+    { ...before, coverage: { status: 'complete' } },
+  ]) assert.deepEqual(results([before, after, event, after, before]), []);
+  assert.deepEqual(results([before, { ...after, recovered_dataset_id: undefined }]), []);
+  assert.deepEqual(results([after]), []);
+  assert.deepEqual(results([before]), []);
+  const padding = Array.from({ length: 12 }, (_, i) => pair(i + 10).before);
+  assert.deepEqual(results([before, after, ...padding, before, after]), []);
+  assert.deepEqual(results([...padding, before, after]), [p]);
+  const pairs = Array.from({ length: 13 }, (_, i) => pair(i + 1));
+  assert.deepEqual(results(pairs.flatMap((item) => [item.before, item.after]), pairs.at(-1).receipt), []);
+});
+
+test('two iterations of the same source alias never share recovery or a row count', () => {
+  const a = pair(1);
+  const b = pair(2);
+  const stream = new CollectionStream();
+  for (const event of [a.after, b.before, b.after, a.before]) stream.accept(event);
+  assert.deepEqual(stream.finish(a.receipt).recovered, [a.p]);
+  assert.deepEqual(stream.finish(b.receipt).recovered, [b.p]);
+  assert.deepEqual(stream.finish({ sources: [...a.receipt.sources, ...b.receipt.sources], facts: [] }).recovered,
+    [a.p, b.p]);
+  const other = new CollectionStream();
+  other.accept(b.before);
+  assert.deepEqual(other.finish(b.receipt).recovered, []);
+});
+
+test('a previous calculation preview cannot survive a changed result, history or interruption', () => {
+  const { p, q } = pair();
+  const coverage = { status: 'unknown', reason: 'CALCULATION_UNVERIFIED', preview: { items: [], count: 1 }, total: '1' };
+  const msg = { collections: [p, q].map(dataset_id => ({ dataset_id, coverage })), turnOutcome: 'observed',
+    collectionView: { sources: [], facts: [q], recovered: [] } };
+  assert.deepEqual(collectionPresentation(msg).cards.map(item => item.coverage.total), [undefined, '1']);
+  for (const patch of [{ turnOutcome: 'incomplete' }, { historyVerification: 'unknown' }, { collectionView: undefined }]) {
+    assert.ok(collectionPresentation({ ...msg, ...patch }).cards.every(item => !item.coverage.preview));
+  }
 });
 
 test('turn outcome uses the terminal result and supports historical messages', () => {

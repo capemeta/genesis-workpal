@@ -181,10 +181,14 @@ def _apply_runtime_entry_patches() -> None:
     from jiuwenswarm.openjiuwen_fs_rwlock_patch import (
         install_fs_rwlock_task_affinity_patch,
     )
+    from jiuwenswarm.genesis_fs_patch import install_filesystem_read_state_patch
+    from jiuwenswarm.genesis_shell_patch import install_windows_bash_fast_patch
 
     install_native_tokenizer_cache()
     install_shell_tool_safety_hooks()
     install_fs_rwlock_task_affinity_patch()
+    install_windows_bash_fast_patch()
+    install_filesystem_read_state_patch()
     apply_provider_compat_patches()
     try:
         install_team_workspace_read_guard()

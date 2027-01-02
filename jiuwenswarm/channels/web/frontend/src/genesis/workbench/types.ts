@@ -328,6 +328,15 @@ export interface WorkbenchStepTraceItem {
 }
 
 export interface WorkbenchPendingApproval {
+  submitting?: boolean;
+  handoff?: {
+    reason: 'sign_in' | 'verification' | 'still_blocked' | 'not_ready';
+    availability: 'visible' | 'switchable';
+    expiresAt: number;
+    checking: boolean;
+    uncertain?: boolean;
+    stoppingUnconfirmed?: boolean;
+  };
   tabId: string;
   targetTabId: string;
   action: WorkbenchStepAction;
@@ -590,6 +599,8 @@ export interface WorkbenchObservedRecipe {
 }
 
 export interface WorkbenchFlowProposal {
+  available_actions?: string[];
+  execution_blocker?: string;
   proposal_id: string;
   flow_id: string;
   draft_id: string;
@@ -672,6 +683,12 @@ export interface WorkbenchOpenedTabRef {
 }
 
 export interface WorkbenchAssistantMessage {
+  /** Ephemeral projection of a checked receipt, never a permission or a recovery command. */
+  collectionView?: {
+    sources: Array<{ id: string; rows: number }>;
+    facts: string[];
+    recovered: string[];
+  };
   collections?: Array<{
     dataset_id?: string;
     name?: string;

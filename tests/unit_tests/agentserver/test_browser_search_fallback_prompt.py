@@ -170,6 +170,7 @@ async def test_unmounted_browser_removes_fallback_from_existing_prompt() -> None
 def test_search_fallback_preserves_user_constraints_and_does_not_bypass_failures() -> None:
     prompt = build_browser_task_prompt("en", search_fallback_enabled=True)
     assert 'subagent_type="browser_agent"' in prompt
+    assert "When the user explicitly specifies an installed, available skill" in prompt
     assert "no-browser/no-network constraints prevail" in prompt
     assert "known-URL text can use fetch_webpage" in prompt
     assert "never to bypass timeouts, CAPTCHA, access restrictions, poor relevance, exhausted budgets" in prompt
@@ -177,6 +178,11 @@ def test_search_fallback_preserves_user_constraints_and_does_not_bypass_failures
     assert "never subagent_spawn" in prompt
     assert "browser automation via code/script execution, shell" in prompt
     assert "subprocesses or direct Chrome/Edge launches" in prompt
+
+    cn_prompt = build_browser_task_prompt("cn", search_fallback_enabled=False)
+    assert "当用户显式指定某个当前已安装且可用的技能" in cn_prompt
+    assert "browser-skill" not in cn_prompt
+    assert "browser-skill" not in prompt
 
 
 def test_unknown_prompt_language_preserves_chinese_default() -> None:

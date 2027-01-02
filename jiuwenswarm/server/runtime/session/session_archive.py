@@ -328,11 +328,20 @@ class SessionArchiveService:
             raise
         except Exception as exc:
             raise lc.LifecycleError("STOP_SUBMIT_FAILED", str(exc)) from exc
-        from jiuwenswarm.server.runtime.session import session_metadata, session_history
+        from jiuwenswarm.server.runtime.session import (
+            session_history,
+            session_metadata,
+            session_token_usage,
+        )
 
         flushed = await asyncio.gather(
             asyncio.to_thread(session_metadata.flush_pending_writes, 10),
             asyncio.to_thread(session_history.flush_pending_writes, 10),
+            asyncio.to_thread(
+                session_token_usage.flush_session_token_usage,
+                session_id,
+                timeout=10,
+            ),
         )
         if not all(flushed):
             raise lc.LifecycleError(
@@ -717,11 +726,17 @@ class SessionArchiveService:
         from jiuwenswarm.server.runtime.session import (
             session_history,
             session_metadata,
+            session_token_usage,
         )
 
         flushed = await asyncio.gather(
             asyncio.to_thread(session_metadata.flush_pending_writes, 10),
             asyncio.to_thread(session_history.flush_pending_writes, 10),
+            asyncio.to_thread(
+                session_token_usage.flush_session_token_usage,
+                session_id,
+                timeout=10,
+            ),
         )
         if not all(flushed):
             # Accepted writes are best-effort now; the directory operation is

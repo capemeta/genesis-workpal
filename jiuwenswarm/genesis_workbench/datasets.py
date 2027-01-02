@@ -33,6 +33,9 @@ _EMBEDDED_SECRET = re.compile(
     r"password|passwd|pwd|secret|token|cookie|authorization|api_?key|private_?key|cvv", re.IGNORECASE,
 )
 _MAX_RECORDS = 10_000
+INTERRUPTIONS = frozenset({
+    "COLLECTION_INTERRUPTED", "COLLECTION_TIMEOUT", "PAGE_LIMIT_REACHED", "ROW_LIMIT_REACHED",
+})
 _BATCH_SIZE = 1_000
 _MAX_BYTES = 4 * 1024 * 1024
 _MAX_METADATA_BYTES = 16 * 1024
@@ -341,13 +344,16 @@ def _sanitize_resume_checkpoint(raw: Any) -> dict[str, Any] | None:
     if isinstance(cp_last, str) and re.fullmatch(r"[0-9a-f]{64}", cp_last):
         clean_cp["last_page_fingerprint"] = cp_last
     cp_fps = raw.get("seen_fingerprints")
-    if isinstance(cp_fps, list):
-        valid_fps = [
-            fp for fp in cp_fps[:200]
-            if isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{64}", fp)
-        ]
-        if valid_fps:
-            clean_cp["seen_fingerprints"] = valid_fps
+    if cp_fps is not None:
+        if (not isinstance(cp_fps, list) or len(cp_fps) != cp_pages or cp_pages > 200
+                or not all(isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{64}", fp) for fp in cp_fps)
+                or len(set(cp_fps)) != cp_pages or cp_fps[-1] != cp_last):
+            return None
+        clean_cp["seen_fingerprints"] = cp_fps
+    if any(key in raw and key not in clean_cp for key in (
+        "expected_rows", "canonical_url", "scope_digest", "last_page_fingerprint", "seen_fingerprints",
+    )):
+        return None
     return clean_cp
 
 
@@ -807,27 +813,78 @@ def _verify_collection_keys(records: Iterable[dict[str, Any]], proof: dict[str, 
     return sha256(payload).hexdigest() == proof["key_digest"]
 
 
+def valid_recovery_key(record_key: str | list[str] | None) -> bool:
+    """Accept only distinct, bounded and unambiguous field paths."""
+    paths = [record_key] if isinstance(record_key, str) else record_key
+    return (
+        isinstance(paths, list) and 1 <= len(paths) <= 8
+        and all(isinstance(p, str) and 0 < len(p) <= 120 and all(
+            part.strip() and part == part.strip() and not re.search(r"[\x00-\x1f]", part)
+            for part in p.split(".")
+        ) for p in paths)
+        and len(set(paths)) == len(paths)
+    )
+
+
+def load_recovery_input(
+    session_dir: Path, dataset_id: str, app: str, tab: str, origins: list[str], record_key: str | list[str],
+) -> tuple[dict, list[dict]]:
+    """Reject streams, snapshots and contradictory evidence before scanning ordinary batches."""
+    mismatch = WorkbenchError(409, "COLLECTION_SCOPE_MISMATCH", "无法核实原采集范围")
+    if not _DATASET_ID.fullmatch(dataset_id) or not valid_recovery_key(record_key):
+        raise mismatch
+    try:
+        meta = _read_metadata(_dataset_root(session_dir) / dataset_id)
+        url = urlsplit(meta["source_url"])
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise mismatch from exc
+    cov = meta.get("coverage") or {}
+    reason = cov.get("reason")
+    if (
+        "storage_version" in meta or meta.get("collection") or meta.get("input_dataset_ids")
+        or meta.get("source_kind") != "api_capture" or meta.get("source_app_id") != app
+        or meta.get("source_tab_id") != tab or not meta.get("records_sha256")
+        or not 0 < meta["total_records"] <= _MAX_RECORDS or not 0 < meta["pages_fetched"] <= 50
+        or len(meta["source_url"]) >= 240 or url.username is not None or url.query or url.fragment
+        or f"{url.scheme}://{url.netloc}".lower() not in {o.lower() for o in origins}
+        or cov.get("channel") != "api_capture" or not cov.get("scope_digest")
+        or cov.get("status") != "partial" or reason not in INTERRUPTIONS
+        or cov.get("captured_rows") != meta["total_records"] or cov.get("captured_pages") != meta["pages_fetched"]
+        or cov.get("expected_rows", meta["total_records"]) < meta["total_records"]
+        or cov.get("missing_keys") or cov.get("duplicate_keys")
+        or cov.get("previous_rows") == "changed" or cov.get("consistency") == "changed"
+        or set(cov.get("issues", [])) - INTERRUPTIONS
+    ):
+        raise mismatch
+    stored, rows = load_dataset(session_dir, dataset_id)
+    if stored != meta or not isinstance(rows, list) or _recovery_index(rows, record_key, FieldBindings()) is None:
+        raise mismatch
+    return stored, rows
+
+
+def _recovery_index(rows: list[dict], record_key: str | list[str], bindings: "FieldBindings") -> dict | None:
+    paths = [record_key] if isinstance(record_key, str) else record_key
+    indexed = {}
+    for row in rows:
+        key = tuple(bindings.read(row, path)[1] for path in paths)
+        if any(not (
+            type(v) is int and abs(v) < 2 ** 53
+            or isinstance(v, str) and v.strip() and len(v) <= 512 and not is_masked(v)
+        ) for v in key) or key in indexed:
+            return None
+        indexed[key] = json.dumps(row, sort_keys=True, allow_nan=False)
+    return indexed
+
+
 def compare_recovered_rows(
     previous: list[dict[str, Any]], current: list[dict[str, Any]], record_key: str | list[str],
 ) -> str:
     """Check old observations against a fresh read without appending to either dataset."""
-    paths = [record_key] if isinstance(record_key, str) else record_key
-    if not paths or len(paths) > 8 or any(not isinstance(p, str) or not p for p in paths):
+    if not valid_recovery_key(record_key):
         return "unchecked"
-
-    def index(rows: list[dict[str, Any]]) -> dict[tuple, str] | None:
-        indexed = {}
-        for row in rows:
-            key = tuple(resolve_field_path(row, path)[1] for path in paths)
-            if any(not (type(v) is int or isinstance(v, str) and v.strip() and not is_masked(v)) for v in key):
-                return None
-            if key in indexed:
-                return None
-            indexed[key] = json.dumps(row, sort_keys=True, allow_nan=False)
-        return indexed
-
-    old = index(previous)
-    new = index(_redact_credentials(current))
+    bindings = FieldBindings()
+    old = _recovery_index(previous, record_key, bindings)
+    new = _recovery_index(_redact_credentials(current), record_key, bindings)
     if not old or new is None:
         return "unchecked"
     return "matched" if old.items() <= new.items() else "changed"
@@ -1026,6 +1083,38 @@ def list_datasets(session_dir: Path, *, query: str = "") -> list[dict[str, Any]]
     return top
 
 
+def read_dom_predecessor(session_dir: Path, dataset_id: str) -> dict:
+    """Read only bounded metadata. Normalization must not repair a damaged checkpoint."""
+    if not _DATASET_ID.fullmatch(dataset_id):
+        raise ValueError("Invalid predecessor")
+    directory = _dataset_root(session_dir) / dataset_id
+    meta = _read_metadata(directory)
+    raw = _read_json(directory / "metadata.json", _MAX_METADATA_BYTES)
+    if ("storage_version" in meta or meta.get("input_dataset_ids") or meta["source_kind"] != "visible_table"
+            or not meta.get("records_sha256") or not meta.get("resume_checkpoint")
+            or raw.get("resume_checkpoint") != meta["resume_checkpoint"] or raw.get("coverage") != meta.get("coverage")):
+        raise ValueError("Incomplete checkpoint")
+    return meta
+
+
+def verify_dom_predecessor(session_dir: Path, meta: dict) -> None:
+    """Check immutable inputs at publication without materializing the old records again."""
+    if read_dom_predecessor(session_dir, meta["dataset_id"]) != meta:
+        raise ValueError("Checkpoint changed")
+    directory = _dataset_root(session_dir) / meta["dataset_id"]
+    parts = meta.get("batches") or [meta["records_sha256"]]
+    remaining = _MAX_BYTES + len(parts)
+    for index, digest in enumerate(parts):
+        path = directory / (f"batch-{index:04}.json" if "batches" in meta else "records.json")
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("Dataset path changed")
+        with path.open("rb") as stream:
+            content = stream.read(remaining + 1)
+        remaining -= len(content)
+        if remaining < 0 or sha256(content).hexdigest() != digest:
+            raise ValueError("Dataset content changed")
+
+
 def load_dataset(session_dir: Path, dataset_id: str) -> tuple[dict[str, Any], list[dict[str, Any]] | DatasetRows]:
     """Read a committed dataset belonging to the current Workbench session."""
     if not _DATASET_ID.fullmatch(dataset_id):
@@ -1078,7 +1167,12 @@ def load_dataset(session_dir: Path, dataset_id: str) -> tuple[dict[str, Any], li
     return metadata, records
 
 
-def dataset_browser_sources(session_dir: Path, dataset_ids: list[str]) -> dict[str, set[str]]:
+def dataset_browser_sources(
+    session_dir: Path,
+    dataset_ids: list[str],
+    *,
+    temporary_sources: set[tuple[str, str]] | None = None,
+) -> dict[str, set[str]]:
     """Trace committed dataset lineage to the recorded browser application and URL."""
     root = _dataset_root(session_dir)
     sources: dict[str, set[str]] = {}
@@ -1098,6 +1192,8 @@ def dataset_browser_sources(session_dir: Path, dataset_ids: list[str]) -> dict[s
         pending.extend(metadata["input_dataset_ids"])
         if metadata["source_kind"] in {"api_capture", "visible_table", "vision_extract"}:
             sources.setdefault(metadata["source_app_id"], set()).add(metadata["source_url"])
+            if temporary_sources is not None and metadata["source_app_id"] == "temporary":
+                temporary_sources.add((metadata.get("source_tab_id") or "", metadata["source_url"]))
     return sources
 
 

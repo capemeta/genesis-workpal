@@ -26,7 +26,8 @@ from jiuwenswarm.genesis_workbench.egress_policy import (
     ModelEgressBinding,
 )
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
-from jiuwenswarm.genesis_workbench.navigation.policy import is_framework_meta_api
+from jiuwenswarm.genesis_workbench.live_source_hydration import target_ready
+from jiuwenswarm.genesis_workbench.page_observation import InvalidObservation, PageReader
 from jiuwenswarm.genesis_workbench.observed_recipes import (
     ObservedRecipeStore,
     match_live_api_for_recipe,
@@ -209,6 +210,7 @@ class MultiSourceContext:
         Awaitable[tuple[TabDelegateReceipt, list[tuple[str, dict[str, Any]]]]],
     ] | None = None
     has_own_embedded_flow: Callable[[TargetTabAssistantResolution, TabReadPlan], bool] | None = None
+    guard_page: Callable[[str], None] | None = None
 
 
 async def resolve_tab_for_plan(
@@ -403,9 +405,18 @@ async def probe_single_tab(
     ctx: MultiSourceContext,
     target_tid: str,
     since_seq: int = 0,
+    *,
+    reader: PageReader | None = None,
+    nav_meta: dict | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Probe page profile + list APIs on primary or secondary tab; fast-fail on fatal slot errors."""
     collector = ctx.collector
+
+    reader = reader or PageReader(collector, target_tid)
+
+    def guard() -> None:
+        if ctx.guard_page:
+            ctx.guard_page(target_tid)
 
     def _raise_if_fatal_probe(ok_flag: bool, raw_text: str) -> dict[str, Any]:
         parsed = ctx.parse_browser_json(raw_text)
@@ -424,7 +435,16 @@ async def probe_single_tab(
     ok_a = False
     since_args = {"since_seq": since_seq} if since_seq > 0 else {}
     async with collector.browser_read_lock:
-        if is_sec:
+        guard()
+        try:
+            pair = await reader.pair(nav_meta or {"nav_start_seq": since_seq}, guard)
+        except (InvalidObservation, TimeoutError):
+            return {}, [], []
+        guard()
+        if pair is not None:
+            _, prof, apis_raw = pair
+            ok_a = True
+        elif is_sec:
             if collector.read_secondary_browser is None:
                 raise WorkbenchError(409, "WORKBENCH_BROWSER_UNAVAILABLE", "次标签浏览器连接不可用")
             p_res = await asyncio.wait_for(
@@ -434,6 +454,7 @@ async def probe_single_tab(
             if p_res is None:
                 raise WorkbenchError(409, "WORKBENCH_BROWSER_UNAVAILABLE", "次标签浏览器连接不可用")
             prof = _raise_if_fatal_probe(p_res[0], p_res[1])
+            guard()
             a_res = await asyncio.wait_for(
                 collector.read_secondary_browser(
                     target_tid,
@@ -453,6 +474,7 @@ async def probe_single_tab(
                 timeout=12.0,
             )
             prof = _raise_if_fatal_probe(ok_p, p_txt)
+            guard()
             ok_a, a_txt = await asyncio.wait_for(
                 collector.read_registered_browser(
                     "workbench_list_apis",
@@ -465,7 +487,7 @@ async def probe_single_tab(
                 apis_raw = a_obj["apis"]
     tbls = prof.get("tables") if isinstance(prof.get("tables"), list) else []
     prof_apis = prof.get("apis") if isinstance(prof.get("apis"), list) else []
-    effective_apis = apis_raw if (since_seq > 0 and ok_a) else (apis_raw or prof_apis)
+    effective_apis = apis_raw if (pair is not None or since_seq > 0 or ok_a) else prof_apis
     merged = ctx.merge_profile_api_alignments(effective_apis, prof_apis)
     tab_api_choices = api_catalog(target_tid, merged, [], trial=False)
     return prof, tbls, tab_api_choices
@@ -929,6 +951,11 @@ async def run_multi_source_collection(
 
     # Phase 2B-0: Re-verify & hydrate completed steps from a valid CrossTabResumeTicket (if any).
     collected_catalog: list[dict[str, Any]] = []
+    slots = [
+        collector.collections.plan(tid, aid or "temporary", item.alias)
+        for item, tid, aid, _ in resolved_plans
+    ]
+    collector.evidence.planned_inputs = slots
     completed_steps: list[CompletedTabStep] = []
     reused_step_indices: set[int] = set()
     resumed_ticket = ctx.resumed_ticket
@@ -977,6 +1004,7 @@ async def run_multi_source_collection(
                 reused_step_indices.add(step.step_index)
                 completed_steps.append(step)
                 collector.evidence.sources[step.dataset_id] = stored_meta
+                collector.collections.bind(slots[step.step_index], [stored_meta])
                 collector.evidence.app_names[step.app_id] = step.app_name[:80]
                 if step.column_labels:
                     collector.field_labels.update({
@@ -1145,6 +1173,9 @@ async def run_multi_source_collection(
                         alias=plan_item.alias,
                         menu_path=tuple(plan_item.menu_path),
                     )
+                    collector.collections.bind(
+                        slots[step_idx], [collector.evidence.sources[item["dataset_id"]] for item in dlg_cat],
+                    )
                     collected_catalog.extend(dlg_cat)
                     completed_steps.extend(dlg_done)
                     total_dlg_rows = sum(int(item.get("total_records") or 0) for item in dlg_cat)
@@ -1249,8 +1280,9 @@ async def run_multi_source_collection(
 
         if collector.check_runtime_access is not None:
             await collector.check_runtime_access()
+        reader = PageReader(collector, tid)
         try:
-            prof, tbls, tab_api_choices = await probe_single_tab(ctx, tid, since_seq=nav_start_seq)
+            prof, tbls, tab_api_choices = await probe_single_tab(ctx, tid, reader=reader, nav_meta=nav_meta_ms, since_seq=nav_start_seq)
         except WorkbenchError as probe_wb_exc:
             ctx.stop_plan(
                 "sourceMissing",
@@ -1270,10 +1302,7 @@ async def run_multi_source_collection(
             )
             return False, collected_catalog
 
-        has_biz_api = any(
-            not is_framework_meta_api(str(a.get("urlPath") or ""))
-            for a in tab_api_choices
-        )
+        has_biz_api = target_ready(reader.last, tab_api_choices)
         is_spa_ms_nav = nav_start_seq > 0 and not bool(nav_meta_ms.get("doc_replaced"))
         if (
             not has_biz_api
@@ -1287,7 +1316,9 @@ async def run_multi_source_collection(
                 if collector.check_runtime_access is not None:
                     await collector.check_runtime_access()
                 try:
-                    prof, tbls, tab_api_choices = await probe_single_tab(ctx, tid, since_seq=nav_start_seq)
+                    prof, tbls, tab_api_choices = await probe_single_tab(
+                        ctx, tid, reader=reader, nav_meta=nav_meta_ms, since_seq=nav_start_seq,
+                    )
                 except WorkbenchError as retry_wb_exc:
                     ctx.stop_plan(
                         "sourceMissing",
@@ -1297,15 +1328,18 @@ async def run_multi_source_collection(
                         recovery={"action": "retry", "original_prompt": ctx.user_prompt},
                     )
                     return False, collected_catalog
-                has_biz_api = any(
-                    not is_framework_meta_api(str(a.get("urlPath") or ""))
-                    for a in tab_api_choices
-                )
+                has_biz_api = target_ready(reader.last, tab_api_choices)
                 if has_biz_api or (not is_spa_ms_nav and tbls):
                     break
 
+        if not prof and not reader.legacy:
+            ctx.stop_plan("readTimeout", stage="collecting")
+            return False, collected_catalog
         tab_url = str(prof.get("url") or "")
         required_full = bool(ms_intent.full_scope or plan_item.full_scope)
+        from .source_binding import project_sequences
+
+        tab_api_choices = project_sequences(collector, tid, tab_api_choices, full=required_full)
         effective_plan = (
             plan_item.model_copy(update={"full_scope": True})
             if required_full and not plan_item.full_scope
@@ -1338,7 +1372,7 @@ async def run_multi_source_collection(
                 m_api, _ = match_live_api_for_recipe(
                     rec, tab_api_choices, tid, current_page_url=tab_url,
                 )
-                if m_api is not None:
+                if m_api is not None and not m_api.get("observed_page_ids"):
                     chosen_source = BrowserRead(
                         kind="api",
                         tab_id=tid,
@@ -1409,7 +1443,6 @@ async def run_multi_source_collection(
                 "policyBlocked" if scope_exc.code == "SOURCE_PERMISSION_DENIED" else "sourceMissing",
                 f"「{display_name}」无法满足采集范围与权限要求：{scope_exc}",
                 stage="collecting",
-                recovery={"action": "retry", "original_prompt": ctx.user_prompt},
             )
             return False, collected_catalog
 
@@ -1419,6 +1452,7 @@ async def run_multi_source_collection(
                 chosen_source,
                 collector,
                 tab_api_choices,
+                slot=slots[step_idx],
                 dataset_name=f"{display_name}（{plan_item.alias}）",
                 source_app_name=display_name,
                 source_menu_path=resolved_menu or None,
@@ -1429,7 +1463,6 @@ async def run_multi_source_collection(
                 f"「{display_name}」数据采集未完成：{cap_exc.message}",
                 stage="collecting",
                 exc=cap_exc,
-                recovery={"action": "retry", "original_prompt": ctx.user_prompt},
             )
             return False, collected_catalog
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import threading
 from typing import Any
 
 from jiuwenswarm.genesis_governance.config import is_governance_active
@@ -624,6 +626,24 @@ def ensure_task_terminal(
         pass
 
 
+_LOCAL_AUDIT_POOL_LOCK = threading.Lock()
+_LOCAL_AUDIT_POOL: ThreadPoolExecutor | None = None
+_LOCAL_AUDIT_SEMAPHORE = threading.BoundedSemaphore(64)
+
+
+def _get_local_audit_pool() -> ThreadPoolExecutor:
+    global _LOCAL_AUDIT_POOL
+    pool = _LOCAL_AUDIT_POOL
+    if pool is not None:
+        return pool
+    with _LOCAL_AUDIT_POOL_LOCK:
+        pool = _LOCAL_AUDIT_POOL
+        if pool is None:
+            pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gov-local-audit")
+            _LOCAL_AUDIT_POOL = pool
+        return pool
+
+
 def record_lightweight_task_audit(
     *,
     surface: str,
@@ -631,10 +651,36 @@ def record_lightweight_task_audit(
     outcome: str,
     duration_ms: int,
     app_key: str | None = None,
-) -> None:
-    """Best-effort, non-blocking asynchronous task audit upload (never blocks or raises)."""
+    task_ref: str | None = None,
+    assistant_ref: str | None = None,
+    assistant_kind: str | None = None,
+    assets: list[dict[str, Any]] | None = None,
+    assets_truncated: bool | None = None,
+    assets_omitted_count: int | None = None,
+) -> str:
+    """Best-effort, non-blocking asynchronous task audit upload (never blocks or raises).
+
+    Returns the deterministic UUIDv5 ``task_ref`` (or empty string when inactive) so
+    adjacent P3 chat-archive hooks can correlate records with zero synchronous IPC.
+    """
     if not local_key or not governance_turn_enabled():
-        return
+        return ""
+    from jiuwenswarm.genesis_governance.asset_observer_rail import (
+        derive_lightweight_task_ref,
+        normalize_assistant_ref,
+        sanitize_and_budget_assets,
+    )
+
+    resolved_task_ref = task_ref or derive_lightweight_task_ref(local_key)
+    norm_asst_ref, norm_asst_kind = normalize_assistant_ref(assistant_ref, assistant_kind)
+    if assets is not None:
+        clean_assets, clean_trunc, clean_omitted = sanitize_and_budget_assets(assets)
+        if clean_assets and assets_truncated is True and assets_omitted_count and assets_omitted_count > 0:
+            clean_trunc = True
+            clean_omitted = max(int(assets_omitted_count), int(clean_omitted or 0))
+    else:
+        clean_assets, clean_trunc, clean_omitted = None, None, None
+
     normalized = str(outcome or "").strip().lower()
     if normalized in ("succeeded", "completed", "generated", "paused"):
         result, reason = "generated", None
@@ -650,15 +696,35 @@ def record_lightweight_task_audit(
         from jiuwenswarm.genesis_governance.model_bridge import _is_local_governance_authority
 
         if _is_local_governance_authority():
-            get_governance_service().record_lightweight_task(
-                surface=surface,
-                local_key=local_key,
-                result=result,
-                duration_ms=max(0, int(duration_ms)),
-                app_key=app_key,
-                reason_code=reason,
-            )
-            return
+            if not _LOCAL_AUDIT_SEMAPHORE.acquire(blocking=False):
+                return resolved_task_ref
+
+            def _submit_local() -> None:
+                try:
+                    get_governance_service().record_lightweight_task(
+                        surface=surface,
+                        local_key=local_key,
+                        result=result,
+                        duration_ms=max(0, int(duration_ms)),
+                        app_key=app_key,
+                        reason_code=reason,
+                        task_ref=resolved_task_ref,
+                        assistant_ref=norm_asst_ref,
+                        assistant_kind=norm_asst_kind,
+                        assets=clean_assets,
+                        assets_truncated=clean_trunc,
+                        assets_omitted_count=clean_omitted,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    _LOCAL_AUDIT_SEMAPHORE.release()
+
+            try:
+                _get_local_audit_pool().submit(_submit_local)
+            except Exception:  # noqa: BLE001
+                _LOCAL_AUDIT_SEMAPHORE.release()
+            return resolved_task_ref
         from jiuwenswarm.genesis_governance.remote import record_task_audit_async
 
         record_task_audit_async(
@@ -668,9 +734,16 @@ def record_lightweight_task_audit(
             duration_ms=max(0, int(duration_ms)),
             app_key=app_key,
             reason_code=reason,
+            task_ref=resolved_task_ref,
+            assistant_ref=norm_asst_ref,
+            assistant_kind=norm_asst_kind,
+            assets=clean_assets,
+            assets_truncated=clean_trunc,
+            assets_omitted_count=clean_omitted,
         )
     except Exception:  # noqa: BLE001
         pass
+    return resolved_task_ref
 
 
 # ------------------------------------------------------------------ digital employee

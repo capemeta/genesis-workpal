@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from docx import Document
@@ -6,7 +8,7 @@ from openpyxl import load_workbook
 from pptx import Presentation
 import pytest
 
-from jiuwenswarm.genesis_workbench import runtime_bridge, workbench_toolset
+from jiuwenswarm.genesis_workbench import reconciliation, runtime_bridge, workbench_toolset
 from jiuwenswarm.genesis_workbench.datasets import save_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
@@ -92,6 +94,67 @@ async def test_reconciliation_reports_share_counts_lineage_and_recover_from_part
     with pytest.raises(WorkbenchError) as exc:
         runtime_bridge.WorkbenchRuntimeBridge().prepare_report_handoff("wb_published", selection)
     assert exc.value.code == "WORKBENCH_SESSION_UNAVAILABLE"
+
+
+def _report_dataset(root: Path) -> str:
+    ids = []
+    for app in ("left", "right"):
+        saved, _, _ = save_dataset(
+            root, '[{"id":"1"}]', name=app, source_app_id=app, source_kind="visible_table",
+            source_url=f"https://{app}.example.test/list", pages_fetched=1,
+        )
+        ids.append(saved["dataset_id"])
+    metadata, _ = reconciliation.reconcile_datasets(root, *ids, "id", "id", "Check", "one_to_one")
+    return metadata["dataset_id"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows denies replacing a file open without delete sharing")
+def test_report_survives_a_transient_reader_of_the_staged_file(tmp_path, monkeypatch):
+    dataset = _report_dataset(tmp_path)
+    replace = Path.replace
+    attempts = []
+
+    def locked_once(path, destination):
+        if path.suffix == ".docx" and path.parent.name.startswith(".pending-"):
+            attempts.append(path)
+            if len(attempts) == 1:
+                with path.open("rb"):
+                    return replace(path, destination)
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", locked_once)
+    result = reconciliation.generate_report(tmp_path, dataset, "docx")
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert reconciliation.find_report(tmp_path, dataset, "docx") == result
+    assert not list(result.parent.glob(".pending-*"))
+
+
+@pytest.mark.parametrize(("error", "revoke", "expected_attempts"), [(5, False, 1), (33, False, 3), (32, True, 1)])
+def test_report_replace_is_bounded_and_rechecks_authority(tmp_path, monkeypatch, error, revoke, expected_attempts):
+    dataset = _report_dataset(tmp_path)
+    replace = Path.replace
+    attempts = []
+
+    def locked(path, destination):
+        if path.suffix == ".docx":
+            attempts.append(path)
+            failure = PermissionError("locked")
+            failure.winerror = error
+            raise failure
+        return replace(path, destination)
+
+    def authorize():
+        if revoke and attempts:
+            raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "revoked")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    monkeypatch.setattr(reconciliation, "before_publish", authorize)
+    with pytest.raises(WorkbenchError if revoke else PermissionError) as failure:
+        reconciliation.generate_report(tmp_path, dataset, "docx")
+    if revoke:
+        assert failure.value.code == "WORKBENCH_PERMISSION_CHANGED"
+    assert len(attempts) == expected_attempts
+    assert not list((tmp_path / "outputs" / dataset).iterdir())
 
 
 def test_live_read_targets_require_user_selection_catalog_and_expert_permission(monkeypatch):

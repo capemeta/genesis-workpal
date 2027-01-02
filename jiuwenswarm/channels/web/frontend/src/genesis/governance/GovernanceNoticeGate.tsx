@@ -26,7 +26,8 @@ export interface GovernancePublicStatus {
 }
 
 const MANAGED_FALLBACK_POLL_MS = 180000;
-const BOOTSTRAP_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
+const BOOTSTRAP_RETRY_DELAYS_MS = [800, 1000, 1500, 1500, 2000, 2000, 3000, 5000, 5000, 8000, 10000];
+const HANDSHAKING_GOVERNANCE_STATES = new Set(['', 'verifying', 'login_pending', 'context_pending']);
 
 export function buildPreNoticeDismissKey(deploymentId?: string, version?: string): string {
   const dep = String(deploymentId || 'default').trim();
@@ -65,17 +66,21 @@ export function GovernanceNoticeGate() {
   const abortRef = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const prevStateRef = useRef<string>('');
+  const prevActionRequiredRef = useRef<string>('');
   const prevAllowPersonalPoolRef = useRef<boolean | null>(null);
 
   const applyStatusUpdate = useCallback((data: GovernancePublicStatus) => {
     setGovernanceStatusSnapshot(data);
     setStatus(data);
     const nextState = String(data.state || '');
+    const nextActionRequired = data.managed ? String(data.action_required || '') : '';
     const nextAllowPersonalPool =
       data.managed && typeof data.allow_personal_pool === 'boolean' ? data.allow_personal_pool : null;
     const prevState = prevStateRef.current;
+    const prevActionRequired = prevActionRequiredRef.current;
     const prevAllowPersonalPool = prevAllowPersonalPoolRef.current;
     prevStateRef.current = nextState;
+    prevActionRequiredRef.current = nextActionRequired;
     prevAllowPersonalPoolRef.current = nextAllowPersonalPool;
     if (data.managed && nextState === 'ready') {
       const becameReady = prevState !== 'ready';
@@ -91,6 +96,19 @@ export function GovernanceNoticeGate() {
         !modelsState.syncing &&
         (personalPoolChanged || (becameReady && (!modelsState.gatewayReady || Boolean(modelsState.error))))
       ) {
+        void modelsState.syncCatalog();
+      }
+    } else if (
+      data.managed &&
+      !HANDSHAKING_GOVERNANCE_STATES.has(nextState) &&
+      (nextState !== prevState || nextActionRequired !== prevActionRequired)
+    ) {
+      const authState = useGenesisAuthStore.getState();
+      const modelsState = useGenesisModelsStore.getState();
+      const hasStalePendingError =
+        modelsState.error?.code === 'GOVERNANCE_HANDSHAKING' ||
+        modelsState.error?.code === 'GOVERNANCE_NOT_READY';
+      if (authState.authenticated && !modelsState.syncing && hasStalePendingError) {
         void modelsState.syncCatalog();
       }
     }

@@ -132,9 +132,21 @@ def test_resume_byte_limit_includes_prior_rows_only_when_merged():
     args = {"mode": "detail", "max_pages": 4, "max_records": 8}
     prior = [{"id": "1", "text": "a" * (2 * 1024 * 1024)}]
     receipt = {"records": [{"id": "2", "text": "b" * (1024 * 1024)}], "pages_fetched": 2}
-    assert _dom_limit_notice(receipt, args, prior) is None
-    receipt["resumed_from_pages"] = 1
-    assert _dom_limit_notice(receipt, args, prior)["reason"] == "API_CAPTURE_LIMIT"
+    assert _dom_limit_notice(receipt, args) is None
+    receipt["records"] = [*prior, *receipt["records"]]
+    assert _dom_limit_notice(receipt, args)["reason"] == "API_CAPTURE_LIMIT"
+
+
+def test_structural_and_pagination_failures_preserve_the_reason_without_offering_resume():
+    from jiuwenswarm.genesis_workbench.dom_resume import RESUMABLE_COLLECTION_REASONS
+    from jiuwenswarm.genesis_workbench.runtime_bridge import _SURFACED_COLLECTION_REASON_KEYS
+
+    reasons = {
+        "TABLE_HEADERS_UNSUPPORTED", "TABLE_ROWS_UNSUPPORTED", "COLLECTION_TOTAL_CONFLICT",
+        "COLLECTION_SNAPSHOT_CHANGED", "COLLECTION_PAGE_EVIDENCE_LOST",
+    }
+    assert reasons <= _SURFACED_COLLECTION_REASON_KEYS
+    assert reasons.isdisjoint(RESUMABLE_COLLECTION_REASONS)
 
 
 def test_collection_scope_mismatch_is_surfaced_and_safe_pager_env_is_guided_auto_only(monkeypatch):
@@ -212,6 +224,20 @@ def test_prompt_authorizes_notice_dialog_dismiss_strict_matching():
         assert prompt_authorizes_notice_dialog_dismiss(negative) is False, negative
 
 
+async def _resume_on_new_turn(collector, dataset_id, browser):
+    from jiuwenswarm.genesis_workbench.collection_state import CollectionState
+    from jiuwenswarm.genesis_workbench.workbench_toolset import resume_paginated_capture
+
+    collector.collections.seal()
+    collector.collections = CollectionState()
+    collector.paused_pager = None
+    collector.read_target_tabs = {collector.context_tab_id: collector.app_id}
+    collector.runtime_permissions = frozenset({"inspect_page", "fetch_paginated"})
+    collector.read_observation = lambda tab, name, args: browser(name, args)
+    collector.resume_dom_dataset_id = dataset_id
+    return await resume_paginated_capture(collector)
+
+
 async def test_l2_dialog_flag_and_l3_resume_merge_and_recovery_payload(tmp_path):
     import json
 
@@ -255,14 +281,15 @@ async def test_l2_dialog_flag_and_l3_resume_merge_and_recovery_payload(tmp_path)
         return True, json.dumps({
             "ok": True,
             "mode": "detail",
-            "source_url": origin + "/list?page=2",
+            "source_url": origin + "/list",
+            "resume_mode": "same_page", "resume_scope_digest": "c" * 64,
             "frame_id": "main",
             "pages_fetched": 2,
             "resumed_from_pages": 1,
             "columns": ["单号", "区县"],
             "records": [{"单号": "A-3", "区县": "章贡区"}, {"单号": "A-4", "区县": "龙南市"}],
             "coverage": {
-                "status": "complete",
+                "status": "unknown", "reason": "FULL_SCOPE_UNVERIFIED", "traversal": "exhausted",
                 "channel": "ui_pagination",
                 "captured_pages": 2,
                 "captured_rows": 4,
@@ -319,13 +346,8 @@ async def test_l2_dialog_flag_and_l3_resume_merge_and_recovery_payload(tmp_path)
 
     # Step 2: Resume merges prev_rows + tail rows cleanly and passes host key/receipt checks
     phase["step"] = 2
-    collector.resume_dom_dataset_id = partial_ds_id
-    r2 = json.loads(await tool.invoke({
-        "dataset_name": "DOM",
-        "required_headers": ["单号", "区县"],
-        "record_key": "单号",
-        "collect_all_pages": True,
-    }))
+    r2 = await _resume_on_new_turn(collector, partial_ds_id, browser)
+    assert "allow_notice_dialog_dismiss" not in seen_calls[1]["args"]
     assert r2["ok"] is True
     assert "resume_state" in seen_calls[1]["args"]
     assert seen_calls[1]["args"]["resume_state"]["captured_pages"] == 1
@@ -383,6 +405,7 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
                 "frame_id": "main",
                 "pages_fetched": 2,
                 "resumed_from_pages": 1,
+                "resume_mode": "next_page", "resume_scope_digest": "c" * 64,
                 "columns": ["单号", "区县"],
                 "records": [{"单号": "A-2", "区县": "上犹县"}],
                 "coverage": {
@@ -400,6 +423,7 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
                 "frame_id": "main",
                 "pages_fetched": 3,
                 "resumed_from_pages": 2,
+                "resume_mode": "same_page", "resume_scope_digest": "c" * 64,
                 "columns": ["单号", "区县"],
                 "records": [{"单号": "A-2", "区县": "上犹县"}],
                 "coverage": {
@@ -448,25 +472,13 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
 
     # 1. Cross-path same-origin resume rejected as COLLECTION_SCOPE_MISMATCH
     scenario["mode"] = "cross_path"
-    collector.resume_dom_dataset_id = partial_id
-    r_cross = json.loads(await tool.invoke({
-        "dataset_name": "DOM",
-        "required_headers": ["单号", "区县"],
-        "record_key": "单号",
-        "collect_all_pages": True,
-    }))
+    r_cross = await _resume_on_new_turn(collector, partial_id, browser)
     assert r_cross["ok"] is False
     assert r_cross["code"] == "COLLECTION_SCOPE_MISMATCH"
 
     # 2. Unexpected resumed_from_pages count rejected as COLLECTION_SCOPE_MISMATCH
     scenario["mode"] = "bad_resumed_count"
-    collector.resume_dom_dataset_id = partial_id
-    r_bad = json.loads(await tool.invoke({
-        "dataset_name": "DOM",
-        "required_headers": ["单号", "区县"],
-        "record_key": "单号",
-        "collect_all_pages": True,
-    }))
+    r_bad = await _resume_on_new_turn(collector, partial_id, browser)
     assert r_bad["ok"] is False
     assert r_bad["code"] == "COLLECTION_SCOPE_MISMATCH"
 
@@ -476,12 +488,6 @@ async def test_l3_resume_rejects_cross_path_or_mismatched_resume_and_preserves_a
 
     collector.authorize_dataset_sources = deny_old_ds
     scenario["mode"] = "fresh"
-    collector.resume_dom_dataset_id = partial_id
-    r_fresh = json.loads(await tool.invoke({
-        "dataset_name": "DOM",
-        "required_headers": ["单号", "区县"],
-        "record_key": "单号",
-        "collect_all_pages": True,
-    }))
+    r_fresh = await _resume_on_new_turn(collector, partial_id, browser)
     assert r_fresh["code"] == "COLLECTION_SCOPE_MISMATCH"
     assert collector.dataset_access_denied is False

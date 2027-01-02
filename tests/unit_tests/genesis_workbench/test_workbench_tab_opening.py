@@ -14,6 +14,24 @@ from jiuwenswarm.genesis_workbench.tab_opening import explicit_web_urls
 from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
 
 
+def test_b6_partial_snapshot_retains_dormant_grants_and_full_snapshot_revokes():
+    from collections import OrderedDict
+    from jiuwenswarm.genesis_workbench.tab_opening import reconcile_sandbox_tabs
+
+    tabs = [{"tab_id": "tab_" + str(i) * 32, "url": "https://orders.test/list"} for i in range(9)]
+    saved = OrderedDict((tab["tab_id"], {"origins": ["https://orders.test"]}) for tab in tabs[:8])
+    dormant = tabs[0]["tab_id"]
+    for raw, complete in ((tabs[1:], False), (tabs[1:] + [tabs[0]], True), (tabs[1:] + [{}], True)):
+        live = reconcile_sandbox_tabs(saved, raw, complete=complete, expert_origins=set())
+        assert dormant in saved and dormant not in {item["tab_id"] for item in live}
+    assert len(reconcile_sandbox_tabs(saved, tabs[:8], complete=False, expert_origins=set())) == 8
+    changed = {**tabs[0], "url": "https://other.test/list"}
+    assert not reconcile_sandbox_tabs(saved, [changed], complete=False, expert_origins=set())
+    assert dormant not in saved
+    assert not reconcile_sandbox_tabs(saved, [], complete=True, expert_origins=set())
+    assert not saved
+
+
 def test_model_supplied_url_is_validated_and_origin_compatible_with_www_redirect():
     from jiuwenswarm.genesis_workbench.tab_opening import compatible_temporary_origins, validate_open_url
 
@@ -206,6 +224,9 @@ async def test_browser_tools_address_tab_opened_in_current_turn(tmp_path, monkey
                 "workbench_page_profile": {"keyword": {"type": "string"}},
                 "workbench_read_visible_table": {},
                 "workbench_switch_target": {},
+                "workbench_prepare_reload": {},
+                "workbench_reload_current_page": {},
+                "workbench_close_reload": {},
             }.items()]
 
         async def call_tool(self, tool_name, arguments, *, timeout=None):
@@ -225,6 +246,7 @@ async def test_browser_tools_address_tab_opened_in_current_turn(tmp_path, monkey
     def create_agent(_model, *, tools, rails, **_kwargs):
         registered = {tool.card.name: tool for tool in tools}
         assert "workbench_switch_target" not in registered
+        assert {"workbench_prepare_reload", "workbench_reload_current_page", "workbench_close_reload"}.isdisjoint(registered)
 
         async def stream(inputs):
             snapshot = registered["browser_snapshot"]
@@ -512,7 +534,7 @@ async def test_fast_route_external_web_skips_primary_connect_persists_temp_tab_a
                 )
                 values["turn1_open"] = open_res
                 values["turn1_snap"] = await registered["browser_snapshot"].invoke({"tab_id": open_res["tab_id"]})
-                # Trigger captcha handoff tool and verify resume on manual_done.
+                # An isolated temporary tab cannot be handed over to an operator.
                 values["turn1_handoff"] = json.loads(
                     await registered["workbench_request_human_handoff"].invoke(
                         {"tab_id": open_res["tab_id"], "title": "完成安全验证", "reason": "请完成百度滑块验证"},
@@ -551,20 +573,11 @@ async def test_fast_route_external_web_skips_primary_connect_persists_temp_tab_a
                     "tab_id": opened,
                 }))
             elif frame.startswith("event: approval.required"):
-                data = json.loads(frame.splitlines()[1].removeprefix("data: "))
-                assert data["action_type"] == "human_handoff"
-                assert data["tab_id"] == opened
-                res = await bridge.resolve_approval(
-                    data["wb_session_id"],
-                    data["approval_id"],
-                    "manual_done",
-                    turn_id=data["turn_id"],
-                )
-                assert res["ok"] is True
+                pytest.fail("An isolated temporary tab must not request human intervention")
 
         assert values["turn1_open"] == {"ok": True, "tab_id": opened, "app_id": None}
         assert values["turn1_snap"] == {"result": f"snapshot:{opened}"}
-        assert values["turn1_handoff"]["ok"] is True
+        assert values["turn1_handoff"] == {"ok": False, "code": "HANDOFF_UNAVAILABLE"}
         # Primary tab was NEVER connected because lazy_primary deferred it!
         assert [c.tab_id for c in connections] == [opened]
 
@@ -580,6 +593,12 @@ async def test_fast_route_external_web_skips_primary_connect_persists_temp_tab_a
                 approval_seen.append(data)
                 assert data["action_type"] == "open_external_tab"
                 assert "unanchored-thirdparty.example" in data["page_url"]
+                assert data["kind"] == "external_open"
+                for invalid in ("manual_done", "verify"):
+                    refused = await bridge.resolve_approval(
+                        data["wb_session_id"], data["approval_id"], invalid, turn_id=data["turn_id"],
+                    )
+                    assert refused["error"] == "INVALID_DECISION"
                 res = await bridge.resolve_approval(
                     data["wb_session_id"],
                     data["approval_id"],
@@ -600,9 +619,11 @@ async def test_fast_route_external_web_skips_primary_connect_persists_temp_tab_a
                 **base_payload,
                 "user_prompt": "检查已关闭的临时标签",
                 "open_sandbox_tabs": [],
+                "open_sandbox_tabs_complete": True,
             })
         ]
         assert values["turn3_closed"].error.startswith("TARGET_NOT_AUTHORIZED:")
+        assert opened not in bridge._sessions[base_payload["wb_session_id"]].session_temporary_tabs
     finally:
         await bridge._destroy_session(base_payload["wb_session_id"])
 
@@ -1433,8 +1454,8 @@ async def test_browser_pool_stagnation_scopes_by_target_and_resets_on_navigate(t
     await pool.close_all_secondary()
 
 
-def test_exhausted_dom_table_clears_prior_failed_retry_and_allows_sql_aggregation_observed_review(tmp_path: Path) -> None:
-    """Exhausted host-paginated DOM table clears earlier retry failure on the same target while blocking un-superseded partials."""
+def test_exhausted_dom_table_cannot_clear_unrelated_same_tab_failure(tmp_path: Path) -> None:
+    """A fresh read can prove its own SQL chain but never a different attempt."""
     from jiuwenswarm.genesis_workbench.datasets import is_clean_observed_aggregation, is_exhausted_observed_api_capture
     from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector
 
@@ -1474,7 +1495,7 @@ def test_exhausted_dom_table_clears_prior_failed_retry_and_allows_sql_aggregatio
     assert collector.collection_failure_reason == "WORKBENCH_TARGET_UNVERIFIED"
     assert collector.can_deliver_observed_review is False
 
-    # 2. Subsequent exhausted 5-page DOM capture on the same target clears prior failure!
+    # An unrelated success, even on the same tab, must leave both failures intact.
     exhausted_ds = {
         "dataset_id": "ds_full_05",
         "name": "订单全量5页",
@@ -1497,8 +1518,15 @@ def test_exhausted_dom_table_clears_prior_failed_retry_and_allows_sql_aggregatio
     }
     assert is_exhausted_observed_api_capture(exhausted_ds) is True
     collector.emit_collection(exhausted_ds, required_full=True)
-    assert collector.fatal_full_capture is False
-    assert collector.collection_failure_reason == ""
+    assert collector.fatal_full_capture
+    assert collector.collection_failure_reason == "WORKBENCH_TARGET_UNVERIFIED"
+    assert not collector.can_deliver_observed_review
+    assert len(collector.collections.order) == 3
+
+    collector = WorkbenchTurnEventCollector(
+        session_dir=session_dir, app_id="gov", app_name="政务", exec_mode="guided_auto",
+    )
+    collector.emit_collection(exhausted_ds, required_full=True)
 
     # 3. Chained SQL cleaning + aggregation over exhausted DOM source is deliverable as observed review.
     sql_ds = {
@@ -1560,6 +1588,31 @@ def test_exhausted_dom_table_clears_prior_failed_retry_and_allows_sql_aggregatio
     collector2.emit_collection(exhausted_ds, required_full=True)
     assert collector2.fatal_full_capture is True
     assert collector2.can_deliver_observed_review is False
+
+
+def test_b6_derived_data_requires_the_original_live_tab_even_when_another_tab_has_the_same_origin(tmp_path):
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+
+    source = "tab_" + "a" * 32
+    other = "tab_" + "b" * 32
+    origin = "https://orders.test"
+    parent, _, _ = save_dataset(
+        tmp_path, '[{"order":"A"}]', name="订单", source_app_id="temporary",
+        source_url=origin + "/list", source_tab_id=source, pages_fetched=1, source_kind="visible_table",
+    )
+    derived, _, _ = save_dataset(
+        tmp_path, '[{"count":1}]', name="汇总", source_app_id="app", source_url="", pages_fetched=1,
+        input_dataset_ids=(parent["dataset_id"],),
+    )
+    inputs = [derived["dataset_id"]]
+    assert wb._authorize_dataset_sources(
+        tmp_path, "app", None, inputs, known_app_origins=[], known_temporary_origins={source: [origin]},
+    ) == {"temporary": [origin]}
+    with pytest.raises(wb.WorkbenchError) as err:
+        wb._authorize_dataset_sources(
+            tmp_path, "app", None, inputs, known_app_origins=[], known_temporary_origins={other: [origin]},
+        )
+    assert err.value.code == "WORKBENCH_PERMISSION_CHANGED"
 
 
 def test_temp_tab_persistence_and_reusable_last_data_summary_across_routes_and_security(tmp_path: Path) -> None:
@@ -1719,8 +1772,9 @@ async def test_action_route_sql_followup_over_prior_temp_dataset_registers_linea
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
 async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_probes_secondary_tab(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strict: bool,
 ) -> None:
     """End-to-end verification:
     1. Active temporary tab skips primary-browser cold-start probe before Stage-1 planning and passes
@@ -1770,6 +1824,21 @@ async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_pro
     seen_bind_contexts: list[dict] = []
     gate_checks: dict[str, bool] = {}
     mode_switch = {"route": "action"}
+
+    observations = []
+
+    async def observe(tid, name, args):
+        assert tid == temp_tab and args["observation_version"] == 1
+        observations.append(name)
+        head = {
+            "version": 1, "bindingId": "a" * 32, "routeKey": "b" * 32, "observation_id": "c" * 32,
+            "documentGeneration": 2, "queryGeneration": 4, "revision": 7, "pending": False,
+            "truncated": False, "incomplete": False, "since_seq": 0, "since_start_seq": 0,
+        }
+        ok, text = await fake_secondary_read(tid, name, args)
+        result = json.loads(text)
+        result.update(ok=True, observation_version=1, observation=head, page_state="ready", candidates=[])
+        return ok, json.dumps(result)
 
     async def fake_primary_read(tool_name: str, args: dict):
         primary_reads.append(tool_name)
@@ -1826,6 +1895,8 @@ async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_pro
         collector.browser_snapshot_available = True
         collector.read_registered_browser = fake_primary_read
         collector.read_secondary_browser = fake_secondary_read
+        if strict:
+            collector.read_observation = observe
         tools = {t.card.name: t for t in build_workbench_host_tools(collector)}
 
         async def stream(inputs):
@@ -1996,6 +2067,10 @@ async def test_multiturn_active_temp_tab_skips_primary_probe_and_staged_data_pro
         assert primary_reads == [], f"staged_data targeting temp_tab must never probe primary tab: {primary_reads}"
         assert all(tool != "workbench_reload_current_page" for _, tool in secondary_reads)
         assert "正在刷新" not in resp_b.text
+        if strict:
+            assert observations == ["workbench_page_profile", "workbench_list_apis"]
+            for private in ("bindingId", "observation_id", "routeKey", "a" * 32, "c" * 32):
+                assert private not in resp_b.text and private not in json.dumps(seen_bind_contexts)
         assert any(tid == temp_tab and tool == "workbench_page_profile" for tid, tool in secondary_reads)
         assert seen_bind_contexts[0]["tab"] == temp_tab
         assert seen_bind_contexts[0]["url"] == "https://shop.yingdao.com/list/table-list"

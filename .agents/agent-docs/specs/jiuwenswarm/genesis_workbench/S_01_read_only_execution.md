@@ -4,7 +4,7 @@ type: S
 title: 工作台本机统一执行契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-31
+updated: 2027-01-02
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web]
 files:
   - jiuwenswarm/genesis_workbench/task_lifecycle.py
@@ -12,6 +12,7 @@ files:
   - jiuwenswarm/genesis_workbench/automation_skill_storage.py
   - jiuwenswarm/genesis_workbench/task_drafts.py
   - jiuwenswarm/genesis_workbench/history_store.py
+  - jiuwenswarm/genesis_workbench/reload_operations.py
   - jiuwenswarm/genesis_workbench/session_storage.py
   - jiuwenswarm/genesis_workbench/storage_manager.py
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/StorageManager.tsx
@@ -24,7 +25,21 @@ files:
   - jiuwenswarm/genesis_workbench/task_execution.py
   - jiuwenswarm/genesis_workbench/repair_advice.py
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
+  - jiuwenswarm/genesis_workbench/authentication_handoff.py
+  - jiuwenswarm/channels/desktop/electron/workbench_handoff.cjs
   - jiuwenswarm/genesis_workbench/live_source_hydration.py
+  - jiuwenswarm/genesis_workbench/page_observation.py
+  - jiuwenswarm/genesis_workbench/source_binding.py
+  - jiuwenswarm/genesis_workbench/observed_recipes.py
+  - jiuwenswarm/genesis_workbench/browser_pool.py
+  - jiuwenswarm/genesis_workbench/multi_source.py
+  - jiuwenswarm/genesis_workbench/delegation_bridge.py
+  - jiuwenswarm/genesis_workbench/navigation/adapter.py
+  - jiuwenswarm/genesis_workbench/navigation/engine.py
+  - jiuwenswarm/genesis_workbench/navigation/primitives.py
+  - jiuwenswarm/channels/desktop/electron/workbench_observation.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_source.cjs
+  - jiuwenswarm/channels/desktop/electron/workbench_observed_post.cjs
   - jiuwenswarm/genesis_workbench/tab_opening.py
   - jiuwenswarm/genesis_workbench/workbench_toolset.py
   - jiuwenswarm/channels/desktop/electron/workbench_views.cjs
@@ -83,15 +98,65 @@ Draft trials prepare a new review through the existing turn endpoint. A review i
 
 ### 当前页刷新回执 / Current-page reload receipts
 
-目前没有生产视图提供可丢弃并重载的资格。普通浏览器连接、导航权限、独占租约、工具声明及页面自报均不授予重载能力。桌面不发布准备或执行刷新工具，收到直接调用时在派发前返回 `READ_ONLY_POLICY_BLOCKED`。历史菜单守卫与显式导航的权限规则继续独立生效。
+目前没有生产视图提供可丢弃并重载的资格。普通浏览器连接、导航权限、独占租约、工具声明及页面自报均不授予重载能力。准备、执行与关闭（`workbench_prepare_reload`、`workbench_reload_current_page`、`workbench_close_reload`）均不向模型发布。通用浏览器连接池、工作台读取入口和桌面包装器在派发前拒绝这些调用，返回 `READ_ONLY_POLICY_BLOCKED`。历史菜单守卫与显式导航的权限规则继续独立生效。
 
 导航后恢复、页面接口重绑定和已存配方只使用当前目标的有效证据。允许读取可用的表格和现有宿主接口。引用标签不能使目标就绪。页面自报接口不能授权分页重放。已存配方及 AI 调用配方均需实时来源获准且路由明确不匹配，才可按原权限发起菜单导航。仅缺数据不会再次点击菜单。
 
 需要人工刷新时通过 `turn.incomplete`、`workbenchPlan.manualRefreshRequired` 和 `discard_summary=true` 指导用户先保存再自行决定刷新。未派发不生成待核实操作，也不提供自动重发入口。AI 工具缺少匹配接口时保留 `RECIPE_API_NOT_READY`。页面已变、权限缺失和未核验结果继续分别处理。
 
-导航后恢复、页面接口重绑定和历史配方复用同一判定。仅当传输与业务均成功、无错误或危险效果、地址在允许来源且响应序号为正安全整数时，才可按该序号重新读取。明确未派发时不产生新序号。已调用但回执无法核验时停止本轮，返回 `turn.incomplete`、`WORKBENCH_PAGE_READ_UNVERIFIED` 和 `discard_summary=true`。在途取消保留取消终态及实际标签的待核实操作。
+每次正式执行重建本回合的恢复预算，三入口及内嵌自动化共享剩余额度。仅当服务端独立绑定单页任务并验证目标仍冷、权限和容量有效，才在浏览器锁内扣除一次 `readonly_retry`。同一回合同一标签最多一次准备，拒绝也不退款。试跑、分页、观察序列和旧文本回调均不能授权。安全撤销只禁用原视图。拦截、未明或完成停止本轮后续浏览器恢复。
 
-Production views cannot authorize automatic reloads. The desktop rejects direct reload calls before dispatch. Existing tables and eligible host captures remain readable. Missing data cannot trigger menu reactivation or paginated replay of page-reported responses. When manual intervention is needed, save edits before refreshing and request the data again. An unverified operation stops delivery and suppresses its summary.
+业务等待包含锁排队并预留关闭时间。结果只含状态、原因、可选操作号及是否可继续普通读取。无可跨调用复用的序号或数据。可能派发后禁止旧页续读，仅原发起者在证实释放、结算并重验后可于锁外消费一次。未核实返回 `turn.incomplete`、`WORKBENCH_PAGE_READ_UNVERIFIED`、`discard_summary=true` 和 `recoverable=false`。在途取消保留取消终态，存在待核实时仅经重新授权返回原操作定位。
+
+Each active turn has its own recovery budget shared with embedded automation. Only a server-bound current list can reserve a retry, once per exact tab even if preparation fails. Waiting for the browser lock consumes the same deadline. A safely revoked view cannot be reused. An unresolved outcome blocks further recovery and retry. Only the original requester may consume the staged data once, outside the browser lock, after release, durable settlement and renewed authorization.
+
+Production views cannot authorize automatic reloads. The model cannot discover prepare, execute or close controls. Generic Workbench browser paths and the desktop wrapper reject them before dispatch. Existing tables and eligible host captures remain readable. Missing data cannot trigger menu reactivation or paginated replay of page-reported responses. When manual intervention is needed, save edits before refreshing and request the data again. An unverified operation stops delivery and suppresses its summary.
+
+### 隔离工作空间未决保护 / Isolated workspace recovery
+
+仅显式初始化的单机测试空间启用。`.reload-managed` 固定受信业务域表摘要，`.reload-pending.json` 定位原 `turn_requests` 记录。每次准备必须先登记定位再合入 `reload_operations`，两处成功读回才可发送。每请求最多 16 个操作，同标签限一次，定位上限为 256 项及 256 KiB。回填运行编号保留操作字段。会话删除持会话、桌面及资产锁，未决或无法核对时拒绝删除。缺失定位、映射变化或恢复冲突时拒绝自动执行，不重建发送权。
+
+同主体和受信业务域跨会话阻断。请求指纹冲突优先，未决返回 `turn.incomplete` 并丢弃摘要。经重新授权可附 `pending_reload` 三个标识。只有显式装配核验服务才注册 `GET /reload-operations/status` 和 `POST /reload-operations/review`。核实要求原授权、同源确认、独立停止证明和 `pending` 状态，核实重放幂等。`reviewed` 不产生成功数据或补发。既有生产空间保持未启用。
+
+Only explicitly initialized test workspaces use durable admission. A pending operation blocks automation for the same owner and trusted business domain across sessions. Recovery never resends an operation. An authorized review requires independent stop evidence and explicit confirmation. It records only that the user checked the outcome. Production has no review endpoint or reload dispatcher.
+
+### 合成应用当前列表 / Synthetic current list
+
+只在测试中装配专用 Electron 视图和 stdio 客户端。仅采信新文档、原标签和匹配范围下的单页响应。受保护期间暂存，确认关闭与释放、原请求持久化完成及权限仍有效后才交付。已核验空列表不再刷新。已拦截、刷新后无来源、交付失败与未核实均不生成成功摘要。未决时禁止重试，取消仍记为取消，操作标识仅重新授权后返回。录制与人工编排不接受私有刷新工具。
+
+The synthetic desktop test accepts a single observed page after a verified release, durable completion and renewed authorization. An empty list is valid. Missing data, a blocked request, failed delivery and an unknown outcome are distinct. Cancellation preserves pending protection. Recording and authored workflows cannot invoke private reload controls.
+
+### 目标页观测 / Target page discovery
+
+受限工作台在实际槽上协商画像与列表的私有 v1 可选参数。导航前同步取绑定、下一响应序号与下一请求发起序号。主槽、次槽和临时页均按完整标签加锁成对读取。画像票据仅限同一绑定、主帧、文档、路由、修订与双下界，12 秒内一次核销。普通 MCP、模型工具及人工流程不得传入私有参数。旧调用沿用展示接口，失配或失败不降级取证。
+
+本页业务就绪按原生环最多 30 条元数据判断。独立的已证实列表可以成立，明确零行还须总数为零且没有冲突。证据丢失、请求在途或正文截断且无独立正例时结论未知。网页线索、最多 20 条的展示目录、试跑投影和引用标签均不能证明本页就绪。观测不授予重载、分页、重绑定、写操作或已应用筛选的证明。回合临时编号不进入计划、历史、录制和人工编排。
+
+Restricted WorkPal connections negotiate v1 on the actual client. One locked profile/list pair must agree on the page binding, frame, document, route, revision and both inclusive request and response bounds. A ticket is consumed once within 12 seconds. Only native metadata from the target can establish readiness. Missing evidence remains unknown unless an independent positive result exists. Discovery grants no execution or reload authority. Private identifiers stay out of plans, history and recordings.
+
+完整索引与展示裁剪分开判断。仅在画像和列表两张工具卡均支持时，全量配方可传入不含查询参数的精确 `preferred_get_path`。同一票据两次必须相同。无缺口且无在途时，唯一当前 GET 可前移到 20 个展示名额内，候选顺序与执行校验不变。已核对的就绪画像固定等待中的页面与查询，即使首次列表失败也不能改用另一页面。失败后清除可执行索引。首次流式读取前核对当前槽的请求、校验、续读和释放参数。
+
+The native index and the display limit are independent. A full-scope recipe may request the same exact GET path without a query on both cards if both advertise the hint. Only a complete, settled index can promote a unique current GET. Selection and execution checks still apply. A validated profile pins the route, document and query through a failed listing. A failed pair clears executable evidence. Streaming checks the actual slot's read, verification, continuation and release parameters before the first request.
+
+### 执行来源 / Capture source
+
+原生 API 读取与宽表字段扩展使用本轮目标页索引，复核主体、授权、连接、文档、主帧、路由、端点、字段路径及最新发起。不同标签即使请求号相同也不能混用。失效后停止，不能到网页缓存找同号响应。选中的网页分页线索只有在原合同明确筛选、页面和字段、完整索引唯一匹配同源 GET，并通过宿主复验后才可替换。试跑、旧行重采和 POST 序列不自动换源。多个标签分别验证，全部通过后一起更新选择。
+
+普通回合和受保护回合均在派发、返回、数据集发布与交付时检查当前权限。失效后不发成功摘要。已提交的数据集按原保留规则处理。录制、人工流程和恢复不能继承连接身份、分页令牌或本轮执行资格。
+
+Native reads and schema expansion are scoped to the selected tab, current turn, connection, document, route, endpoint, field path and request start. Never substitute page data for an expired native record. A replacement requires a unique GET match with explicit filters and a host check. Trials, retries and POST sequences cannot switch sources. All selected tabs must pass before replacements take effect. Check authority again at publication and delivery. Recordings cannot inherit a live binding.
+
+### 采集任务与交付证据 / Collection tasks and delivery evidence
+
+宿主为每个必需读取分配回合内位置，区分未开始、执行中、已结算和未解决的失败。位置随回合结束失效。相同标签、接口、参数或名称不能证明是同一任务。多源输入按计划顺序、别名、解析后的应用、标签和实际数据集绑定，独立读取或额外导入不能顶替缺项。未轮到的步骤不妨碍下一次读取。计算、生成交付物和最终成功均受必需项状态约束。委派、历史复用与预填沿用原有权限和证据要求。
+
+仅 [S_02](S_02_session_datasets.md) 规定的合格后继能解除原任务的采集中断。原数据集、原始错误和事件记录保留。采集工具返回的中断仅在能精确关联到对应调用时由采集任务统一判定。无法关联、同名的独立工具失败、策略拒绝、未决写入和计算冲突仍分别阻断。回合交付前封存采集状态，按当前来源验证依赖、回执、配方候选和两次活来源检查。任何仍依赖已退出输入的结果、环或缺项阻止交付。旧回合的迟到结果不能解除新回合的失败。
+
+DOM 续采单独占用新回合中的一个读取位置。用户选择原数据集，服务端重建计划，只有本次受理的调用可以携带断点。恢复与菜单选择、流程票据、写入核验、配方、审批和执行确认互斥，不能继承关闭弹窗的同意。第三方身份已过期且无法证明连续性时停止。成功仅开放本表获准的分析与交付，不继续先前的多源流程或写入。录制与人工编排不能保存或注入 `resume_state`。
+
+The host assigns each required read a turn-local position. Multi-source reads must match the ordered plan and the resolved app and tab. Extra datasets cannot replace a missing input. Only a validated successor can resolve its own interrupted task. The original dataset and diagnostics remain available. Unlinked errors, stale dependencies, cycles, missing inputs and unresolved effects prevent delivery. Receipts and both live source checks use the same selected dataset IDs.
+
+A DOM continuation occupies one read in a new turn. The host reconstructs the original plan, validates the current tab and permissions, and owns the checkpoint. It cannot inherit dialog consent, carry a workflow ticket or resume a write. An expired third-party identity with no continuity proof blocks continuation. Recordings and manually authored flows cannot supply `resume_state`.
 
 ## P4 本地核验边界
 
@@ -136,6 +201,14 @@ Production views cannot authorize automatic reloads. The desktop rejects direct 
 - 首期只支持单个登记来源的完整匹配范围、确定性指标和可选图表、Word、Excel。跨来源对账仍使用原有双浏览器来源契约。读取前后重查权限和本地配置，每页请求前核对只读声明、输入及输出结构摘要与实际参数。无法取得原生响应、工具目录不完整、错误响应、内容块含混、文本与结构化响应不一致时中止。不得自动改用其他来源。
 - 通过 [会话数据集契约](S_02_session_datasets.md) 后复用原有计算、产物及回执复核。确认范围仅覆盖该连接当前身份下的这次查询。来源自己遗漏数据并同时返回自洽的错误总量及摘要时，仍需独立台账核对。
 - 核验失败提示核对字段、范围、单位或连接。容量不足时提示缩小范围或导入导出文件。中断不续用旧游标，先查原运行并重新确认。启用实际业务适配器需另行验收。
+
+## 登录接管 / Authentication handoff
+
+前台 guided_auto 回合的接管绑定会话、回合、审批编号和原标签租约。认证接管只接受 verify，结束任务走回合取消。外链只接受单次批准或拒绝。技能检查点的人工完成表示跳步。核验失败可换号重试，每标签每回合最多三次，同一次等待共享 180 秒上限。
+
+恢复要求同一可操作视图、来源、业务地址、账号和组织标记一致，权限与身份保护通过。旧定位和网络观察失效，先取新快照。分页中断或存在待核对写入时停止，按原业务规则核对。
+
+Interactive handoffs bind the session, turn, approval and leased view. Verification requires fresh access checks and matching page evidence. Resume with a new snapshot. Interrupted collection and uncertain writes require separate recovery.
 
 ## English summary
 

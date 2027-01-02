@@ -8,7 +8,8 @@
  * - Bidirectional links: pin flow revision directly into an editable App Assistant, or jump to business page.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BatchHistory, BatchRecovery, UnknownOutcome } from './BatchRecovery';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -36,7 +37,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -90,12 +90,17 @@ import {
   type TaskDraft,
   type TeachingNote,
 } from './workbenchApi';
+import { OrderCheckResult } from './OrderCheckResult';
+import { ExperienceReview } from './ExperienceReview';
 import {
   bindRuntimeUpload,
   buildExecutePayload,
   buildPreflightPayload,
   isReadOnlyAutomationDraft,
-  canSubmitRowResolution,
+  canPreviewTableRead,
+  readReceiptKey,
+  runtimeInputs,
+  missingRuntimeInput,
   clearPendingSubmission,
   createStableRequestId,
   describeLedgerRowState,
@@ -129,6 +134,7 @@ import {
   type OpenWorkflowsStudioDetail,
 } from './workbenchBridgeEvents';
 import { FEATURE_APP_ASSISTANTS_UI } from '../../featureFlags';
+import { proposalDraft } from './proposalPreview';
 import { TaskEditor } from './TaskEditor';
 import './assistants/assistantWorkbench.css';
 import './workflowStudio.css';
@@ -155,6 +161,9 @@ type DefinitionStep = {
   when?: Record<string, unknown>;
   value_binding?: { source?: 'input' | 'constant' | 'row_field'; ref?: string; value?: string; column?: string };
   option_binding?: { source?: 'input' | 'constant' | 'row_field'; ref?: string; value?: string; column?: string };
+  mode?: 'custom' | 'native';
+  option_by?: 'label' | 'value';
+  checked?: boolean;
   [key: string]: unknown;
 };
 
@@ -173,6 +182,9 @@ function strategiesFromHint(hint?: RecordedControlHint): TargetLocatorStrategy[]
   if (!hint) return [];
   const list: TargetLocatorStrategy[] = [];
   if (hint.testId) list.push({ by: 'test_id', value: hint.testId });
+  if (hint.dataAttrs?.['data-test']) {
+    list.push({ by: 'attr', name: 'data-test', value: hint.dataAttrs['data-test'] });
+  }
   if (hint.idAttr) list.push({ by: 'id', value: hint.idAttr });
   if (hint.role && /^[a-z][a-z0-9_]{0,62}$/.test(hint.role) && hint.accessibleName) {
     list.push({ by: 'role', role: hint.role, name: hint.accessibleName, exact: true });
@@ -222,6 +234,7 @@ export function TaskMaintenance() {
   const [selectedDraftId, setSelectedDraftId] = useState('');
   const [selectedNoteId, setSelectedNoteId] = useState('');
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
+  const [proposalTarget, setProposalTarget] = useState<OpenWorkflowsStudioDetail['proposalTarget']>();
   const [selectedStepIdx, setSelectedStepIdx] = useState(0);
   const [selectedStepId, setSelectedStepId] = useState<string>('');
   const [dockExpanded, setDockExpanded] = useState(false);
@@ -243,7 +256,6 @@ export function TaskMaintenance() {
   const [preflightData, setPreflightData] = useState<AutomationPreflightResult | null>(null);
   const [preflightDraftSubmission, setPreflightDraftSubmission] = useState<PendingWriteSubmission | null>(null);
   const [pendingSubmission, setPendingSubmission] = useState<PendingWriteSubmission | null>(null);
-  const [rowEvidenceByHash, setRowEvidenceByHash] = useState<Record<string, string>>({});
   const [ledgerFilter, setLedgerFilter] = useState<'all' | 'issues' | 'pending'>('all');
   const [ledger, setLedger] = useState<AutomationLedgerQueryResult>();
   const [cursor, setCursor] = useState<string>();
@@ -262,6 +274,7 @@ export function TaskMaintenance() {
   const [stepRunId, setStepRunId] = useState<string | null>(null);
   const [pickInsertBusy, setPickInsertBusy] = useState(false);
   const [runResult, setRunResult] = useState<AutomationRunResult | null>(null);
+  const [orderRun, setOrderRun] = useState('');
   const [trialInputs, setTrialInputs] = useState<Record<string, string>>({});
   const [trialInputsOpen, setTrialInputsOpen] = useState(false);
   const [studioLayout, setStudioLayout] = useState<'split' | 'focus'>(() =>
@@ -308,7 +321,9 @@ export function TaskMaintenance() {
   const setTabAlwaysOnTop = useWorkbenchStore((s) => s.setTabAlwaysOnTop);
   const openAppInWorkbench = useWorkbenchStore((s) => s.openApp);
 
-  const tab = tabs.find((item) => item.tabId === (selectedTabId || active)) ?? tabs.find((item) => Boolean(item.appId));
+  const tab = proposalTarget
+    ? tabs.find((item) => item.tabId === proposalTarget.tab_id && item.appId === proposalTarget.app_id)
+    : tabs.find((item) => item.tabId === (selectedTabId || active)) ?? tabs.find((item) => Boolean(item.appId));
   const app = useMemo(
     () => [...personalApps, ...orgApps].find((a) => a.app_id === tab?.appId),
     [personalApps, orgApps, tab?.appId],
@@ -324,16 +339,20 @@ export function TaskMaintenance() {
   const appId = tab?.appId ?? undefined;
   const key = JSON.stringify([tab?.tabId, appId, agent, mode, version]);
 
-  // Consume any pending intent queued before mount, and listen for live cross-navigation events
-  useEffect(() => {
+  // Bind the pending revision before the first paint, including when the catalog is already cached.
+  useLayoutEffect(() => {
     const applyIntent = (detail: OpenWorkflowsStudioDetail | null | undefined) => {
       if (!detail) return;
-      if (detail.appId) {
+      setProposalTarget(detail.proposalTarget);
+      setPendingTaskId(detail.proposalTarget ? null : (detail.taskId ?? null));
+      if (detail.proposalTarget) {
+        setSplitTab('steps');
+        setSelectedTabId(detail.proposalTarget.tab_id);
+        setSelectedDraftId('');
+        setSelectedNoteId('');
+      } else if (detail.appId) {
         const matchedTab = useWorkbenchStore.getState().openTabs.find((x) => x.appId === detail.appId);
         if (matchedTab) setSelectedTabId(matchedTab.tabId);
-      }
-      if (detail.taskId) {
-        setPendingTaskId(detail.taskId);
       }
       refresh((n) => n + 1);
     };
@@ -440,6 +459,7 @@ export function TaskMaintenance() {
   );
 
   const activeNote = useMemo(() => {
+    if (proposalTarget) return null;
     if (selectedNoteId) {
       return teachingNotes.find((n) => n.draft_id === selectedNoteId) ?? null;
     }
@@ -447,12 +467,19 @@ export function TaskMaintenance() {
       return teachingNotes[0];
     }
     return null;
-  }, [teachingNotes, selectedNoteId, selectedDraftId, drafts.length]);
+  }, [teachingNotes, selectedNoteId, selectedDraftId, drafts.length, proposalTarget]);
 
-  const activeDraft = useMemo(
-    () => (activeNote ? null : drafts.find((d) => d.draft_id === selectedDraftId) ?? drafts[0] ?? null),
-    [drafts, selectedDraftId, activeNote],
-  );
+  const activeDraft = useMemo(() => {
+    if (proposalTarget) return proposalDraft(proposalTarget, { appId, tabId: tab?.tabId, agent, mode }, drafts);
+    return activeNote ? null : drafts.find((d) => d.draft_id === selectedDraftId) ?? drafts[0] ?? null;
+  }, [proposalTarget, appId, tab?.tabId, agent, mode, drafts, selectedDraftId, activeNote]);
+
+  useEffect(() => {
+    if (proposalTarget && activeDraft) {
+      setSelectedDraftId(activeDraft.draft_id);
+      setProposalTarget(undefined);
+    }
+  }, [proposalTarget, activeDraft]);
 
   useEffect(() => {
     if (!pendingTaskId || drafts.length === 0) return;
@@ -487,6 +514,7 @@ export function TaskMaintenance() {
 
   const activeDefinition = activeDraft ? (activeDraft.pending ?? activeDraft.definition) : null;
   const activeSummary = activeDraft ? (activeDraft.pending_summary ?? activeDraft.summary) : null;
+  const recordingBlocked = Boolean(activeDraft?.catalog?.recording_blocked);
   const isAutomationDraft = activeDraft?.purpose === 'automation' || activeDefinition?.purpose === 'automation';
   const steps: DefinitionStep[] = useMemo(
     () => (Array.isArray(activeDefinition?.steps) ? (activeDefinition.steps as DefinitionStep[]) : []),
@@ -502,7 +530,7 @@ export function TaskMaintenance() {
     : (selectedStepId ? flatSteps.find((s) => s.id === selectedStepId) : undefined) ?? flatSteps[safeStepIdx] ?? null;
   const selectedStepDisplayIdx = selectedStep ? Math.max(0, flatSteps.indexOf(selectedStep)) : safeStepIdx;
   const selectedNoteStep = activeNote ? (noteSteps[safeStepIdx] ?? null) : null;
-  const selectedNoteHint = selectedNoteStep?.control_ref
+  const selectedNoteHint = selectedNoteStep?.frame_origin === 'main' && selectedNoteStep.control_ref
     ? activeNote?.summary.teaching.controls?.[selectedNoteStep.control_ref]
     : undefined;
   const selectedTargetId = selectedStep?.target_ref || selectedStep?.row_ref || selectedStep?.table_ref || '';
@@ -526,62 +554,55 @@ export function TaskMaintenance() {
   );
   const activeTaskId = activeDraft?.flow_ref?.task_id ?? '';
   useEffect(() => {
+    setOrderRun('');
     setTrialInputs({});
     setTrialInputsOpen(false);
-  }, [activeTaskId]);
+    setRunResult(prev => prev?.execution_mode === 'dry_run' ? null : prev);
+  }, [activeDraft?.draft_id, activeDraft?.edit_version, tab?.tabId, tab?.url, appId, agent, mode]);
 
-  const formFillSteps = useMemo(
-    () =>
-      flatSteps
-        .filter((s) => s.op === 'browser.fill' || s.op === 'browser.select')
-        .map((s, idx) => ({
-          stepId: s.id || `step_${idx + 1}`,
-          label: (s.id && activeDraft?.catalog?.step_labels?.[s.id]) || s.id || `字段 ${idx + 1}`,
-        })),
-    [flatSteps, activeDraft?.catalog?.step_labels],
+  const batchSteps = steps.map(step => ({
+    id: step.id || '',
+    label: (step.id && activeDraft?.catalog?.step_labels?.[step.id]) || step.id || step.op || '',
+    op: step.op || '',
+    parameter: step.value_binding ?? step.option_binding,
+    blocked: ['table.for_each_row', 'dataset.for_each'].includes(step.op || '') ||
+      String(step.reason_code ?? '').startsWith('recording_'),
+  }));
+  const dynamicInputEntries = useMemo(
+    () => isAutomationDraft ? runtimeInputs(activeDraft).map(entry =>
+      entry.ref === 'match_text' && activeDraft?.catalog?.experience
+        ? { ...entry, label: t('workbenchFlow.studio.matchValue') }
+        : entry
+    ) : [],
+    [activeDraft, isAutomationDraft, t],
   );
-
-  const dynamicInputEntries = useMemo(() => {
-    if (!activeDraft || !isAutomationDraft) return [];
-    const effective = (activeDraft.catalog as { effective_inputs?: Array<{ ref: string; label?: string; required?: boolean; referenced?: boolean; status?: string }> } | undefined)?.effective_inputs;
-    if (Array.isArray(effective)) {
-      return effective
-        .filter((item) => item && typeof item.ref === 'string' && item.ref.trim() && (item.referenced || item.status === 'unused_preserved'))
-        .map((item) => ({
-          ref: item.ref,
-          label: item.label || item.ref,
-          required: item.required !== false,
-        }));
-    }
-    const meta = activeDraft.catalog?.input_meta ?? {};
-    const seen = new Set<string>();
-    const entries: Array<{ ref: string; label: string; required: boolean; stepId?: string }> = [];
-    for (const s of flatSteps) {
-      const binding = s.op === 'browser.fill' ? s.value_binding : s.op === 'browser.select' ? s.option_binding : undefined;
-      if (binding?.source === 'input' && binding.ref && !seen.has(binding.ref)) {
-        seen.add(binding.ref);
-        const targetLabel = s.target_ref ? activeDraft.catalog?.targets?.[s.target_ref]?.label : undefined;
-        entries.push({
-          ref: binding.ref,
-          label: meta[binding.ref]?.label || targetLabel || binding.ref,
-          required: meta[binding.ref]?.required !== false,
-          stepId: s.id,
-        });
-      }
-    }
-    for (const [ref, info] of Object.entries(meta)) {
-      if (!seen.has(ref) && (info as { origin?: string } | undefined)?.origin !== 'compiler_generated') {
-        seen.add(ref);
-        entries.push({ ref, label: info?.label || ref, required: info?.required !== false });
-      }
-    }
-    return entries;
-  }, [activeDraft, isAutomationDraft, flatSteps]);
+  const selectionHints = new Map(flatSteps.flatMap(step =>
+    step.op === 'browser.select' && step.option_binding?.source === 'input' && step.option_binding.ref
+      ? [[step.option_binding.ref, step.option_by === 'label' ? 'selectLabel' : 'selectCode'] as const] : [],
+  ));
+  const requiresRecovery = runResult?.status === 'waiting_human' ||
+    Boolean(runResult?.counters.unknown_outcome || runResult?.interrupted_purchase);
+  const manualCheckpoint = activeDraft?.catalog?.admission_category === 'manual_checkpoint';
+  const previewOnly = Boolean(activeDraft?.catalog?.requires_batch);
+  const readPage = Boolean(activeDraft?.catalog?.parameterized_page);
+  const paging = activeDraft?.catalog?.read_paging;
+  const experience = activeDraft?.catalog?.experience;
+  const checkRole = activeDraft?.catalog?.check_role;
+  const orderInput = checkRole === 'finance' ? { order_run_id: orderRun } : {};
+  const pagingBlocked = Boolean(activeDraft && paging && !canPreviewTableRead(activeDraft, mode ?? ''));
+  const pagePreview = readPage && runResult?.execution_mode === 'dry_run' &&
+    runResult.status === 'completed' && runResult.read_page ? runResult.run_id : undefined;
 
   const filledTrialInputCount = useMemo(
     () => dynamicInputEntries.filter((entry) => Boolean((trialInputs[entry.ref] ?? '').trim())).length,
     [dynamicInputEntries, trialInputs],
   );
+
+  const changeTrialInput = (ref: string, value: string) => {
+    setTrialInputs(prev => ({ ...prev, [ref]: value }));
+    setActionError(null);
+    if (readPage || runResult?.execution_mode === 'dry_run') setRunResult(null);
+  };
 
   const selectedStepInputBinding = useMemo(() => {
     if (!selectedStep || !isAutomationDraft) return null;
@@ -610,6 +631,7 @@ export function TaskMaintenance() {
       | 'insert_download'
       | 'convert_pause_to_click'
       | 'insert_picked_click'
+      | 'insert_picked_field'
       | 'restore_revision'
       | 'delete_step'
       | 'update_step',
@@ -664,7 +686,6 @@ export function TaskMaintenance() {
   }, [appId, agent, mode, activeDraft?.draft_id, tab?.tabId]);
 
   useEffect(() => {
-    setRowEvidenceByHash({});
     setRunResult(null);
     if (!pendingStorageKey) {
       setPendingSubmission(null);
@@ -675,11 +696,13 @@ export function TaskMaintenance() {
 
   useEffect(() => {
     setCursor(undefined);
-    setRowEvidenceByHash({});
+    setLedgerFilter(runResult?.counters.unknown_outcome ? 'pending' : 'all');
   }, [runResult?.run_id]);
 
   const viewKey = JSON.stringify([pendingStorageKey, activeDraft?.edit_version, tab?.url]);
   const view = useMemo(() => ({ key: viewKey }), [viewKey]);
+  const pageAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => pageAbort.current?.abort(), [view]);
   const liveView = useRef(view);
   liveView.current = view;
   const isCurrent = () => mountedRef.current && liveView.current === view;
@@ -693,31 +716,43 @@ export function TaskMaintenance() {
     setDatasetModalOpen(false);
     setRunBusy(false);
     setActionBusy(false);
+    setActionError(null);
+    setStepRunId(null);
+    setPickInsertBusy(false);
     setCursor(undefined);
   }, [view]);
 
+  const submissionLock = useRef(false);
+  const ledgerRequest = useRef(0);
   useEffect(() => {
-    let obsolete = false;
+    const sequence = ++ledgerRequest.current;
     setLedger(undefined);
     if (!runResult?.run_id || runResult.single_step_id || !appId || !agent || !mode) return;
     getAutomationRunLedger({ app_id: appId, agent_id: agent, mode }, runResult.run_id, {
       view: ledgerFilter, cursor, limit: 50,
     }).then(page => {
-      if (!obsolete) setLedger(page);
+      if (ledgerRequest.current === sequence) setLedger(page);
     }).catch(err => {
-      if (obsolete) return;
+      if (ledgerRequest.current !== sequence) return;
       if (cursor) setCursor(undefined);
       setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
     });
-    return () => { obsolete = true; };
+    return () => { ledgerRequest.current += 1; };
   }, [runResult, appId, agent, mode, ledgerFilter, cursor, t]);
+
 
   const handleOpenWriteConfirm = async (
     executionMode: 'sample_trial' | 'execute',
-    resumeOptions?: { resumeRunId?: string; resumeFromHuman?: boolean },
+    resume?: AutomationRunResult,
   ) => {
-    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy) return;
-    if (runtimeUpload && !binding) {
+    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy || recordingBlocked) return;
+    if (submissionLock.current || actionBusy || (resume ? resume !== runResult : requiresRecovery)) return;
+    if (pagingBlocked || (readPage && (!pagePreview || executionMode !== 'execute'))) return;
+    if (previewOnly) {
+      setActionError(t('workbenchFlow.studio.previewOnly'));
+      return;
+    }
+    if (!resume && runtimeUpload && !binding) {
       setDatasetModalOpen(true);
       return;
     }
@@ -727,10 +762,8 @@ export function TaskMaintenance() {
       setDockExpanded(true);
       return;
     }
-    if (!resumeOptions?.resumeRunId && dynamicInputEntries.length > 0) {
-      const missing = dynamicInputEntries.find(
-        (entry) => entry.required && !(trialInputs[entry.ref] ?? '').trim(),
-      );
+    if (dynamicInputEntries.length > 0) {
+      const missing = missingRuntimeInput(dynamicInputEntries, trialInputs);
       if (missing) {
         setSplitTab('steps');
         setTrialInputsOpen(true);
@@ -742,31 +775,38 @@ export function TaskMaintenance() {
         return;
       }
     }
+    submissionLock.current = true;
     setRunBusy(true);
     setActionError(null);
     const params: AutomationWriteParams = {
       tab_id: tab.tabId,
       expected_origin: resolveTabOrigin(),
       execution_mode: executionMode,
-      sample_limit: 3,
-      dataset_id: runtimeUpload ? binding?.dataset_id : extractDatasetIdFromDraft(activeDraft),
-      ...(runtimeUpload && binding ? { dataset_binding: binding } : {}),
+      sample_limit: resume?.sample_limit ?? 3,
+      dataset_id: runtimeUpload ? undefined : extractDatasetIdFromDraft(activeDraft),
+      ...(!resume && runtimeUpload && binding ? { dataset_id: binding.dataset_id, dataset_binding: binding } : {}),
       inputs: { ...trialInputs },
-      ...(resumeOptions?.resumeRunId ? { resume_run_id: resumeOptions.resumeRunId } : {}),
-      ...(resumeOptions?.resumeFromHuman ? { resume_from_human: true } : {}),
+      ...(resume ? { resume_run_id: resume.run_id } : {}),
+      ...(resume?.checkpoint_id ? { checkpoint_id: resume.checkpoint_id } : {}),
     };
     try {
-      const pre = isReadOnlyAutomationDraft(activeDraft)
+      const pre = readPage || isReadOnlyAutomationDraft(activeDraft)
         ? { admission_category: 'strict_readonly' as const }
         : await preflightAutomationDraft(
-        { app_id: appId, agent_id: agent, mode },
-        activeDraft.draft_id,
-        buildPreflightPayload(params),
-      );
+            { app_id: appId, agent_id: agent, mode },
+            activeDraft.draft_id,
+            buildPreflightPayload(params),
+          );
       if ('admission_category' in pre) {
         if (!isCurrent()) return;
+        if (readPage) setRunResult(null);
+        pageAbort.current = paging ? new AbortController() : null;
         const result = await runAutomationDraft(
-          { app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, buildPreflightPayload(params),
+          { app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
+            ...buildPreflightPayload(params),
+            ...orderInput,
+            ...(pagePreview ? { preview_run_id: pagePreview, ...(paging ? { confirm_page_turns: true } : {}) } : {}),
+          }, pageAbort.current?.signal,
         );
         if (isCurrent()) {
           setRunResult(result);
@@ -776,6 +816,10 @@ export function TaskMaintenance() {
         return;
       }
       if (isCurrent()) {
+        if (!pre.approved_keys?.length) {
+          setActionError(t('workbenchFlow.studio.noRemainingRows'));
+          return;
+        }
         const submission: PendingWriteSubmission = {
           draft_id: activeDraft.draft_id,
           confirmation_token: pre.confirmation_token,
@@ -789,15 +833,29 @@ export function TaskMaintenance() {
       }
     } catch (err) {
       if (isCurrent()) {
-        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+        if (resume) {
+          ledgerRequest.current += 1;
+          setLedger(undefined);
+          const latest = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, resume.run_id)
+            .catch(() => undefined);
+          if (!isCurrent()) return;
+          if (latest) setRunResult(latest);
+        }
+        setActionError(pageAbort.current?.signal.aborted ? t('workbenchFlow.studio.pagingStopped')
+          : err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
       }
     } finally {
-      if (isCurrent()) setRunBusy(false);
+      submissionLock.current = false;
+      if (isCurrent()) {
+        pageAbort.current = null;
+        setRunBusy(false);
+      }
     }
   };
 
   const handleSubmitApprovedWrite = async (submission: PendingWriteSubmission) => {
-    if (!appId || !agent || !mode || runBusy) return;
+    if (!appId || !agent || !mode || runBusy || submissionLock.current) return;
+    submissionLock.current = true;
     setRunBusy(true);
     setActionError(null);
     setDockExpanded(true);
@@ -833,24 +891,35 @@ export function TaskMaintenance() {
         );
       }
     } finally {
+      submissionLock.current = false;
       if (isCurrent()) setRunBusy(false);
     }
   };
 
   const handleRunDryPreview = async () => {
+    if (recordingBlocked || (experience && activeDraft?.summary.ai_callable)) return;
+    const missing = missingRuntimeInput(dynamicInputEntries, trialInputs);
+    if (missing) {
+      setSplitTab('steps');
+      setTrialInputsOpen(true);
+      setActionError(t('workbenchFlow.studio.trialInputMissingWarn', { label: missing.label }));
+      return;
+    }
     if (runtimeUpload && !binding) {
       setDatasetModalOpen(true);
       return;
     }
-    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy) return;
+    if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy || pagingBlocked || requiresRecovery) return;
     setRunBusy(true);
     setActionError(null);
     setDockExpanded(true);
+    if (readPage || experience) setRunResult(null);
     try {
       const res = await runAutomationDraft({ app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
         tab_id: tab.tabId,
         expected_origin: resolveTabOrigin(),
         execution_mode: 'dry_run',
+        ...orderInput,
         sample_limit: 3,
         dataset_id: runtimeUpload ? binding?.dataset_id : extractDatasetIdFromDraft(activeDraft),
         ...(runtimeUpload && binding ? { dataset_binding: binding } : {}),
@@ -869,82 +938,35 @@ export function TaskMaintenance() {
     }
   };
 
-  const handleResolveUnknownRow = async (
-    rowKeyHash: string,
-    expectedSeq: number,
-    resolution: 'mark_succeeded' | 'retry_once',
+  const handleRefreshRunDetail = async (
+    resolution?: { rowKeyHash: string; expectedSeq: number; decision: 'mark_succeeded' | 'retry_once'; evidence: string },
   ) => {
-    if (!runResult || !appId || !agent || !mode || runBusy) return;
-    const stateKey = `${runResult.run_id}:${rowKeyHash}:${expectedSeq}`;
-    const evidenceRef = (rowEvidenceByHash[stateKey] ?? '').trim();
-    if (!canSubmitRowResolution(evidenceRef)) {
-      setActionError(t('workbenchFlow.studio.resolveEvidenceRequired'));
-      return;
-    }
+    if (!runResult || !appId || !agent || !mode || runBusy || submissionLock.current) return;
+    const scope = { app_id: appId, agent_id: agent, mode };
+    submissionLock.current = true;
     setRunBusy(true);
     setActionError(null);
+    ledgerRequest.current += 1;
+    setLedger(undefined);
     try {
-      const out = await resolveAutomationUnknownRow(
-        { app_id: appId, agent_id: agent, mode },
-        runResult.run_id,
-        rowKeyHash,
-        expectedSeq,
-        resolution,
-        evidenceRef,
-      );
-      if (isCurrent()) {
-        setRowEvidenceByHash((prev) => {
-          const next = { ...prev };
-          delete next[stateKey];
-          return next;
-        });
-        // §5.9: Re-fetch server snapshot after resolution instead of mutating all rows sharing row_key_hash.
+      if (resolution) {
+        const { rowKeyHash, expectedSeq, decision, evidence } = resolution;
         try {
-          const refreshed = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, runResult.run_id);
-          if (isCurrent()) setRunResult(refreshed);
-        } catch {
-          if (isCurrent()) {
-            setRunResult((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    counters: out.counters,
-                    outcome_summary: out.outcome_summary ?? prev.outcome_summary,
-                  }
-                : prev,
-            );
-          }
+          await resolveAutomationUnknownRow(scope, runResult.run_id, rowKeyHash, expectedSeq, decision, evidence);
+        } catch (err) {
+          if (!isCurrent()) return;
+          setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
         }
       }
-    } catch (err) {
-      if (isCurrent() && err instanceof WorkbenchApiError && err.status === 409) {
-        const fresh = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, runResult.run_id).catch(() => null);
-        if (isCurrent()) setRunResult(fresh);
-      }
-      if (isCurrent()) {
-        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
-      }
+      const latest = await getAutomationRunDetail(scope, runResult.run_id);
+      if (!isCurrent()) return;
+      setCursor(undefined);
+      setLedgerFilter(latest.counters.unknown_outcome ? 'pending' : 'all');
+      setRunResult(latest);
+    } catch {
+      if (isCurrent()) setActionError(t('workbenchFlow.studio.refreshBeforeResume'));
     } finally {
-      if (isCurrent()) setRunBusy(false);
-    }
-  };
-
-  const handleRefreshRunDetail = async () => {
-    if (!runResult || !appId || !agent || !mode || runBusy) return;
-    setRunBusy(true);
-    setActionError(null);
-    try {
-      const latest = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, runResult.run_id);
-      if (isCurrent()) setRunResult(latest);
-    } catch (err) {
-      if (isCurrent() && err instanceof WorkbenchApiError && err.status === 409) {
-        const fresh = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, runResult.run_id).catch(() => null);
-        if (isCurrent()) setRunResult(fresh);
-      }
-      if (isCurrent()) {
-        setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
-      }
-    } finally {
+      submissionLock.current = false;
       if (isCurrent()) setRunBusy(false);
     }
   };
@@ -1112,6 +1134,7 @@ export function TaskMaintenance() {
   );
 
   const handleRunSingleStep = async (stepId: string) => {
+    if (recordingBlocked || readPage) return;
     if (!activeDraft || !appId || !agent || !mode || !tab?.tabId || runBusy || stepRunId) return;
     const targetStep = flatSteps.find((s) => s.id === stepId);
     if (targetStep && (targetStep.op === 'browser.fill' || targetStep.op === 'browser.select')) {
@@ -1129,6 +1152,7 @@ export function TaskMaintenance() {
     }
     setStepRunId(stepId);
     setActionError(null);
+    if (runResult?.execution_mode === 'dry_run') setRunResult(null);
     try {
       const res = await runAutomationDraft({ app_id: appId, agent_id: agent, mode }, activeDraft.draft_id, {
         tab_id: tab.tabId,
@@ -1137,28 +1161,33 @@ export function TaskMaintenance() {
         single_step_id: stepId,
         inputs: trialInputs,
       });
-      if (!mountedRef.current) return;
-      if (res.status !== 'completed') {
+      if (!isCurrent()) return;
+      if (res.status !== 'completed' || res.execution_mode !== 'dry_run' || res.single_step_id !== stepId) {
         setActionError(
           t('workbenchFlow.studio.singleStepFailed', {
             reason: automationStopReason(res.stop_reason || 'FAILED'),
           }),
         );
+      } else if (['browser.click', 'browser.fill', 'browser.check', 'browser.select'].includes(targetStep?.op ?? '')) {
+        setActionError(null);
+        setRunResult(res);
+        setSplitTab('run');
+        setDockExpanded(true);
       } else if (liveLinkedView && activeStrategies.length > 0) {
         window.setTimeout(() => {
-          if (mountedRef.current) void handleVerifyHighlight(false);
+          if (isCurrent()) void handleVerifyHighlight(false);
         }, 260);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
       }
     } finally {
-      if (mountedRef.current) setStepRunId(null);
+      if (isCurrent()) setStepRunId(null);
     }
   };
 
-  const handleInsertPickedClickBefore = async (beforeStepId: string) => {
+  const handleInsertPickedClickBefore = async (beforeStepId: string, field = false) => {
     const wb = window.jiuwenDesktop?.workbench;
     if (!tab?.tabId || !wb?.pickTargetElement || !activeDraft || pickInsertBusy || actionBusy) return;
     setPickInsertBusy(true);
@@ -1168,30 +1197,66 @@ export function TaskMaintenance() {
         dispatchOpenWorkbenchApp({ appId });
         await new Promise((resolve) => setTimeout(resolve, 260));
       }
+      if (!isCurrent()) return;
       const picked = await wb.pickTargetElement(tab.tabId, { kind: 'control' });
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       if (picked.cancelled) return;
-      if (!picked.ok || !picked.picked || !picked.locator) {
+      if (!picked.ok || !picked.picked || !picked.strategies?.length) {
         setActionError(t('workbenchFlow.studio.verifyUnavailable'));
         return;
       }
-      await handleReviseAutomation('insert_picked_click', {
+      if (field && !picked.fieldKind) {
+        setActionError(t('workbenchFlow.studio.stepFieldsHint'));
+        return;
+      }
+      const operation = picked.fieldKind === 'text' ? { op: 'browser.fill' }
+        : picked.fieldKind === 'checkbox' ? { op: 'browser.check', checked: true }
+        : { op: 'browser.select', mode: picked.fieldKind, option_by: 'value' };
+      await handleReviseAutomation(field ? 'insert_picked_field' : 'insert_picked_click', {
+        ...(field ? operation : {}),
         before_step_id: beforeStepId,
         label: picked.label || t('workbenchFlow.studio.targetLocatorTitle'),
-        strategies: [picked.locator],
+        strategies: picked.strategies,
       });
     } catch (err) {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
       }
     } finally {
-      if (mountedRef.current) setPickInsertBusy(false);
+      if (isCurrent()) setPickInsertBusy(false);
+    }
+  };
+
+  const inspectRun = async (runId: string, kind: 'read' | 'batch') => {
+    if (!activeDraft || !appId || !agent || !mode || actionBusy || runBusy) return;
+    setActionBusy(true);
+    try {
+      const result = await getAutomationRunDetail({ app_id: appId, agent_id: agent, mode }, runId);
+      if (!isCurrent()) return;
+      if (result.run_id !== runId || result.draft_id !== activeDraft.draft_id ||
+          result.definition_digest !== activeDraft.flow_ref.definition_digest ||
+          result.revision !== activeDraft.flow_ref.revision ||
+          (kind === 'read' ? result.execution_mode !== 'execute' || result.status !== 'completed' || !result.read_page
+            : result.execution_mode === 'dry_run' || result.single_step_id || result.read_page)) {
+        setActionError(t('workbenchFlow.studio.actionFailed'));
+        return;
+      }
+      setActionError(null);
+      setRunResult(result);
+      setHistory(undefined);
+      setDockExpanded(true);
+      setSplitTab('run');
+    } catch (err) {
+      if (isCurrent()) setActionError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
+    } finally {
+      if (isCurrent()) setActionBusy(false);
     }
   };
 
   const inspectRevision = async (target?: string, next?: string) => {
-    if (!activeDraft || !appId || !agent || !mode || actionBusy) return;
+    if (!activeDraft || !appId || !agent || !mode || actionBusy || runBusy) return;
     setActionBusy(true);
+    setActionError(null);
     const scope = { app_id: appId, agent_id: agent, mode };
     try {
       if (target) {
@@ -1439,6 +1504,7 @@ export function TaskMaintenance() {
       : '';
 
   const handleSelectorChange = (value: string) => {
+    setProposalTarget(undefined);
     if (value.startsWith('note:')) {
       setSelectedDraftId('');
       setSelectedNoteId(value.slice(5));
@@ -1481,8 +1547,28 @@ export function TaskMaintenance() {
     }
     return (
       <div className="aw-row-actions">
-        <button className="aw-btn aw-btn--secondary aw-btn--sm" type="button" disabled={actionBusy}
+        <button className="aw-btn aw-btn--secondary aw-btn--sm" type="button" disabled={actionBusy || runBusy}
           onClick={() => void inspectRevision()}>{t('workbenchFlow.studio.history')}</button>
+        <small className="aw-muted">
+          {t(experience ? 'workbenchFlow.studio.experienceHint' : pagingBlocked ? 'workbenchFlow.studio.guidedPaging' : paging ? 'workbenchFlow.studio.pagingHint' :
+            readPage ? 'workbenchFlow.studio.readHint' :
+            previewOnly ? 'workbenchFlow.studio.previewOnly' : 'workbenchFlow.studio.stageHint')}
+        </small>
+        {compact && (experience || runResult?.learnable) && splitTab !== 'run' && (
+          <button type="button" className="aw-btn aw-btn--secondary aw-btn--sm" onClick={() => setSplitTab('run')}>
+            {t('workbenchFlow.studio.reviewRead')}
+          </button>
+        )}
+        {checkRole && <small>{t('workbenchFlow.studio.checkMonth')}</small>}
+        {checkRole === 'finance' && <label className="wfs-field">
+          {t('workbenchFlow.studio.checkLink')}
+          <input className="aw-mono" disabled={runBusy} value={orderRun} maxLength={16} autoComplete="off"
+            placeholder="run_0123456789ab" onChange={event => {
+              setOrderRun(event.target.value.trim());
+              setRunResult(null);
+              setActionError(null);
+            }} />
+        </label>}
         {runtimeUpload && (
           <button className="aw-btn aw-btn--secondary aw-btn--sm" type="button" disabled={runBusy}
             onClick={() => setDatasetModalOpen(true)}>
@@ -1492,17 +1578,21 @@ export function TaskMaintenance() {
         <button
           type="button"
           className="aw-btn aw-btn--secondary aw-btn--sm"
-          disabled={runBusy || !tab?.tabId}
+          disabled={requiresRecovery || pagingBlocked || recordingBlocked || runBusy || !tab?.tabId ||
+            (Boolean(experience) && activeDraft?.summary.ai_callable === true) ||
+            (checkRole === 'finance' && !/^run_[a-f0-9]{12}$/.test(orderRun))}
           data-testid="workbench-automation-dryrun-btn"
           onClick={() => void handleRunDryPreview()}
         >
           <Eye size={13} aria-hidden />
-          {runBusy ? t('workbenchFlow.studio.runningBatchBtn') : t('workbenchFlow.studio.dryRunBtn')}
+          {runBusy ? t('workbenchFlow.studio.runningBatchBtn') :
+            t(experience ? 'workbenchFlow.studio.regressionRead' :
+              readPage ? 'workbenchFlow.studio.previewPage' : 'workbenchFlow.studio.dryRunBtn')}
         </button>
-        <button
+        {!readPage && !experience && !manualCheckpoint && <button
           type="button"
           className="aw-btn aw-btn--secondary aw-btn--sm"
-          disabled={runBusy || !tab?.tabId || Boolean(pendingSubmission)}
+          disabled={requiresRecovery || previewOnly || recordingBlocked || runBusy || !tab?.tabId || Boolean(pendingSubmission)}
           data-testid="workbench-automation-trial-btn"
           onClick={() => void handleOpenWriteConfirm('sample_trial')}
         >
@@ -1510,40 +1600,20 @@ export function TaskMaintenance() {
           {firstLoopStep
             ? t('workbenchFlow.studio.sampleTrialBtn')
             : t('workbenchFlow.studio.sampleTrialSingleBtn')}
-        </button>
+        </button>}
         <button
           type="button"
           className="aw-btn aw-btn--primary aw-btn--sm"
-          disabled={runBusy || !tab?.tabId || Boolean(pendingSubmission)}
+          disabled={requiresRecovery || previewOnly || recordingBlocked || runBusy || !tab?.tabId || Boolean(pendingSubmission) ||
+            pagingBlocked || (readPage && !pagePreview)}
           data-testid="workbench-automation-execute-btn"
           onClick={() => void handleOpenWriteConfirm('execute')}
         >
           <ShieldCheck size={13} aria-hidden />
-          {t('workbenchFlow.studio.executeFullBtn')}
+          {t(paging ? 'workbenchFlow.studio.confirmPaging' : readPage ? 'workbenchFlow.studio.executePage' : 'workbenchFlow.studio.executeFullBtn')}
         </button>
-        {runResult &&
-          runResult.execution_mode !== 'dry_run' &&
-          !runResult.single_step_id &&
-          runResult.status !== 'completed' &&
-          runResult.stop_reason !== 'DIALOG_OUTCOME_UNKNOWN' && (
-          <button
-            type="button"
-            className="aw-btn aw-btn--secondary aw-btn--sm"
-            disabled={runBusy || !tab?.tabId || Boolean(pendingSubmission)}
-            onClick={() =>
-              void handleOpenWriteConfirm(
-                runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial',
-                {
-                  resumeRunId: runResult.run_id,
-                  resumeFromHuman: runResult.status === 'waiting_human',
-                },
-              )
-            }
-          >
-            <RotateCcw size={13} aria-hidden />
-            {t('workbenchFlow.studio.resumeRunBtn')}
-          </button>
-        )}
+        {runBusy && pageAbort.current && <button type="button" className="aw-btn aw-btn--secondary aw-btn--sm"
+          onClick={() => pageAbort.current?.abort()}>{t('workbenchFlow.studio.stopPaging')}</button>}
         {!compact && runResult && appId && agent && mode && (
           <a
             className="aw-btn aw-btn--secondary aw-btn--sm"
@@ -1555,7 +1625,7 @@ export function TaskMaintenance() {
             {t('workbenchFlow.studio.exportLedgerBtn')}
           </a>
         )}
-        {!compact && runResult && (runResult.counters.extracted ?? 0) > 0 && appId && agent && mode && (
+        {!compact && runResult && (!readPage || runResult.status === 'completed') && (runResult.counters.extracted ?? 0) > 0 && appId && agent && mode && (
           <a
             className="aw-btn aw-btn--secondary aw-btn--sm"
             href={automationExtractedExportUrl({ app_id: appId, agent_id: agent, mode }, runResult.run_id)}
@@ -1590,7 +1660,7 @@ export function TaskMaintenance() {
         </>
       );
     }
-    if (!runResult && !pendingSubmission) {
+    if (!runResult && !pendingSubmission && !experience) {
       return (
         <p className="aw-muted" style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.6 }}>
           {t('workbenchFlow.studio.upgradeBatchDesc')}
@@ -1602,10 +1672,22 @@ export function TaskMaintenance() {
     const legacyReceipt = runResult ? isLegacyUnverifiedClientReceipt(runResult) : false;
     const strictlyCompleted = runResult ? isStrictlyCompletedReceipt(runResult) : false;
     const unknownText = t('workbenchFlow.studio.unknownValue');
-    const page = ledger?.run_id === runResult?.run_id && ledger?.view === ledgerFilter ? ledger : undefined;
+    const page = ledger && runResult && ledger.run_id === runResult.run_id && ledger.view === ledgerFilter &&
+      ledger.snapshot_seq === runResult.ledger_total && !ledger.ledger_leads_state ? ledger : undefined;
     const visibleRows = page?.items ?? [];
     return (
       <>
+        {activeDraft && appId && agent && mode && (
+          <ExperienceReview key={JSON.stringify([viewKey, runResult?.run_id])} draft={activeDraft}
+            scope={{ app_id: appId, agent_id: agent, mode }} result={runResult} busy={actionBusy || runBusy}
+            onChange={next => {
+              if (!isCurrent()) return;
+              setRunResult(null);
+              setSelectedDraftId(next.draft_id);
+              setPendingTaskId(next.flow_ref.task_id);
+              refresh(n => n + 1);
+            }} />
+        )}
         {pendingSubmission && (
           <div
             className="aw-banner aw-banner--warn"
@@ -1646,6 +1728,15 @@ export function TaskMaintenance() {
         )}
         {runResult && (
           <>
+        {runResult.read_page ? (
+          <p role="status">{t(readReceiptKey(runResult.read_page, runResult.execution_mode === 'dry_run'), runResult.read_page)}</p>
+        ) : runResult.execution_mode === 'dry_run' && (
+          <p className="aw-muted" role="status">{t('workbenchFlow.studio.previewReceipt')}</p>
+        )}
+        {runResult.read_page?.check && appId && agent && mode && (
+          <OrderCheckResult key={JSON.stringify([viewKey, runResult.run_id])}
+            result={runResult} scope={{ app_id: appId, agent_id: agent, mode }} />
+        )}
         {strictlyCompleted && !runResult.single_step_id && runResult.execution_mode !== 'dry_run' && (
           <div className="wfs-next-steps" data-testid="workbench-automation-next-steps" role="status">
             <div className="wfs-next-steps__head">
@@ -1792,30 +1883,14 @@ export function TaskMaintenance() {
             </div>
           </div>
         )}
-        {runResult.status === 'waiting_human' && (
-          <div className="aw-banner aw-banner--warn" role="alert" style={{ marginBottom: '8px', justifyContent: 'space-between' }}>
-            <div>
-              <strong>{t('workbenchFlow.studio.humanTakeoverBannerTitle')}</strong>
-              {runResult.human_instruction && (
-                <div style={{ fontSize: '12px', marginTop: '2px' }}>{runResult.human_instruction}</div>
-              )}
-            </div>
-            <button
-              type="button"
-              className="aw-btn aw-btn--primary aw-btn--sm"
-              disabled={runBusy || Boolean(pendingSubmission)}
-              data-testid="workbench-human-continue-btn"
-              onClick={() =>
-                void handleOpenWriteConfirm(
-                  runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial',
-                  { resumeRunId: runResult.run_id, resumeFromHuman: true },
-                )
-              }
-            >
-              <Play size={12} aria-hidden />
-              {t('workbenchFlow.studio.humanContinueBtn')}
-            </button>
-          </div>
+        {!readPage && !experience && !runResult.single_step_id && runResult.execution_mode !== 'dry_run' && (
+          <BatchRecovery result={runResult} ledger={page}
+            disabled={runBusy || actionBusy || Boolean(pendingSubmission) || !tab?.tabId}
+            onRefresh={() => void handleRefreshRunDetail()}
+            onResume={() => void handleOpenWriteConfirm(
+              runResult.execution_mode === 'execute' ? 'execute' : 'sample_trial', runResult,
+            )}
+          />
         )}
         <div className="wfs-run-counters">
           {outcomeSummary ? (
@@ -1962,9 +2037,6 @@ export function TaskMaintenance() {
             </div>
             <div className="wfs-ledger-list">
               {visibleRows.map((row) => {
-                const stateKey = row.row_key_hash ? `${runResult.run_id}:${row.row_key_hash}:${row.seq}` : '';
-                const rowEvidence = stateKey ? (rowEvidenceByHash[stateKey] ?? '') : '';
-                const evidenceReady = canSubmitRowResolution(rowEvidence);
                 return (
                 <div key={row.seq} className="wfs-ledger-row">
                   <span>
@@ -1974,40 +2046,12 @@ export function TaskMaintenance() {
                   </span>
                   <div className="aw-row-actions">
                     {row.can_resolve && row.outcome === 'unknown_outcome' && row.row_key_hash && (
-                      <>
-                        <input
-                          type="text"
-                          maxLength={128}
-                          disabled={runBusy}
-                          style={{ width: '140px', fontSize: '12px' }}
-                          aria-label={t('workbenchFlow.studio.resolveEvidenceLabel')}
-                          placeholder={t('workbenchFlow.studio.resolveEvidencePlaceholder')}
-                          data-testid={`workbench-resolve-evidence-${row.row_key_hash}-${row.seq}`}
-                          value={rowEvidence}
-                          onChange={(e) =>
-                            setRowEvidenceByHash((prev) => ({
-                              ...prev,
-                              [stateKey]: e.target.value,
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="aw-btn aw-btn--secondary aw-btn--sm"
-                          disabled={runBusy || !evidenceReady}
-                          onClick={() => void handleResolveUnknownRow(row.row_key_hash!, row.seq, 'mark_succeeded')}
-                        >
-                          {t('workbenchFlow.studio.resolveMarkDoneBtn')}
-                        </button>
-                        <button
-                          type="button"
-                          className="aw-btn aw-btn--secondary aw-btn--sm"
-                          disabled={runBusy || !evidenceReady}
-                          onClick={() => void handleResolveUnknownRow(row.row_key_hash!, row.seq, 'retry_once')}
-                        >
-                          {t('workbenchFlow.studio.resolveAllowRetryBtn')}
-                        </button>
-                      </>
+                      <UnknownOutcome key={`${runResult.run_id}:${row.row_key_hash}:${row.seq}`}
+                        disabled={runBusy || actionBusy || Boolean(pendingSubmission)}
+                        onResolve={(decision, evidence) => void handleRefreshRunDetail({
+                          rowKeyHash: row.row_key_hash!, expectedSeq: row.seq, decision, evidence,
+                        })}
+                      />
                     )}
                     <span
                       className={`aw-pill aw-pill--${
@@ -2185,6 +2229,7 @@ export function TaskMaintenance() {
               aria-label={t('workbenchFlow.app')}
               value={tab?.tabId ?? ''}
               onChange={(e) => {
+                setProposalTarget(undefined);
                 setSelectedTabId(e.target.value);
                 setSelectedDraftId('');
                 setSelectedNoteId('');
@@ -2251,6 +2296,7 @@ export function TaskMaintenance() {
                       className={`wfs-flow-item${isActive ? ' is-active' : ''}`}
                       onClick={() => {
                         setSelectedNoteId('');
+                        setProposalTarget(undefined);
                         setSelectedDraftId(row.draft_id);
                       }}
                     >
@@ -2302,6 +2348,7 @@ export function TaskMaintenance() {
                         className={`wfs-flow-item${isNoteActive ? ' is-active' : ''}`}
                         onClick={() => {
                           setSelectedDraftId('');
+                          setProposalTarget(undefined);
                           setSelectedNoteId(note.draft_id);
                         }}
                       >
@@ -2342,6 +2389,7 @@ export function TaskMaintenance() {
                 aria-label={t('workbenchFlow.app')}
                 value={tab?.tabId ?? ''}
                 onChange={(e) => {
+                  setProposalTarget(undefined);
                   setSelectedTabId(e.target.value);
                   setSelectedDraftId('');
                   setSelectedNoteId('');
@@ -2363,7 +2411,8 @@ export function TaskMaintenance() {
                 value={currentSelectorValue}
                 onChange={(e) => handleSelectorChange(e.target.value)}
               >
-                {drafts.length === 0 && teachingNotes.length === 0 && (
+                {proposalTarget && !activeDraft && <option disabled value="">{t('workbenchProposal.reselect')}</option>}
+                {!proposalTarget && drafts.length === 0 && teachingNotes.length === 0 && (
                   <option value="">{t('workbenchDraft.noSkills')}</option>
                 )}
                 {drafts.length > 0 && (
@@ -2647,7 +2696,8 @@ export function TaskMaintenance() {
                         className={`aw-pill aw-pill--${runResult.status === 'completed' ? 'safe' : 'warn'}`}
                         style={{ padding: '0 5px', fontSize: '10.5px' }}
                       >
-                        {runResult.status}
+                        {runResult.execution_mode === 'dry_run' && runResult.status === 'completed'
+                        ? t(readPage ? 'workbenchFlow.studio.previewPage' : 'workbenchFlow.studio.dryStage') : runResult.status}
                       </span>
                     )}
                   </button>
@@ -2660,7 +2710,12 @@ export function TaskMaintenance() {
       {/* Center Stage: Pipeline Spine + Embedded TaskEditor + Collapsible Verification Dock */}
       {(!showLiveSplitPane || splitTab !== 'inspector') && (
       <section className="wfs-center" aria-label={t('workbenchFlow.studio.canvasAria')}>
-        {!appId ? (
+        {proposalTarget && !activeDraft ? (
+          <div className="wfs-empty" role="alert">
+            <Workflow size={24} aria-hidden />
+            <p>{t(loading ? 'workbenchSkills.loading' : 'workbenchProposal.reselect')}</p>
+          </div>
+        ) : !appId ? (
           <div className="wfs-empty">
             <div className="wfs-empty__icon">
               <Workflow size={24} aria-hidden />
@@ -3097,7 +3152,9 @@ export function TaskMaintenance() {
                                 }
                               }}
                             >
-                              {item.message}
+                              {item.code.startsWith('recording_')
+                                ? t(`workbenchFlow.studio.${item.code}`)
+                                : item.message}
                             </button>
                           </li>
                         ))}
@@ -3127,16 +3184,17 @@ export function TaskMaintenance() {
                     <div className="wfs-trial-inputs__grid">
                       {dynamicInputEntries.map((entry) => (
                         <label key={entry.ref} className="wfs-trial-inputs__field">
-                          <span>{entry.label}</span>
+                          <span>{entry.label} {selectionHints.has(entry.ref) &&
+                            <small>{t('workbenchFlow.studio.' + selectionHints.get(entry.ref))}</small>}</span>
                           <input
                             type="text"
-                            maxLength={120}
+                            maxLength={readPage || experience ? 120 : 4096}
+                          autoComplete="off"
                             value={trialInputs[entry.ref] ?? ''}
                             placeholder={t('workbenchFlow.studio.trialInputPlaceholder', { label: entry.label })}
                             data-testid={`workbench-trial-input-${entry.ref}`}
-                            onChange={(ev) =>
-                              setTrialInputs((prev) => ({ ...prev, [entry.ref]: ev.target.value }))
-                            }
+                            disabled={runBusy || Boolean(stepRunId) || Boolean(preflightData)}
+                            onChange={event => changeTrialInput(entry.ref, event.currentTarget.value)}
                           />
                         </label>
                       ))}
@@ -3153,19 +3211,19 @@ export function TaskMaintenance() {
                       'browser.select',
                       'browser.check',
                       'browser.wait_for',
-                      'browser.download',
                       'data.extract_fields',
                     ]);
                     const renderLeaf = (step: DefinitionStep, keyPrefix: string, badgeNum: number) => {
                       const selected = selectedStep === step;
                       const tref = step.target_ref || step.row_ref || step.table_ref;
                       const targetSpec = tref ? activeDraft.catalog?.targets?.[tref] : undefined;
-                      const canStepOver = Boolean(
+                      const canStepOver = !recordingBlocked && !readPage && Boolean(
                         isAutomationDraft &&
                           step.id &&
                           step.op &&
                           executableSingleOps.has(step.op) &&
                           targetSpec?.within_ref !== '$current_row' &&
+                          (step.value_binding ?? step.option_binding)?.source !== 'row_field' &&
                           tab?.tabId,
                       );
                       const stepTitleText = formatStepTitle(step, badgeNum - 1);
@@ -3271,7 +3329,7 @@ export function TaskMaintenance() {
                                     <span>{t('workbenchFlow.studio.reHighlightLiveBtn')}</span>
                                   </button>
                                 )}
-                                {isAutomationDraft && step.op === 'human.pause' && tref && (
+                                {isAutomationDraft && step.op === 'human.pause' && step.reason_code === 'manual_step_review' && tref && (
                                   <button
                                     type="button"
                                     className="wfs-quickbar-btn is-primary"
@@ -3471,7 +3529,8 @@ export function TaskMaintenance() {
                         runResult.status === 'completed' ? 'safe' : 'warn'
                       }`}
                     >
-                      {runResult.status} · {t('workbenchFlow.studio.runCounterZeroLlm')}
+                      {runResult.execution_mode === 'dry_run' && runResult.status === 'completed'
+                        ? t(readPage ? 'workbenchFlow.studio.previewPage' : 'workbenchFlow.studio.dryStage') : runResult.status} · {t('workbenchFlow.studio.runCounterZeroLlm')}
                     </span>
                   )}
                 </button>
@@ -3688,6 +3747,33 @@ export function TaskMaintenance() {
                 )}
                 {selectedTargetSpec && (
                   <div className="wfs-kv">
+                    <span className="wfs-kv__k">{t('workbenchFlow.studio.batchTarget')}</span>
+                    <span className="wfs-kv__v">
+                      {selectedTargetSpec.within_ref === '$current_row' ? t('workbenchFlow.studio.rowScope')
+                        : selectedTargetSpec.within_ref || t('workbenchFlow.studio.pageScope')}
+                    </span>
+                  </div>
+                )}
+                {['browser.fill', 'browser.check', 'browser.select'].includes(selectedStep.op || '') && (
+                  <div className="wfs-field">
+                    <strong>{t('workbenchFlow.studio.effectStage')}</strong>
+                    <span>{t('workbenchFlow.studio.verifiedField')}</span>
+                    {selectedStep.op === 'browser.select' && selectedStep.mode === 'custom' && (
+                      <small>{t('workbenchFlow.studio.selectCustomCode')}</small>
+                    )}
+                    {(selectedStep.value_binding ?? selectedStep.option_binding)?.source === 'row_field' && (
+                      <span>{t('workbenchFlow.studio.datasetMappingLabel')} · {
+                        activeDraft.catalog?.dataset_columns?.[
+                          (selectedStep.value_binding ?? selectedStep.option_binding)?.ref ?? ''
+                        ]?.header
+                      }</span>
+                    )}
+                    <small>{t('workbenchFlow.studio.waitField')}</small>
+                    <small>{t('workbenchFlow.studio.stopField')}</small>
+                  </div>
+                )}
+                {selectedTargetSpec && (
+                  <div className="wfs-kv">
                     <span className="wfs-kv__k">{t('workbenchFlow.studio.targetLocatorTitle')}</span>
                     <span className="wfs-kv__v wfs-kv__v--clamp" title={selectedTargetSpec.label}>
                       {selectedTargetSpec.label}
@@ -3702,28 +3788,77 @@ export function TaskMaintenance() {
 
               {isAutomationDraft && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {selectedStep.id && tab?.tabId && (
+                    <div>
+                      <button type="button" className="aw-btn aw-btn--secondary aw-btn--sm"
+                        disabled={actionBusy || pickInsertBusy}
+                        data-testid="workbench-pick-field"
+                        onClick={() => selectedStep.id && void handleInsertPickedClickBefore(selectedStep.id, true)}>
+                        {t('workbenchFlow.studio.stepField')}
+                      </button>
+                      <p className="aw-muted">{t('workbenchFlow.studio.stepFieldsHint')}</p>
+                    </div>
+                  )}
+                  {selectedStep.op === 'browser.select' && (
+                    <label className="wfs-trial-inputs__field">
+                      <span>{t('workbenchFlow.studio.selectBy')}</span>
+                      <select disabled={actionBusy || !selectedStep.id} value={selectedStep.option_by}
+                        onChange={event => void handleReviseAutomation('update_step', {
+                          step_id: selectedStep.id, option_by: event.currentTarget.value,
+                        }).catch(() => undefined)}>
+                        <option value="value">{t('workbenchFlow.studio.selectCode')}</option>
+                        {selectedStep.mode === 'native' && <option value="label">{t('workbenchFlow.studio.selectLabel')}</option>}
+                      </select>
+                    </label>
+                  )}
+                  {selectedStep.op === 'browser.check' && (
+                    <label className="wfs-trial-inputs__field">
+                      <span>{t('workbenchFlow.studio.checkDesired')}</span>
+                      <select disabled={actionBusy || !selectedStep.id} value={String(selectedStep.checked)}
+                        onChange={event => void handleReviseAutomation('update_step', {
+                          step_id: selectedStep.id, checked: event.currentTarget.value === 'true',
+                        }).catch(() => undefined)}>
+                        <option value="true">{t('workbenchTeaching.kind.check')}</option>
+                        <option value="false">{t('workbenchTeaching.kind.uncheck')}</option>
+                      </select>
+                    </label>
+                  )}
                   {selectedStepInputBinding && (
                     <div className="wfs-inspector-trial-box" data-testid="workbench-inspector-trial-input">
+                      <form key={activeDraft?.draft_id + ':' + selectedStepInputBinding.ref}
+                        className="wfs-trial-inputs__field" onSubmit={event => {
+                          event.preventDefault();
+                          const label = new FormData(event.currentTarget).get('parameter_label');
+                          if (label && label !== selectedStepInputBinding.label) {
+                            void handleReviseAutomation('update_step', {
+                              step_id: selectedStep.id, parameter_label: label,
+                            }).catch(() => undefined);
+                          }
+                        }}>
+                        <label>{t('workbenchFlow.studio.parameterLabel')}
+                          <input name="parameter_label" maxLength={60} required defaultValue={selectedStepInputBinding.label} />
+                        </label>
+                        <button className="aw-btn aw-btn--secondary aw-btn--sm" disabled={actionBusy} type="submit">
+                          {t('common.save')}
+                        </button>
+                      </form>
                       <label className="wfs-trial-inputs__field">
                         <span>{t('workbenchFlow.studio.inspectorTrialInputLabel', { label: selectedStepInputBinding.label })}</span>
                         <input
                           type="text"
-                          maxLength={120}
+                          maxLength={4096}
+                            autoComplete="off"
                           value={trialInputs[selectedStepInputBinding.ref] ?? ''}
                           placeholder={t('workbenchFlow.studio.trialInputPlaceholder', {
                             label: selectedStepInputBinding.label,
                           })}
-                          onChange={(ev) =>
-                            setTrialInputs((prev) => ({
-                              ...prev,
-                              [selectedStepInputBinding.ref]: ev.target.value,
-                            }))
-                          }
+                          disabled={runBusy || Boolean(stepRunId) || Boolean(preflightData)}
+                          onChange={event => changeTrialInput(selectedStepInputBinding.ref, event.currentTarget.value)}
                         />
                       </label>
                       <div className="wfs-inspector-trial-box__foot">
                         <small className="aw-muted">{t('workbenchFlow.studio.trialInputsMemoryHint')}</small>
-                        {selectedStep.id && tab?.tabId && (
+                        {!recordingBlocked && selectedStep.id && tab?.tabId && selectedTargetSpec?.within_ref !== '$current_row' && (
                           <button
                             type="button"
                             className="aw-btn aw-btn--primary aw-btn--sm"
@@ -3738,7 +3873,7 @@ export function TaskMaintenance() {
                     </div>
                   )}
 
-                  {selectedStep.op === 'human.pause' && selectedTargetId && (
+                  {selectedStep.op === 'human.pause' && selectedStep.reason_code === 'manual_step_review' && selectedTargetId && (
                     <button
                       type="button"
                       className="aw-btn aw-btn--primary aw-btn--sm"
@@ -4097,6 +4232,8 @@ export function TaskMaintenance() {
         </div>
       )}
       <UpgradeBatchModal
+        key={activeDraft?.draft_id}
+        steps={batchSteps}
         open={batchModalOpen}
         busy={actionBusy}
         onClose={() => setBatchModalOpen(false)}
@@ -4104,11 +4241,12 @@ export function TaskMaintenance() {
       />
 
       <UpgradeDatasetModal
-        key={`${viewKey}:${datasetModalOpen}`}
+        key={`${activeDraft?.draft_id}:${viewKey}:${datasetModalOpen}`}
         runtime={runtimeUpload}
         open={datasetModalOpen}
         busy={actionBusy}
-        formFields={runtimeUpload ? uploadFields : formFillSteps}
+        steps={batchSteps}
+        formFields={uploadFields}
         onClose={() => setDatasetModalOpen(false)}
         onUpload={(filePayload) => {
           if (!appId || !agent || !mode) return Promise.reject(new Error('No app selected'));
@@ -4130,6 +4268,7 @@ export function TaskMaintenance() {
       />
 
       <InsertExtractModal
+        withinRow={firstLoopStep?.op === 'table.for_each_row'}
         open={extractModalOpen}
         busy={actionBusy}
         parentLoopId={firstLoopStep?.id}
@@ -4178,6 +4317,22 @@ export function TaskMaintenance() {
               }}>{t('common.close')}</button>
             </header>
             <div className="aw-modal__body">
+              {!original && history?.batch_runs && (
+                <BatchHistory runs={history.batch_runs} disabled={actionBusy || runBusy}
+                  onOpen={id => void inspectRun(id, 'batch')} />
+              )}
+              {!original && actionError && <p role="alert">{actionError}</p>}
+              {!original && Boolean(history?.read_runs?.length) && (
+                <div className="wfs-field">
+                  <strong>{t('workbenchFlow.studio.recentReads')}</strong>
+                  {history?.read_runs?.map(item => (
+                    <button key={item.run_id} type="button" className="aw-btn aw-btn--secondary"
+                      disabled={actionBusy || runBusy} onClick={() => void inspectRun(item.run_id, 'read')}>
+                      {new Date(item.completed_at).toLocaleString()} · {t(readReceiptKey(item, false), item)}
+                    </button>
+                  ))}
+                </div>
+              )}
               {original ? (
                 <>
                   <strong>r{original.revision} · {original.name}</strong>

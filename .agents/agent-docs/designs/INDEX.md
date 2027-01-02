@@ -70,6 +70,8 @@ generated: true
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
+| [tests/electron](#module-tests-electron) |
+| [tests/unit_tests/genesis_workbench](#module-tests-unit_tests-genesis_workbench) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -273,7 +275,9 @@ generated: true
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | in-development | caoshouling | harness | 2026-12-26 |
-| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2027-01-01 |
+| [D-20270101-2025-workbench-dom-table-evidence](active/D-20270101-2025-workbench-dom-table-evidence/design.md) | WorkPal 应用助理分页计数与合并单元格保护详细设计 | in-development | caoshouling | tooling | 2027-01-01 |
+| [D-20270102-1314-workbench-human-handoff](active/D-20270102-1314-workbench-human-handoff/design.md) | WorkPal 应用助理可复用交互组件与登录接管设计 | in-development | caoshouling | tooling | 2027-01-02 |
 
 ### 开发后 (archive)
 
@@ -339,6 +343,12 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261220-1415-workbench-local-assembly](proposals/D-20261220-1415-workbench-local-assembly/design.md) | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | in-review | caoshouling | core | 2026-12-20 |
 
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20270102-1314-workbench-human-handoff](active/D-20270102-1314-workbench-human-handoff/design.md) | WorkPal 应用助理可复用交互组件与登录接管设计 | in-development | caoshouling | tooling | 2027-01-02 |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-models"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/genesis/models
@@ -367,7 +377,7 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) | 工作台通用多标签浏览、全量系统提及与原子工具设计方案 | in-development | caoshouling | core | 2026-12-09 |
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
-| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2027-01-01 |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -496,7 +506,9 @@ generated: true
 | [D-20261220-0810-workbench-web-workflows](active/D-20261220-0810-workbench-web-workflows/design.md) | WorkPal 轻量级 Web 工作流设计器与浏览器自动化 | in-development | caoshouling | core | 2026-12-21 |
 | [D-20261226-0340-workbench-multitab-pool-and-multisource](active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) | 应用助手跨系统多标签连接池与多源 SQL 联合分析详细设计（Phase 1） | in-development | caoshouling | core | 2026-12-26 |
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | in-development | caoshouling | harness | 2026-12-26 |
-| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2026-12-31 |
+| [D-20261231-1327-workbench-browser-reliability](active/D-20261231-1327-workbench-browser-reliability/design.md) | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | in-development | caoshouling | tooling | 2027-01-01 |
+| [D-20270101-2025-workbench-dom-table-evidence](active/D-20270101-2025-workbench-dom-table-evidence/design.md) | WorkPal 应用助理分页计数与合并单元格保护详细设计 | in-development | caoshouling | tooling | 2027-01-01 |
+| [D-20270102-1314-workbench-human-handoff](active/D-20270102-1314-workbench-human-handoff/design.md) | WorkPal 应用助理可复用交互组件与登录接管设计 | in-development | caoshouling | tooling | 2027-01-02 |
 
 ### 开发后 (archive)
 
@@ -714,3 +726,27 @@ generated: true
 <a id="module-server-runtime-session"></a>
 
 ## server/runtime/session
+
+<a id="module-tests-electron"></a>
+
+## tests/electron
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20270101-2025-workbench-dom-table-evidence](active/D-20270101-2025-workbench-dom-table-evidence/design.md) | WorkPal 应用助理分页计数与合并单元格保护详细设计 | in-development | caoshouling | tooling | 2027-01-01 |
+
+<a id="module-tests-unit_tests-genesis_workbench"></a>
+
+## tests/unit_tests/genesis_workbench
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20270101-2025-workbench-dom-table-evidence](active/D-20270101-2025-workbench-dom-table-evidence/design.md) | WorkPal 应用助理分页计数与合并单元格保护详细设计 | in-development | caoshouling | tooling | 2027-01-01 |
+
+## ⚠ 无法解析（已跳过，请运行 validate 修复）
+
+- `proposals/D-20270102-1314-workbench-human-handoff/design.md` — 文件夹缺少 design.md

@@ -179,12 +179,15 @@ async def _start_worker_runtime(
     clock = (trace_state or {}).get("clock")
     if clock is not None:
         clock.mark("preload_begin")
-    # The first config read imports openjiuwen.symphony (tens of seconds on a
-    # cold cache). Start it before Runtime construction so it overlaps startup
-    # instead of blocking the event loop on the first request.
-    from jiuwenswarm.common.config import start_config_warm_up
+    # Start lightweight governance handshake before heavy SDK imports so managed
+    # context negotiation overlaps with Runtime backend loading while keeping
+    # single-process authority inside Worker.
+    try:
+        from jiuwenswarm.genesis_governance.agent_routes import ensure_governance_resumed_async
 
-    start_config_warm_up()
+        ensure_governance_resumed_async()
+    except Exception:  # noqa: BLE001 - governance warmup must never block worker startup
+        logger.debug("[Worker] early governance resume skipped", exc_info=True)
     await _cold_load_logging_levels()
     try:
         await asyncio.to_thread(runtime_backend.preload_runtime_backend)
@@ -198,6 +201,12 @@ async def _start_worker_runtime(
     finally:
         if clock is not None:
             clock.mark("preload")
+    # Warm Symphony config after preload_runtime_backend so it reuses the
+    # already-imported openjiuwen.symphony modules without contending for
+    # Python's import lock during early SDK loading.
+    from jiuwenswarm.common.config import start_config_warm_up
+
+    start_config_warm_up()
     if trace_state is not None and clock is not None:
         settings = trace_state.get("settings")
         if settings is not None and getattr(settings, "enabled", False):

@@ -1,5 +1,6 @@
 """Strict contracts for WorkPal demonstrations."""
 
+import re
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -19,6 +20,14 @@ class TableContextHint(StrictModel):
     rowTag: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,15}$", max_length=16)
 
 
+def safe_test_attribute(value: str, limit: int) -> bool:
+    return bool(value and len(value) <= limit and value == " ".join(value.split()) and not re.search(
+        r"[\x00-\x1f\u202a-\u202e\u2066-\u2069]|://|@|[0-9]{7,}|[a-f0-9]{20}|"
+        r"password|passcode|secret|credential|captcha|token|otp|验证码|密码|口令|密钥",
+        value, re.IGNORECASE,
+    ))
+
+
 class RecordedControlHint(StrictModel):
     """Sanitized static structural hint for a recorded control. Never stores user input values."""
 
@@ -36,6 +45,10 @@ class RecordedControlHint(StrictModel):
 
     @model_validator(mode="after")
     def check_sanitized(self) -> "RecordedControlHint":
+        if self.testId is not None and not safe_test_attribute(self.testId, 80):
+            raise ValueError("Invalid data-testid")
+        if "data-test" in self.dataAttrs and not safe_test_attribute(self.dataAttrs["data-test"], 64):
+            raise ValueError("Invalid data-test")
         for cls in self.stableClasses:
             if not cls or len(cls) > 48:
                 raise ValueError("Invalid class token")
@@ -46,8 +59,9 @@ class RecordedControlHint(StrictModel):
 
 
 class TeachingStep(StrictModel):
-    kind: Literal["click", "input", "select", "check", "uncheck", "clear", "enter", "manual"]
+    kind: Literal["click", "input", "select", "select_popup", "check", "uncheck", "clear", "enter", "manual"]
     frame: int = Field(ge=1, le=10000)
+    frame_origin: Literal["main"] | None = None
     control: int = Field(ge=1, le=240)
     control_ref: str | None = Field(default=None, pattern=r"^c_[1-9][0-9]*_[1-9][0-9]*$", max_length=32)
     mark: Literal["pagination", "result"] | None = None
@@ -61,7 +75,7 @@ class RecordingGap(StrictModel):
 
 
 class Teaching(StrictModel):
-    version: Literal[2, 3]
+    version: Literal[3]
     steps: list[TeachingStep] = Field(max_length=240)
     gaps: list[RecordingGap] = Field(max_length=64)
     page_path: str | None = Field(default=None, max_length=160)
@@ -80,6 +94,9 @@ class Teaching(StrictModel):
             for step in self.steps:
                 if step.control_ref and step.control_ref not in self.controls:
                     raise ValueError("Dangling control reference")
+        for step in self.steps:
+            if step.control_ref and step.control_ref != f"c_{step.frame}_{step.control}":
+                raise ValueError("Mismatched recorded control reference")
         if self.page_path is not None and (not self.page_path.startswith("/") or any(ord(c) < 32 for c in self.page_path)):
             raise ValueError("Invalid page path")
         return self
@@ -91,7 +108,7 @@ class Teaching(StrictModel):
             raise ValueError("Review the missing steps and the expected result")
         remaining = targets.copy()
         for step in self.steps:
-            if step.kind in {"manual", "clear"}:
+            if step.kind in {"manual", "clear", "enter", "select_popup"}:
                 raise ValueError("Manual review required")
             if step.kind in {"input", "select", "check", "uncheck"}:
                 if not step.target or step.target not in remaining:

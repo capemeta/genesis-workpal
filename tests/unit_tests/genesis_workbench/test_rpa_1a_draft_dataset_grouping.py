@@ -76,12 +76,12 @@ def _three_step_controls() -> dict[str, RecordedControlHint]:
 
 def _save_three_step_teaching(store: DraftStore, *, name: str = "批量录入订单", with_submit: bool = False) -> dict[str, Any]:
     steps = [
-        TeachingStep(kind="input", frame=1, control=1, control_ref="c_1_1"),
-        TeachingStep(kind="input", frame=1, control=2, control_ref="c_1_2"),
-        TeachingStep(kind="input", frame=1, control=3, control_ref="c_1_3"),
+        TeachingStep(kind="input", frame=1, frame_origin="main", control=1, control_ref="c_1_1"),
+        TeachingStep(kind="input", frame=1, frame_origin="main", control=2, control_ref="c_1_2"),
+        TeachingStep(kind="input", frame=1, frame_origin="main", control=3, control_ref="c_1_3"),
     ]
     if with_submit:
-        steps.append(TeachingStep(kind="click", frame=1, control=4, control_ref="c_1_4"))
+        steps.append(TeachingStep(kind="click", frame=1, frame_origin="main", control=4, control_ref="c_1_4"))
     req = SaveTeaching(
         scope=store.namespace,
         name=name,
@@ -89,7 +89,7 @@ def _save_three_step_teaching(store: DraftStore, *, name: str = "批量录入订
         agent_id="default-general",
         mode="guided_auto",
         read_only=False,
-        version=2,
+        version=3,
         page_path="/orders/new",
         controls=_three_step_controls(),
         steps=steps,
@@ -548,13 +548,13 @@ async def test_1a_public_http_routes_compile_conflict_dataset_columns_and_revise
                 "scope": scope,
                 "name": "HTTP录入订单",
                 "read_only": False,
-                "version": 2,
+                "version": 3,
                 "page_path": "/orders/new",
                 "controls": {k: v.model_dump() for k, v in _three_step_controls().items()},
                 "steps": [
-                    {"kind": "input", "frame": 1, "control": 1, "control_ref": "c_1_1"},
-                    {"kind": "input", "frame": 1, "control": 2, "control_ref": "c_1_2"},
-                    {"kind": "input", "frame": 1, "control": 3, "control_ref": "c_1_3"},
+                    {"kind": "input", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"},
+                    {"kind": "input", "frame": 1, "frame_origin": "main", "control": 2, "control_ref": "c_1_2"},
+                    {"kind": "input", "frame": 1, "frame_origin": "main", "control": 3, "control_ref": "c_1_3"},
                 ],
                 "gaps": [],
             },

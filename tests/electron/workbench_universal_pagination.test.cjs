@@ -1120,6 +1120,43 @@ test('L2 safe notice-dialog dismissal & L3 pause-resume continuation in real Chr
     assert.ok(paused.resume_checkpoint && paused.resume_checkpoint.captured_pages === 1);
     assert.equal(paused.resume_checkpoint.captured_rows, 2);
 
+    const { createHash } = require('node:crypto');
+    const state = {
+      ...paused.resume_checkpoint, columns: paused.columns, version: 1,
+      seen_keys: paused.records.map(row => createHash('sha256').update(JSON.stringify([row['单号']])).digest('hex')),
+    };
+    const resumeV1 = (patch = {}) => wrapper.collectPaginatedTable(page, {
+      record_key: '单号', resume_state: { ...state, ...patch },
+    }, allowed);
+    for (const patch of [
+      { version: '1' }, { version: 2 }, { captured_pages: true }, { captured_rows: '2' }, { expected_rows: false },
+      { seen_keys: [] }, { seen_keys: [...state.seen_keys, 'a'.repeat(64)] },
+      { seen_fingerprints: [] }, { scope_digest: '0'.repeat(64) }, { columns: ['单号'] },
+    ]) {
+      assert.ok((await resumeV1(patch)).error);
+      assert.equal(new URL(page.url()).searchParams.get('page'), '1');
+    }
+    const again = await resumeV1();
+    assert.equal(again.resume_mode, 'same_page');
+    assert.deepEqual(again.records, []);
+    assert.equal(again.coverage.traversal, 'interrupted');
+    await page.evaluate(() => {
+      document.getElementById('pause-modal').remove();
+      document.querySelector('tbody td:nth-child(2)').textContent = 'changed';
+    });
+    const restarted = await resumeV1();
+    assert.equal(restarted.error, 'COLLECTION_SNAPSHOT_CHANGED');
+    assert.equal(new URL(page.url()).searchParams.get('page'), '1');
+    await page.goto(`${origin}/l3-resume?page=2&block=1&total=6`);
+    const adjacent = await resumeV1();
+    assert.equal(adjacent.resume_mode, 'next_page');
+    assert.equal(adjacent.resumed_from_pages, 1);
+    assert.equal(adjacent.records.length, 4);
+    await page.goto(`${origin}/l3-resume?page=1&block=1&total=6`);
+    const back = await resumeV1({
+      captured_pages: 2, captured_rows: 2, seen_fingerprints: ['b'.repeat(64), state.last_page_fingerprint],
+    });
+    assert.equal(back.error, 'COLLECTION_PAGE_GAP');
     // 4b. State A: User closes modal while STILL on page 1 -> resumes cleanly without duplicating page 1!
     await page.evaluate(() => document.getElementById('pause-modal')?.remove());
     const resumedStateA = await wrapper.collectPaginatedTable(page, {
@@ -1132,6 +1169,7 @@ test('L2 safe notice-dialog dismissal & L3 pause-resume continuation in real Chr
     }, allowed);
     assert.equal(resumedStateA.ok, true, JSON.stringify(resumedStateA));
     assert.equal(resumedStateA.resumed_from_pages, 1);
+    assert.equal(Object.hasOwn(resumedStateA, 'resume_mode'), false);
     assert.equal(resumedStateA.pages_fetched, 3);
     assert.equal(resumedStateA.records.length, 4);
     assert.deepEqual(resumedStateA.records.map(r => r['单号']), ['L3R-3', 'L3R-4', 'L3R-5', 'L3R-6']);

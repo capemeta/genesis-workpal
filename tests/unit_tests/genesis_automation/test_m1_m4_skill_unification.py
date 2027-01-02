@@ -401,6 +401,7 @@ async def test_m3_toolset_guardrails_step_normalization_and_context_rail(tmp_pat
     async def _req_approval(action_type: str, label: str, reason: str) -> str:
         return await bridge.wait_for_approval(
             wb_session_id="wb_sess_approval",
+            kind="skill_checkpoint",
             action_type=action_type,
             label=label,
             reason=reason,

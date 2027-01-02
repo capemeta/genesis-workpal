@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { RecordedControlHint, TeachingCapture } from '../../types/electron';
+import { runtimeInputs, missingRuntimeInput } from './automationAdmission';
 import { clearTaskDirectoryCache, readDirectory } from './TaskDraftCards';
 import { dispatchOpenWorkflowsStudio } from './workbenchBridgeEvents';
 import {
@@ -36,12 +37,12 @@ export type TeachingEditor = Teaching & {
 };
 
 export function newTeaching(note?: TeachingNote): TeachingEditor {
-  return { session: crypto.getRandomValues(new Uint32Array(4)).join('-'), version: 2, name: note?.summary.name ?? '', steps: [], gaps: [], originalId: note?.draft_id,
+  return { session: crypto.getRandomValues(new Uint32Array(4)).join('-'), version: 3, name: note?.summary.name ?? '', steps: [], gaps: [], originalId: note?.draft_id,
     ...note?.summary.teaching };
 }
 
 export function mergeCapture(editor: TeachingEditor, result: TeachingCapture): TeachingEditor {
-  if ((result.version !== 2 && result.version !== 3) || result.recording !== false || result.recordingId !== editor.live?.recordingId ||
+  if (result.version !== 3 || result.recording !== false || result.recordingId !== editor.live?.recordingId ||
       !result.steps || result.steps.length !== result.stepCount || !Array.isArray(result.gaps) ||
       result.steps.some((s) => !s.eventId) || new Set(result.steps.map((s) => s.eventId)).size !== result.steps.length) {
     throw Error('Invalid capture');
@@ -49,11 +50,11 @@ export function mergeCapture(editor: TeachingEditor, result: TeachingCapture): T
   const at = editor.insertAt ?? editor.steps.length;
   const offset = Math.max(0, ...editor.steps.map((s) => s.frame));
   const mergedControls: Record<string, RecordedControlHint> = { ...(editor.controls ?? {}) };
-  const added = result.steps.slice(0, 240 - editor.steps.length).map(({ kind, frame, control, controlRef, control_ref }) => {
+  const added = result.steps.slice(0, 240 - editor.steps.length).map(({ kind, frame, control, controlRef, control_ref, frame_origin }) => {
     const newFrame = frame + offset;
     const rawRef = controlRef ?? control_ref;
     let mappedRef: string | undefined;
-    if (rawRef && result.controls?.[rawRef]) {
+    if (frame_origin === 'main' && rawRef === `c_${frame}_${control}` && result.controls?.[rawRef]) {
       mappedRef = `c_${newFrame}_${control}`;
       if (Object.keys(mergedControls).length < 120 || mergedControls[mappedRef]) {
         mergedControls[mappedRef] = result.controls[rawRef];
@@ -61,10 +62,15 @@ export function mergeCapture(editor: TeachingEditor, result: TeachingCapture): T
         mappedRef = undefined;
       }
     }
-    return { kind, frame: newFrame, control, ...(mappedRef ? { control_ref: mappedRef } : {}) };
+    return {
+      kind, frame: newFrame, control,
+      ...(mappedRef ? { control_ref: mappedRef, frame_origin: 'main' as const } : {}),
+    };
   });
   const steps = [...editor.steps.slice(0, at), ...added, ...editor.steps.slice(at)];
-  const gaps = editor.gaps.filter((_, i) => i !== editor.repair || !added.length || result.gaps.length > 0)
+  const complete = added.length > 0 && added.length === result.stepCount && !result.limitReached &&
+    !result.gaps.length && added.every((step) => step.frame_origin === 'main');
+  const gaps = editor.gaps.filter((_, i) => i !== editor.repair || !complete)
     .map((g) => ({ ...g, after: g.after > at ? g.after + added.length : g.after }));
   for (const g of result.gaps) gaps.push({ reason: g.reason, after: at + Math.min(g.after, added.length) });
   if ((result.limitReached || steps.length >= 240 || added.length < result.stepCount) &&
@@ -95,6 +101,19 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [debugBusy, setDebugBusy] = useState(false);
+  const [previewInputs, setPreviewInputs] = useState<Record<string, string>>({});
+  const previewKey = JSON.stringify([appId, agentId, mode, tabId, tabUrl, e.session, e.compiledDraft?.draft_id]);
+  const previewRef = useRef(previewKey);
+  const inFlight = useRef(false);
+  useEffect(() => {
+    previewRef.current = previewKey;
+    setPreviewInputs({});
+    setDebugResult(null);
+    setDebugError(null);
+    setDebugBusy(false);
+    inFlight.current = false;
+    return () => { previewRef.current = ''; };
+  }, [previewKey]);
   const [debugResult, setDebugResult] = useState<AutomationRunResult | null>(null);
   const [debugError, setDebugError] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -146,7 +165,7 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
       }
       if (action === 'start' && catalog && !locked) {
         const live = await wb.startRecording(tabId);
-        if ((live.version !== 2 && live.version !== 3) || !live.recordingId || !live.recording) throw Error();
+        if (live.version !== 3 || !live.recordingId || !live.recording) throw Error();
         change({ ...e, scope: catalog.scope, live, busy: false, error: undefined, insertAt: at, repair });
       } else if (e.live && action === 'pause') {
         const live = await wb.pauseRecording(tabId, e.live.recordingId, !e.live.paused);
@@ -179,7 +198,7 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
           agent_id: agentId,
           mode,
           scope: catalog.scope,
-          version: 2,
+          version: 3,
           steps: e.steps,
           gaps: e.gaps,
           ...(filteredControls && Object.keys(filteredControls).length ? { controls: filteredControls } : {}),
@@ -218,7 +237,14 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
 
   async function runCompiledDebugTrial() {
     const draft = e.compiledDraft;
-    if (!draft || debugBusy || disabled) return;
+    if (!draft || draft.catalog?.recording_blocked || inFlight.current || disabled || !tabId) return;
+    const missing = missingRuntimeInput(runtimeInputs(draft), previewInputs);
+    if (missing) {
+      setDebugError(t('workbenchFlow.studio.trialInputMissingWarn', { label: missing.label }));
+      return;
+    }
+    const current = () => mountedRef.current && previewRef.current === previewKey;
+    inFlight.current = true;
     setDebugBusy(true);
     setDebugError(null);
     let expectedOrigin: string | undefined;
@@ -232,18 +258,24 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
         {
           tab_id: tabId,
           expected_origin: expectedOrigin,
-          execution_mode: 'sample_trial',
-          sample_limit: 3,
-          inputs: {},
+          execution_mode: 'dry_run',
+          inputs: { ...previewInputs },
         },
       );
-      if (!mountedRef.current) return;
+      if (!current()) return;
+      if (res.execution_mode !== 'dry_run' || res.single_step_id) {
+        setDebugError(tr('invalid'));
+        return;
+      }
       setDebugResult(res);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!current()) return;
       setDebugError(err instanceof Error ? err.message : tr('invalid'));
     } finally {
-      if (mountedRef.current) setDebugBusy(false);
+      if (current()) {
+        setDebugBusy(false);
+        inFlight.current = false;
+      }
     }
   }
 
@@ -251,7 +283,8 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
     const draft = e.compiledDraft;
     const stepCount = draft?.definition?.steps?.length ?? e.steps.length;
     const reviewCount = draft?.catalog?.review_items?.length ?? 0;
-    const debugPassed = debugResult?.status === 'completed';
+    const parameters = runtimeInputs(draft);
+    const debugPassed = debugResult?.status === 'completed' && debugResult.execution_mode === 'dry_run';
     const debugStopped = Boolean(debugResult && debugResult.status !== 'completed');
     return (
       <section className="gwb-scope gwb-teaching gwb-teaching-verified" role="status" data-testid="teaching-compiled-card">
@@ -263,6 +296,24 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
           })}
         </p>
 
+        {draft?.catalog?.recording_blocked && <p>{t('workbenchFlow.studio.recordingReviewRequired')}</p>}
+        {draft && !draft.catalog?.recording_blocked && (
+          <div className="wfs-trial-inputs__grid">
+            {parameters.map(({ ref, label, required }) => (
+              <label key={ref} className="wfs-trial-inputs__field">
+                <span>{label}</span>
+                <input type="text" required={required} autoComplete="off" maxLength={4096} disabled={debugBusy || disabled}
+                  data-testid={`teaching-param-${ref}`} value={previewInputs[ref] ?? ''}
+                  onChange={event => {
+                    setPreviewInputs({ ...previewInputs, [ref]: event.currentTarget.value });
+                    setDebugResult(null);
+                    setDebugError(null);
+                  }} />
+              </label>
+            ))}
+          </div>
+        )}
+        {draft?.catalog?.requires_batch && <p>{t('workbenchFlow.studio.previewOnly')}</p>}
         {debugPassed && (
           <div className="gwb-automation-row__status is-ok" data-testid="teaching-debug-passed">
             <span>{tr('debugPassed')}</span>
@@ -284,7 +335,7 @@ export function TeachingPanel({ tabId, tabUrl, appId, agentId, mode, editor: e, 
             <button
               type="button"
               className={debugPassed || debugStopped ? 'gwb-btn-secondary' : 'gwb-btn-primary'}
-              disabled={debugBusy || disabled}
+              disabled={debugBusy || disabled || !tabId || draft.catalog?.recording_blocked}
               data-testid="workbench-teaching-debug-run-btn"
               onClick={() => void runCompiledDebugTrial()}
             >

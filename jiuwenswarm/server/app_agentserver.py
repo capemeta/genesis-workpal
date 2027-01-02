@@ -326,8 +326,12 @@ async def _run(host: str, port: int) -> None:
 
     _configure_openjiuwen_logging()
     from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
+    from jiuwenswarm.genesis_fs_patch import install_filesystem_read_state_patch
+    from jiuwenswarm.genesis_shell_patch import install_windows_bash_fast_patch
 
     install_shell_patch()
+    install_windows_bash_fast_patch()
+    install_filesystem_read_state_patch()
     _end_startup_phase(
         trace_recorder, "startup.phase.front_init", front_init_start_ns
     )

@@ -102,7 +102,12 @@ async def _serve_one(
     instance: str,
     code_identity_value: str | None = None,
 ) -> bool:
-    from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
+    from jiuwenswarm.server.supervisor.identity import (
+        code_identity,
+        data_scope,
+        deployment_scope,
+        desktop_runtime_env_fingerprint,
+    )
     from jiuwenswarm.common.process_identity import process_identity_fields
     import psutil
 
@@ -133,6 +138,7 @@ async def _serve_one(
             "ipc_flow_control": FLOW_CAPABILITY,
             **process_fields,
             "code_identity": code_identity_value if code_identity_value is not None else code_identity(),
+            "desktop_env_fingerprint": desktop_runtime_env_fingerprint(),
         }
     await send(hello)
     from jiuwenswarm.server.ipc.startup import await_startup_acceptance

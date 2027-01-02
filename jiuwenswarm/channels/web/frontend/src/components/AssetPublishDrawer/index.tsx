@@ -12,7 +12,13 @@ import {
 } from '../../utils/gitcodeOAuth';
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
-import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
+import {
+  canRetrySkillPack,
+  isPrivateHubUrl,
+  localRecordState,
+  validateMetadata,
+  publishTimestamp,
+} from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
 import { writeClipboard } from '../../utils/writeClipboard';
 import type { AssetPublishOpenRequest, AssetReference, PublishMetadata } from '../../types/assetPublish';
@@ -171,6 +177,7 @@ const messages = {
     pluginNotFound: 'Hub 中找不到要更新的资源，请检查“更新目标 Hub ID”后重试。',
     sessionExchangeFailed: 'Hub 登录结果兑换失败，请重新授权；若仍失败请联系 Hub 管理员。',
     authRequired: '登录状态已失效，请重新登录。',
+    publishForbidden: '当前账号暂无发布权限，请联系管理员。',
     resourceNotFound: '找不到本地资源，请确认资源仍然存在。',
     versionConflict: '该版本已提交过，请修改版本；确认需要覆盖时可在高级设置中开启覆盖。',
     appVersionConflict: '应用的登记版本已提交过。发布新版本前请先更新应用版本并重新登记；如需覆盖已有版本，请在高级设置中开启覆盖。',
@@ -304,6 +311,7 @@ const messages = {
     sessionExchangeFailed:
       'Hub could not exchange the sign-in result. Authorize again or contact the Hub administrator.',
     authRequired: 'Your sign-in has expired. Sign in again.',
+    publishForbidden: 'Your account does not have permission to publish this resource.',
     resourceNotFound: 'The local resource was not found. Confirm that it still exists.',
     versionConflict:
       'This version was already submitted. Change it, or explicitly enable overwrite in advanced settings.',
@@ -585,13 +593,14 @@ function AssetPublishDrawer({
   const provider = getStoredOAuthProvider();
   const oauthUser = getStoredOAuthUser();
   const hubUrl = state.description?.hub_url || '';
-  const isPrivateHub =
-    !!hubUrl && !hubUrl.includes('swarmskills.openjiuwen.com') && !hubUrl.includes('agentichub.openjiuwen.com');
+  const isPrivateHub = isPrivateHubUrl(hubUrl);
   const providerName = isPrivateHub
     ? (zh ? '启元企业账号' : 'Genesis')
     : provider === 'github' ? 'GitHub' : 'GitCode';
   const accountName = isPrivateHub
-    ? (zh ? '已通过启元账号登录，提交至企业能力市场审核' : 'Signed in with Genesis · submit to enterprise market review')
+    ? state.description?.identity_verified === false
+      ? (zh ? '请先登录启元账号，再提交至企业能力市场审核' : 'Sign in with Genesis before submitting to enterprise market review')
+      : (zh ? '已通过启元账号登录，提交至企业能力市场审核' : 'Signed in with Genesis · submit to enterprise market review')
     : oauthUser?.name || oauthUser?.login || `${providerName} ${text('signedIn')}`;
   const assetType = {
     skill: 'Skill',
@@ -878,7 +887,7 @@ function AssetPublishDrawer({
               ))}
             </div>
           )}
-          {state.description?.identity_verified === false && (
+          {!isPrivateHub && state.description?.identity_verified === false && (
             <span className="asset-publish-account-note" data-testid="asset-publish-account-scope">
               {text('accountScope')}
             </span>

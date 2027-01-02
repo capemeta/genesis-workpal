@@ -23,6 +23,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { GENESIS_LOGO_URL } from '../brandConfig';
 import { useDeveloperModeEnabled } from '../developerMode';
+import { useGovernanceStatus } from '../governance/governanceStatus';
+import { deriveEffectiveAccountState } from './effectiveAuthState';
 import type {
   GenesisAuthConfigEditableKey,
   GenesisAuthConfigFieldSource,
@@ -78,11 +80,13 @@ function renderErrorIcon(code: string) {
 export function GenesisLoginDialog() {
   const { t } = useTranslation();
   const developerModeEnabled = useDeveloperModeEnabled();
+  const governanceStatus = useGovernanceStatus();
   const open = useGenesisAuthStore((s) => s.loginDialogOpen);
   const tab = useGenesisAuthStore((s) => s.loginDialogTab);
   const setTab = useGenesisAuthStore((s) => s.setLoginDialogTab);
   const close = useGenesisAuthStore((s) => s.closeLoginDialog);
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
+  const status = useGenesisAuthStore((s) => s.status);
   const session = useGenesisAuthStore((s) => s.session);
   const config = useGenesisAuthStore((s) => s.config);
   const error = useGenesisAuthStore((s) => s.error);
@@ -313,6 +317,8 @@ export function GenesisLoginDialog() {
     });
   };
 
+  const effectiveAuth = deriveEffectiveAccountState({ authenticated, status, session }, governanceStatus);
+
   const authStatusDot = probeResult
     ? probeResult.auth.ok
       ? 'ok'
@@ -338,11 +344,15 @@ export function GenesisLoginDialog() {
         : 'warn'
     : !config?.platform_base_url
       ? 'muted'
-      : session?.platform_connected && !session?.platform_auth_degraded
-        ? 'ok'
-        : authenticated
+      : effectiveAuth.governanceReauthRequired
+        ? 'err'
+        : effectiveAuth.governanceNoticeRequired || effectiveAuth.governanceBlocked
           ? 'warn'
-          : 'muted';
+          : session?.platform_connected && !session?.platform_auth_degraded
+            ? 'ok'
+            : authenticated
+              ? 'warn'
+              : 'muted';
   const platformStatusText = probeResult
     ? probeResult.platform.ok
       ? `${t('genesis.auth.probeOk')} · ${probeResult.platform.latency_ms ?? 0}ms`
@@ -351,11 +361,17 @@ export function GenesisLoginDialog() {
         : t('genesis.auth.probeFailed')
     : !config?.platform_base_url
       ? t('genesis.auth.notConfigured')
-      : session?.platform_connected && !session?.platform_auth_degraded
-        ? t('genesis.auth.statusConnected')
-        : authenticated
-          ? t('genesis.auth.statusPlatformPending')
-          : t('genesis.auth.probePending');
+      : effectiveAuth.governanceReauthRequired
+        ? t('genesis.auth.statusReauthRequired')
+        : effectiveAuth.governanceNoticeRequired
+          ? t('genesis.auth.statusNoticeRequired')
+          : effectiveAuth.governanceBlocked
+            ? t('genesis.auth.statusGovernanceBlocked')
+            : session?.platform_connected && !session?.platform_auth_degraded
+              ? t('genesis.auth.statusConnected')
+              : authenticated
+                ? t('genesis.auth.statusPlatformPending')
+                : t('genesis.auth.probePending');
   const platformProbeNote =
     probeResult && !probeResult.platform.ok && !probeResult.platform.skipped
       ? probeResult.platform.message || ''
@@ -469,9 +485,17 @@ export function GenesisLoginDialog() {
             <img src={GENESIS_LOGO_URL} alt="" width={36} height={36} className="genesis-auth-dialog__logo" />
             <div>
               <h2 id="genesis-auth-dialog-title" className="genesis-auth-dialog__title">
-                {authenticated ? t('genesis.auth.accountTitle') : t('genesis.auth.dialogTitle')}
+                {effectiveAuth.governanceReauthRequired
+                  ? t('genesis.auth.reauthDialogTitle')
+                  : authenticated
+                    ? t('genesis.auth.accountTitle')
+                    : t('genesis.auth.dialogTitle')}
               </h2>
-              <p className="genesis-auth-dialog__subtitle">{t('genesis.auth.dialogSubtitle')}</p>
+              <p className="genesis-auth-dialog__subtitle">
+                {effectiveAuth.governanceReauthRequired
+                  ? t('genesis.auth.reauthDialogSubtitle')
+                  : t('genesis.auth.dialogSubtitle')}
+              </p>
             </div>
           </div>
           <button
@@ -538,7 +562,25 @@ export function GenesisLoginDialog() {
                 </div>
               ) : null}
 
-              {authenticated && session ? (
+              {authenticated && session && effectiveAuth.governanceReauthRequired ? (
+                <div
+                  className="genesis-auth-error genesis-auth-error--danger"
+                  role="alert"
+                  data-testid="genesis-auth-governance-reauth-banner"
+                >
+                  <div className="genesis-auth-error__head">
+                    <span className="genesis-auth-error__icon">
+                      <AlertCircle size={18} strokeWidth={1.9} aria-hidden />
+                    </span>
+                    <div className="genesis-auth-error__copy">
+                      <div className="genesis-auth-error__title">
+                        {session.user.display_name} · {t('genesis.auth.statusReauthRequired')}
+                      </div>
+                      <p className="genesis-auth-error__hint">{t('genesis.auth.governanceReauthRequiredDesc')}</p>
+                    </div>
+                  </div>
+                </div>
+              ) : authenticated && session ? (
                 <div className="genesis-auth-signed-in-box">
                   <CheckCircle2 size={20} className="genesis-auth-signed-in-icon" aria-hidden />
                   <div>
@@ -583,11 +625,13 @@ export function GenesisLoginDialog() {
                 </div>
               ) : (
                 <>
-                  <ul className="genesis-auth-benefits">
-                    <li>{t('genesis.auth.benefitModels')}</li>
-                    <li>{t('genesis.auth.benefitSkills')}</li>
-                    <li>{t('genesis.auth.benefitAssistant')}</li>
-                  </ul>
+                  {!authenticated ? (
+                    <ul className="genesis-auth-benefits">
+                      <li>{t('genesis.auth.benefitModels')}</li>
+                      <li>{t('genesis.auth.benefitSkills')}</li>
+                      <li>{t('genesis.auth.benefitAssistant')}</li>
+                    </ul>
+                  ) : null}
 
                   <div className="genesis-auth-primary-actions">
                     <button
@@ -605,9 +649,11 @@ export function GenesisLoginDialog() {
                       <span>
                         {loginPhase === 'starting'
                           ? t('genesis.auth.connectingAuth')
-                          : authenticated
-                            ? t('genesis.auth.switchAccount')
-                            : t('genesis.auth.loginWithBrowser')}
+                          : effectiveAuth.governanceReauthRequired
+                            ? t('genesis.auth.reSignIn')
+                            : authenticated
+                              ? t('genesis.auth.switchAccount')
+                              : t('genesis.auth.loginWithBrowser')}
                       </span>
                     </button>
                   </div>
@@ -615,7 +661,11 @@ export function GenesisLoginDialog() {
               )}
 
               <div className="genesis-auth-footer-note">
-                <span>{t('genesis.auth.offlineSafeNote')}</span>
+                <span>
+                  {effectiveAuth.governanceReauthRequired
+                    ? t('genesis.auth.reauthFooterNote')
+                    : t('genesis.auth.offlineSafeNote')}
+                </span>
                 <button type="button" className="genesis-auth-link-btn" onClick={() => setTab('config')}>
                   {developerModeEnabled && !configLocked
                     ? t('genesis.auth.configureEndpoint')

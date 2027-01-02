@@ -766,6 +766,11 @@ export const useGenesisAuthStore = create<GenesisAuthStoreState>((set, get) => {
               content: res.message || i18n.t('genesis.auth.reauthRequiredToast'),
               variant: 'info',
             });
+          } else if (!res.supported && res.message) {
+            toast.open({
+              content: res.message,
+              variant: 'info',
+            });
           }
           if (res.launch_url) {
             targetToOpen = res.launch_url;

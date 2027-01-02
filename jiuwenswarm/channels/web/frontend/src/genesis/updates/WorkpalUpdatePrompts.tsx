@@ -596,12 +596,6 @@ export function WorkpalUpdatePrompts({ onOpenUpdatesPage }: WorkpalUpdatePrompts
                   </div>
                 </div>
               )}
-
-              {derived.isUnsignedAdvisory && (
-                <p className="rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-2.5 text-xs leading-relaxed text-text">
-                  {t('workpalUpdates.unsignedNotice')}
-                </p>
-              )}
             </div>
 
             {/* 底部按钮栏 */}

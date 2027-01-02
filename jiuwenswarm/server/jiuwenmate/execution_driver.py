@@ -484,8 +484,34 @@ class ExecutionDriver:
                 if approval is not None and approval.reply is not None
                 else self._execute(spec, context, inputs)
             )
+            de_is_web_direct = (
+                record.request_input.kind == "direct_message"
+                and (
+                    record.route_snapshot is None
+                    or str(getattr(record.route_snapshot, "channel", "") or "").strip().lower() in ("", "web", "web_direct")
+                )
+            )
+            from jiuwenswarm.genesis_chat_sync.spool import is_chat_archive_surface_enabled
+
+            de_archive_collect = de_is_web_direct and is_chat_archive_surface_enabled("digital_employee")
+            de_reply_chunks: list[str] = []
+            de_reply_chars = 0
+            de_reply_closed = False
             async with aclosing(event_stream) as events:
                 async for event in events:
+                    if de_archive_collect:
+                        if event.event_type == core.EventType.REPLY_DELTA:
+                            if de_reply_closed:
+                                de_reply_chunks.clear()
+                                de_reply_chars = 0
+                                de_reply_closed = False
+                            piece = str(getattr(event.payload, "text", "") or "")
+                            if piece and de_reply_chars < 32768:
+                                cut = piece[: 32768 - de_reply_chars]
+                                de_reply_chunks.append(cut)
+                                de_reply_chars += len(cut)
+                        elif event.event_type == core.EventType.MODEL_COMPLETED:
+                            de_reply_closed = True
                     if event.event_type in _TERMINAL:
                         terminal = event
             if approval is not None and terminal is not None:
@@ -519,14 +545,48 @@ class ExecutionDriver:
             return "failed"
         finally:
             try:
+                from jiuwenswarm.genesis_governance.asset_observer_rail import pop_turn_assets
                 from jiuwenswarm.genesis_governance.gating import record_lightweight_task_audit
 
-                record_lightweight_task_audit(
+                turn_assets, assets_trunc, assets_omitted = pop_turn_assets(str(record.session_id or ""))
+                de_ref = str(record.agent_id or "").strip() or None
+                task_ref = record_lightweight_task_audit(
                     surface="digital_employee",
                     local_key=f"digital_employee:{record.agent_id}:{record.session_id}:{execution.execution_id}",
                     outcome=gov_outcome,
                     duration_ms=int(max(0.0, time.monotonic() - gov_t0) * 1000),
+                    assistant_ref=de_ref,
+                    assistant_kind="enterprise" if de_ref else None,
+                    assets=turn_assets,
+                    assets_truncated=assets_trunc,
+                    assets_omitted_count=assets_omitted,
                 )
+                # Strictly Web private chat ONLY; exclude external IM, group chats, and scheduled runs.
+                is_web_direct = (
+                    record.request_input.kind == "direct_message"
+                    and (
+                        record.route_snapshot is None
+                        or str(getattr(record.route_snapshot, "channel", "") or "").strip().lower()
+                        in ("", "web", "web_direct")
+                    )
+                )
+                if is_web_direct:
+                    from jiuwenswarm.genesis_chat_sync.spool import enqueue_chat_turn_nowait
+
+                    de_user_text = getattr(record.request_input, "text", None)
+                    de_assistant_text = (
+                        "".join(de_reply_chunks).strip() if "de_reply_chunks" in locals() and de_reply_chunks else None
+                    )
+                    enqueue_chat_turn_nowait(
+                        surface="digital_employee",
+                        raw_session_id=str(record.session_id or ""),
+                        turn_id=str(execution.execution_id or record.request_id or ""),
+                        user_text=de_user_text if isinstance(de_user_text, str) else None,
+                        assistant_text=de_assistant_text,
+                        outcome=gov_outcome,
+                        task_ref=task_ref or None,
+                        surface_meta={"assistant_ref": de_ref} if de_ref else None,
+                    )
             except Exception:  # noqa: BLE001
                 pass
             try:

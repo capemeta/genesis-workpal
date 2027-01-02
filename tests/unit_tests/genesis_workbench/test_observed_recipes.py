@@ -179,16 +179,16 @@ async def test_observed_recipe_save_zero_llm_fast_replay_and_drift_self_heal(
                     "path": ["云证明工作台"], "href_path": "/staging/proofApply", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             state["on_target"] = True
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             if not state["on_target"]:
                 return True, json.dumps({
@@ -662,7 +662,7 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_page_missing_menu_a
                         "frame": "main", "region": "sidebar", "unsafe": False,
                     },
                 ],
-                "stats": {
+                "stats": {"nav_binding_version": 1,
                     "candidates": 2, "visible": 1 + int(expanded), "collapsed": 1 - int(expanded),
                     "clusters": 1, "frames": 1,
                 },
@@ -672,18 +672,18 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_page_missing_menu_a
             if args.get("candidate_id") == "main:1":
                 state["menu_expanded"] = True
                 return True, json.dumps({
-                    "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": state["seq"],
+                    "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": state["seq"],
                     "effect": {"children_visible": True},
                 })
             state["url_path"] = "/staging/proofApply"
             state["cdp_captured"] = True
             state["seq"] += 1
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": state["seq"] - 1,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": state["seq"] - 1,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_reload_current_page":
             state["reload_calls"] += 1
             if state.get("lose_reload_receipt"):
@@ -946,9 +946,9 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_page_missing_menu_a
         assert state["reload_calls"] == state["nav_calls"] == state["capture_calls"] == state["llm_calls"] == 0
         state.pop("missing_profile")
 
-        # A dispatched reload with no receipt cannot fall back to further navigation or a report.
+        # An injected legacy callback grants no authority and creates no pending operation.
         ctx_lost = await _bind(client, "wb_recipe_lost_reload")
-        state.update(cdp_captured=False, lose_reload_receipt=True, reload_calls=0, capture_calls=0)
+        state.update(cdp_captured=False, lose_reload_receipt=True, no_table=True, reload_calls=0, capture_calls=0)
         lost = await client.post(API + "/turn", json={
             **ctx_lost,
             "turn_request_id": "req_lost_reload",
@@ -958,13 +958,14 @@ async def test_recipe_page_scenarios_page_tap_rejection_cold_page_missing_menu_a
         })
         frames = _parse_sse_frames(lost.text)
         incomplete = [data for event, data in frames if event == "turn.incomplete"]
-        assert len(incomplete) == 1 and incomplete[0]["code"] == "WORKBENCH_PAGE_READ_UNVERIFIED", frames
+        assert len(incomplete) == 1 and incomplete[0]["detail_key"] == "workbenchPlan.manualRefreshRequired", frames
         assert incomplete[0]["discard_summary"] is True
-        assert incomplete[0]["pending_operations"][0]["tool"] == "workbench_reload_current_page"
+        assert not incomplete[0].get("pending_operations")
         assert not any(event in {"turn.done", "ui.artifact"} for event, _ in frames)
-        assert state["reload_calls"] == 1
+        assert state["reload_calls"] == 0
         assert state["nav_calls"] == state["capture_calls"] == state["llm_calls"] == 0
         state.pop("lose_reload_receipt")
+        state["no_table"] = False
 
         # ── Scenario 3 (S4): on /index with recipe having no menu_path and no visible link ──
         state.update({
@@ -1185,7 +1186,7 @@ async def test_recipe_waits_for_slow_main_list_api_after_spa_navigation_without_
                         "frame": "main", "region": "sidebar", "unsafe": False,
                     },
                 ],
-                "stats": {
+                "stats": {"nav_binding_version": 1,
                     "candidates": 2, "visible": 1 + int(expanded), "collapsed": 1 - int(expanded),
                     "clusters": 1, "frames": 1,
                 },
@@ -1195,16 +1196,16 @@ async def test_recipe_waits_for_slow_main_list_api_after_spa_navigation_without_
             if args.get("candidate_id") == "main:1":
                 state["menu_expanded"] = True
                 return True, json.dumps({
-                    "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": 1,
+                    "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/index", "nav_start_seq": 1,
                     "effect": {"children_visible": True},
                 })
             state["on_target"] = True
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/staging/proofApply", "nav_start_seq": 1,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             if not state["on_target"]:
                 return True, json.dumps({"url": ORIGIN + "/index", "title": "首页", "tables": [], "apis": []})
@@ -1422,17 +1423,17 @@ async def test_observed_recipe_nav_fingerprint_save_replay_drift_and_legacy_comp
                     "id": "main:1", "label": "证明申请", "kind": "link", "visible": True,
                     "path": ["云证明工作台"], "href_path": state["href"], "frame": "main", "region": "sidebar",
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool == "workbench_nav_act":
             state["acts"] += 1
             state["on_target"] = True
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + state["href"], "nav_start_seq": 2,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + state["href"], "nav_start_seq": 2,
                 "effect": {"url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool == "workbench_page_profile":
             if not state["on_target"]:
                 return True, json.dumps({"url": ORIGIN + "/index", "title": "首页", "tables": [], "apis": []})

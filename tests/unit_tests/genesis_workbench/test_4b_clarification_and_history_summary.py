@@ -266,10 +266,11 @@ def test_g3_03_ambiguous_and_out_of_range_replies_keep_card_pending(tmp_path: Pa
 # G3-04 & G4-06: Refresh, expiry, identity/session isolation, route/schema/query_generation invalidation
 # ---------------------------------------------------------------------------
 
-def test_g3_04_and_g4_06_refresh_isolation_expiry_and_source_invalidation(tmp_path: Path):
+def test_g3_04_and_g4_06_refresh_isolation_expiry_and_source_invalidation(tmp_path: Path, monkeypatch):
     sdir = _init_owned_session(tmp_path)
     store = PendingClarificationStore(sdir)
     now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("jiuwenswarm.genesis_workbench.field_clarification._utc_now", lambda: now)
     conflict = detect_single_slot_field_conflict(
         _make_data_intent(group_column="order.status"),
         _make_data_intent(group_column="payment.status"),

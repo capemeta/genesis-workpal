@@ -556,3 +556,112 @@ async def test_execution_requests_and_default_handler_execute_lightweight_audit_
         "main_chat:web_def_1:req_def_stream_1",
     ]
     assert all(item["surface"] == "main_chat" and item["outcome"] == "succeeded" for item in recorded)
+
+
+def test_managed_stream_headers_classifies_reauth_notice_and_handshaking(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WORKPAL_GOVERNANCE_RELEASE_CONFIG", raising=False)
+    gov_config.reset_release_config_cache()
+    _seed_track_a_session(mode="managed")
+    model_bridge.invalidate_policy_cache()
+    monkeypatch.setattr(model_bridge, "_is_local_governance_authority", lambda: False)
+    monkeypatch.setattr(model_bridge, "fetch_managed_stream", lambda: (True, ""))
+
+    cases = [
+        (None, "GOVERNANCE_HANDSHAKING"),
+        ({"state": "verifying", "action_required": ""}, "GOVERNANCE_HANDSHAKING"),
+        ({"state": "login_pending", "action_required": ""}, "GOVERNANCE_HANDSHAKING"),
+        ({"state": "blocked", "action_required": "reauth_required"}, "GOVERNANCE_REAUTH_REQUIRED"),
+        ({"state": "notice_required", "action_required": "notice_required"}, "GOVERNANCE_NOTICE_REQUIRED"),
+        ({"state": "blocked", "action_required": "upgrade_required"}, "GOVERNANCE_UPGRADE_REQUIRED"),
+        ({"state": "blocked", "action_required": "permission_denied"}, "GOVERNANCE_PERMISSION_DENIED"),
+        ({"state": "paused", "action_required": ""}, "GOVERNANCE_PAUSED"),
+        ({"state": "restricted", "action_required": "restricted"}, "GOVERNANCE_RESTRICTED"),
+        ({"state": "blocked", "action_required": ""}, "GOVERNANCE_NOT_READY"),
+    ]
+    for policy_payload, expected_code in cases:
+        monkeypatch.setattr(model_bridge, "fetch_managed_policy", lambda payload=policy_payload: payload)
+        managed, headers, err_code = model_bridge.managed_stream_headers()
+        assert managed is True
+        assert headers == {}
+        assert err_code == expected_code
+
+
+def test_internal_policy_route_exposes_action_required(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc, client = _start_ready_track_a_authority(monkeypatch)
+    try:
+        with svc._lock:
+            svc._set_state_locked("blocked", error_code="LOGIN_REQUIRED")
+        secret = read_or_create_internal_secret()
+        resp = client.get(
+            f"{gov_remote.AGENT_GOVERNANCE_PREFIX}/internal/policy",
+            headers={"X-WorkPal-Governance-Secret": secret},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["state"] == "blocked"
+        assert body["action_required"] == "reauth_required"
+    finally:
+        svc.shutdown()
+        gov_service.reset_governance_service()
+
+
+def test_remote_unreachable_cooldown_short_circuits_connect_errors_and_recovers(
+    governance_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gov_remote.reset_remote_state()
+    monkeypatch.setattr(gov_remote, "_agent_base", lambda: "http://127.0.0.1:18766")
+
+    attempts = {"count": 0, "fail": True}
+
+    class _FlakyClient:
+        is_closed = False
+
+        def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+            attempts["count"] += 1
+            if attempts["fail"]:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json={"managed": True, "state": "ready", "stream_id": STREAM_ID})
+
+    monkeypatch.setattr(gov_remote, "_get_http_client", lambda: _FlakyClient())
+    try:
+        # First GET hits ConnectError and arms cooldown.
+        assert gov_remote._request("GET", "/internal/stream", None) is None
+        assert attempts["count"] == 1
+        # Subsequent read-only calls (and explicit use_cooldown=True fire-and-forget audit) short-circuit.
+        assert gov_remote._request("GET", "/internal/policy", None) is None
+        assert gov_remote._request("POST", "/internal/record-task-audit", {"k": "v"}, use_cooldown=True) is None
+        status_code, _ = gov_remote.forward_public("GET", "/status", None)
+        assert status_code == 503
+        assert attempts["count"] == 1
+
+        # Critical POST via _request (e.g. claim-model-call) bypasses read cooldown and clears it on success.
+        attempts["fail"] = False
+        claim_data = gov_remote._request("POST", "/internal/claim-model-call", {"handle": "h1"})
+        assert claim_data is not None and claim_data["stream_id"] == STREAM_ID
+        assert attempts["count"] == 2
+
+        # Reads immediately work again without waiting for cooldown expiry.
+        recovered = gov_remote._request("GET", "/internal/stream", None)
+        assert recovered is not None and recovered["stream_id"] == STREAM_ID
+        assert attempts["count"] == 3
+
+        # Re-arm cooldown and verify forward_public POST also bypasses cooldown and recovers.
+        attempts["fail"] = True
+        assert gov_remote._request("GET", "/internal/stream", None) is None
+        assert attempts["count"] == 4
+        assert gov_remote._request("GET", "/internal/policy", None) is None
+        assert attempts["count"] == 4
+        attempts["fail"] = False
+        post_status, post_data = gov_remote.forward_public("POST", "/notice/ack", {"notice_ref": LOGIN_REF})
+        assert post_status == 200
+        assert post_data["state"] == "ready"
+        assert attempts["count"] == 5
+    finally:
+        gov_remote.reset_remote_state()

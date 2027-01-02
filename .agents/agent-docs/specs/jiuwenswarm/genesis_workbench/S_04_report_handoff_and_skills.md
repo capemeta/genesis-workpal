@@ -4,7 +4,7 @@ type: S
 title: 工作台报告追加、移交与技能契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-20
+updated: 2027-01-01
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/genesis_automation, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web/frontend/src/genesis/workbench]
 files:
   - jiuwenswarm/genesis_workbench/task_lifecycle.py
@@ -26,6 +26,7 @@ files:
   - jiuwenswarm/genesis_workbench/automation_skill_storage.py
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
   - jiuwenswarm/genesis_workbench/workbench_toolset.py
+  - jiuwenswarm/genesis_workbench/delivery_selection.py
   - jiuwenswarm/genesis_automation/runner.py
   - jiuwenswarm/channels/web/frontend/src/genesis/workbench/WorkbenchReportHandoff.tsx
 ---
@@ -77,6 +78,14 @@ Choose Teach a task after signing in. Pause, resume, stop, edit or discard the l
 - 预填绑定、单次审批、业务操作待核对及服务端恢复见 [S_05](S_05_write_effect_recovery.md)。
 
 新录制只能生成待整理的示教或关联只读试跑草稿。已采集的网络记录可用于分析。单次录制中恰好出现的网络接口不会自动写进回放计划。工作台回合只有在完整记录了可重放的导航操作时才显示保存流程入口。受管会话的跨系统任务统一从已核验运行保存个人草稿，文件卡片仅提供交付和移交。
+
+### 逐件发布与终态 / Publication and completion
+
+- 对每份受检文件、章节、总览、内嵌图及独立图核对输入。总览必须属于章节输入。按格式汇总不能替代逐件验证。多章节报告的失败由相同格式、章节顺序、总览及图表要求的同一请求成功重试解除。
+- 已发布项依赖失效时，本回合不能宣告完成，也不能把旧文件指向新数据。保留已登记证据和原取件约束。观察结果可按原范围复核，不能被当成严格核验结果。
+- 终态核验只选用当前有效依赖。执行凭据使用本轮核验得到的元数据摘要，观察回执的显示条数不限制凭据范围。回合成功前不发布新的后续数据摘要。断流、失败和撤权不能从卡片重建交付资格。
+
+Each checked file and chart must retain its own authorized inputs. A different report of the same format cannot settle a failed request. Published evidence remains bound to the original bytes. A turn that invalidates a published dependency cannot succeed. Execution proofs include checked intermediate datasets even when the observed summary omits them.
 
 ## P5.4 技能使用和停用
 

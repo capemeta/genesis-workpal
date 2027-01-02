@@ -8,6 +8,7 @@ const http = require('node:http');
 const {
   induceSimilarLocator,
   scanTablePageDom,
+  automationScript,
   execAutomationStepDom,
 } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
 const { createTargetHandler } = require('../../jiuwenswarm/channels/desktop/electron/browser_panels.cjs');
@@ -97,8 +98,22 @@ test('scanTablePageDom extracts header-matched columns, detects duplicate keys, 
   const nextBtn = new FakeNode('button', { classes: ['btn-next'], text: '下一页' });
 
   const tableEl = new FakeNode('table', { classes: ['el-table__body'] });
-  tableEl.querySelector = (sel) => (sel.includes('thead') ? headerRow : null);
-  tableEl.querySelectorAll = (sel) => (sel.includes('tr') ? [row1, row2, clonedRow] : []);
+  tableEl.matches = sel => sel.startsWith('table,');
+  tableEl.hasAttribute = () => false;
+  tableEl.querySelector = () => null;
+  tableEl.querySelectorAll = sel => sel === 'tbody > tr' ? [row1, row2, clonedRow] :
+    sel.includes('tr') ? [headerRow, row1, row2] : [];
+  for (const row of [headerRow, row1, row2]) {
+    row.matches = () => false;
+    row.hasAttribute = () => false;
+    row.querySelector = () => null;
+    for (const cell of row.children) {
+      cell.matches = sel => sel.startsWith('td,th');
+      cell.hasAttribute = () => false;
+      cell.querySelector = () => null;
+    }
+  }
+  headerRow.closest = sel => sel === 'thead' ? tableEl : null;
 
   const sandbox = {
     Element: FakeNode,
@@ -118,7 +133,7 @@ test('scanTablePageDom extracts header-matched columns, detects duplicate keys, 
     },
   };
   const ctx = vm.createContext(sandbox);
-  const runScan = (req) => vm.runInContext(`(${scanTablePageDom.toString()})(${JSON.stringify(req)})`, ctx);
+  const runScan = (req) => vm.runInContext(automationScript(scanTablePageDom, req), ctx);
 
   const res = runScan({
     tableStrategies: [{ by: 'css_safe', selector: 'table' }],
@@ -193,7 +208,7 @@ test('execAutomationStepDom enforces strict unique clicks and forbids field even
     },
   };
   const ctx = vm.createContext(sandbox);
-  const runExec = (req) => vm.runInContext(`(${execAutomationStepDom.toString()})(${JSON.stringify(req)})`, ctx);
+  const runExec = (req) => vm.runInContext(automationScript(execAutomationStepDom, req), ctx);
 
   // Ambiguous click MUST be blocked with zero side effects
   const ambig = await runExec({
@@ -274,7 +289,7 @@ test('execAutomationStepDom clicks SVGElement via bubbling MouseEvent and target
     },
   };
   const ctx = vm.createContext(sandbox);
-  const runExec = (req) => vm.runInContext(`(${execAutomationStepDom.toString()})(${JSON.stringify(req)})`, ctx);
+  const runExec = (req) => vm.runInContext(automationScript(execAutomationStepDom, req), ctx);
 
   // 1. Clicking <svg class="hamburger"> must NOT throw TypeError: el.click is not a function
   const svgRes = await runExec({

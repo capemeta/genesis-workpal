@@ -795,6 +795,10 @@ Copy-Item -Path (Join-Path $DesktopDir "browser_panels.cjs") -Destination $AppDi
 Copy-Item -Path (Join-Path $DesktopDir "workbench_views.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_recording.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_targets.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_observation.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_handoff.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_source.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "workbench_observed_post.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_automation_dom.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_element_evidence.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "workbench_session_preload.cjs") -Destination $AppDir -Force
@@ -961,6 +965,10 @@ $RequiredFiles = @(
     (Join-Path $AppDir "local_apps.cjs"),
     (Join-Path $AppDir "workbench_recording.cjs"),
     (Join-Path $AppDir "workbench_targets.cjs"),
+    (Join-Path $AppDir "workbench_observation.cjs"),
+    (Join-Path $AppDir "workbench_handoff.cjs"),
+    (Join-Path $AppDir "workbench_source.cjs"),
+    (Join-Path $AppDir "workbench_observed_post.cjs"),
     (Join-Path $AppDir "workbench_session_preload.cjs"),
     (Join-Path $AppDir "browser_downloads.cjs"),
     (Join-Path $AppDir "browser_download_bubble.cjs"),

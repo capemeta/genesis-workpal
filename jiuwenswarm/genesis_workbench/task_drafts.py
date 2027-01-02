@@ -118,7 +118,7 @@ class Trial(StrictModel):
 
 
 class TeachingNote(StrictModel):
-    version: Literal[2, 3]
+    version: Literal[3]
     name: str = Field(max_length=60)
     teaching: Teaching
 
@@ -352,7 +352,7 @@ class DraftStore:
                     view, plan, current = self._describe(key)
                     if current == head and view["flow_ref"]["task_id"] == path.stem:
                         yield view, plan, current
-                except WorkbenchError:
+                except (WorkbenchError, FlowError):
                     continue
         for path in sorted(self.root.glob("wbd_*.note")):
             try:
@@ -625,6 +625,8 @@ class DraftStore:
         task_id = doc["revision"]["flow_ref"]["task_id"]
 
         if request.action == "restore_revision":
+            if doc["revision"]["definition"]["policy"].get("experience"):
+                _reject()
             from .automation_dataset import AutomationDatasetStore
             from .automation_history import build_restore_revision_document, walk_verified_parent_chain
 
@@ -734,6 +736,8 @@ class DraftStore:
             }
             new_key = self._store(revised)
             head["current"] = new_key
+            if revised["revision"]["definition"]["policy"].get("experience"):
+                head.update(active=None, activation_id=None)
             self.commit_head(task_id, head)
             return self._describe(new_key)[0]
 

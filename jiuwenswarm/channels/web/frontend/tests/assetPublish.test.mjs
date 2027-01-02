@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canShowAssetPublish,
+  isPrivateHubUrl,
   publishOutcome,
   localRecordState,
   isSubmissionLocked,
@@ -208,4 +209,12 @@ test('an older confirmed SkillPack blocked by the toggle can request server-side
   }
   assert.equal(canRetrySkillPack({ stage: 'blocked', error: { code: 'MEMBER_TYPE_NOT_ALLOWED' } }), false);
   assert.equal(canRetrySkillPack({ stage: 'completed', error: { code: 'SKILLPACK_DISABLED' } }), false);
+});
+
+test('isPrivateHubUrl distinguishes private Genesis Hub from official public hubs', () => {
+  assert.equal(isPrivateHubUrl('https://poc.remoteinquest.com:9443/api/hub-gateway'), true);
+  assert.equal(isPrivateHubUrl('https://swarmskills.openjiuwen.com'), false);
+  assert.equal(isPrivateHubUrl('https://agentichub.openjiuwen.com'), false);
+  assert.equal(isPrivateHubUrl(''), false);
+  assert.equal(isPrivateHubUrl(undefined), false);
 });

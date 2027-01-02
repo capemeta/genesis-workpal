@@ -96,9 +96,12 @@ class WorkerRuntime:
         # stores before closing application owners or reporting shutdown done.
         from jiuwenswarm.server.runtime.session.session_history import flush_pending_writes as flush_history
         from jiuwenswarm.server.runtime.session.session_metadata import flush_pending_writes as flush_metadata
+        from jiuwenswarm.server.runtime.session.session_token_usage import flush_pending_writes as flush_token_usage
 
         flushed = await asyncio.gather(
-            asyncio.to_thread(flush_history, 10.0), asyncio.to_thread(flush_metadata, 10.0),
+            asyncio.to_thread(flush_history, 10.0),
+            asyncio.to_thread(flush_metadata, 10.0),
+            asyncio.to_thread(flush_token_usage, 10.0),
         )
         if not all(flushed):
             raise RuntimeError("Worker shutdown persistence barrier did not complete")

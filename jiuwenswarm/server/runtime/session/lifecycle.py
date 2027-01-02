@@ -7,6 +7,7 @@ No process-local cache is used for admission decisions.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import time
 import uuid
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -22,6 +24,49 @@ from jiuwenswarm.server.runtime.session.project_store import file_lock
 
 _HELD_LOCKS = threading.local()
 logger = logging.getLogger(__name__)
+
+# Read-only poll cache for ``event_snapshots()`` ONLY.
+# Admission helpers (``guard``, ``write_guard``, ``state``,
+# ``project_admission_snapshot``) never consult this cache.
+_EVENT_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_EVENT_SNAPSHOT_MAX_DIRS = 64
+_EVENT_SNAPSHOT_MAX_AGE_SECONDS = 30.0
+_EVENT_SNAPSHOT_EPOCH = 0
+
+
+@dataclass
+class _EventSnapshotsCacheEntry:
+    dir_token: tuple[bool, int, int, int, int]
+    archived_token: tuple[bool, int, int, int, int]
+    write_epoch: int
+    built_at: float
+    file_cache: dict[str, tuple[int, int, dict]]
+    events: list[dict]
+
+
+_EVENT_SNAPSHOT_CACHE: dict[tuple[str, str], _EventSnapshotsCacheEntry] = {}
+
+
+def _dir_stat_token(path: Path) -> tuple[bool, int, int, int, int]:
+    try:
+        st = path.stat()
+    except OSError:
+        return (False, 0, 0, 0, 0)
+    return (True, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _bump_event_snapshot_epoch() -> None:
+    global _EVENT_SNAPSHOT_EPOCH
+    with _EVENT_SNAPSHOT_CACHE_LOCK:
+        _EVENT_SNAPSHOT_EPOCH += 1
+
+
+def invalidate_event_snapshots_cache() -> None:
+    """Clear the read-only ``event_snapshots()`` poll cache."""
+    global _EVENT_SNAPSHOT_EPOCH
+    with _EVENT_SNAPSHOT_CACHE_LOCK:
+        _EVENT_SNAPSHOT_EPOCH += 1
+        _EVENT_SNAPSHOT_CACHE.clear()
 
 
 def get_agent_sessions_dir() -> Path:
@@ -115,6 +160,7 @@ def atomic_json(path: Path, value: dict) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        _bump_event_snapshot_epoch()
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -831,17 +877,84 @@ def page(items: list[dict], params: dict, key: str, maximum: int) -> dict:
 
 
 def event_snapshots() -> list[dict]:
-    """Internal Gateway refresh feed. Resource revisions survive restarts."""
+    """Internal Gateway refresh feed. Resource revisions survive restarts.
+
+    Gateway polls this every 2 seconds. Caching by ``(resources_dir_stat,
+    archived_dir_stat, in_process_write_epoch)`` with a bounded fallback rescan
+    window avoids re-scanning and re-parsing hundreds of unchanged JSON files
+    on Windows/NTFS while preserving immediate invalidation for atomic writes
+    from this or any other process. Admission paths never use this cache.
+    """
     from jiuwenswarm.common.paths import get_lifecycle_dir
 
     directory = get_lifecycle_dir() / "resources"
-    result = []
-    # Sessions share few projects: cache each project state once per poll and
-    # hand every entry its own already-loaded value instead of letting
-    # projection() re-read the same resource file.
+    archived_dir = get_agent_root_dir() / "sessions_archived"
+    cache_key = (
+        os.path.normcase(os.path.normpath(str(directory))),
+        os.path.normcase(os.path.normpath(str(archived_dir))),
+    )
+    dir_token = _dir_stat_token(directory)
+    archived_token = _dir_stat_token(archived_dir)
+    now = time.monotonic()
+
+    with _EVENT_SNAPSHOT_CACHE_LOCK:
+        write_epoch = _EVENT_SNAPSHOT_EPOCH
+        cached = _EVENT_SNAPSHOT_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached.dir_token == dir_token
+            and cached.archived_token == archived_token
+            and cached.write_epoch == write_epoch
+            and (now - cached.built_at) < _EVENT_SNAPSHOT_MAX_AGE_SECONDS
+        ):
+            # Refresh LRU recency so active tenants are not evicted at capacity.
+            _EVENT_SNAPSHOT_CACHE.pop(cache_key, None)
+            _EVENT_SNAPSHOT_CACHE[cache_key] = cached
+            return copy.deepcopy(cached.events)
+        prev_file_cache = dict(cached.file_cache) if cached is not None else {}
+
+    archived_ids: frozenset[str] = frozenset()
+    if archived_token[0]:
+        try:
+            archived_ids = frozenset(os.listdir(archived_dir))
+        except OSError:
+            archived_ids = frozenset()
+
+    new_file_cache: dict[str, tuple[int, int, dict]] = {}
+    loaded_values: list[tuple[str, dict]] = []
+    if dir_token[0]:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".json"):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    prev = prev_file_cache.get(entry.name)
+                    if prev is not None and prev[0] == st.st_mtime_ns and prev[1] == st.st_size:
+                        value = prev[2]
+                    else:
+                        try:
+                            value = read_json(Path(entry.path))
+                        except FileNotFoundError:
+                            continue
+                    new_file_cache[entry.name] = (st.st_mtime_ns, st.st_size, value)
+                    loaded_values.append((entry.name, value))
+        except OSError:
+            loaded_values = []
+            new_file_cache = {}
+
+    same_resource_root = directory == (get_agent_root_dir() / "lifecycle" / "resources")
     project_states: dict[str, dict] = {}
-    for path in directory.glob("*.json") if directory.exists() else ():
-        value = read_json(path)
+    if same_resource_root:
+        for fname, value in loaded_values:
+            if fname.startswith("project_") and fname.endswith(".json"):
+                project_states[fname[len("project_") : -len(".json")]] = value
+
+    result = []
+    for _fname, value in loaded_values:
         operation = value.get("operation")
         if not operation:
             continue
@@ -854,7 +967,9 @@ def event_snapshots() -> list[dict]:
         project_value = None
         if kind == "session":
             if project_id not in project_states:
-                project_states[project_id] = state("project", project_id)
+                project_states[project_id] = (
+                    {} if same_resource_root else state("project", project_id)
+                )
             project_value = project_states[project_id]
         payload = dict(
             resource_id=resource_id,
@@ -867,6 +982,7 @@ def event_snapshots() -> list[dict]:
                 project_id=project_id if kind == "session" else "",
                 value=value,
                 project_value=project_value,
+                archived=(resource_id in archived_ids) if kind == "session" else None,
             ),
         )
         if kind == "session":
@@ -880,7 +996,29 @@ def event_snapshots() -> list[dict]:
                 result=operation.get("result", {}),
             )
         )
-    return result
+
+    # Re-verify epoch/stat before storing so a concurrent write that happened
+    # during this scan is not masked by a stale cache entry.
+    post_dir_token = _dir_stat_token(directory)
+    post_archived_token = _dir_stat_token(archived_dir)
+    with _EVENT_SNAPSHOT_CACHE_LOCK:
+        if (
+            _EVENT_SNAPSHOT_EPOCH == write_epoch
+            and post_dir_token == dir_token
+            and post_archived_token == archived_token
+        ):
+            _EVENT_SNAPSHOT_CACHE.pop(cache_key, None)
+            while len(_EVENT_SNAPSHOT_CACHE) >= _EVENT_SNAPSHOT_MAX_DIRS:
+                _EVENT_SNAPSHOT_CACHE.pop(next(iter(_EVENT_SNAPSHOT_CACHE)))
+            _EVENT_SNAPSHOT_CACHE[cache_key] = _EventSnapshotsCacheEntry(
+                dir_token=dir_token,
+                archived_token=archived_token,
+                write_epoch=write_epoch,
+                built_at=time.monotonic(),
+                file_cache=new_file_cache,
+                events=result,
+            )
+    return copy.deepcopy(result)
 
 
 def events_feed() -> dict:

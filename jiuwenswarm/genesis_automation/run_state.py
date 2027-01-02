@@ -210,7 +210,8 @@ class RunStateStore:
             raise WorkbenchError(409, "WORKBENCH_EVIDENCE_CHANGED", "Workflow checkpoint changed")
         return data
 
-    def list_runs(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list_runs(self, limit: int = 30, *, scope: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Apply exact scope filters before the recent-run limit."""
         results: list[dict[str, Any]] = []
         if not self.base_dir.is_dir():
             return results
@@ -223,6 +224,8 @@ class RunStateStore:
             try:
                 data = json.loads(state_path.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and data.get("run_id"):
+                    if scope and any(data.get(key) != value for key, value in scope.items()):
+                        continue
                     results.append(data)
             except (OSError, ValueError):
                 continue

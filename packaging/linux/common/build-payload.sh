@@ -121,6 +121,10 @@ ELECTRON_SHELL_FILES=(
     browser_panels.cjs
     workbench_views.cjs
     workbench_targets.cjs
+    workbench_observation.cjs
+    workbench_handoff.cjs
+    workbench_source.cjs
+    workbench_observed_post.cjs
     workbench_recording.cjs
     workbench_automation_dom.cjs
     workbench_element_evidence.cjs
@@ -261,6 +265,11 @@ REQUIRED_PAYLOAD_PATHS=(
     "resources/app/browser_panels.cjs"
     "resources/app/workbench_views.cjs"
     "resources/app/workbench_targets.cjs"
+    "resources/app/target_mcp_wrapper.cjs"
+    "resources/app/workbench_observation.cjs"
+    "resources/app/workbench_handoff.cjs"
+    "resources/app/workbench_source.cjs"
+    "resources/app/workbench_observed_post.cjs"
     "resources/app/workbench_recording.cjs"
     "resources/app/workbench_automation_dom.cjs"
     "resources/app/workbench_element_evidence.cjs"

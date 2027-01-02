@@ -435,6 +435,7 @@ function spawnService(name, ports, extraArgs = []) {
     ...getGenesisChildEnv(process.env),
     JIUWENSWARM_DESKTOP: '1',
     JIUWENSWARM_ELECTRON: '1',
+    JIUWENSWARM_ELECTRON_PID: String(process.pid),
     ...(name === 'gateway' ? { WORKPAL_UPDATES_ISOLATION: '1' } : {}),
   };
   const defaultTasksDir = resolveDefaultTasksDir();
@@ -2276,6 +2277,9 @@ function startBrowserTargetResolver() {
       handleAutomation: async (pathname, body) => {
         const tabId = String(body?.tabId || '').trim();
         if (!tabId) return { statusCode: 400, body: { ok: false, status: 'tab_id_required' } };
+        if (pathname === '/automation/handoff') {
+          return { statusCode: 200, body: await workbenchViews.authenticationHandoff(body) };
+        }
         if (pathname === '/automation/begin') {
           return { statusCode: 200, body: await workbenchViews.beginAutomation(tabId, body) };
         }

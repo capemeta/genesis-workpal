@@ -139,11 +139,17 @@ class _TurnOutcomeTracker:
     waiting_user: bool = False
     saw_error: bool = False
     error: str = ""
+    last_final_text: str | None = None
 
     def observe(self, event: RuntimeEvent) -> None:
         event_type = event.event_type
         if event_type == "chat.final":
             self.saw_chat_final = True
+            payload = event.payload if isinstance(event.payload, dict) else None
+            if payload is not None:
+                content = payload.get("content")
+                if isinstance(content, str) and content:
+                    self.last_final_text = content
         elif event_type == "runtime.accepted":
             self.saw_runtime_accepted = True
         elif event_type in {

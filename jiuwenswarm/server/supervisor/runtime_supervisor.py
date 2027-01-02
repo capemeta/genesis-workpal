@@ -1218,10 +1218,28 @@ class RuntimeSupervisor:
                         expected = launch_identity or expected
                         if expected is None:
                             raise RuntimeError("Worker launch identity was not prepared before connecting")
-                        if protocol != PROTOCOL_VERSION or hello.get("code_identity") != expected:
+                        from jiuwenswarm.server.supervisor.identity import desktop_runtime_env_fingerprint
+
+                        expected_desktop_env = desktop_runtime_env_fingerprint()
+                        worker_desktop_env = str(hello.get("desktop_env_fingerprint") or "")
+                        desktop_env_mismatch = (
+                            existing is not None
+                            and bool(expected_desktop_env or worker_desktop_env)
+                            and worker_desktop_env != expected_desktop_env
+                        )
+                        if (
+                            protocol != PROTOCOL_VERSION
+                            or hello.get("code_identity") != expected
+                            or desktop_env_mismatch
+                        ):
                             if existing is None or attempt:
                                 raise RuntimeError("new Worker build identity did not match its parent")
-                            logger.warning("[Supervisor] replacing resident Worker from a different code build")
+                            if desktop_env_mismatch and protocol == PROTOCOL_VERSION and hello.get("code_identity") == expected:
+                                logger.warning(
+                                    "[Supervisor] replacing resident Worker from a different desktop host environment"
+                                )
+                            else:
+                                logger.warning("[Supervisor] replacing resident Worker from a different code build")
                             self._worker_reached_ready = False
                             try:
                                 await retire_worker(conn, hello, self._socket_path,

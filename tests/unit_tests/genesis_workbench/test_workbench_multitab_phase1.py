@@ -450,7 +450,7 @@ async def test_mt_v_06_secondary_tab_navigation_auth_and_events(tmp_path: Path) 
                 "ok": True,
                 "generation": 1,
                 "url": "https://b.example.com/home",
-                "stats": {"clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
+                "stats": {"nav_binding_version": 1, "clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
                 "candidates": [{
                     "id": "c1",
                     "label": "发货明细",
@@ -464,9 +464,9 @@ async def test_mt_v_06_secondary_tab_navigation_auth_and_events(tmp_path: Path) 
                 }],
             })
         if tool_name == "workbench_nav_act":
-            return True, json.dumps({"ok": True, "via": "click", "url": "https://b.example.com/shipping/list", "effect": {"url_changed": True}})
+            return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": "https://b.example.com/shipping/list", "effect": {"url_changed": True}})
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         return False, json.dumps({"error": "UNKNOWN"})
 
     collector.read_secondary_browser = fake_read_secondary
@@ -697,9 +697,10 @@ async def test_mt_v_08_and_09_three_system_mixed_sql_join_and_guards(tmp_path: P
     assert "source_app_name" not in loaded_legacy
     assert "source_menu_path" not in loaded_legacy
 
-    collector.emit_collection(meta_a, required_full=True)
-    collector.emit_collection(meta_b, required_full=True)
-    collector.emit_collection(meta_c, required_full=True)
+    for plan, meta in zip(intent.tab_plans, (meta_a, meta_b, meta_c)):
+        slot = collector.collections.plan(meta["source_tab_id"], meta["source_app_id"], plan.alias)
+        collector.evidence.planned_inputs.append(slot)
+        collector.emit_collection(meta, required_full=True, attempt=collector.collections.begin(slot))
 
     # Before running SQL, TaskIntent.gaps must flag missing "metric" so empty runs cannot pass.
     assert "metric" in intent.gaps(collector.evidence)
@@ -983,7 +984,7 @@ async def test_mt_v_04_08_09_sse_choose_tab_and_three_system_multi_source(
                         "ok": True,
                         "generation": 1,
                         "url": "https://b.example.com/home",
-                        "stats": {"clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
+                        "stats": {"nav_binding_version": 1, "clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
                         "candidates": [{
                             "id": "b1",
                             "label": "发货列表",
@@ -997,9 +998,9 @@ async def test_mt_v_04_08_09_sse_choose_tab_and_three_system_multi_source(
                         }],
                     })
                 if tool_name == "workbench_nav_act":
-                    return True, json.dumps({"ok": True, "via": "click", "url": "https://b.example.com/shipping/list", "effect": {"url_changed": True}})
+                    return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": "https://b.example.com/shipping/list", "effect": {"url_changed": True}})
                 if tool_name == "workbench_nav_verify":
-                    return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+                    return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
                 if tool_name == "workbench_page_profile":
                     return True, json.dumps({"ok": True, "url": "https://b.example.com/shipping/list", "tables": []})
                 if tool_name == "workbench_list_apis":
@@ -1525,7 +1526,7 @@ async def test_p0_p1_secondary_nav_choice_force_save_and_column_labels(
                         "ok": True,
                         "generation": 1,
                         "url": "https://b.example.com/home",
-                        "stats": {"clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
+                        "stats": {"nav_binding_version": 1, "clusters": 1, "candidates": 1, "visible": 1, "collapsed": 0, "frames": 1},
                         "candidates": [{
                             "id": "b1",
                             "label": "发货查询台账",
@@ -1539,9 +1540,9 @@ async def test_p0_p1_secondary_nav_choice_force_save_and_column_labels(
                         }],
                     })
                 if tool_name == "workbench_nav_act":
-                    return True, json.dumps({"ok": True, "via": "click", "url": "https://b.example.com/shipping/ledger", "effect": {"url_changed": True}})
+                    return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": "https://b.example.com/shipping/ledger", "effect": {"url_changed": True}})
                 if tool_name == "workbench_nav_verify":
-                    return True, json.dumps({"signals": [], "contradictions": []})
+                    return True, json.dumps({"action_id": "fixture-action", "signals": [], "contradictions": []})
                 if tool_name == "workbench_page_profile":
                     return True, json.dumps({"ok": True, "url": "https://b.example.com/shipping/ledger", "tables": []})
                 if tool_name == "workbench_list_apis":
@@ -1735,6 +1736,14 @@ async def test_final_pass_chained_sql_provenance_and_same_tab_single_nav_consume
         results={sql1["dataset_id"]: sql1, sql2["dataset_id"]: sql2},
         app_names={"app_a": "订单系统", "app_b": "结算系统"},
     )
+    from jiuwenswarm.genesis_workbench.collection_state import CollectionState
+
+    positions = CollectionState()
+    assert "scope" in ms_intent.gaps(ev)
+    for plan, meta in zip(ms_intent.tab_plans, (meta_a, meta_b)):
+        slot = positions.plan(meta["source_tab_id"], meta["source_app_id"], plan.alias)
+        positions.bind(slot, [meta])
+        ev.planned_inputs.append(slot)
     receipt = ev.evaluate(session_dir, prompt, has_answer=True)
     assert receipt["status"] == "observed"
     summaries = {item["dataset_id"]: item for item in receipt["sql_summaries"]}
@@ -2002,6 +2011,7 @@ def test_multi_source_sql_empty_join_diagnostic_hint_and_superseded_zero_row_fil
     "case_name",
     [
         "jsp_single_table_full_scope",
+        "second_read_failed",
         "model_select_dom_full_scope",
         "recipe_hit_full_scope",
         "permission_denied_read_only",
@@ -2023,6 +2033,7 @@ async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_contr
 
     is_full_req = case_name in {
         "jsp_single_table_full_scope",
+        "second_read_failed",
         "model_select_dom_full_scope",
         "recipe_hit_full_scope",
         "permission_denied_read_only",
@@ -2059,6 +2070,7 @@ async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_contr
 
     bridge_calls: list[tuple[str, str, dict[str, Any]]] = []
     stops: list[tuple[str, str]] = []
+    recovery_actions = []
 
     async def handle_browser(tab_id: str, tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
         bridge_calls.append((tab_id, tool_name, dict(args)))
@@ -2100,6 +2112,8 @@ async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_contr
                 }],
             })
         if tool_name == "workbench_capture_api":
+            if case_name == "second_read_failed" and tab_id == TAB_B:
+                return False, json.dumps({"error": "COLLECTION_TIMEOUT"})
             return True, json.dumps({
                 "ok": True,
                 "source_url": f"https://{'a' if tab_id == TAB_A else 'b'}.example.com/api/orders/list",
@@ -2203,7 +2217,7 @@ async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_contr
         diag_ctx={},
         stage_tracker=_DummyTracker(),
         chosen_nav_choice=None,
-        stop_plan=lambda key, msg, **_kw: stops.append((key, msg)),
+        stop_plan=lambda key, msg, **kw: (stops.append((key, msg)), recovery_actions.append(kw.get("recovery"))),
         execute_guided_nav_stage=lambda *_a, **_k: asyncio.sleep(0, result=(True, {"nav_start_seq": 0}, "")),
         open_tab=None,
         parse_browser_json=lambda raw: json.loads(raw) if raw else {},
@@ -2225,6 +2239,11 @@ async def test_a11_multi_source_full_scope_all_four_paths_and_current_page_contr
         if c[1] == "workbench_collect_paginated_table" or (c[1] == "workbench_capture_api" and c[2].get("fetch_all_pages") is True)
     ]
 
+    if case_name == "second_read_failed":
+        assert not ok and len(catalog) == 1 and len(stops) == 1
+        assert [tab for tab, _, _ in capture_calls] == [TAB_A, TAB_B]
+        assert collector.inputs_blocked and recovery_actions == [None]
+        return
     if case_name in {"permission_denied_read_only", "permission_denied_no_fetch_paginated"}:
         assert ok is False
         assert stops and stops[0][0] == "policyBlocked"

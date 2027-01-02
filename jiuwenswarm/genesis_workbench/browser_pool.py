@@ -24,9 +24,35 @@ from anyio import CancelScope
 from openjiuwen.core.foundation.tool import McpToolResult
 from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT
 
+from jiuwenswarm.genesis_workbench.dom_resume import DOM_COLLECTION_TIMEOUT_S, MISMATCH, PAGER, ResumeArgs
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
+from jiuwenswarm.genesis_workbench.page_observation import (
+    LIST, PROFILE, PRIVATE_FIELDS, ObservationArgs, ObservationChannel,
+)
 
 logger = logging.getLogger(__name__)
+
+
+async def invoke_pager(client: Any, invoke: Callable, args: dict) -> Any:
+    """A cancelled SDK response may leave the host clicking. Close only this tab's transport."""
+    try:
+        return await invoke(args, timeout=DOM_COLLECTION_TIMEOUT_S)
+    except (asyncio.CancelledError, Exception):
+        with CancelScope(shield=True):
+            try:
+                await client.disconnect(timeout=5)
+            except Exception:
+                logger.warning("[workbench_runtime] Pagination disconnect failed", exc_info=True)
+        raise
+
+
+# These controls require an operation-bound session, never a generic browser call.
+PRIVATE_RELOAD_TOOLS = frozenset({
+    "workbench_auth_handoff",
+    "workbench_prepare_reload",
+    "workbench_reload_current_page",
+    "workbench_close_reload",
+})
 
 _DEFAULT_MAX_SECONDARY_TABS = 2
 _MIN_SECONDARY_TABS = 1
@@ -305,6 +331,7 @@ class WorkbenchBrowserPool:
         self._blocked_loop_reason: dict[str, str] = {}
         self._prewarm_tasks: dict[str, asyncio.Task[None]] = {}
         self._pool_generation: int = 0
+        self.observations = ObservationChannel()
 
     @property
     def active_secondary_tab_ids(self) -> tuple[str, ...]:
@@ -338,6 +365,7 @@ class WorkbenchBrowserPool:
         return McpToolResult(success=False, data={"result": error}, error=error)
 
     async def _disconnect_client(self, client: Any) -> None:
+        self.observations.forget(client)
         with CancelScope(shield=True):
             try:
                 await client.disconnect(timeout=_DISCONNECT_TIMEOUT_S)
@@ -347,6 +375,7 @@ class WorkbenchBrowserPool:
     async def evict_tab_unlocked(self, tab_id: str, *, reason: str = "") -> bool:
         """Remove and disconnect a single secondary slot (caller must hold browser_read_lock)."""
         slot = self._slots.pop(tab_id, None)
+        getattr(self.collector, "source_observations", {}).pop(tab_id, None)
         if slot is None:
             return False
         self._log_diag("evict", tab_id=tab_id, reason=reason or "explicit")
@@ -388,6 +417,8 @@ class WorkbenchBrowserPool:
         if not self._slots:
             return
         slots = list(self._slots.values())
+        for tab in self._slots:
+            getattr(self.collector, "source_observations", {}).pop(tab, None)
         self._slots.clear()
         self._log_diag("close_all", reason="turn_or_session_release", extra=f"closed={len(slots)}")
         for slot in slots:
@@ -444,7 +475,9 @@ class WorkbenchBrowserPool:
         return task
 
     async def close_secondary(self) -> None:
-        """Compatibility alias for ``close_all_secondary``."""
+        """Release the turn's capability cache before its primary transport is disconnected."""
+        if self.primary is not None and not isinstance(self.primary, LazyPrimaryBrowserClient):
+            self.observations.forget(self.primary)
         await self.close_all_secondary()
 
     async def _acquire_slot_unlocked(
@@ -517,6 +550,37 @@ class WorkbenchBrowserPool:
         tool_name: str,
         args: dict[str, Any],
     ) -> tuple[bool, str]:
+        if isinstance(args, ResumeArgs):
+            if tool_name != PAGER:
+                return False, json.dumps({"error": MISMATCH})
+            cards = self.observations.cards(client)
+            discover = cards is None
+            if discover:
+                cards = await client.list_tools(timeout=5)
+            if not args.supported(cards):
+                return False, json.dumps({"error": MISMATCH})
+            if discover:
+                self.observations.register(client, {card.name: card for card in cards})
+            await args.verify()
+
+            async def dispatch(payload: dict, *, timeout: float) -> Any:
+                return await client.call_tool(PAGER, payload, timeout=timeout)
+
+            try:
+                result = await invoke_pager(client, dispatch, dict(args))
+            except (asyncio.CancelledError, Exception):
+                self.observations.forget(client)
+                raise
+            if type(result) is str:
+                return True, result
+            error = getattr(result, "error", None)
+            if getattr(result, "success", None) is False and isinstance(error, str) and len(error) <= 512:
+                return False, error
+            return False, json.dumps({"error": MISMATCH})
+        if isinstance(args, ObservationArgs):
+            return await self.observations.call(client, tool_name, args)
+        if PRIVATE_FIELDS.intersection(args):
+            return False, _error_json("READ_ONLY_POLICY_BLOCKED", "Private observation")
         if self._read_client_fn is not None:
             return await self._read_client_fn(client, tool_name, args)
         result = await client.call_tool(tool_name, args)
@@ -530,6 +594,24 @@ class WorkbenchBrowserPool:
             return True, json.dumps(data, ensure_ascii=False, default=str) if data is not None else ""
         return ok, str(result or "")
 
+    async def probe_authentication(self, tab_id: str, action: str) -> dict:
+        """Use the leased connection directly. Never expose the control to the agent."""
+        async with self.collector.browser_read_lock, asyncio.timeout(8):
+            if tab_id == self.collector.context_tab_id:
+                client = self.primary
+                if isinstance(client, LazyPrimaryBrowserClient):
+                    client = await client.ensure_connected()
+            else:
+                slot = self._slots.get(tab_id)
+                client = slot.client if slot else None
+            if client is None:
+                return {}
+            result = await client.call_tool("workbench_auth_handoff", {"action": action}, timeout=6)
+            if type(result) is not str or len(result) > 256:
+                return {}
+            payload = json.loads(result)
+            return payload if isinstance(payload, dict) else {}
+
     async def read_tab_unlocked(
         self,
         tab_id: str,
@@ -542,11 +624,21 @@ class WorkbenchBrowserPool:
         """
         if not self.collector.browser_read_lock.locked():
             raise RuntimeError("WorkbenchBrowserPool.read_tab_unlocked requires collector.browser_read_lock")
+        if getattr(self.collector, "handoff_pending", False):
+            return False, _error_json("HANDOFF_PENDING", "Human verification required")
+        if tool_name in PRIVATE_RELOAD_TOOLS:
+            return False, _error_json("READ_ONLY_POLICY_BLOCKED", "Private reload control")
+        if isinstance(args, ObservationArgs):
+            args.check()
         if self.collector.check_runtime_access is not None:
             try:
                 await self.collector.check_runtime_access()
             except WorkbenchError as exc:
+                if isinstance(args, ObservationArgs):
+                    raise
                 return False, _error_json(exc.code, exc.message)
+        if isinstance(args, ObservationArgs):
+            args.check()
 
         if not tab_id or tab_id == self.collector.context_tab_id:
             if self.primary is None:
@@ -581,7 +673,7 @@ class WorkbenchBrowserPool:
                 return False, _error_json(code, _human_slot_error(code))
             raise
 
-        err_code = classify_slot_error(raw_text)
+        err_code = None if ok and isinstance(args, (ObservationArgs, ResumeArgs)) else classify_slot_error(raw_text)
         if err_code is not None:
             await self.evict_tab_unlocked(tab_id, reason=err_code)
             return False, _error_json(err_code, _human_slot_error(err_code))
@@ -640,11 +732,38 @@ class WorkbenchBrowserPool:
         *,
         timeout: float = NO_TIMEOUT,
     ) -> Any:
-        """DeepAgent MCP browser tool entry point (acquires ``browser_read_lock``)."""
+        """Offer a handoff outside the browser lock, without replaying a blocked operation."""
+        result = await self._dispatch_tool(tool_name, arguments, timeout=timeout)
+        text = _extract_error_text(result)
+        request = getattr(self.collector, "request_human_handoff", None)
+        if request and len(text) <= 128 and "AUTHENTICATION_REQUIRED" in text:
+            try:
+                response = json.loads(text)
+            except ValueError:
+                return result
+            if (isinstance(response, dict) and response.get("error") == "AUTHENTICATION_REQUIRED"
+                    and response.get("state") in ("sign_in", "verification") and len(response) == 2):
+                tid = arguments.get("tab_id") or self.collector.context_tab_id
+                if tid and self.collector.read_target_tabs.get(tid):
+                    decision = await request(tid, "", "")
+                    if decision == "verified":
+                        return self._error("PAGE_CHANGED", "Login checked. Inspect the business page again before acting.")
+        return result
+
+    async def _dispatch_tool(self, tool_name: str, arguments: dict[str, Any], *, timeout: float) -> Any:
+        """Serialize browser dispatch and authorization under the turn lock."""
+        if PRIVATE_FIELDS.intersection(arguments):
+            return self._error("READ_ONLY_POLICY_BLOCKED", "Private observation")
+        if tool_name in PRIVATE_RELOAD_TOOLS:
+            return self._error("READ_ONLY_POLICY_BLOCKED", "Private reload control")
         args = dict(arguments)
         tab_id = args.pop("tab_id", None)
         self._normalize_target_args(tool_name, args)
+        generation = getattr(self.collector, "handoff_generation", 0)
         async with self.collector.browser_read_lock:
+            if (getattr(self.collector, "handoff_pending", False)
+                    or generation != getattr(self.collector, "handoff_generation", 0)):
+                return self._error("HANDOFF_PENDING", "Human verification required")
             if self.collector.check_runtime_access is not None:
                 try:
                     await self.collector.check_runtime_access()
@@ -664,7 +783,8 @@ class WorkbenchBrowserPool:
                 elem_label = " ".join(str(args.get("element") or "").strip().lower().split())[:60]
                 if elem_label:
                     stable_args["_element"] = elem_label
-                else:
+                elif not str(stable_args.get("selector") or "").strip():
+                    # Stable selectors survive ref churn. Without one, keep distinct MCP targets separate.
                     # Playwright MCP 0.0.78 passes `target` without `element`; include it so
                     # one failing element ref cannot globally lock out all other clicks on the tab.
                     target_label = " ".join(

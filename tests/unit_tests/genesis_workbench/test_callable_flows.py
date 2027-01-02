@@ -22,6 +22,7 @@ from jiuwenswarm.genesis_workbench.callable_flows import (
     CallableFlowEntry,
     CallableFlowInput,
     CallableFlowProposalStore,
+    CallableProposalBatchRunner,
     _extract_automation_inputs_and_loop,
     build_proposal_from_dataset,
     discover_callable_flows,
@@ -76,14 +77,14 @@ def _recipe_request(name: str = "证明申请取数") -> SaveObservedRecipeReque
 
 def _teaching() -> Teaching:
     return Teaching(
-        version=2,
+        version=3,
         page_path="/archive/new",
         controls={
             "c_1_1": RecordedControlHint(
                 tag="button", role="button", accessibleName="提交", testId="btn-submit", textExact="提交",
             ),
         },
-        steps=[TeachingStep(kind="click", frame=1, control=1, control_ref="c_1_1")],
+        steps=[TeachingStep(kind="click", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
         gaps=[],
     )
 
@@ -148,6 +149,26 @@ def test_automation_revision_set_ai_callable(tmp_path: Path):
     view = describe_automation_draft("k", revised, head, store.namespace)
     assert view["summary"]["ai_callable"] is False
     assert view["summary"]["ai_description"] == "暂停 AI 调用"
+
+
+@pytest.mark.parametrize("prompt, value", [
+    ("Next", "Next"), ("读取「Next」", "Next"), ("Read “Next”", "Next"), ('Read "Next"', "Next"),
+])
+def test_published_experience_uses_only_explicit_user_text(prompt, value):
+    from jiuwenswarm.genesis_workbench.experience import user_inputs
+
+    assert user_inputs({"match_field": "field_2"}, {"match_text": value}, prompt) == {"match_text": value}
+
+
+@pytest.mark.parametrize("prompt, raw", [
+    ("读取当前页面", {"match_text": "Next"}), ("读取「Next」", {"match_text": "next"}),
+    ("读取「Next」「Other」", {"match_text": "Next"}), ("读取「Next」", {}), ("Next", {"match_text": 3}),
+])
+def test_published_experience_rejects_guessed_or_ambiguous_text(prompt, raw):
+    from jiuwenswarm.genesis_workbench.experience import user_inputs
+
+    with pytest.raises(WorkbenchError):
+        user_inputs({"match_field": "field_2"}, raw, prompt)
 
 
 def test_extract_inputs_and_loop_from_view():
@@ -219,6 +240,7 @@ def test_discover_callable_flows_isolation_and_toggle(tmp_path: Path):
     assert "workbench_invoke_saved_flow" in section
     assert r_on.recipe_id in section
     assert d_on["draft_id"] in section
+    assert "status=preview_only" in section and "试跑前 3 条" not in section
 
 
 def test_proposal_validation_masking_and_tamper_protection(tmp_path: Path):
@@ -291,6 +313,9 @@ def test_proposal_validation_masking_and_tamper_protection(tmp_path: Path):
     assert "13812345678" not in json.dumps(CallableFlowProposalStore.public_card_payload(proposal), ensure_ascii=False)
 
     store = CallableFlowProposalStore(session_dir)
+    card = store.public_card_payload(proposal)
+    assert card["available_actions"] == ["check_mapping"] and card["execution_blocker"] == "preview_only"
+    assert "source_records_sha256" not in card and "agent_id" not in card
     store.save(proposal)
     assert store.load(proposal["proposal_id"], owner_key="user-1")["expected_origin"] == ORIGIN_B
     with pytest.raises(WorkbenchError) as e4:
@@ -344,6 +369,7 @@ async def test_http_toggle_and_execute_proposal_guards(tmp_path: Path, monkeypat
             return {"status": "completed"}
 
     monkeypatch.setattr(runtime_bridge, "UnifiedAutomationRunner", FakeRunner)
+    monkeypatch.setattr(CallableProposalBatchRunner, "execute", lambda *_a, **_kw: pytest.fail("runner called by preview"))
 
     app = FastAPI()
     runtime_bridge.register_workbench_http_routes(app)
@@ -361,8 +387,9 @@ async def test_http_toggle_and_execute_proposal_guards(tmp_path: Path, monkeypat
     )
     entry = CallableFlowEntry(
         flow_id=f"flow:{APP_B}:{draft['draft_id']}", kind="automation_flow", app_id=APP_B, app_name="系统B",
-        tab_id=TAB_B, ref_id=draft["draft_id"], task_id=draft["flow_ref"]["task_id"], name="系统B新增归档",
         risk_tier="prefill",
+        tab_id=TAB_B, ref_id=draft["draft_id"], task_id=draft["flow_ref"]["task_id"], name="系统B新增归档",
+        revision=draft["flow_ref"]["revision"], definition_digest=draft["flow_ref"]["definition_digest"],
         inputs=(CallableFlowInput("owner_name", "所属人姓名"), CallableFlowInput("owner_phone", "手机号码")),
     )
     proposal = build_proposal_from_dataset(
@@ -410,6 +437,38 @@ async def test_http_toggle_and_execute_proposal_guards(tmp_path: Path, monkeypat
         )
         assert full.json()["not_started"] == 5 and calls == []
 
+        assert "studio_target" not in full.json()
+        proposal["agent_id"] = "default-general"
+        CallableFlowProposalStore(session_dir).save(proposal)
+        route = f"{API}/callable-flows/execute-proposal"
+        request = {**body, "tab_id": TAB_B, "mode": "guided_auto", "execution_mode": "dry_run"}
+        for patch, status in [({"mode": None}, 403), ({"mode": "read_only"}, 403), ({"tab_id": TAB_A}, 409),
+                              ({"agent_id": "other"}, 409), ({"execution_mode": "run"}, 400), ({"sample_limit": True}, 400)]:
+            denied = await client.post(route, headers=HEADERS, json={**request, **patch})
+            assert denied.status_code == status, denied.text
+        for intent in ("dry_run", "sample_trial", "execute", "execute"):
+            checked = await client.post(route, headers=HEADERS, json={**request, "execution_mode": intent})
+            assert checked.status_code == 200, checked.text
+            receipt = checked.json()
+            assert receipt["available_actions"] == ["check_mapping"] and receipt["execution_blocker"] == "preview_only"
+            assert receipt["mapping_checked_rows"] == 5 and receipt["proposed_trial_rows"] == 3
+            assert receipt["execution_mode"] == "dry_run" and receipt["ok"] is False
+            assert receipt["dispatched_rows"] == receipt["processed_rows"] == receipt["succeeded_rows"] == 0
+            assert receipt["studio_target"]["draft_id"] == draft["draft_id"]
+            assert receipt["studio_target"]["definition_digest"] == draft["flow_ref"]["definition_digest"]
+            assert calls == [] and not (session_dir / "proposal_runs").exists()
+
+        # A successful mapping receipt grants no authority to start a run or reopen a revoked revision.
+        proposal["task_id"] = "foreign"
+        CallableFlowProposalStore(session_dir).save(proposal)
+        wrong_task = await client.post(route, headers=HEADERS, json=request)
+        assert wrong_task.status_code == 409
+        proposal["task_id"] = draft["flow_ref"]["task_id"]
+        proposal["flow_revision"] += 1
+        CallableFlowProposalStore(session_dir).save(proposal)
+        stale = await client.post(route, headers=HEADERS, json=request)
+        assert stale.status_code == 409 and "studio_target" not in stale.json()
+        assert calls == []
         owner_state["owner"] = "other-operator"
         other = await client.post(
             f"{API}/callable-flows/execute-proposal", headers=HEADERS,

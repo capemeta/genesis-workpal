@@ -14,17 +14,8 @@ import type {
   WorkbenchTurnRecovery,
 } from './types';
 
-type CollectionCoverage = NonNullable<WorkbenchAssistantMessage['collections']>[number]['coverage'];
-
-export function mergeCollectionCoverage(previous: CollectionCoverage, incoming: CollectionCoverage): CollectionCoverage {
-  // Only keep preview content for a repeated receipt with the same verdict.
-  if (previous.preview && !incoming.preview && incoming.status === previous.status &&
-      incoming.reason === previous.reason && !incoming.issues?.length && !incoming.issue &&
-      incoming.reason === 'CALCULATION_UNVERIFIED') {
-    return { ...incoming, preview: previous.preview, unit: previous.unit, total: previous.total, metric: previous.metric };
-  }
-  return incoming;
-}
+import { collectionPresentation } from './collectionPresentation';
+export { CollectionStream, collectionPresentation, mergeCollectionCoverage } from './collectionPresentation';
 
 export function resolveWorkbenchTurnOutcome(
   message: Pick<WorkbenchAssistantMessage, 'turnOutcome' | 'error' | 'errorCode'>,
@@ -314,6 +305,8 @@ export function resolveWorkbenchReviewNotice(
     | 'pageTrend'
     | 'analysisCharts'
     | 'collections'
+    | 'collectionView'
+    | 'continuedFromSessionId'
     | 'excelArtifact'
     | 'artifacts'
   >,
@@ -354,10 +347,10 @@ export function resolveWorkbenchReviewNotice(
       expectedRows: partialChart.coverage.expectedRows,
     };
   } else {
-    const partialCollection = message.collections?.find((entry) => entry.coverage?.status === 'partial');
-    if (partialCollection?.coverage && typeof partialCollection.coverage.captured_rows === 'number') {
+    const partialCollection = collectionPresentation(message).pending.find((entry) => entry.coverage.status === 'partial');
+    if (partialCollection) {
       cautionReasons.push('partial_coverage');
-      partialCoverage = {
+      if (typeof partialCollection.coverage.captured_rows === 'number') partialCoverage = {
         capturedRows: partialCollection.coverage.captured_rows,
         ...(typeof partialCollection.coverage.expected_rows === 'number'
           ? { expectedRows: partialCollection.coverage.expected_rows }

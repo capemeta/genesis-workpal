@@ -170,6 +170,29 @@ def genesis_access_token() -> str:
         return ""
 
 
+def genesis_publish_session() -> tuple[str, str] | None:
+    """Return ``(access_token, stable_scope_key)`` for the active Genesis OIDC session.
+
+    The scope key is bound to ``(issuer, tenant_id, sub)`` instead of the rotating
+    access token so local publish drafts and history survive token refresh while
+    remaining isolated across users, tenants, and environments.
+    """
+    try:
+        from jiuwenswarm.genesis_auth.oidc import get_genesis_auth_service
+
+        session = get_genesis_auth_service().get_valid_session()
+    except Exception:  # noqa: BLE001 - treat as signed out when unavailable
+        return None
+    token = str(getattr(session, "access_token", "") or "").strip()
+    user = getattr(session, "user", None)
+    sub = str(getattr(user, "sub", "") or "").strip()
+    if not token or not sub:
+        return None
+    issuer = str(getattr(session, "issuer", "") or "").strip().rstrip("/")
+    tenant_id = str(getattr(user, "tenant_id", "") or "").strip()
+    return token, f"{issuer}|{tenant_id}|{sub}"
+
+
 def hub_client_headers() -> dict[str, str]:
     """Client declaration headers attached to Hub requests; server only caps privileges."""
     headers = {

@@ -128,12 +128,36 @@ def claim_task_headers(
     return True, out_headers, ""
 
 
+def _classify_unavailable_reason(status_info: dict[str, Any] | None) -> str:
+    """Classify why a managed stream_id is unavailable into an actionable gate code."""
+    if not isinstance(status_info, dict):
+        return "GOVERNANCE_HANDSHAKING"
+    state = str(status_info.get("state") or "").strip().lower()
+    action = str(status_info.get("action_required") or "").strip().lower()
+    if action == "reauth_required":
+        return "GOVERNANCE_REAUTH_REQUIRED"
+    if action == "notice_required" or state == "notice_required":
+        return "GOVERNANCE_NOTICE_REQUIRED"
+    if action == "upgrade_required":
+        return "GOVERNANCE_UPGRADE_REQUIRED"
+    if action == "permission_denied":
+        return "GOVERNANCE_PERMISSION_DENIED"
+    if action == "restricted" or state == "restricted":
+        return "GOVERNANCE_RESTRICTED"
+    if state == "paused":
+        return "GOVERNANCE_PAUSED"
+    if state in ("", "verifying", "login_pending", "context_pending"):
+        return "GOVERNANCE_HANDSHAKING"
+    return "GOVERNANCE_NOT_READY"
+
+
 def managed_stream_headers() -> tuple[bool, dict[str, str], str]:
     """Return ``(managed, headers, error_code)`` for /models and /quota calls."""
     if not is_governance_active():
         return False, {}, ""
     stream_id = ""
-    if _is_local_governance_authority():
+    local_authority = _is_local_governance_authority()
+    if local_authority:
         try:
             from jiuwenswarm.genesis_governance.service import get_governance_service
 
@@ -146,7 +170,17 @@ def managed_stream_headers() -> tuple[bool, dict[str, str], str]:
             return False, {}, ""
         stream_id = remote_stream
     if not stream_id:
-        return True, {}, "GOVERNANCE_NOT_READY"
+        status_info: dict[str, Any] | None = None
+        if local_authority:
+            try:
+                from jiuwenswarm.genesis_governance.service import get_governance_service
+
+                status_info = get_governance_service().public_status()
+            except Exception:  # noqa: BLE001
+                status_info = None
+        else:
+            status_info = fetch_managed_policy()
+        return True, {}, _classify_unavailable_reason(status_info)
     return True, {HEADER_STREAM: stream_id}, ""
 
 

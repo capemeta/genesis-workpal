@@ -1101,6 +1101,8 @@ class OutboxStore:
         surface: str,
         app_key: str | None,
         task_ref: str | None = None,
+        assistant_ref: str | None = None,
+        assistant_kind: str | None = None,
         owner_token: str | None = None,
         limit_bytes: int = LOCAL_HARD_MAX_BYTES,
     ) -> tuple[TaskRecord, QueuedEvent | None, bool]:
@@ -1129,6 +1131,9 @@ class OutboxStore:
                 fields: dict[str, Any] = {"task_ref": resolved_ref, "surface": surface}
                 if app_key is not None:
                     fields["app_key"] = app_key
+                if assistant_ref is not None and assistant_kind is not None:
+                    fields["assistant_ref"] = assistant_ref
+                    fields["assistant_kind"] = assistant_kind
                 event = self._insert_event_tx(
                     conn,
                     stream_id,
@@ -1330,6 +1335,11 @@ class OutboxStore:
         result: str,
         duration_ms: int,
         reason_code: str | None = None,
+        assets: list[dict[str, Any]] | None = None,
+        assets_truncated: bool | None = None,
+        assets_omitted_count: int | None = None,
+        high_risk_confirmed_count: int | None = None,
+        high_risk_denied_count: int | None = None,
     ) -> QueuedEvent | None:
         """Enqueue the single terminal event for a task; idempotent for the same task."""
 
@@ -1353,6 +1363,15 @@ class OutboxStore:
                 }
                 if reason_code:
                     fields["reason_code"] = reason_code
+                if assets:
+                    fields["assets"] = assets
+                    if assets_truncated is True and assets_omitted_count and assets_omitted_count > 0:
+                        fields["assets_truncated"] = True
+                        fields["assets_omitted_count"] = int(assets_omitted_count)
+                if high_risk_confirmed_count is not None and high_risk_confirmed_count >= 0:
+                    fields["high_risk_confirmed_count"] = int(high_risk_confirmed_count)
+                if high_risk_denied_count is not None and high_risk_denied_count >= 0:
+                    fields["high_risk_denied_count"] = int(high_risk_denied_count)
                 event = self._insert_event_tx(
                     conn,
                     stream_id,

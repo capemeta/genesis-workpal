@@ -9,13 +9,16 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GENESIS_LOGO_URL } from '../brandConfig';
+import { notifyGovernanceRefreshNeeded, useGovernanceStatus } from '../governance/governanceStatus';
 import { GenesisCreditsCard } from '../models/GenesisCreditsCard';
 import { useGenesisModelsStore } from '../models/useGenesisModelsStore';
+import { deriveEffectiveAccountState } from './effectiveAuthState';
 import { useGenesisAuthStore } from './useGenesisAuthStore';
 import './GenesisAccountModelCard.css';
 
 export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void }) {
   const { t } = useTranslation();
+  const governanceStatus = useGovernanceStatus();
   const initialized = useGenesisAuthStore((s) => s.initialized);
   const authenticated = useGenesisAuthStore((s) => s.authenticated);
   const status = useGenesisAuthStore((s) => s.status);
@@ -40,38 +43,62 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
   }, [initialized, initialize]);
 
   const handleRefreshAll = async () => {
+    notifyGovernanceRefreshNeeded();
     await refreshSession(true);
     await syncCatalog();
     onSynced?.();
   };
 
   if (authenticated && session) {
-    const authDegraded = Boolean(session.platform_auth_degraded);
-    const isOnline = session.platform_connected && !authDegraded;
+    const effectiveAuth = deriveEffectiveAccountState({ authenticated, status, session }, governanceStatus);
+    const authDegraded = effectiveAuth.authDegraded;
+    const isOnline = effectiveAuth.tone === 'online';
+    const badgeLabel = effectiveAuth.governanceReauthRequired
+      ? t('genesis.auth.statusReauthRequired')
+      : effectiveAuth.governanceNoticeRequired
+        ? t('genesis.auth.statusNoticeRequired')
+        : effectiveAuth.governanceBlocked
+          ? t('genesis.auth.statusGovernanceBlocked')
+          : isOnline
+            ? t('genesis.auth.statusConnected')
+            : authDegraded
+              ? t('genesis.auth.statusAuthDegraded')
+              : t('genesis.auth.statusPlatformPending');
+    const statusDescription = effectiveAuth.governanceReauthRequired
+      ? t('genesis.auth.governanceReauthRequiredDesc')
+      : effectiveAuth.governanceNoticeRequired
+        ? t('genesis.auth.governanceNoticeRequiredDesc')
+        : effectiveAuth.governanceBlocked
+          ? t('genesis.auth.governanceBlockedDesc')
+          : authDegraded && session.platform_auth_message
+            ? session.platform_auth_message
+            : session.platform_status_message || '';
 
     return (
       <article
-        className="genesis-model-account-card genesis-model-account-card--signed-in"
+        className={`genesis-model-account-card genesis-model-account-card--signed-in${effectiveAuth.reauthRequired ? ' genesis-model-account-card--expired' : ''}`}
         data-testid="genesis-model-account-card"
-        data-state="signed-in"
+        data-state={effectiveAuth.governanceReauthRequired ? 'reauth-required' : 'signed-in'}
       >
         <img className="genesis-model-account-card__logo" src={GENESIS_LOGO_URL} alt="" aria-hidden />
         <div className="genesis-model-account-card__copy">
           <div className="genesis-model-account-card__title-row">
-            <strong>{t('genesis.auth.modelCardSignedInTitle')}</strong>
+            <strong>
+              {effectiveAuth.reauthRequired
+                ? t('genesis.auth.modelCardExpiredTitle')
+                : t('genesis.auth.modelCardSignedInTitle')}
+            </strong>
             <span
               className={`genesis-model-account-card__badge ${
-                isOnline ? 'genesis-model-account-card__badge--ok' : 'genesis-model-account-card__badge--warn'
+                isOnline
+                  ? 'genesis-model-account-card__badge--ok'
+                  : effectiveAuth.tone === 'error'
+                    ? 'genesis-model-account-card__badge--error'
+                    : 'genesis-model-account-card__badge--warn'
               }`}
             >
               {isOnline ? <CheckCircle2 size={12} aria-hidden /> : <AlertCircle size={12} aria-hidden />}
-              <span>
-                {isOnline
-                  ? t('genesis.auth.statusConnected')
-                  : authDegraded
-                    ? t('genesis.auth.statusAuthDegraded')
-                    : t('genesis.auth.statusPlatformPending')}
-              </span>
+              <span>{badgeLabel}</span>
             </span>
             {gatewayReady && modelsCount > 0 ? (
               <span className="genesis-model-account-card__count-pill">
@@ -82,24 +109,41 @@ export function GenesisAccountModelCard({ onSynced }: { onSynced?: () => void })
           <p className="genesis-model-account-card__desc">
             {session.user.display_name}
             {session.user.tenant_name ? ` · ${session.user.tenant_name}` : ''}
-            {authDegraded && session.platform_auth_message
-              ? ` · ${session.platform_auth_message}`
-              : session.platform_status_message
-                ? ` · ${session.platform_status_message}`
-                : ''}
+            {statusDescription ? ` · ${statusDescription}` : ''}
           </p>
           <GenesisCreditsCard quota={quota} variant="inline" />
         </div>
         <div className="genesis-model-account-card__actions">
-          <button
-            type="button"
-            className="genesis-model-account-card__btn genesis-model-account-card__btn--ghost"
-            onClick={() => openUsageDialog('overview')}
-            data-testid="genesis-model-account-usage-btn"
-          >
-            <BarChart3 size={14} aria-hidden />
-            <span>{t('genesis.models.usageModal.openUsageBtn')}</span>
-          </button>
+          {effectiveAuth.governanceReauthRequired ? (
+            <button
+              type="button"
+              className="genesis-model-account-card__btn genesis-model-account-card__btn--primary"
+              onClick={() => openLoginDialog('login')}
+              data-testid="genesis-model-account-reauth-btn"
+            >
+              <span>{t('genesis.auth.reSignIn')}</span>
+              <ArrowRight size={14} aria-hidden />
+            </button>
+          ) : effectiveAuth.governanceNoticeRequired ? (
+            <button
+              type="button"
+              className="genesis-model-account-card__btn genesis-model-account-card__btn--primary"
+              onClick={() => notifyGovernanceRefreshNeeded()}
+              data-testid="genesis-model-account-notice-btn"
+            >
+              <span>{t('genesis.models.reviewGovernanceNotice')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="genesis-model-account-card__btn genesis-model-account-card__btn--ghost"
+              onClick={() => openUsageDialog('overview')}
+              data-testid="genesis-model-account-usage-btn"
+            >
+              <BarChart3 size={14} aria-hidden />
+              <span>{t('genesis.models.usageModal.openUsageBtn')}</span>
+            </button>
+          )}
           <button
             type="button"
             className="genesis-model-account-card__icon-btn"

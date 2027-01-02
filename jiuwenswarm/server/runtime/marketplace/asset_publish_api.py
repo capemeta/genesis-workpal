@@ -348,18 +348,37 @@ class AssetPublishAPI:
         ).encode()
         return hmac.new(self._secret, value, hashlib.sha256).hexdigest()
 
+    def _is_genesis_private_hub(self) -> bool:
+        from jiuwenswarm.genesis_platform_hub import is_trusted_genesis_hub_url
+
+        return is_trusted_genesis_hub_url(self.hub_url)
+
+    def _resolve_genesis_private_auth(self, gateway_user: str) -> tuple[PublishAuth, str] | None:
+        """Bind private Genesis Hub publish operations to the active Genesis OIDC user."""
+        from jiuwenswarm.genesis_platform_hub import genesis_publish_session
+
+        session = genesis_publish_session()
+        if session is None:
+            return None
+        token, scope_key = session
+        try:
+            auth = PublishAuth(token, "keycloak")
+        except ValueError:
+            return None
+        value = json.dumps(
+            [
+                str(self.root.resolve()),
+                self.hub_url,
+                str(gateway_user or ""),
+                "genesis",
+                scope_key,
+            ],
+            ensure_ascii=False,
+        ).encode()
+        return auth, hmac.new(self._secret, value, hashlib.sha256).hexdigest()
+
     @staticmethod
     def _auth(value: object, *, auth_mode: str = "gitcode") -> PublishAuth:
-        # 私有 Hub 模式复用启元登录会话令牌，提交不再依赖 Hub 浏览器 OAuth
-        from jiuwenswarm.genesis_platform_hub import genesis_access_token, is_private_hub_configured
-
-        if is_private_hub_configured():
-            token = genesis_access_token()
-            if token:
-                try:
-                    return PublishAuth(token, "keycloak")
-                except ValueError:
-                    pass
         error_code = "PUBLISH_CREDENTIAL_REQUIRED" if auth_mode == "keycloak" else "AUTH_REQUIRED"
         if not isinstance(value, dict):
             raise PublishAPIError(error_code)
@@ -427,16 +446,32 @@ class AssetPublishAPI:
             return {"state": self.store.local_status(kind, local_id, scope=owner_scope)}
         # Local defaults use workspace access; account records still require Hub auth.
         auth_data = params.get("auth")
-        local_describe = not keycloak and method == "describe" and (
-            auth_data is None
-            or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
-        )
+        genesis_private_hub = not keycloak and self._is_genesis_private_hub()
+        genesis_verified = False
         if keycloak:
+            local_describe = False
             auth = self._auth(auth_data, auth_mode=self.auth_mode) if method == "commit" else None
             scope = owner_scope
+        elif genesis_private_hub:
+            resolved = self._resolve_genesis_private_auth(str(gateway_user or ""))
+            if resolved is None:
+                if method != "describe":
+                    raise PublishAPIError("AUTH_REQUIRED")
+                local_describe = True
+                auth = None
+                scope = None
+            else:
+                local_describe = False
+                auth, scope = resolved
+                genesis_verified = True
         else:
+            local_describe = method == "describe" and (
+                auth_data is None
+                or (isinstance(auth_data, dict) and auth_data.get("access_token") in (None, ""))
+            )
             auth = None if local_describe else self._auth(auth_data)
             scope = None if local_describe else self.scope(str(gateway_user or ""), auth_data)
+        identity_verified = keycloak or genesis_verified
         member_record_scope = scope
         try:
             pack_request = params.get("kind") == "skillpack" or self.skillpacks.owns(
@@ -487,7 +522,7 @@ class AssetPublishAPI:
                             if pack_request
                             else self.service.records(scope, kind, local_id)
                         ),
-                        "identity_verified": keycloak,
+                        "identity_verified": identity_verified,
                     }
                 source = self._resolve(kind, local_id, gateway_user)
                 if method == "describe":
@@ -511,7 +546,7 @@ class AssetPublishAPI:
                             if pack_request
                             else self.service.records(scope, kind, local_id)
                         ),
-                        identity_verified=keycloak,
+                        identity_verified=identity_verified,
                     )
                 metadata = params.get("metadata")
                 if not isinstance(metadata, dict):

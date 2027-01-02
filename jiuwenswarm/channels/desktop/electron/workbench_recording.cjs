@@ -1,13 +1,14 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { testAttributes } = require('./workbench_element_evidence.cjs');
 const LIMIT = 240;
-const ACTIONS = new Set(['click', 'input', 'select', 'check', 'uncheck', 'clear', 'enter', 'manual']);
+const ACTIONS = new Set(['click', 'input', 'select', 'select_popup', 'check', 'uncheck', 'clear', 'enter', 'manual']);
 const ISSUES = new Set(['sensitive', 'unsupported', 'limit']);
 
 // Runs inside a single document. Only nominal actions, local control numbers and sanitized static hints leave it.
-function collect(recording, command, ack, limit) {
-  const key = '__workpalTeachingV2';
+function collect(recording, command, ack, limit, testAttributes) {
+  const key = '__workpalTeachingV3';
   let session = window[key];
   if (session?.recording !== recording) {
     if (command === 'stop' || command === 'pause') return null;
@@ -74,19 +75,22 @@ function collect(recording, command, ack, limit) {
       if (!(el instanceof Element)) return null;
       const tag = String(el.tagName || '').toLowerCase().slice(0, 24);
       const role = inferRole(el).slice(0, 32);
-      const isInputLike = el.matches('input:not([type=button],[type=submit]),textarea,select,[contenteditable]');
-      const labelText = inferLabel(el);
-      const ariaLabel = safeStaticText(el.getAttribute('aria-label'), 64);
+      const isCombo = el.matches('[role=combobox],[aria-haspopup=listbox]');
+      const isInputLike = isCombo || el.matches('input:not([type=button],[type=submit]),textarea,select,[contenteditable]');
+      const labelText = isCombo || el.matches('select') && el.labels?.[0]?.contains(el) ? '' : inferLabel(el);
+      const ariaLabel = isCombo ? '' : safeStaticText(el.getAttribute('aria-label'), 64);
       const fullInner = isInputLike ? '' : String(el.innerText || '').replace(/\s+/g, ' ').trim();
       const isCompactContainer = fullInner.length > 0 && fullInner.length <= 80 && (el.children?.length || 0) <= 6;
       const rawText = isInputLike
         ? ''
         : safeStaticText((isCompactContainer ? fullInner : '') || el.value || el.getAttribute('title'), 64);
-      const accessibleName = ariaLabel || labelText || rawText || safeStaticText(el.getAttribute('alt'), 64);
-      const testId = safeStaticText(el.getAttribute('data-testid') || el.getAttribute('data-test') || '', 80);
+      const accessibleName = isCombo ? '' : ariaLabel || labelText || rawText || safeStaticText(el.getAttribute('alt'), 64);
+      const identity = testAttributes(el);
+      if (!identity) return null;
+      const { testId, dataTest } = identity;
       const idAttr = safeIdOf(el);
       const stableClasses = stableClassesOf(el);
-      const dataAttrs = {};
+      const dataAttrs = dataTest ? { 'data-test': dataTest } : {};
       for (const attrName of ['name', 'type', 'placeholder', 'data-action', 'data-field']) {
         const val = safeStaticText(el.getAttribute(attrName), 64);
         if (val) dataAttrs[attrName] = val;
@@ -154,6 +158,11 @@ function collect(recording, command, ack, limit) {
           cid = controls.get(el);
         }
       }
+      if (!reason) {
+        const hint = controlHints.get(cid);
+        if (!hint || hint.testId !== (el.getAttribute('data-testid') ?? undefined) ||
+            hint.dataAttrs?.['data-test'] !== (el.getAttribute('data-test') ?? undefined)) reason = 'unsupported';
+      }
       queue.push({ seq: ++seq, time: performance.timeOrigin + performance.now(),
         ...(reason ? { reason } : { kind, control: cid }) });
     };
@@ -164,25 +173,140 @@ function collect(recording, command, ack, limit) {
       if (!pending) return;
       const el = pending;
       pending = null;
-      if (sensitive(el)) send(null, null, 'sensitive');
+      if (!el.isConnected) send(null, null, 'unsupported');
+      else if (sensitive(el)) send(null, null, 'sensitive');
       else send(el.value === '' ? 'clear' : 'input', el);
     };
+    // Keep live DOM references and option values inside this document only.
+    const popupSelector = '[role=combobox],[aria-haspopup=listbox],.el-select,.ant-select,.el-cascader,.ant-cascader';
+    const optionSelector = '[role=option],.el-select-dropdown__item,.ant-select-item-option,.el-cascader-node,.ant-cascader-menu-item';
+    const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
+    const display = el => clean(el.tagName === 'INPUT' ? el.value : el.innerText);
+    const uniqueId = id => {
+      if (!id || /\s/.test(id) || id.length > 128) return null;
+      const nodes = document.querySelectorAll('#' + CSS.escape(id));
+      return nodes.length === 1 ? nodes[0] : null;
+    };
+    const ownerId = el => {
+      const controls = el.getAttribute('aria-controls');
+      const owns = el.getAttribute('aria-owns');
+      return controls && owns && controls !== owns ? null : controls || owns;
+    };
+    let popup;
+    const closePopup = () => {
+      if (!popup) return;
+      const { owner, id, chosen, code, text } = popup;
+      popup = null;
+      if (chosen && owner.isConnected && !owner.matches(':disabled,[aria-disabled=true],[aria-busy=true]') && ownerId(owner) === id && owner.getAttribute('aria-expanded') === 'false' &&
+          owner.getAttribute('data-value') === code && display(owner) === text && !sensitive(owner)) {
+        send('select_popup', owner);
+      } else send(null, null, 'unsupported');
+    };
+    const choose = option => {
+      const list = popup && uniqueId(popup.id);
+      const owner = popup?.owner;
+      const value = option.getAttribute('data-value');
+      const label = clean(option.innerText);
+      if (!list || !owner.isConnected || ownerId(owner) !== popup.id || owner.getAttribute('aria-expanded') !== 'true' ||
+          !list.contains(option) || !list.matches('[role=listbox]') || !option.matches('[role=option]') ||
+          list.matches('[aria-multiselectable=true],[aria-busy=true]') || list.querySelector('[aria-busy=true]') ||
+          option.closest('[aria-disabled=true],:disabled,.is-disabled,.ant-select-item-option-disabled') ||
+          !value || !label || sensitive(owner)) return false;
+      const entries = [...list.querySelectorAll(optionSelector)];
+      if (entries.length > 5000 || entries.some(item => {
+        const size = item.getAttribute('aria-setsize');
+        return size !== null && Number(size) !== entries.length;
+      }) || entries.filter(item => item.getAttribute('data-value') === value).length !== 1) return false;
+      Object.assign(popup, { chosen: true, code: value, text: label });
+      return true;
+    };
+    // The label's forwarded click belongs to the same native change. Do not infer its outcome from a click.
+    const nativeToggle = node => node?.matches('input[type=checkbox],input[type=radio]');
+    let toggling;
+    const finishToggle = () => {
+      if (!toggling) return;
+      const { node, checked } = toggling;
+      toggling = null;
+      if (typeof checked !== 'boolean' || !node.isConnected || node.indeterminate || node.checked !== checked ||
+          node.matches(':disabled,[aria-disabled=true]') || (node.type === 'radio' && !checked)) {
+        send(null, null, 'unsupported');
+      } else if (sensitive(node)) send(null, null, 'sensitive');
+      else send(checked ? 'check' : 'uncheck', node);
+    };
+    const finish = () => { flush(); finishToggle(); closePopup(); };
     const handle = event => {
       if (!event.isTrusted || disposed) return;
       const el = event.composedPath()[0];
       if (!(el instanceof Element)) return;
       if (event.type === 'blur') return flush();
-      if (event.type === 'dragstart') { flush(); return send(null, null, 'unsupported'); }
-      if (event.type === 'keydown') {
-        if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
-        flush();
-        if (el.matches('input:not([type=button],[type=submit],[type=checkbox],[type=radio])')) {
-          if (sensitive(el)) send(null, null, 'sensitive');
-          else send('enter', el);
-        }
+      if (event.type === 'keydown' && event.key === ' ' && nativeToggle(el)) {
+        finish();
+        toggling = { node: el, keyboard: true };
         return;
       }
       if (event.type === 'click') {
+        const owner = el.closest(popupSelector);
+        const option = el.closest(optionSelector);
+        const label = el.closest('label');
+        const toggle = nativeToggle(el) ? el : nativeToggle(label?.control) && !el.closest('a,button,input') ? label.control : null;
+        flush();
+        if (toggling && toggle === toggling.node && (toggling.label || toggling.keyboard) &&
+            el === toggle && !toggling.forwarded) {
+          toggling.forwarded = true;
+          return;
+        }
+        finishToggle();
+        if (popup?.chosen) closePopup();
+        if (option) {
+          if (!choose(option)) { popup = null; send(null, null, 'unsupported'); }
+          return;
+        }
+        if (popup) closePopup();
+        if (toggle) {
+          toggling = { node: toggle, label: el !== toggle };
+          return;
+        }
+        if (el.closest('select,option')) return;
+        if (el.closest('.el-radio,.el-checkbox,.ant-radio-wrapper,.ant-checkbox-wrapper,[role=checkbox],[role=switch]')) {
+          return send(null, null, 'unsupported');
+        }
+        if (owner) {
+          const id = ownerId(owner);
+          if (!id || /\s/.test(id) || sensitive(owner) || !owner.hasAttribute('data-value') ||
+              owner.matches(':disabled,[aria-disabled=true],[aria-busy=true]') ||
+              !owner.matches('[role=combobox]') || owner.getAttribute('aria-expanded') !== 'false') {
+            return send(null, null, 'unsupported');
+          }
+          popup = { owner, id };
+          return;
+        }
+      } else if (event.type === 'change' && nativeToggle(el)) {
+        flush();
+        if (toggling?.node !== el) { finishToggle(); toggling = { node: el }; }
+        toggling.checked = el.checked;
+        return;
+      } else if (event.type !== 'input' || !nativeToggle(el)) {
+        finishToggle();
+        if (popup) {
+          const search = !popup.chosen && popup.owner === el && el.matches('input') && !event.isComposing &&
+            (event.type === 'input' || (event.type === 'keydown' &&
+              (event.key.length === 1 || ['Backspace', 'Delete'].includes(event.key))));
+          if (search) return;
+          closePopup();
+        }
+      }
+      if (event.type === 'dragstart') { flush(); return send(null, null, 'unsupported'); }
+      if (event.type === 'keydown') {
+        if (event.key !== 'Enter') return;
+        flush();
+        if (event.isComposing || event.repeat) send(null, null, 'unsupported');
+        else if (sensitive(el)) send(null, null, 'sensitive');
+        else send('enter', el);
+        return;
+      }
+      if (event.type === 'click') {
+        // Keyboard activation may also emit a trusted click, including implicit form submission.
+        if (event.detail === 0) { flush(); send(null, null, 'unsupported'); return; }
         const submenuTitle = el.closest('.el-submenu__title,.ant-menu-submenu-title');
         if (submenuTitle) { flush(); send('click', submenuTitle); return; }
         const nativeTarget = el.closest(
@@ -224,7 +348,7 @@ function collect(recording, command, ack, limit) {
                 const rawInner = String(cur.innerText || '').replace(/\s+/g, ' ').trim();
                 if (rawInner.length > 80) break;
                 const hintTxt = safeStaticText(cur.getAttribute('aria-label') || rawInner || cur.getAttribute('title'), 64);
-                if (hintTxt || safeIdOf(cur) || cur.getAttribute('data-testid')) {
+                if (hintTxt || safeIdOf(cur) || cur.getAttribute('data-testid') || cur.getAttribute('data-test')) {
                   pointerTarget = cur;
                   break;
                 }
@@ -248,10 +372,11 @@ function collect(recording, command, ack, limit) {
       }
       if (event.type === 'change') {
         flush();
-        if (el.matches('select,input[type=checkbox],input[type=radio]')) {
+        if (el.matches('select')) {
           if (sensitive(el)) send(null, null, 'sensitive');
-          else if (el.matches('select')) send(el.selectedIndex < 0 ? 'clear' : 'select', el);
-          else send(el.checked ? 'check' : 'uncheck', el);
+          else if (el.multiple || el.selectedIndex < 0 || el.selectedOptions?.[0]?.matches(':disabled')) {
+            send(null, null, 'unsupported');
+          } else send('select', el);
         }
       }
     };
@@ -273,7 +398,7 @@ function collect(recording, command, ack, limit) {
         const safePath = String(location.pathname || '/').replace(/[\x00-\x1f]/g, '').slice(0, 160);
         return { recording, documentId, seq, events: queue.slice(), hints, pagePath: safePath };
       },
-      flush,
+      flush: finish,
     };
     if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) send(null, null, 'sensitive');
   }
@@ -300,7 +425,7 @@ function createRecorder(contents, listFrames, maxFrames) {
   function status() {
     const latestHint = last?.controlRef ? controls[last.controlRef] : undefined;
     const latestLabel = latestHint?.accessibleName || latestHint?.labelText || latestHint?.textExact;
-    return { version: 2, recordingId, recording: !closed, paused, limitReached: limited(),
+    return { version: 3, recordingId, recording: !closed, paused, limitReached: limited(),
       latest: last ? { kind: last.kind, frame: last.frame, control: last.control,
         ...(last.controlRef ? { controlRef: last.controlRef } : {}),
         ...(latestLabel ? { hintLabel: latestLabel } : {}) } : undefined,
@@ -309,9 +434,9 @@ function createRecorder(contents, listFrames, maxFrames) {
       ...(closed && pagePath ? { pagePath } : {}),
       gaps: gaps.slice() };
   }
-  async function read(frame, state, command) {
+  async function read(frame, state, command, main) {
     const args = JSON.stringify([recordingId, command, state.ack, LIMIT]);
-    const code = '(' + collect.toString() + ')(...' + args + ')';
+    const code = '(' + collect.toString() + ')(...' + args + ', ' + testAttributes.toString() + ')';
     let timer;
     try {
       const payload = await Promise.race([
@@ -330,6 +455,12 @@ function createRecorder(contents, listFrames, maxFrames) {
         if (state.ack) gap('navigation');
         state.ack = { documentId, seq: 0 };
         state.frame = ++nextFrame;
+      }
+      const proven = frame === main && main === contents.mainFrame && !contents.isDestroyed() && !frame.detached;
+      if (!proven) {
+        if (payload.seq !== state.ack.seq) gap('frame');
+        state.ack.seq = payload.seq;
+        return [];
       }
       if (!pagePath && typeof framePath === 'string' && framePath.startsWith('/')) {
         pagePath = framePath.slice(0, 160);
@@ -354,6 +485,7 @@ function createRecorder(contents, listFrames, maxFrames) {
         if (!reason && (!ACTIONS.has(event.kind) || !Number.isSafeInteger(event.control) ||
             event.control < 1 || event.control > LIMIT)) { gap('frame'); continue; }
         const refKey = !reason ? `c_${state.frame}_${event.control}` : undefined;
+        if (refKey && !controls[refKey]) { gap('unsupported'); continue; }
         accepted.push({ time: event.time, reason, kind: event.kind, control: event.control,
           ...(refKey && controls[refKey] ? { controlRef: refKey } : {}),
           frame: state.frame, eventId: [recordingId, state.frame, documentId, event.seq].join(':') });
@@ -368,14 +500,16 @@ function createRecorder(contents, listFrames, maxFrames) {
   async function poll(command) {
     if (closed || paused && command !== 'resume') return;
     if (contents.isDestroyed()) { gap('closed'); return; }
+    const main = contents.mainFrame;
     const current = listFrames(contents);
+    if (!main || !current.includes(main)) gap('frame');
     if (!current.length || (contents.mainFrame?.framesInSubtree?.length || 0) > maxFrames) gap('frame');
     for (const frame of frames.keys()) {
       if (!current.includes(frame)) { gap('frame'); frames.delete(frame); }
     }
     const chunks = await Promise.all(current.map(frame => {
       if (!frames.has(frame)) frames.set(frame, {});
-      return read(frame, frames.get(frame), command);
+      return read(frame, frames.get(frame), command, main);
     }));
     if (closed) return;
     for (const item of chunks.flat().sort((a,b) => a.time - b.time)) {
@@ -383,7 +517,7 @@ function createRecorder(contents, listFrames, maxFrames) {
       if (steps.length >= LIMIT) { gap('limit'); break; }
       if (last && (last.time > item.time || last.frame !== item.frame && last.time === item.time)) gap('order');
       const { eventId, frame, kind, control, controlRef } = item;
-      steps.push({ eventId, frame, kind, control, ...(controlRef ? { controlRef } : {}) });
+      steps.push({ eventId, frame, frame_origin: 'main', kind, control, ...(controlRef ? { controlRef } : {}) });
       if (steps.length === LIMIT) gap('limit');
       last = item;
     }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -10,12 +11,15 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import Event
+from typing import TypeVar
 from urllib.parse import urlparse
 
 from .session_storage import temporary_index
-from .batch_store import BatchWriter, DatasetRows, check_disk, desktop_job, encode, preview
+from .batch_store import BatchWriter, DatasetRows, check_cancel, check_disk, desktop_job, encode, preview, publication_guard
 from .datasets import _redact_credentials, check_requested_scope, is_masked, snapshot_key
 from .errors import WorkbenchError
+
+_T = TypeVar("_T")
 
 
 def _fail(code: str):
@@ -40,6 +44,7 @@ def _collect(session, app, tab, origins, args, name, pull, cancelled):
     paths = args.get("record_key")
     paths = [paths] if isinstance(paths, str) else paths
     continuation = None
+    seen_tokens: set[str] = set()
     with BatchWriter(session) as writer, temporary_index(session) as tmp, closing(
         sqlite3.connect(str(Path(tmp) / "keys.db"))
     ) as db:
@@ -50,19 +55,23 @@ def _collect(session, app, tab, origins, args, name, pull, cancelled):
             if cancelled.is_set():
                 _fail("COLLECTION_INTERRUPTED")
             part = pull(continuation)
+            if not isinstance(part, dict):
+                _fail("COLLECTION_RESPONSE_INVALID")
             if part.get("ok") is not True:
                 _fail(str(part.get("error") or "COLLECTION_INTERRUPTED"))
-            if part.get("sequence") != seq or type(part.get("done")) is not bool:
+            if type(part.get("sequence")) is not int or part["sequence"] != seq or type(part.get("done")) is not bool:
                 _fail("COLLECTION_PAGE_GAP")
             if part["done"]:
                 break
             turn = part.get("pass")
             rows = part.get("records")
             continuation = part.get("continuation")
-            if (not isinstance(rows, list) or not isinstance(continuation, str) or not continuation
-                    or turn not in (1, 2) or (turn == 1 and pages[1]) or (turn == 2 and not pages[0])
+            if (not isinstance(rows, list) or not isinstance(continuation, str) or not continuation.strip()
+                    or continuation in seen_tokens or type(turn) is not int or turn not in (1, 2)
+                    or (turn == 1 and pages[1]) or (turn == 2 and not pages[0])
                     or len(pages[turn - 1]) >= args["max_pages"]):
                 _fail("COLLECTION_PAGE_GAP")
+            seen_tokens.add(continuation)
             if not seq:
                 snapshot_key = part.get("snapshot_key")
                 if snapshot_key:
@@ -133,27 +142,64 @@ def _collect(session, app, tab, origins, args, name, pull, cancelled):
         return meta, preview(DatasetRows(writer.root / meta["dataset_id"], meta))
 
 
-async def capture_stream(session, app, tab, origins, args, name, read):
-    cancelled = Event()
+class CaptureWorker:
+    """Run one synchronous capture with serial callbacks on its owning event loop."""
+
+    def __init__(self, verify_source: Callable[[], Awaitable[None]] | None = None):
+        self._verify_source = verify_source
+        self._active: asyncio.Task | None = None
+
+    async def call(self, operation: Callable[[], Awaitable[_T]]) -> _T:
+        # A callback queued by the worker may start after the caller requested cancellation.
+        check_cancel()
+        self._active = asyncio.current_task()
+        try:
+            return await operation()
+        finally:
+            self._active = None
+
+    async def run(self, work: Callable[[Event], _T], progress: Callable[[int], None] | None = None) -> _T:
+        from .runtime_execution import await_claimed_work
+
+        async def authorize() -> None:
+            if self._verify_source:
+                await self.call(self._verify_source)
+
+        def stop() -> None:
+            cancelled.set()
+            if self._active:
+                self._active.cancel()
+
+        with publication_guard(authorize, progress) as cancelled:
+            worker = asyncio.create_task(asyncio.to_thread(work, cancelled))
+            return await await_claimed_work(worker, stop)
+
+
+async def capture_stream(
+    session, app, tab, origins, args, name, read, *,
+    verify_source: Callable[[], Awaitable[None]] | None = None,
+    progress: Callable[[int], None] | None = None,
+):
+    worker = CaptureWorker(verify_source)
     loop = asyncio.get_running_loop()
+
+    async def read_next(request):
+        # Apply the deadline to the actual read so cancellation runs its cleanup before the worker exits.
+        async with asyncio.timeout(45):
+            return await worker.call(lambda: read(request))
 
     def pull(token):
         request = {**args, "stream_pages": True}
         if token:
             request["continuation"] = token
-        future = asyncio.run_coroutine_threadsafe(read(request), loop)
-        try:
-            return future.result(timeout=45)
-        except TimeoutError:
-            future.cancel()
-            _fail("COLLECTION_TIMEOUT")
+        return asyncio.run_coroutine_threadsafe(read_next(request), loop).result()
 
     try:
         async with asyncio.timeout(900):
-            return await asyncio.to_thread(_collect, session, app, tab, origins, args, name, pull, cancelled)
+            return await worker.run(
+                lambda cancelled: _collect(session, app, tab, origins, args, name, pull, cancelled), progress,
+            )
     except TimeoutError:
         _fail("COLLECTION_TIMEOUT")
     except (ValueError, sqlite3.Error, OSError, TypeError):
         _fail("DATASET_SAVE_FAILED")
-    finally:
-        cancelled.set()

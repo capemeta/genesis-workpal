@@ -87,6 +87,12 @@ import {
   type TeamLeaderIdentity,
 } from '../../features/teamLeaderIdentity';
 import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
+import { ensureSkillDisplayNamesHydrated } from '../../utils/skillDisplayHydrator';
+import {
+  formatSkillMessageForCopy,
+  resolveSkillDisplayName,
+  tokenizeMessageSkillContent,
+} from './skillChipDisplay';
 
 const CHAT_FILE_CATEGORY_LABEL_KEY: Record<ChatFileCategory, string> = {
   skill: 'chatUi.fileTypeSkill',
@@ -426,37 +432,41 @@ function renderMentionChips(
   return parts;
 }
 
-/** 解析 content 里的 {{skill:名称}} 与 @成员 标记，返回 chip 与文字交织的节点数组 */
+/** 解析 content 里的 {{skill:名称}}（及历史消息中的 message.skills）与 @成员 标记，返回 chip 与文字交织的节点数组 */
 function renderRichContent(
   content: string,
   mentionMatcher?: TeamMentionMatcher | null,
+  skills?: readonly string[] | null,
+  skillDisplayNames?: Record<string, string> | null,
 ): ReactNode[] {
+  const segments = tokenizeMessageSkillContent(content, skills);
   const parts: ReactNode[] = [];
-  const regex = /\{\{skill:([^}]+)\}\}/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
   let key = 0;
-  while ((match = regex.exec(content)) !== null) {
-    if (match.index > lastIndex) {
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (segment.kind === 'text') {
+      parts.push(...renderMentionChips(segment.value, mentionMatcher, `mention-${key++}`));
+    } else {
+      const prev = i > 0 ? segments[i - 1] : null;
+      const afterInlineText =
+        prev?.kind === 'text' &&
+        prev.value.length > 0 &&
+        !prev.value.endsWith(' ') &&
+        !prev.value.endsWith('\n');
+      const label = resolveSkillDisplayName(segment.name, skillDisplayNames);
       parts.push(
-        ...renderMentionChips(content.slice(lastIndex, match.index), mentionMatcher, `mention-${key}`),
+        <span
+          key={`skill-${key++}`}
+          className={clsx('chat-message-skill-chip', afterInlineText && 'chat-message-skill-chip--after-text')}
+          data-testid="chat-panel-message-skill-chip"
+          data-variant={segment.name}
+          title={label !== segment.name ? `${label} (${segment.name})` : segment.name}
+        >
+          <span className="chat-message-skill-chip__icon" aria-hidden="true" />
+          <span className="chat-message-skill-chip__label">{label}</span>
+        </span>,
       );
     }
-    parts.push(
-      <span
-        key={`skill-${key++}`}
-        className="chat-message-skill-chip"
-        data-testid="chat-panel-message-skill-chip"
-        data-variant={match[1]}
-      >
-        <span className="chat-message-skill-chip__icon" aria-hidden="true" />
-        <span className="chat-message-skill-chip__label">{match[1]}</span>
-      </span>
-    );
-    lastIndex = regex.lastIndex;
-  }
-  if (lastIndex < content.length) {
-    parts.push(...renderMentionChips(content.slice(lastIndex), mentionMatcher, `mention-${key}`));
   }
   return parts;
 }
@@ -658,6 +668,15 @@ export const MessageItem = memo(function MessageItem({
   // （成员名按 显示名/member_id 双轨、最长优先匹配，见 buildTeamMentionMatcher）。
   const mentionConversationId = useOrganizationConversationKey(activeSessionId);
   const teamMembers = useSessionStore((s) => s.runtimes[mentionConversationId ?? '']?.teamMembers);
+  const skillDisplayNames = useSessionStore((s) => s.skillDisplayNames);
+  const skillDisplayNamesHydrated = useSessionStore((s) => s.skillDisplayNamesHydrated);
+  const hasMessageSkills =
+    role === 'user' && (Boolean(message.skills?.length) || Boolean(content?.includes('{{skill:')));
+  useEffect(() => {
+    if (hasMessageSkills && !skillDisplayNamesHydrated) {
+      ensureSkillDisplayNamesHydrated();
+    }
+  }, [hasMessageSkills, skillDisplayNamesHydrated]);
   const mentionMatcher = useMemo(
     () =>
       role === 'user' && content?.includes('@')
@@ -739,14 +758,20 @@ export const MessageItem = memo(function MessageItem({
   ]);
 
   const handleCopy = useCallback(async (text: string) => {
-    const raw = role === 'user' ? stripUploadDocumentBlocks(stripSwarmflowAdvisory(content)) : text;
+    const raw =
+      role === 'user'
+        ? formatSkillMessageForCopy(
+            stripUploadDocumentBlocks(stripSwarmflowAdvisory(content)),
+            skillDisplayNames,
+          )
+        : text;
     if (!raw) return;
     const copyContent = a2uiContentToText(raw) || raw;
     const ok = await writeClipboard(copyContent);
     if (!ok) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
-  }, [content, role]);
+  }, [content, role, skillDisplayNames]);
 
   const handleForkFromMessage = useCallback(async () => {
     if (!onForkFromMessage || isForking) return;
@@ -1135,7 +1160,7 @@ export const MessageItem = memo(function MessageItem({
     ? [...(baseMediaItems ?? []), ...referencedMediaItems]
     : baseMediaItems;
   const visibleFileItems = fileItems?.length ? fileItems : null;
-  const hasDisplayText = Boolean(displayContent);
+  const hasDisplayText = Boolean(displayContent) || (isUser && Boolean(message.skills?.length));
   const hasBubbleContent = isUser
     ? hasDisplayText || isStreaming
     : Boolean(content) || Boolean(visibleMediaItems) || Boolean(visibleFileItems);
@@ -1233,7 +1258,9 @@ export const MessageItem = memo(function MessageItem({
                 {isUser ? (
                   hasDisplayText ? (
                     <div className="chat-text" data-testid="chat-panel-message-text">
-                      <span className="whitespace-pre-wrap">{renderRichContent(displayContent, mentionMatcher)}</span>
+                      <span className="whitespace-pre-wrap">
+                        {renderRichContent(displayContent, mentionMatcher, message.skills, skillDisplayNames)}
+                      </span>
                     </div>
                   ) : null
                 ) : (

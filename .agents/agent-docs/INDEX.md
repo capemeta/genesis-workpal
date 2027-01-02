@@ -62,6 +62,7 @@ generated: true
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
+| [jiuwenswarm/channels/desktop/electron/workbench_nav](#module-jiuwenswarm-channels-desktop-electron-workbench_nav) |
 | [jiuwenswarm/channels/desktop/office_addins](#module-jiuwenswarm-channels-desktop-office_addins) |
 | [jiuwenswarm/channels/process_cli](#module-jiuwenswarm-channels-process_cli) |
 | [jiuwenswarm/channels/tui](#module-jiuwenswarm-channels-tui) |
@@ -102,6 +103,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/genesis/workbench](#module-jiuwenswarm-channels-web-frontend-src-genesis-workbench) |
 | [jiuwenswarm/channels/web/frontend/src/i18n](#module-jiuwenswarm-channels-web-frontend-src-i18n) |
 | [jiuwenswarm/channels/web/frontend/src/i18n/locales](#module-jiuwenswarm-channels-web-frontend-src-i18n-locales) |
+| [jiuwenswarm/channels/web/frontend/tests](#module-jiuwenswarm-channels-web-frontend-tests) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/credentials](#module-jiuwenswarm-common-credentials) |
@@ -132,6 +134,7 @@ generated: true
 | [jiuwenswarm/genesis_updates](#module-jiuwenswarm-genesis_updates) |
 | [jiuwenswarm/genesis_workbench](#module-jiuwenswarm-genesis_workbench) |
 | [jiuwenswarm/genesis_workbench/assistants](#module-jiuwenswarm-genesis_workbench-assistants) |
+| [jiuwenswarm/genesis_workbench/navigation](#module-jiuwenswarm-genesis_workbench-navigation) |
 | [jiuwenswarm/instance_manager](#module-jiuwenswarm-instance_manager) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/office](#module-jiuwenswarm-office) |
@@ -182,6 +185,7 @@ generated: true
 | [server/runtime/session](#module-server-runtime-session) |
 | [tests](#module-tests) |
 | [tests/electron](#module-tests-electron) |
+| [tests/electron/workbench_nav](#module-tests-electron-workbench_nav) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
 | [tests/unit_tests/common](#module-tests-unit_tests-common) |
@@ -697,6 +701,8 @@ generated: true
 | [D-20261224-0905-workbench-menu-navigation-engine](designs/archive/D-20261224-0905-workbench-menu-navigation-engine/design.md) | D | 应用助手菜单导航引擎设计方案 | caoshouling | — |
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | D | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | caoshouling | — |
 | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) | D | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | caoshouling | — |
+| [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) | D | WorkPal 应用助理分页计数与合并单元格保护详细设计 | caoshouling | — |
+| [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) | D | WorkPal 应用助理可复用交互组件与登录接管设计 | caoshouling | — |
 | [F_20261103_1106_app-market-containers-and-editing](features/app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](features/F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
@@ -738,6 +744,25 @@ generated: true
 | [F_20261231_1419_workbench-reload-receipts](features/F_20261231_1419_workbench-reload-receipts.md) | F | 应用助理当前页刷新回执与异常收尾（A1a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [F_20261231_1430_workbench-reload-host-probe](features/F_20261231_1430_workbench-reload-host-probe.md) | F | 应用助理 A1b 宿主刷新保护能力验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [F_20261231_1453_workbench-reload-readonly-fallback](features/F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2031_workbench-reload-stdio-contract](features/F_20261231_2031_workbench-reload-stdio-contract.md) | F | 应用助理受保护刷新单连接 stdio 契约验证（A1b-3a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0629_workbench-page-observation](features/F_20270101_0629_workbench-page-observation.md) | F | 应用助理目标页面观测与规划目录隔离（A3a、A3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0718_workbench-source-binding](features/F_20270101_0718_workbench-source-binding.md) | F | 应用助理 API 读取来源绑定与隔离宿主乱序修复（A3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1108_workbench-dom-resume-acceptance](features/F_20270101_1108_workbench-dom-resume-acceptance.md) | F | 应用助理 DOM 断点续采与采集恢复联合验收（A4c、A4d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2049_workbench-row-layout](features/F_20270101_2049_workbench-row-layout.md) | F | 应用助理表格布局与行身份保护（BS-2a） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2126_workbench-dom-table-evidence](features/F_20270101_2126_workbench-dom-table-evidence.md) | F | 应用助理分页计数与共享列交付保护（BS-1、BS-2b） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2240_workbench-navigation-target](features/F_20270101_2240_workbench-navigation-target.md) | F | 应用助理导航目标核验与单次派发 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1235_workbench-purchase](features/F_20270102_1235_workbench-purchase.md) | F | 应用助理采购单受控写入与批次恢复 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1249_workbench-purchase-target](features/F_20270102_1249_workbench-purchase-target.md) | F | 应用助理采购系统 HTTP 适配器与批次验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1607_workbench-human-handoff](features/F_20270102_1607_workbench-human-handoff.md) | F | 应用助理登录接管与可复用交互组件 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) |
+| [F_20270102_1838_workbench-multi-field-experience](features/F_20270102_1838_workbench-multi-field-experience.md) | F | 应用助理重启恢复与参数化多字段只读经验 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261126_1634_desktop-app-permissions](bugfix/jiuwenswarm/channels/desktop/electron/B_20261126_1634_desktop-app-permissions.md) | B | 桌面应用鼠标锁定与全屏权限 | kdgmpw | 无独立 D：局部修复以应用市场分端展示契约和网页版已有权限为依据。 |
 | [B_20261201_1615_browser-download-filename](bugfix/jiuwenswarm/channels/desktop/B_20261201_1615_browser-download-filename.md) | B | 内置浏览器下载记录显示实际保存名 | taozhenyu | 无独立 D：修正现有下载记录的名称展示，沿用 Electron 保存路径和下载记录 IPC 契约。 |
 | [B_20261208_1357_browser-member-busy](bugfix/jiuwenswarm/channels/desktop/B_20261208_1357_browser-member-busy.md) | B | 集群浏览器任务结束后成员页签持续忙碌 | ShowHsiang | 无独立 D：用户确认 issue 14233 现场分析后要求同步分支并修复，沿用现有生命周期及面板状态契约，无独立设计。 |
@@ -748,9 +773,18 @@ generated: true
 | [B_20261231_1419_workbench-reload-write-cursor](bugfix/jiuwenswarm/genesis_workbench/B_20261231_1419_workbench-reload-write-cursor.md) | B | 工作台刷新漏判写请求与回执丢失后继续采集 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [S_01_app-market-browser-containers](specs/jiuwenswarm/channels/desktop/app-market-browser-containers.md) | S | 应用市场分端展示契约 | default | — |
 | [S_01_workbench_read_only_execution](specs/jiuwenswarm/genesis_workbench/S_01_read_only_execution.md) | S | 工作台本机统一执行契约 | caoshouling | — |
+| [S_02_workbench_session_datasets](specs/jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_03_workbench_cross_system_reconciliation](specs/jiuwenswarm/genesis_workbench/S_03_cross_system_reconciliation.md) | S | 工作台双系统只读核对与办公交付契约 | caoshouling | — |
 | [S_04_workbench_report_handoff_and_skills](specs/jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
 | [S_05_workbench_write_effect_recovery](specs/jiuwenswarm/genesis_workbench/S_05_write_effect_recovery.md) | S | 工作台表单复核与业务操作结果恢复契约 | caoshouling | — |
+
+<a id="module-jiuwenswarm-channels-desktop-electron-workbench_nav"></a>
+
+## jiuwenswarm/channels/desktop/electron/workbench_nav
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20270101_2258_workbench-navigation-attempts](features/F_20270101_2258_workbench-navigation-attempts.md) | F | 应用助理导航跨扫描排重、独立子控件与隔离宿主验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-channels-desktop-office_addins"></a>
 
@@ -878,6 +912,11 @@ generated: true
 | [F_20261226_0455_workbench-multitab-phase1](features/F_20261226_0455_workbench-multitab-phase1.md) | F | 应用助手跨系统多标签连接池与多源 SQL 联合分析（Phase 1）实施记录 | caoshouling | [D-20261226-0340-workbench-multitab-pool-and-multisource](designs/active/D-20261226-0340-workbench-multitab-pool-and-multisource/design.md) |
 | [F_20261226_0546_workbench-crosstab-phase2](features/F_20261226_0546_workbench-crosstab-phase2.md) | F | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）实施记录 | caoshouling | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) |
 | [F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary](features/F_20261228_1244_workbench-rpa-4b-clarification-and-history-summary.md) | F | 应用助理操作核验第 4B 轮（单字段澄清状态机与 320 字符关键事实优先历史摘要）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 6、10 节与分批交接文档第 4B 轮。 |
+| [F_20261231_2141_workbench-reload-isolated-turn](features/F_20261231_2141_workbench-reload-isolated-turn.md) | F | 应用助理受保护刷新合成应用全链路（A1b-3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1714_workbench-collection-feedback](features/F_20270101_1714_workbench-collection-feedback.md) | F | 应用助理重采反馈与交付联合验收（A5c、A5d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2126_workbench-dom-table-evidence](features/F_20270101_2126_workbench-dom-table-evidence.md) | F | 应用助理分页计数与共享列交付保护（BS-1、BS-2b） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270102_1819_workbench-interactions-and-recovery](features/F_20270102_1819_workbench-interactions-and-recovery.md) | F | 应用助理审批、选择、人工检查点与历史批次恢复 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1838_workbench-multi-field-experience](features/F_20270102_1838_workbench-multi-field-experience.md) | F | 应用助理重启恢复与参数化多字段只读经验 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -1213,6 +1252,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261220-1415-workbench-local-assembly](designs/proposals/D-20261220-1415-workbench-local-assembly/design.md) | D | WorkPal 应用助理本机组装、隔离契约与并行实施设计 | caoshouling | — |
+| [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) | D | WorkPal 应用助理可复用交互组件与登录接管设计 | caoshouling | — |
+| [F_20270102_1607_workbench-human-handoff](features/F_20270102_1607_workbench-human-handoff.md) | F | 应用助理登录接管与可复用交互组件 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) |
 | [B_20261203_0351_desktop-auth-session-order](bugfix/jiuwenswarm/genesis_auth/B_20261203_0351_desktop-auth-session-order.md) | B | WorkPal 桌面认证会话的刷新与退出顺序 | caoshouling | 无独立 D：经确认的现有桌面 OIDC 会话链路修复，沿用本仓 WorkPal 与 Platform 能力接入设计的桌面认证边界。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-genesis-models"></a>
@@ -1258,6 +1299,14 @@ generated: true
 | [F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore](features/F_20261228_1210_workbench-rpa-3d-history-ledger-and-restore.md) | F | 应用助理操作核验第 3D 轮（只读历史、完整账本异常归并与恢复为新版本）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 5.8～5.9、8.1、8.5 节与分批交接文档第 3D 轮。 |
 | [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
 | [F_20261231_1026_workbench-export-comparison](features/F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
+| [F_20270101_2204_workbench-proposal-preview](features/F_20270101_2204_workbench-proposal-preview.md) | F | 应用助理字段映射提案与工作台版本定位 | caoshouling | 无独立 D：依据用户同意的总体路线 §6.1 对齐现有预览能力，沿用受理与执行权边界，无独立设计编号。 |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261208_1919_current_page_trend_closure](bugfix/workbench/B_20261208_1919_current_page_trend_closure.md) | B | 当前页趋势统计闭环与执行详情保留 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1277,6 +1326,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261231_1453_workbench-reload-readonly-fallback](features/F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1235_workbench-purchase](features/F_20270102_1235_workbench-purchase.md) | F | 应用助理采购单受控写入与批次恢复 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1249_workbench-purchase-target](features/F_20270102_1249_workbench-purchase-target.md) | F | 应用助理采购系统 HTTP 适配器与批次验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-i18n-locales"></a>
 
@@ -1293,6 +1344,21 @@ generated: true
 | [F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping](features/F_20261228_1033_workbench-rpa-1a-draft-dataset-grouping.md) | F | 应用助理轻量 RPA 第 1A 轮（原稿与同名重编保护、CSV/XLSX 无损导入与列映射、连续编组与预览）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 8.1、8.2(预览协议)、8.3、8.4、9.1、10.5 节与分批交接文档第 1A 轮。 |
 | [B_20261201_1510_free-model-quota-label](bugfix/jiuwenswarm/channels/web/B_20261201_1510_free-model-quota-label.md) | B | 免费模型额度标签写明为剩余额度 | weixin_44262710 | 无独立 D：仅修正现有免费模型卡片的额度文案歧义，不涉及新契约，无独立设计。 |
 | [B_20261201_1617_free-model-quota-refresh-text](bugfix/jiuwenswarm/B_20261201_1617_free-model-quota-refresh-text.md) | B | 免费模型卡片写死“每周一8点刷新”，与后端每日刷新策略不符 | weixin_44262710 | 无独立 D：恢复已约定的“按额度接口 reset_period/reset_at 展示刷新节奏”契约，仅改前端展示，不调整后端额度策略。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-tests"></a>
+
+## jiuwenswarm/channels/web/frontend/tests
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20270101_2204_workbench-proposal-preview](features/F_20270101_2204_workbench-proposal-preview.md) | F | 应用助理字段映射提案与工作台版本定位 | caoshouling | 无独立 D：依据用户同意的总体路线 §6.1 对齐现有预览能力，沿用受理与执行权边界，无独立设计编号。 |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-common"></a>
 
@@ -1638,6 +1704,7 @@ generated: true
 | [F_20261228_0602_workbench-automation-round6-d3](features/F_20261228_0602_workbench-automation-round6-d3.md) | F | 应用助理浏览器自动化第六轮（D-3 受控恢复：失败证据、共享预算、防循环与受限模型恢复）实施记录 | caoshouling | 无独立 D：本次实施对照 docs/workpal/应用助理/应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 第 10、14、16 节，不属于 .agents/agent-docs/designs/ 正式编号 D 文档。 |
 | [F_20261228_1055_workbench-rpa-2a-version-and-state-isolation](features/F_20261228_1055_workbench-rpa-2a-version-and-state-isolation.md) | F | 应用助理操作核验第 2A 轮（运行版本、试跑证据隔离与私有状态边界）实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 第 2.4、5.2～5.3、9.3 节与分批交接文档第 2A 轮（无须引入外部参考实现，依据本仓存储与准入契约实施）。 |
 | [F_20261228_1525_workbench-rpa-final-integration](features/F_20261228_1525_workbench-rpa-final-integration.md) | F | 应用助理操作核验与浏览器自动化集成实施记录 | caoshouling | 无独立 D：对照 docs/workpal/应用助理/应用助理操作结果核验与局部恢复优化设计_2026-12-28.md 和应用助理浏览器自动化与可信执行架构优化设计_2026-12-26.md 的分轮修复。 |
+| [F_20270102_1819_workbench-interactions-and-recovery](features/F_20270102_1819_workbench-interactions-and-recovery.md) | F | 应用助理审批、选择、人工检查点与历史批次恢复 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [S_02_workbench_session_datasets](specs/jiuwenswarm/genesis_workbench/S_02_session_datasets.md) | S | 工作台会话数据集契约 | caoshouling | — |
 | [S_04_workbench_report_handoff_and_skills](specs/jiuwenswarm/genesis_workbench/S_04_report_handoff_and_skills.md) | S | 工作台报告追加、移交与技能契约 | caoshouling | — |
@@ -1704,6 +1771,8 @@ generated: true
 | [D-20261226-0518-workbench-crosstab-fill-and-resume](designs/active/D-20261226-0518-workbench-crosstab-fill-and-resume/design.md) | D | 应用助手跨标签表单预填护栏与轻量断点续跑（Phase 2）详细设计 | caoshouling | — |
 | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) | D | 应用助手跨系统协同 Phase 3：领域专用助理受限委派与企业出境策略完整交集设计 | caoshouling | — |
 | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) | D | WorkPal 应用助理第三方网站操作、数据恢复与录制回放可靠性设计 | caoshouling | — |
+| [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) | D | WorkPal 应用助理分页计数与合并单元格保护详细设计 | caoshouling | — |
+| [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) | D | WorkPal 应用助理可复用交互组件与登录接管设计 | caoshouling | — |
 | [F_20261208_0825_workbench-skill-runtime-unification](features/F_20261208_0825_workbench-skill-runtime-unification.md) | F | 工作台技能标准化沉淀、显式调用与 AgentRuntime 隔离统一接入 | caoshouling | [D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1032_workbench-read-only-first-stage](features/F_20261208_1032_workbench-read-only-first-stage.md) | F | 工作台跨系统办公第一阶段的只读执行与隔离验证 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md)<br>[D-20261207-2255-workbench-skill-runtime-unification](designs/active/D-20261207-2255-workbench-skill-runtime-unification/design.md) |
 | [F_20261208_1044_workbench-session-datasets](features/F_20261208_1044_workbench-session-datasets.md) | F | 工作台命名数据集与 Excel 来源追溯 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
@@ -1762,6 +1831,34 @@ generated: true
 | [F_20261231_1026_workbench-export-comparison](features/F_20261231_1026_workbench-export-comparison.md) | F | 工作台分页结果、计算状态与导出文件核对 | caoshouling | 无独立 D：用户要求简化数据结果的复核提示并移除上传导出文件核对入口。 |
 | [F_20261231_1419_workbench-reload-receipts](features/F_20261231_1419_workbench-reload-receipts.md) | F | 应用助理当前页刷新回执与异常收尾（A1a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [F_20261231_1453_workbench-reload-readonly-fallback](features/F_20261231_1453_workbench-reload-readonly-fallback.md) | F | 应用助理缺少刷新资格时的只读降级（A1b-1） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2031_workbench-reload-stdio-contract](features/F_20261231_2031_workbench-reload-stdio-contract.md) | F | 应用助理受保护刷新单连接 stdio 契约验证（A1b-3a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2052_workbench-reload-recovery](features/F_20261231_2052_workbench-reload-recovery.md) | F | 应用助理受保护刷新未决登记与恢复（A1b-3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2141_workbench-reload-isolated-turn](features/F_20261231_2141_workbench-reload-isolated-turn.md) | F | 应用助理受保护刷新合成应用全链路（A1b-3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2235_workbench-reload-turn-budget](features/F_20261231_2235_workbench-reload-turn-budget.md) | F | 应用助理回合内受保护恢复的预算与结算（A2a、A2b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0629_workbench-page-observation](features/F_20270101_0629_workbench-page-observation.md) | F | 应用助理目标页面观测与规划目录隔离（A3a、A3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0718_workbench-source-binding](features/F_20270101_0718_workbench-source-binding.md) | F | 应用助理 API 读取来源绑定与隔离宿主乱序修复（A3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1036_workbench-collection-recovery](features/F_20270101_1036_workbench-collection-recovery.md) | F | 应用助理采集任务归属与普通 GET 重采（A4a、A4b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1108_workbench-dom-resume-acceptance](features/F_20270101_1108_workbench-dom-resume-acceptance.md) | F | 应用助理 DOM 断点续采与采集恢复联合验收（A4c、A4d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1536_workbench-delivery-recomputation](features/F_20270101_1536_workbench-delivery-recomputation.md) | F | 应用助理重采后的计算依赖与交付核验（A5a、A5b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1714_workbench-collection-feedback](features/F_20270101_1714_workbench-collection-feedback.md) | F | 应用助理重采反馈与交付联合验收（A5c、A5d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2049_workbench-row-layout](features/F_20270101_2049_workbench-row-layout.md) | F | 应用助理表格布局与行身份保护（BS-2a） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2126_workbench-dom-table-evidence](features/F_20270101_2126_workbench-dom-table-evidence.md) | F | 应用助理分页计数与共享列交付保护（BS-1、BS-2b） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2204_workbench-proposal-preview](features/F_20270101_2204_workbench-proposal-preview.md) | F | 应用助理字段映射提案与工作台版本定位 | caoshouling | 无独立 D：依据用户同意的总体路线 §6.1 对齐现有预览能力，沿用受理与执行权边界，无独立设计编号。 |
+| [F_20270101_2258_workbench-navigation-attempts](features/F_20270101_2258_workbench-navigation-attempts.md) | F | 应用助理导航跨扫描排重、独立子控件与隔离宿主验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1235_workbench-purchase](features/F_20270102_1235_workbench-purchase.md) | F | 应用助理采购单受控写入与批次恢复 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1249_workbench-purchase-target](features/F_20270102_1249_workbench-purchase-target.md) | F | 应用助理采购系统 HTTP 适配器与批次验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1300_workbench-purchase-deployment](features/F_20270102_1300_workbench-purchase-deployment.md) | F | 应用助理采购系统部署接入与批次边界验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1607_workbench-human-handoff](features/F_20270102_1607_workbench-human-handoff.md) | F | 应用助理登录接管与可复用交互组件 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md) |
+| [F_20270102_1819_workbench-interactions-and-recovery](features/F_20270102_1819_workbench-interactions-and-recovery.md) | F | 应用助理审批、选择、人工检查点与历史批次恢复 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1838_workbench-multi-field-experience](features/F_20270102_1838_workbench-multi-field-experience.md) | F | 应用助理重启恢复与参数化多字段只读经验 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261208_2212_workbench_long_turn_completion](bugfix/workbench/B_20261208_2212_workbench_long_turn_completion.md) | B | 工作台长任务收尾和浏览器冷启动 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261209_1513_workbench_split_browser_discovery](bugfix/workbench/B_20261209_1513_workbench_split_browser_discovery.md) | B | 分开启动时的工作台浏览器发现 | caoshouling | [D-20261208-1005-workbench-cross-system-office](designs/proposals/D-20261208-1005-workbench-cross-system-office/design.md) |
 | [B_20261210_1056_workbench_opened_tab_interaction](bugfix/workbench/B_20261210_1056_workbench_opened_tab_interaction.md) | B | 工作台聊天打开应用后浏览器操作落在起始标签 | caoshouling | [D-20261209-1528-workbench-universal-multitab-and-atomic-tools](designs/active/D-20261209-1528-workbench-universal-multitab-and-atomic-tools/design.md) |
@@ -1783,6 +1880,14 @@ generated: true
 |---|---|---|---|---|
 | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) | D | 应用助手跨系统协同 Phase 3：领域专用助理受限委派与企业出境策略完整交集设计 | caoshouling | — |
 | [F_20261226_0639_workbench-delegation-phase3](features/F_20261226_0639_workbench-delegation-phase3.md) | F | 应用助手跨系统领域专用助理受限委派与企业出境策略完整交集（Phase 3）实施记录 | caoshouling | [D-20261226-0605-workbench-specialist-delegation-and-egress](designs/active/D-20261226-0605-workbench-specialist-delegation-and-egress/design.md) |
+
+<a id="module-jiuwenswarm-genesis_workbench-navigation"></a>
+
+## jiuwenswarm/genesis_workbench/navigation
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20270101_2240_workbench-navigation-target](features/F_20270101_2240_workbench-navigation-target.md) | F | 应用助理导航目标核验与单次派发 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -2416,6 +2521,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-scripts"></a>
 
@@ -2430,6 +2536,7 @@ generated: true
 | [F_20261220_0209_workbench-teaching](features/F_20261220_0209_workbench-teaching.md) | F | WorkPal P5.3 录制示教与只读试跑 | caoshouling | 无独立 D：按用户确认的 docs/workpal/应用助理 实施计划完成 WorkPal P5.3，本地受控数据验收，无独立 D。 |
 | [F_20261220_1702_workbench-page-control](features/F_20261220_1702_workbench-page-control.md) | F | WorkPal P5.6 只读拾取、语义目标与页面动作核验 | caoshouling | [D-20261220-0810-workbench-web-workflows](designs/active/D-20261220-0810-workbench-web-workflows/design.md) |
 | [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 | [B_20261031_1006_ttse-runtime-fixture](bugfix/tests/unit_tests/agentserver/B_20261031_1006_ttse-runtime-fixture.md) | B | TTSE runtime UT 使用版本化夹具修复整批 setup error | xinyang_bali | 无独立 D：修复用户报告的 CI 测试数据缺失，保持现有 plugin_runtime v1 与生产默认打包路径，无独立 D。 |
 | [B_20261118_1150_memory-frozen-registration](bugfix/scripts/B_20261118_1150_memory-frozen-registration.md) | B | 修复冻结后端中 JiuwenMemory 动态实现漏包 | ToNy_St4rk | 无独立 D：按已确认的发布包故障进行局部打包修复，不改变 Memory 的公共接口或运行时配置契约。 |
 | [B_20261125_2150_windows-installer-restore-bootstrap](bugfix/scripts/B_20261125_2150_windows-installer-restore-bootstrap.md) | B | Windows 安装器恢复进程隔离初始化与分派测试修正 | XinchenZzz | 无独立 D：对 Issue 7056 已有恢复事务的局部故障修复及测试适配，没有新增独立设计。 |
@@ -2478,10 +2585,40 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) | D | WorkPal 应用助理分页计数与合并单元格保护详细设计 | caoshouling | — |
 | [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261231_1506_workbench-isolated-reload-host](features/F_20261231_1506_workbench-isolated-reload-host.md) | F | 应用助理专用视图原生刷新与收尾实验（A1b-2） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2031_workbench-reload-stdio-contract](features/F_20261231_2031_workbench-reload-stdio-contract.md) | F | 应用助理受保护刷新单连接 stdio 契约验证（A1b-3a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2141_workbench-reload-isolated-turn](features/F_20261231_2141_workbench-reload-isolated-turn.md) | F | 应用助理受保护刷新合成应用全链路（A1b-3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0629_workbench-page-observation](features/F_20270101_0629_workbench-page-observation.md) | F | 应用助理目标页面观测与规划目录隔离（A3a、A3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0718_workbench-source-binding](features/F_20270101_0718_workbench-source-binding.md) | F | 应用助理 API 读取来源绑定与隔离宿主乱序修复（A3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1108_workbench-dom-resume-acceptance](features/F_20270101_1108_workbench-dom-resume-acceptance.md) | F | 应用助理 DOM 断点续采与采集恢复联合验收（A4c、A4d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2049_workbench-row-layout](features/F_20270101_2049_workbench-row-layout.md) | F | 应用助理表格布局与行身份保护（BS-2a） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2126_workbench-dom-table-evidence](features/F_20270101_2126_workbench-dom-table-evidence.md) | F | 应用助理分页计数与共享列交付保护（BS-1、BS-2b） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2240_workbench-navigation-target](features/F_20270101_2240_workbench-navigation-target.md) | F | 应用助理导航目标核验与单次派发 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1235_workbench-purchase](features/F_20270102_1235_workbench-purchase.md) | F | 应用助理采购单受控写入与批次恢复 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1249_workbench-purchase-target](features/F_20270102_1249_workbench-purchase-target.md) | F | 应用助理采购系统 HTTP 适配器与批次验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1300_workbench-purchase-deployment](features/F_20270102_1300_workbench-purchase-deployment.md) | F | 应用助理采购系统部署接入与批次边界验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1819_workbench-interactions-and-recovery](features/F_20270102_1819_workbench-interactions-and-recovery.md) | F | 应用助理审批、选择、人工检查点与历史批次恢复 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1838_workbench-multi-field-experience](features/F_20270102_1838_workbench-multi-field-experience.md) | F | 应用助理重启恢复与参数化多字段只读经验 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+
+<a id="module-tests-electron-workbench_nav"></a>
+
+## tests/electron/workbench_nav
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20270101_2258_workbench-navigation-attempts](features/F_20270101_2258_workbench-navigation-attempts.md) | F | 应用助理导航跨扫描排重、独立子控件与隔离宿主验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-tests-fixtures-ttse_plugin"></a>
 
@@ -2527,9 +2664,38 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) | D | WorkPal 应用助理分页计数与合并单元格保护详细设计 | caoshouling | — |
 | [F_20261227_2340_workbench-automation-admission](features/F_20261227_2340_workbench-automation-admission.md) | F | 应用助理 A-3 批写受理、独立业务核对、恢复与前端闭环 | caoshouling | 无独立 D：依据 docs/workpal 下浏览器自动化专项设计第 4.1.1、4.2、4.3、5、13.3、13.4、14.1.1 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0510_workbench-automation-group-a-closure](features/F_20261228_0510_workbench-automation-group-a-closure.md) | F | 应用助理第二轮（A-4～A-6）与能力组 A 全量收口记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 3～5、13.2、14.1～14.4、15 节与七轮交接提示词，无独立 D 编号。 |
 | [F_20261228_0530_workbench-automation-group-b](features/F_20261228_0530_workbench-automation-group-b.md) | F | 应用助理第三轮（B-1～B-3）共享候选诊断、菜单父路径与旧系统适配记录 | caoshouling | 无独立 D：依据 docs/workpal 下应用助理浏览器自动化专项设计第 2.4、6、14.1.1、14.3、16.2 节与七轮交接提示词，无独立 D 编号。 |
+| [F_20261231_2031_workbench-reload-stdio-contract](features/F_20261231_2031_workbench-reload-stdio-contract.md) | F | 应用助理受保护刷新单连接 stdio 契约验证（A1b-3a） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2052_workbench-reload-recovery](features/F_20261231_2052_workbench-reload-recovery.md) | F | 应用助理受保护刷新未决登记与恢复（A1b-3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2141_workbench-reload-isolated-turn](features/F_20261231_2141_workbench-reload-isolated-turn.md) | F | 应用助理受保护刷新合成应用全链路（A1b-3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20261231_2235_workbench-reload-turn-budget](features/F_20261231_2235_workbench-reload-turn-budget.md) | F | 应用助理回合内受保护恢复的预算与结算（A2a、A2b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0629_workbench-page-observation](features/F_20270101_0629_workbench-page-observation.md) | F | 应用助理目标页面观测与规划目录隔离（A3a、A3b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0718_workbench-source-binding](features/F_20270101_0718_workbench-source-binding.md) | F | 应用助理 API 读取来源绑定与隔离宿主乱序修复（A3c） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_0927_workbench-observation-acceptance](features/F_20270101_0927_workbench-observation-acceptance.md) | F | 应用助理目标页观测与执行来源联合验收（A3d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1036_workbench-collection-recovery](features/F_20270101_1036_workbench-collection-recovery.md) | F | 应用助理采集任务归属与普通 GET 重采（A4a、A4b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1108_workbench-dom-resume-acceptance](features/F_20270101_1108_workbench-dom-resume-acceptance.md) | F | 应用助理 DOM 断点续采与采集恢复联合验收（A4c、A4d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1536_workbench-delivery-recomputation](features/F_20270101_1536_workbench-delivery-recomputation.md) | F | 应用助理重采后的计算依赖与交付核验（A5a、A5b） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_1714_workbench-collection-feedback](features/F_20270101_1714_workbench-collection-feedback.md) | F | 应用助理重采反馈与交付联合验收（A5c、A5d） | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2049_workbench-row-layout](features/F_20270101_2049_workbench-row-layout.md) | F | 应用助理表格布局与行身份保护（BS-2a） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2126_workbench-dom-table-evidence](features/F_20270101_2126_workbench-dom-table-evidence.md) | F | 应用助理分页计数与共享列交付保护（BS-1、BS-2b） | caoshouling | [D-20270101-2025-workbench-dom-table-evidence](designs/active/D-20270101-2025-workbench-dom-table-evidence/design.md) |
+| [F_20270101_2204_workbench-proposal-preview](features/F_20270101_2204_workbench-proposal-preview.md) | F | 应用助理字段映射提案与工作台版本定位 | caoshouling | 无独立 D：依据用户同意的总体路线 §6.1 对齐现有预览能力，沿用受理与执行权边界，无独立设计编号。 |
+| [F_20270101_2240_workbench-navigation-target](features/F_20270101_2240_workbench-navigation-target.md) | F | 应用助理导航目标核验与单次派发 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270101_2258_workbench-navigation-attempts](features/F_20270101_2258_workbench-navigation-attempts.md) | F | 应用助理导航跨扫描排重、独立子控件与隔离宿主验证 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0517_workbench-nav-receipts-and-tabs](features/F_20270102_0517_workbench-nav-receipts-and-tabs.md) | F | 应用助理导航单次回执、落地核验与临时标签授权 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0607_workbench-recording-identity](features/F_20270102_0607_workbench-recording-identity.md) | F | 应用助理录制来源、控件定位和流程准入 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0703_workbench-recording-fields](features/F_20270102_0703_workbench-recording-fields.md) | F | 应用助理原生录制、复合选择与批次参数 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_0737_workbench-read-page](features/F_20270102_0737_workbench-read-page.md) | F | 应用助理当前页只读复用与复用前回归 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1106_workbench-verified-pagination](features/F_20270102_1106_workbench-verified-pagination.md) | F | 应用助理跨会话读取与验证分页复用 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1151_workbench-order-check](features/F_20270102_1151_workbench-order-check.md) | F | 应用助理订单与财务多源核对和交付 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1211_workbench-experience](features/F_20270102_1211_workbench-experience.md) | F | 应用助理只读经验转草稿、回归与发布撤销 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1235_workbench-purchase](features/F_20270102_1235_workbench-purchase.md) | F | 应用助理采购单受控写入与批次恢复 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1249_workbench-purchase-target](features/F_20270102_1249_workbench-purchase-target.md) | F | 应用助理采购系统 HTTP 适配器与批次验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1300_workbench-purchase-deployment](features/F_20270102_1300_workbench-purchase-deployment.md) | F | 应用助理采购系统部署接入与批次边界验收 | caoshouling | [D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1819_workbench-interactions-and-recovery](features/F_20270102_1819_workbench-interactions-and-recovery.md) | F | 应用助理审批、选择、人工检查点与历史批次恢复 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
+| [F_20270102_1838_workbench-multi-field-experience](features/F_20270102_1838_workbench-multi-field-experience.md) | F | 应用助理重启恢复与参数化多字段只读经验 | caoshouling | [D-20270102-1314-workbench-human-handoff](designs/active/D-20270102-1314-workbench-human-handoff/design.md)<br>[D-20261231-1327-workbench-browser-reliability](designs/active/D-20261231-1327-workbench-browser-reliability/design.md) |
 
 <a id="module-tests-unit_tests-personal_context"></a>
 

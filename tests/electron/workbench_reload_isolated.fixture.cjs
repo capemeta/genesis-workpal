@@ -11,7 +11,12 @@ app.on('window-all-closed', () => {});
 
 const LIST = 'GET /list';
 const ROWS = 'GET /rows';
+// Fault tests need a real request before the readout finishes. Only "late" tests the tail window.
+const deniedRequest = 'await fetch("/mark").catch(() => {});';
 const scripts = {
+  missing: deniedRequest,
+  callback: deniedRequest,
+  networkError: deniedRequest,
   blocked: 'await Promise.allSettled([fetch("/opaque",{method:"POST"}),fetch("/mark"),fetch("/rows?a=1&a=2")]);',
   late: 'setTimeout(() => fetch("/mark").catch(() => {}), 100);',
   history: 'history.pushState({}, "", "#x"); history.replaceState({}, "", "/list");',
@@ -79,7 +84,7 @@ async function scenario(name, expected, expectedHits) {
     res.end(`<link rel="icon" href="data:,"><script nonce="fixture">
       window.fixtureReady = (async () => {
         const rows = ${cold ? 'null' : 'await (await fetch("/rows")).json()'};
-        ${cold ? '' : scripts[name] || (['missing', 'callback', 'networkError'].includes(name) ? scripts.late : '')}
+        ${cold ? '' : scripts[name] || ''}
         return { version: 1, rows };
       })()
     </script>`);

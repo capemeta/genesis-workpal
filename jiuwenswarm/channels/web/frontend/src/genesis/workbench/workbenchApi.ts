@@ -934,7 +934,7 @@ export type VerifiedInput = BoundContext & {
 export type DraftTrial = { draft_id: string; flow_ref: FlowRef; activation_id?: string;
   entry_id?: string; entry_key?: string; values: Record<string, string | number | boolean> };
 export type Teaching = {
-  version: 2 | 3;
+  version: 3;
   steps: import('../../types/electron').TeachingStep[];
   gaps: import('../../types/electron').TeachingGap[];
   page_path?: string;
@@ -945,7 +945,7 @@ export type TeachingNote = {
   draft_id: string;
   status: 'needs_review';
   runnable: false;
-  summary: { version: 2 | 3; name: string; teaching: Teaching };
+  summary: { version: 3; name: string; teaching: Teaching };
 };
 
 export type AutomationTargetSpec = {
@@ -988,6 +988,20 @@ export type AutomationCatalog = {
   step_labels: Record<string, string>;
   input_meta: Record<string, { label?: string; required?: boolean }>;
   review_items: AutomationReviewItem[];
+  recording_blocked?: boolean;
+  admission_category?: 'strict_readonly' | 'manual_checkpoint' | 'controlled_export' | 'write_or_interactive' | 'guarded_paging';
+  requires_batch?: boolean;
+  parameterized_page?: boolean;
+  experience?: {
+    source: string;
+    origin: string;
+    path: string;
+    fields: Record<string, { tag: string; parent: string }>;
+    match_field: string | null;
+  } | null;
+  check_role?: 'orders' | 'finance' | null;
+  read_paging?: 'read_next' | 'read_append';
+  effective_inputs?: Array<{ ref: string; label?: string; required?: boolean; referenced?: boolean; status?: string }>;
   source_teaching_id?: string;
   compile_mode?: 'direct' | 'ai';
 };
@@ -1097,7 +1111,22 @@ export function automationStopReason(reason: string): string {
   return /^[A-Z_]+$/.test(reason) && i18n.exists(key) ? i18n.t(key) : reason;
 }
 
+export type AutomationReadReceipt = {
+  rows: number;
+  matched: number;
+  check?: { role: 'orders' | 'finance'; month: string; order_run: string | null;
+    orders?: { app: string; entity: string; as_of: string; count: number };
+  };
+} & (
+  | { scope: 'current_page' }
+  | { scope: 'read_next' | 'read_append'; pages: number; expected_pages: number; expected_rows: number;
+      max_pages: number; max_rows: number; verified: boolean }
+);
+
 export type AutomationRunResult = {
+  learnable?: boolean;
+  learning_fields?: Record<string, string>;
+  read_page?: AutomationReadReceipt;
   exports?: Record<string, { row_count: number; coverage_status: string; coverage_reason: string }>;
   run_id: string;
   status: string;
@@ -1107,6 +1136,9 @@ export type AutomationRunResult = {
   single_step_id?: string | null;
   stop_reason: string | null;
   human_instruction?: string | null;
+  checkpoint_id?: string | null;
+  sample_limit?: number | null;
+  interrupted_purchase?: boolean;
   active_heal?: AutomationActiveHeal | null;
   has_active_heal?: boolean;
   heal_expired?: boolean;
@@ -1188,6 +1220,27 @@ export type AutomationPreview = {
   step_labels?: Record<string, string>;
 };
 
+export function manageExperience(
+  scope: CatalogScope,
+  action: 'create' | 'publish' | 'revoke',
+  key: string,
+  version: string,
+  regression?: string,
+  matchField?: string,
+) {
+  return requestJson<TaskDraft>(
+    `/runtime/task-drafts/automation/experience/${action}/${encodeURIComponent(key)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...scope, expected_edit_version: version,
+        ...(regression ? { reviewed: true, regression_run_id: regression } : {}),
+        ...(matchField ? { match_field: matchField } : {}),
+      }),
+    },
+  );
+}
+
 export function reviseAutomationDraft<T extends boolean = false>(
   scope: CatalogScope,
   draftId: string,
@@ -1202,6 +1255,7 @@ export function reviseAutomationDraft<T extends boolean = false>(
     | 'insert_download'
     | 'convert_pause_to_click'
     | 'insert_picked_click'
+    | 'insert_picked_field'
     | 'delete_step'
     | 'update_step'
     | 'set_ai_callable'
@@ -1236,10 +1290,10 @@ export function preflightAutomationDraft(
     dataset_id?: string;
     dataset_binding?: AutomationDatasetBinding;
     resume_run_id?: string;
-    resume_from_human?: boolean;
+    checkpoint_id?: string;
   },
 ) {
-  return requestJson<AutomationPreflightResult | { admission_category: 'strict_readonly' | 'controlled_export' }>(
+  return requestJson<AutomationPreflightResult | { admission_category: 'strict_readonly' | 'manual_checkpoint' | 'controlled_export' }>(
     `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/preflight`,
     {
       method: 'POST',
@@ -1259,19 +1313,24 @@ export function runAutomationDraft(
     confirm_write_batch?: boolean;
     confirmation_token?: string;
     request_id?: string;
-    resume_from_human?: boolean;
+    checkpoint_id?: string;
     dataset_id?: string;
     dataset_binding?: AutomationDatasetBinding;
     single_step_id?: string;
+    preview_run_id?: string;
+    confirm_page_turns?: boolean;
+    order_run_id?: string;
     inputs?: Record<string, unknown>;
     resume_run_id?: string;
   },
+  signal?: AbortSignal,
 ) {
   return requestJson<AutomationRunResult>(
     `/runtime/task-drafts/automation/${encodeURIComponent(draftId)}/run`,
     {
       method: 'POST',
       body: JSON.stringify({ ...scope, ...options }),
+      signal,
     },
   );
 }
@@ -1335,6 +1394,8 @@ export type AutomationHistoryEntry = {
 };
 
 export type AutomationHistoryResult = {
+  batch_runs?: Array<Pick<AutomationRunResult, 'run_id' | 'execution_mode' | 'status'> & { updated_at: string }>;
+  read_runs?: Array<AutomationReadReceipt & { run_id: string; completed_at: string }>;
   current_draft_id: string;
   total_verified: number;
   chain_complete: boolean;
@@ -1435,6 +1496,48 @@ export function uploadAutomationDataset(
     method: 'POST',
     body: JSON.stringify({ ...scope, ...payload }),
   });
+}
+
+export type OrderSummary = {
+  order_run: string;
+  finance_run: string;
+  order_app: string;
+  finance_app: string;
+  order_count: number;
+  finance_count: number;
+  month: string;
+  entity: string;
+  as_of: string;
+  matched: number;
+  different: number;
+  left_only: number;
+  right_only: number;
+  order_total: string;
+  posted_total: string;
+  net: string;
+  currency: string;
+  result_digest: string;
+};
+
+export function checkOrders(scope: CatalogScope, runId: string, signal: AbortSignal) {
+  return requestJson<OrderSummary>(
+    `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/order-check?${new URLSearchParams(scope)}`,
+    { signal },
+  );
+}
+
+export async function downloadOrderCheck(scope: CatalogScope, runId: string, resultDigest: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ ...scope, result_digest: resultDigest });
+  const path = `/runtime/task-drafts/automation/runs/${encodeURIComponent(runId)}/order-check?${query}`;
+  const reply = await fetch(buildWorkbenchUrl(path), { signal, credentials: 'same-origin', cache: 'no-store' });
+  if (!reply.ok) {
+    const body = await reply.json().catch(() => undefined);
+    throw new WorkbenchApiError(reply.status, body?.error?.code ?? 'ORDER_CHECK_SOURCE_CHANGED', '');
+  }
+  if (!reply.headers.get('content-type')?.includes('spreadsheetml.sheet')) {
+    throw new Error('ORDER_CHECK_SOURCE_CHANGED');
+  }
+  return reply.blob();
 }
 
 export function getAutomationRunDetail(scope: CatalogScope, runId: string) {
@@ -1639,38 +1742,49 @@ export function toggleObservedRecipeCallable(
   );
 }
 
-export interface CallableFlowProposalExecResult {
-  ok: boolean;
+export type ProposalStudioTarget = Pick<FlowRef, 'task_id' | 'revision' | 'definition_digest'> & {
+  app_id: string;
+  tab_id: string;
+  agent_id: string;
+  draft_id: string;
+};
+
+// Legacy hosts return a dry-run receipt without capabilities. The card validates it before display.
+export interface CallableFlowProposalPreview {
   proposal_id: string;
   mode: 'single' | 'batch_from_dataset';
-  execution_mode?: 'dry_run' | 'sample_trial' | 'execute';
-  status: string;
-  total_rows: number;
+  execution_mode: 'dry_run';
+  ok: false;
   processed_rows: number;
   succeeded_rows: number;
-  failed_rows: number;
-  scope_rows?: number;
-  not_started?: number;
-  mapping_failed_rows?: number;
-  outcome_summary?: AutomationOutcomeSummary | null;
-  waiting_human?: boolean;
-  stop_reason?: string | null;
-  human_instruction?: string | null;
+  total_rows: number;
+  mapping_failed_rows: number;
+  mapping_failed_indices: number[];
+  available_actions?: string[];
+  execution_blocker?: string;
+  mapping_checked_rows?: number;
+  proposed_trial_rows?: number;
+  dispatched_rows?: number;
+  mapping_valid?: boolean;
+  mapping_indices_truncated?: boolean;
+  missing_required_refs?: string[];
+  studio_target?: ProposalStudioTarget;
 }
 
-export function executeCallableFlowProposal(payload: {
+export function previewCallableFlowProposal(payload: {
   wb_session_id: string;
   proposal_id: string;
   agent_id: string;
-  mode: 'read_only' | 'guided_auto';
-  execution_mode: 'sample_trial' | 'execute';
-  sample_limit?: number;
-  tab_id?: string;
+  mode: 'guided_auto';
+  sample_limit: number;
+  tab_id: string;
   expected_origin?: string;
-}) {
-  return requestJson<CallableFlowProposalExecResult>('/runtime/callable-flows/execute-proposal', {
+}, signal: AbortSignal) {
+  return requestJson<CallableFlowProposalPreview>('/runtime/callable-flows/execute-proposal', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    signal,
+    timeoutMs: 30_000,
+    body: JSON.stringify({ ...payload, execution_mode: 'dry_run' }),
   });
 }
 
@@ -1852,6 +1966,7 @@ export async function streamWorkbenchRuntimeTurnApi(
     mentioned_apps?: Array<{ app_id: string; title: string }>;
     open_tabs?: Array<{ tab_id: string; app_id: string; title: string; url?: string }>;
     open_sandbox_tabs?: Array<{ tab_id: string; title: string; url?: string }>;
+    open_sandbox_tabs_complete?: boolean;
     active_tab_id?: string;
     attachments?: WorkbenchParsedAttachment[];
   },
@@ -1964,7 +2079,7 @@ export async function submitWorkbenchRuntimeApprovalApi(payload: {
   wb_session_id: string;
   approval_id: string;
   turn_id: string;
-  decision: 'approve_once' | 'manual_done' | 'abort';
+  decision: 'approve_once' | 'manual_done' | 'abort' | 'verify';
 }): Promise<{ ok: boolean }> {
   return requestJson<{ ok: boolean }>('/runtime/approval', {
     method: 'POST',
@@ -1972,8 +2087,8 @@ export async function submitWorkbenchRuntimeApprovalApi(payload: {
   });
 }
 
-export async function cancelWorkbenchRuntimeTurnApi(wb_session_id: string, turn_id: string): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>('/runtime/cancel', {
+export async function cancelWorkbenchRuntimeTurnApi(wb_session_id: string, turn_id: string): Promise<{ ok: boolean; cancelled: boolean }> {
+  return requestJson<{ ok: boolean; cancelled: boolean }>('/runtime/cancel', {
     method: 'POST',
     body: JSON.stringify({ wb_session_id, turn_id }),
   });

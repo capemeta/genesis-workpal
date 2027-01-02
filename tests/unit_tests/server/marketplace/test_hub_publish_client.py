@@ -624,3 +624,35 @@ async def test_missing_visibility_does_not_bypass_other_response_checks(draft, c
             base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
         ).publish(draft, auth=PublishAuth("user-token"))
     assert error.value.outcome_unknown
+
+
+@pytest.mark.asyncio
+async def test_trusted_genesis_hub_upload_attaches_client_headers_and_maps_503(draft, monkeypatch):
+    seen_headers: dict[str, str] = {}
+
+    async def handler(request):
+        seen_headers.update({k.lower(): v for k, v in request.headers.items()})
+        return httpx.Response(
+            503,
+            json={"detail": {"error": "service_unavailable", "message": "auth center unavailable"}},
+        )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.is_trusted_genesis_hub_url",
+        lambda url: url == "https://hub.example.test",
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.hub_client_headers",
+        lambda: {"X-WorkPal-Edition": "enterprise", "X-WorkPal-Platform": "windows"},
+    )
+
+    with pytest.raises(PublishUploadError) as error:
+        await HubPublishClient(
+            base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
+        ).publish(draft, auth=PublishAuth("genesis-token", "keycloak"))
+    assert error.value.code == "service_unavailable"
+    assert error.value.http_status == 503
+    assert error.value.outcome_unknown is True
+    assert seen_headers["authorization"] == "Bearer genesis-token"
+    assert seen_headers["x-workpal-edition"] == "enterprise"
+    assert seen_headers["x-workpal-platform"] == "windows"

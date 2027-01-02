@@ -134,6 +134,16 @@ class WebClient {
   private resumeOwner = '';
   private readonly resumeRequests = new Map<string, Promise<RuntimeRecoveryMetadata | undefined>>();
   private readonly resumeRetryTimers = new Map<string, number>();
+  private readonly idleReconcileRequests = new Map<
+    string,
+    {
+      promise: Promise<void>;
+      refreshHistory: boolean;
+      turnRevision: number;
+      socket: WebSocket | null;
+      owner: string;
+    }
+  >();
   private connectedOnce = false;
   private connectionRetainers = 0;
   retainConnection(): () => void {
@@ -683,12 +693,26 @@ class WebClient {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
   }
 
-  async reconcileIdleExecution(sessionId: string): Promise<void> {
+  async reconcileIdleExecution(
+    sessionId: string,
+    options?: { refreshHistory?: boolean },
+  ): Promise<void> {
+    const refreshHistory = Boolean(options?.refreshHistory);
     const local = useChatStore.getState().getRuntime(sessionId);
     if (!local?.foregroundIsProcessing) return;
     const socket = this.ws;
     const owner = this.resumeOwner;
     const turnRevision = local.turnRevision;
+    const existing = this.idleReconcileRequests.get(sessionId);
+    if (
+      existing &&
+      existing.turnRevision === turnRevision &&
+      existing.socket === socket &&
+      existing.owner === owner
+    ) {
+      if (refreshHistory) existing.refreshHistory = true;
+      return existing.promise;
+    }
     const isCurrent = () => {
       const current = useChatStore.getState().getRuntime(sessionId);
       return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
@@ -697,24 +721,57 @@ class WebClient {
     };
     if (!isCurrent()) return;
 
-    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
-      session_id: sessionId,
-    }, { skipExecutionRecovery: true });
-    let metadata: RuntimeRecoveryMetadata;
-    try {
-      metadata = await readMetadata();
-    } catch (error) {
-      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
-      if (!isCurrent()) return;
-      metadata = await readMetadata();
-    }
-    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
-        metadata?.runtime?.is_processing !== false) return;
-    this.dispatchEvent({
-      type: 'event',
-      event: 'chat.processing_status',
-      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
+    const entry = {
+      refreshHistory,
+      turnRevision,
+      socket,
+      owner,
+      promise: Promise.resolve(),
+    };
+    const run = (async () => {
+      const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
+        session_id: sessionId,
+      }, { skipExecutionRecovery: true });
+      let metadata: RuntimeRecoveryMetadata;
+      try {
+        metadata = await readMetadata();
+      } catch (error) {
+        if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
+        if (!isCurrent()) return;
+        metadata = await readMetadata();
+      }
+      if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
+          metadata?.runtime?.is_processing !== false) return;
+      const latestRuntime = useChatStore.getState().getRuntime(sessionId);
+      const segments = latestRuntime?.reasoningSegments;
+      const lastReasoning = segments?.[segments.length - 1];
+      this.dispatchEvent({
+        type: 'event',
+        event: 'chat.processing_status',
+        payload: {
+          session_id: sessionId,
+          is_processing: false,
+          runtime_recovery_revision: turnRevision,
+          ...(entry.refreshHistory && lastReasoning && !lastReasoning.closed
+            ? { timestamp: lastReasoning.updatedAt }
+            : {}),
+        },
+      });
+      if (entry.refreshHistory) {
+        this.dispatchEvent({
+          type: 'event',
+          event: 'runtime.history_required',
+          payload: { session_id: sessionId },
+        });
+      }
+    })().finally(() => {
+      if (this.idleReconcileRequests.get(sessionId) === entry) {
+        this.idleReconcileRequests.delete(sessionId);
+      }
     });
+    entry.promise = run;
+    this.idleReconcileRequests.set(sessionId, entry);
+    return run;
   }
 
   private recoverSessionExecution(
@@ -741,6 +798,7 @@ class WebClient {
     for (const timer of this.resumeRetryTimers.values()) window.clearTimeout(timer);
     this.resumeRetryTimers.clear();
     this.resumeRequests.clear();
+    this.idleReconcileRequests.clear();
   }
 
   private resumeExecution(query: RuntimeResumeQuery, retryDelayMs = 0): Promise<RuntimeRecoveryMetadata | undefined> {

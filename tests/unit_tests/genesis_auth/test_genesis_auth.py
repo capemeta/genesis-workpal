@@ -1405,3 +1405,48 @@ def test_sso_launch_forwards_target_path_and_rejects_unsafe_paths(isolated_auth_
             service.request_sso_launch(target_app="genesis-admin", target_path=bad_path)
         assert exc_info.value.code == "INVALID_REQUEST"
         assert exc_info.value.http_status == 400
+
+
+def test_sso_launch_surfaces_unsupported_target_reason_and_message(
+    isolated_auth_env: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = GenesisSessionStore()
+    now = time.time()
+    store.save(
+        GenesisSessionRecord(
+            issuer="http://127.0.0.1:9100/genesis-auth",
+            client_id="genesis-workpal-native",
+            access_token="valid-token",
+            refresh_token="refresh-token",
+            expires_at=now + 3600,
+            obtained_at=now,
+            auth_time=now,
+            user=GenesisUserProfile(sub="user-1", display_name="User 1", tenant_id="tenant-1"),
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/oauth2/web-sso-handoff"):
+            return httpx.Response(
+                400,
+                json={
+                    "error": "unsupported_target",
+                    "error_description": "目标应用未在跨端免登白名单中登记",
+                },
+            )
+        return httpx.Response(404)
+
+    service = GenesisAuthService(store=store, http_client_factory=_make_mock_client_factory(handler))
+    with caplog.at_level("WARNING"):
+        res = service.request_sso_launch(
+            target_app="genesis-portal",
+            fallback_url="http://127.0.0.1:8104/genesis-portal",
+        )
+    assert res["supported"] is False
+    assert res["mode"] == "direct"
+    assert res["reason"] == "unsupported_target"
+    assert res["reauth_required"] is False
+    assert res["launch_url"] == "http://127.0.0.1:8104/genesis-portal"
+    assert "跨端免登白名单" in res["message"]
+    assert any("unsupported_target" in rec.message and "genesis-portal" in rec.message for rec in caplog.records)

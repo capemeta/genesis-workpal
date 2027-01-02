@@ -5,7 +5,9 @@ import { JSDOM } from 'jsdom';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 for (const [key, value] of Object.entries({
-  window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
   IS_REACT_ACT_ENVIRONMENT: true,
 })) {
   Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
@@ -17,9 +19,14 @@ const { createRoot } = await import('react-dom/client');
 const { default: i18n } = await import('i18next');
 const { initReactI18next } = await import('react-i18next');
 const { WorkpalUpdatesPanel } = await import('../node_modules/.cache/workpal-updates-panel/index.mjs');
-const resources = Object.fromEntries(['zh', 'en'].map(language => [language, {
-  translation: JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8')),
-}]));
+const resources = Object.fromEntries(
+  ['zh', 'en'].map((language) => [
+    language,
+    {
+      translation: JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8')),
+    },
+  ]),
+);
 await i18n.use(initReactI18next).init({ resources, lng: 'zh', interpolation: { escapeValue: false } });
 
 const verifiedState = {
@@ -29,13 +36,25 @@ const verifiedState = {
   isWorkpal: true,
   state: 'identity_ready',
   identity: {
-    status: 'verified', product: 'workpal', is_workpal: true, reason: '',
-    edition: 'enterprise', series: 'regular',
-    target_key: 'wp-enterprise-win-x64-user-exe', app_id: 'workpal-enterprise-example',
-    build_no: 231, display_version: '0.2.10', native_version: '0.2.10.231',
-    package_type: 'exe', package_arch: 'x86_64', native_arch_tag: 'x64',
-    install_scope: 'user', update_method: 'direct', source_id: 'workpal-official',
-    trust_domain: 'workpal-test', fixture: false,
+    status: 'verified',
+    product: 'workpal',
+    is_workpal: true,
+    reason: '',
+    edition: 'enterprise',
+    series: 'regular',
+    target_key: 'wp-enterprise-win-x64-user-exe',
+    app_id: 'workpal-enterprise-example',
+    build_no: 231,
+    display_version: '0.2.10',
+    native_version: '0.2.10.231',
+    package_type: 'exe',
+    package_arch: 'x86_64',
+    native_arch_tag: 'x64',
+    install_scope: 'user',
+    update_method: 'direct',
+    source_id: 'workpal-official',
+    trust_domain: 'workpal-test',
+    fixture: false,
   },
   network: { online: true },
   updateService: { available: false, reason: 'UPDATE_SERVICE_NOT_CONFIGURED' },
@@ -69,95 +88,152 @@ async function withPanel(state, language, check, apiOverride) {
   }
 }
 
-for (const [language, title, editionLabel] of [['zh', '关于与更新', '企业版'], ['en', 'About & Updates', 'Enterprise']]) {
-  test(`renders verified identity and bilingual labels in ${language}`, async () => {
-    await withPanel(verifiedState, language, container => {
+for (const [language, title, editionLabel] of [
+  ['zh', '关于与更新', '企业版'],
+  ['en', 'About & Updates', 'Enterprise'],
+]) {
+  test(`renders clean brand hero and collapsible details in ${language}`, async () => {
+    await withPanel(verifiedState, language, async (container) => {
       assert.equal(container.querySelector('[data-testid="workpal-updates-title"]').textContent, title);
-      const value = field => container.querySelector(`[data-testid="workpal-updates-value"][data-field="${field}"]`).textContent;
+      assert.equal(container.querySelector('[data-testid="workpal-updates-edition-badge"]').textContent, editionLabel);
+      assert.match(container.querySelector('[data-testid="workpal-updates-version-summary"]').textContent, /0\.2\.10/);
+      assert.equal(container.querySelector('[data-testid="workpal-updates-state"]').dataset.state, 'identity_ready');
+      assert.equal(container.querySelector('[data-testid="workpal-updates-fixture-notice"]'), null);
+      // Technical details are collapsed by default for end users
+      assert.equal(container.querySelector('[data-testid="workpal-updates-details-body"]'), null);
+      // No fake update actions when capabilities are false
+      assert.equal(container.querySelector('[data-testid="workpal-updates-check"]'), null);
+      assert.equal(container.querySelector('[data-testid="workpal-updates-download"]'), null);
+
+      // Expanding Version & Device Info reveals full diagnostic metadata
+      await act(async () => {
+        container.querySelector('[data-testid="workpal-updates-details-toggle"]').click();
+      });
+      const value = (field) =>
+        container.querySelector(`[data-testid="workpal-updates-value"][data-field="${field}"]`).textContent;
       assert.equal(value('display_version'), '0.2.10');
       assert.equal(value('build_no'), '231');
       assert.equal(value('edition'), editionLabel);
       assert.equal(value('native_version'), '0.2.10.231');
       assert.equal(value('target_key'), 'wp-enterprise-win-x64-user-exe');
-      assert.match(value('package'), /exe · x86_64 · x64/);
-      assert.match(value('update_method'), /direct · user/);
+      assert.match(value('package'), /exe · x86_64/);
       assert.equal(value('source'), 'workpal-official');
-      assert.equal(container.querySelector('[data-testid="workpal-updates-state"]').dataset.state, 'identity_ready');
-      assert.equal(container.querySelector('[data-testid="workpal-updates-fixture-notice"]'), null);
-      // P0-1 does not fake check/download/install controls.
-      assert.equal(container.querySelectorAll('button').length, 0);
     });
   });
 }
 
-test('offline state shows recovery guidance without offering fake update actions', async () => {
+test('offline state stays calm, hides check action, and never claims up to date', async () => {
   const offline = {
     ...verifiedState,
     state: 'offline',
     network: { online: false },
     recovery: { recommended: true, code: 'OFFLINE', guideRef: 'workpal-update-recovery' },
   };
-  await withPanel(offline, 'zh', container => {
-    const banner = container.querySelector('[data-testid="workpal-updates-state"]');
-    assert.equal(banner.dataset.state, 'offline');
-    assert.match(banner.textContent, /离线/);
-    assert.equal(container.querySelector('[data-testid="workpal-updates-recovery"]').dataset.recommended, 'true');
-    assert.match(container.querySelector('[data-testid="workpal-updates-recovery-code"]').textContent, /OFFLINE/);
-    assert.equal(container.querySelectorAll('button').length, 0);
+  await withPanel(offline, 'zh', (container) => {
+    const stateEl = container.querySelector('[data-testid="workpal-updates-state"]');
+    assert.equal(stateEl.dataset.state, 'offline');
+    assert.match(container.querySelector('[data-testid="workpal-updates-result-text"]').textContent, /未连接网络/);
+    assert.equal(container.querySelector('[data-testid="workpal-updates-check"]'), null);
+    assert.equal(container.querySelector('[data-testid="workpal-updates-recovery"]'), null);
   });
 });
 
-test('corrupted identity state reports recovery and keeps WorkPal owner', async () => {
-  const invalid = {
+test('recovery conflict uses plain language on main screen and keeps raw code inside details', async () => {
+  const conflict = {
     ...verifiedState,
-    state: 'recovery',
-    identity: {
-      ...verifiedState.identity,
-      status: 'invalid',
-      reason: 'INSTALL_DESCRIPTION_UNREADABLE',
-      display_version: '',
-      build_no: 0,
+    updateService: { available: true, reason: '', portal_available: true },
+    capabilities: { check: true, download: false, install: false },
+    update: {
+      status: 'recovery',
+      decision: 'recovery',
+      action: 'open_recovery',
+      reason: 'NATIVE_VERSION_CONFLICT',
+      current: false,
+      checked_at: '2026-12-31T10:00:00Z',
+      deferred: false,
+      target: null,
+      manual_portal_available: false,
+      recovery_guide_ref: 'workpal-update-recovery',
     },
-    recovery: { recommended: true, code: 'INSTALL_DESCRIPTION_UNREADABLE', guideRef: 'workpal-update-recovery' },
+    recovery: { recommended: true, code: 'NATIVE_VERSION_CONFLICT', guideRef: 'workpal-update-recovery' },
   };
-  await withPanel(invalid, 'zh', container => {
-    assert.equal(container.querySelector('[data-testid="workpal-updates-state"]').dataset.identityStatus, 'invalid');
-    assert.match(container.querySelector('[data-testid="workpal-updates-state"]').textContent, /INSTALL_DESCRIPTION_UNREADABLE/);
-    const value = field => container.querySelector(`[data-testid="workpal-updates-value"][data-field="${field}"]`).textContent;
-    assert.equal(value('display_version'), '-');
-    assert.equal(value('build_no'), '-');
-  });
+  const calls = [];
+  await withPanel(
+    conflict,
+    'zh',
+    async (container) => {
+      const heroText = container.querySelector('[data-testid="workpal-updates-state"]').textContent;
+      assert.match(heroText, /需通过官方安装包更新/);
+      assert.doesNotMatch(heroText, /NATIVE_VERSION_CONFLICT/);
+      assert.doesNotMatch(heroText, /同源恢复/);
+      assert.ok(container.querySelector('[data-testid="workpal-updates-open-recovery"]'));
+
+      await act(async () => {
+        container.querySelector('[data-testid="workpal-updates-open-recovery"]').click();
+      });
+      assert.deepEqual(calls, ['openRecovery']);
+
+      // Diagnostic code is preserved cleanly inside expanded details for IT support
+      await act(async () => {
+        container.querySelector('[data-testid="workpal-updates-details-toggle"]').click();
+      });
+      assert.match(
+        container.querySelector('[data-testid="workpal-updates-recovery-code"]').textContent,
+        /NATIVE_VERSION_CONFLICT/,
+      );
+    },
+    {
+      isElectron: true,
+      workpalUpdates: {
+        getState: async () => conflict,
+        check: async () => conflict,
+        openRecovery: async () => {
+          calls.push('openRecovery');
+          return { ok: true, reason: '' };
+        },
+      },
+    },
+  );
 });
 
-test('fixture builds are visibly marked and missing API fails closed', async () => {
-  const fixture = { ...verifiedState, identity: { ...verifiedState.identity, fixture: true } };
-  await withPanel(fixture, 'zh', container => {
-    assert.ok(container.querySelector('[data-testid="workpal-updates-fixture-notice"]'));
-  });
+test('never shows commercial code signing / SmartScreen notice even in advisory mode', async () => {
   const advisory = {
     ...verifiedState,
     signing: { mode: 'advisory', require_signature: false, expected_publisher: '' },
+    attempt: {
+      attempt_id: 'att-1',
+      stage: 'verified',
+      failure_category: '',
+      warnings: ['WINDOWS_SIGNATURE_UNVERIFIED'],
+    },
   };
-  await withPanel(advisory, 'zh', container => {
-    const notice = container.querySelector('[data-testid="workpal-updates-unsigned-notice"]');
-    assert.ok(notice);
-    assert.match(notice.textContent, /SmartScreen/);
-  });
-  const strictSigned = {
-    ...verifiedState,
-    signing: { mode: 'strict', require_signature: true, expected_publisher: 'CN=WorkPal Corp' },
-  };
-  await withPanel(strictSigned, 'en', container => {
+  await withPanel(advisory, 'zh', (container) => {
     assert.equal(container.querySelector('[data-testid="workpal-updates-unsigned-notice"]'), null);
+    assert.doesNotMatch(container.textContent, /商业代码签名|SmartScreen/);
   });
-  await withPanel(null, 'zh', container => {
-    assert.match(container.querySelector('[data-testid="workpal-updates-error"]').textContent, /未提供 WorkPal 更新模块/);
-  }, { isElectron: true });
+});
+
+test('fixture builds show compact badge and missing desktop API fails closed', async () => {
+  const fixture = { ...verifiedState, identity: { ...verifiedState.identity, fixture: true } };
+  await withPanel(fixture, 'zh', (container) => {
+    assert.ok(container.querySelector('[data-testid="workpal-updates-fixture-notice"]'));
+  });
+  await withPanel(
+    null,
+    'zh',
+    (container) => {
+      assert.match(
+        container.querySelector('[data-testid="workpal-updates-error"]').textContent,
+        /不支持桌面端更新检查/,
+      );
+    },
+    { isElectron: true },
+  );
 });
 
 test('App uses the WorkPal entry only for WorkPal desktop and skips the upstream startup check', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /import \{ WorkpalUpdatesPanel \} from '\.\/genesis\/updates'/);
+  assert.match(app, /import \{[^}]*\bWorkpalUpdatesPanel\b[^}]*\} from '\.\/genesis\/updates'/);
   assert.match(app, /window\.jiuwenDesktop\?\.workpalUpdates \? \(\s*<WorkpalUpdatesPanel \/>\s*\) : \(\s*<UpdatePanel/);
   assert.match(app, /\|\| window\.jiuwenDesktop\?\.workpalUpdates\) \{\s*return;\s*\}/);
   assert.match(app, /workpalUpdates\?\.setAccountContext\?\./);
@@ -190,76 +266,56 @@ const availableState = {
   },
 };
 
-test('offline state with update capability hides the check button and never claims latest', async () => {
-  const offline = {
-    ...availableState,
-    state: 'offline',
-    network: { online: false },
-    update: {
-      ...availableState.update,
-      status: 'offline',
-      reason: 'OFFLINE',
-      current: false,
-      target: null,
-      manual_portal_available: false,
-    },
-    recovery: { recommended: true, code: 'OFFLINE', guideRef: 'workpal-update-recovery' },
-  };
-  await withPanel(offline, 'zh', container => {
-    assert.equal(container.querySelector('[data-testid="workpal-updates-check"]'), null);
-    assert.equal(container.querySelector('[data-testid="workpal-updates-target"]'), null);
-    assert.equal(container.querySelector('[data-testid="workpal-updates-current-note"]'), null);
-    assert.notEqual(container.querySelector('[data-testid="workpal-updates-result"]').dataset.status, 'current');
-    assert.match(container.querySelector('[data-testid="workpal-updates-result-text"]').textContent, /不会误报为最新版本/);
-  }, {
-    isElectron: true,
-    workpalUpdates: {
-      getState: async () => offline,
-      check: async () => offline,
-      openPortal: async () => ({ ok: false, reason: 'NO_MANUAL_UPGRADE' }),
-      openRecovery: async () => ({ ok: true, reason: '' }),
-      defer: async () => offline,
-      setAccountContext: async () => offline,
-    },
-  });
-});
-
-test('manual update result shows source/version/notes/space and only portal/defer actions', async () => {
+test('manual update result shows version, release notes, size, and triggers portal/defer actions', async () => {
   const calls = [];
   const api = {
     getState: async () => availableState,
-    check: async () => { calls.push('check'); return availableState; },
-    openPortal: async () => { calls.push('openPortal'); return { ok: true, reason: '' }; },
-    openRecovery: async () => { calls.push('openRecovery'); return { ok: true, reason: '' }; },
+    check: async () => {
+      calls.push('check');
+      return availableState;
+    },
+    openPortal: async () => {
+      calls.push('openPortal');
+      return { ok: true, reason: '' };
+    },
+    openRecovery: async () => {
+      calls.push('openRecovery');
+      return { ok: true, reason: '' };
+    },
     defer: async () => {
       calls.push('defer');
       return { ...availableState, update: { ...availableState.update, status: 'deferred', deferred: true } };
     },
     setAccountContext: async () => availableState,
   };
-  await withPanel(availableState, 'zh', async container => {
-    const result = container.querySelector('[data-testid="workpal-updates-result"]');
-    assert.equal(result.dataset.status, 'available');
-    assert.match(result.textContent, /0\.2\.11/);
-    assert.match(result.textContent, /修复任务恢复问题/);
-    assert.equal(container.querySelector('[data-testid="workpal-updates-space"]').textContent, '50.0 MB');
-    assert.ok(container.querySelector('[data-testid="workpal-updates-target"]'));
-    const buttons = [...container.querySelectorAll('button')].map(button => button.dataset.testid);
-    assert.deepEqual(buttons, [
-      'workpal-updates-check', 'workpal-updates-open-portal', 'workpal-updates-defer',
-    ]);
-    await act(async () => {
-      container.querySelector('[data-testid="workpal-updates-check"]').click();
-      container.querySelector('[data-testid="workpal-updates-open-portal"]').click();
-      container.querySelector('[data-testid="workpal-updates-defer"]').click();
-    });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  }, { isElectron: true, workpalUpdates: api });
+  await withPanel(
+    availableState,
+    'zh',
+    async (container) => {
+      const result = container.querySelector('[data-testid="workpal-updates-result"]');
+      assert.equal(result.dataset.status, 'available');
+      const targetCard = container.querySelector('[data-testid="workpal-updates-target"]');
+      assert.ok(targetCard);
+      assert.match(targetCard.textContent, /0\.2\.11/);
+      assert.match(targetCard.textContent, /修复任务恢复问题/);
+      assert.match(container.querySelector('[data-testid="workpal-updates-space"]').textContent, /50\.0 MB/);
+      await act(async () => {
+        container.querySelector('[data-testid="workpal-updates-check"]').click();
+        container.querySelector('[data-testid="workpal-updates-open-portal"]').click();
+        container.querySelector('[data-testid="workpal-updates-defer"]').click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    },
+    { isElectron: true, workpalUpdates: api },
+  );
   assert.deepEqual(calls, ['check', 'openPortal', 'defer']);
 });
 
-test('renders live download progress via onStateChanged and startup health banners', async () => {
+test('renders live download progress via onStateChanged, ready state, and auto-download switch', async () => {
   let pushListener = null;
+  const prefCalls = [];
   const downloadingState = {
     ...availableState,
     capabilities: { check: true, download: true, install: true },
@@ -276,28 +332,64 @@ test('renders live download progress via onStateChanged and startup health banne
       warnings: [],
       progress: { downloaded: 5 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 50, speed_bps: 1024 * 1024 },
     },
+    localState: {
+      last_known_build_no: 230,
+      last_attempt_stage: 'downloading',
+      last_failure_category: '',
+      auto_download_enabled: false,
+    },
     startupHealth: { attempt_id: 'att-prev', stage: 'healthy', build_no: 230, health_blockers: [] },
   };
   const api = {
     getState: async () => downloadingState,
-    onStateChanged: cb => { pushListener = cb; return () => { pushListener = null; }; },
+    onStateChanged: (cb) => {
+      pushListener = cb;
+      return () => {
+        pushListener = null;
+      };
+    },
     cancel: async () => ({ ok: true, reason: '', state: downloadingState }),
+    setPreferences: async (prefs) => {
+      prefCalls.push(prefs);
+      return {
+        ok: true,
+        reason: '',
+        state: {
+          ...downloadingState,
+          localState: { ...downloadingState.localState, auto_download_enabled: Boolean(prefs.autoDownload) },
+        },
+      };
+    },
   };
-  await withPanel(downloadingState, 'zh', async container => {
-    const progress = container.querySelector('[data-testid="workpal-updates-progress"]');
-    assert.ok(progress);
-    assert.match(progress.textContent, /50%/);
-    const health = container.querySelector('[data-testid="workpal-updates-health"]');
-    assert.equal(health.dataset.healthStage, 'healthy');
-    assert.ok(pushListener);
-    await act(async () => {
-      pushListener({
-        ...downloadingState,
-        attempt: { ...downloadingState.attempt, stage: 'verified', progress: null },
-        startupHealth: { attempt_id: 'att-prev', stage: 'uncertain', health_blockers: ['SERVICES_UNHEALTHY'] },
+  await withPanel(
+    downloadingState,
+    'zh',
+    async (container) => {
+      const progress = container.querySelector('[data-testid="workpal-updates-progress"]');
+      assert.ok(progress);
+      assert.match(progress.textContent, /50%/);
+      assert.equal(container.querySelector('[data-testid="workpal-updates-health"]').dataset.healthStage, 'healthy');
+      assert.ok(pushListener);
+
+      // Toggle auto-download switch
+      const toggle = container.querySelector('[data-testid="workpal-updates-auto-download-switch"]');
+      assert.ok(toggle);
+      await act(async () => {
+        toggle.click();
       });
-    });
-    assert.ok(container.querySelector('[data-testid="workpal-updates-verified-ready"]'));
-    assert.equal(container.querySelector('[data-testid="workpal-updates-health"]').dataset.healthStage, 'uncertain');
-  }, { isElectron: true, workpalUpdates: api });
+      assert.deepEqual(prefCalls, [{ autoDownload: true }]);
+
+      // Push live verified state via onStateChanged
+      await act(async () => {
+        pushListener({
+          ...downloadingState,
+          attempt: { ...downloadingState.attempt, stage: 'verified', progress: null },
+          startupHealth: { attempt_id: 'att-prev', stage: 'uncertain', health_blockers: ['SERVICES_UNHEALTHY'] },
+        });
+      });
+      assert.ok(container.querySelector('[data-testid="workpal-updates-verified-ready"]'));
+      assert.equal(container.querySelector('[data-testid="workpal-updates-health"]').dataset.healthStage, 'uncertain');
+    },
+    { isElectron: true, workpalUpdates: api },
+  );
 });

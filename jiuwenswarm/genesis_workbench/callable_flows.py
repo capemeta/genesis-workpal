@@ -7,7 +7,7 @@ Security invariants:
 - Strictly scoped by `(owner_key, authorized read_targets, open tabs)`.
 - Data recipes return a local `dataset_id` (`ds_*`) + schema summary ONLY (zero bulk raw rows into LLM).
 - Write / prefill / cross-system A->B automation flows NEVER mutate pages blindly: they persist a
-  session-scoped confirmation proposal (`wfp_*`) and emit `ui.flow_proposal` for explicit user approval.
+  session-scoped mapping proposal (`wfp_*`) and emit `ui.flow_proposal` for preview only.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ class CallableFlowEntry:
     has_batch_loop: bool = False
     definition_digest: str = ""
     revision: int | None = None
+    activation_id: str | None = None
     menu_path: tuple[str, ...] = ()
     metric_labels: tuple[str, ...] = ()
     deliverables: tuple[str, ...] = ()
@@ -77,7 +78,7 @@ class CallableFlowEntry:
     @property
     def requires_confirmation(self) -> bool:
         return self.kind == "automation_flow" and (
-            self.risk_tier != "readonly" or self.has_batch_loop or bool(self.inputs)
+            self.risk_tier != "readonly" or self.has_batch_loop or (bool(self.inputs) and not self.activation_id)
         )
 
     def to_prompt_dict(self) -> dict[str, Any]:
@@ -98,8 +99,17 @@ class CallableFlowEntry:
                 base["summary"] = list(self.metric_labels)
             base["output"] = "dataset_id (ds_*) + schema + row_count"
         else:
+            if self.activation_id:
+                base["output"] = (
+                    "Verified local text read. Pass flow_id and inputs.match_text from the user's current request. "
+                    "The value must be the entire request or its only quoted text. Ask for it if missing. "
+                    "The text must match the selected field. Returns run_id and status."
+                    if self.inputs else "Verified local text read. Pass only flow_id. Returns run_id and status."
+                )
             base["risk_tier"] = self.risk_tier
             base["requires_confirmation"] = self.requires_confirmation
+            if self.requires_confirmation:
+                base["proposal_actions"] = ["check_mapping"]
             if self.has_batch_loop:
                 base["has_batch_loop"] = True
             if self.inputs:
@@ -188,6 +198,8 @@ def discover_callable_flows(
                         break
                     if draft.get("purpose") != "automation" or draft.get("status") != "draft":
                         continue
+                    if (draft.get("catalog") or {}).get("recording_blocked"):
+                        continue
                     summary = draft.get("summary") if isinstance(draft.get("summary"), dict) else {}
                     draft_id = str(draft.get("draft_id") or "")
                     flow_ref = draft.get("flow_ref") if isinstance(draft.get("flow_ref"), dict) else {}
@@ -198,10 +210,21 @@ def discover_callable_flows(
                     seen_tasks.add(task_id)
                     if summary.get("ai_callable") is False:
                         continue
+                    experience = draft["catalog"].get("experience")
+                    activation = _head["activation_id"] if experience else None
+                    if experience:
+                        from .experience import verify_source
+
+                        try:
+                            verify_source(draft_store, experience)
+                        except WorkbenchError:
+                            continue
+                        if not activation or experience["origin"] not in read_targets[target_app]:
+                            continue
                     inputs, has_batch_loop = _extract_automation_inputs_and_loop(draft)
                     entries.append(
                         CallableFlowEntry(
-                            flow_id=f"flow:{target_app}:{draft_id}",
+                            flow_id=f"flow:{target_app}:{draft_id}" + (f":{activation}" if activation else ""),
                             kind="automation_flow",
                             app_id=target_app,
                             app_name=app_name,
@@ -215,12 +238,40 @@ def discover_callable_flows(
                             has_batch_loop=has_batch_loop,
                             definition_digest=str(flow_ref.get("definition_digest") or ""),
                             revision=(int(flow_ref["revision"]) if flow_ref.get("revision") is not None else None),
+                            activation_id=activation,
                         ),
                     )
             except WorkbenchError:
                 pass
 
     return entries
+
+
+def bind_automation_call(entry: CallableFlowEntry, store: DraftStore, execution, binding: dict, origins: list[str]):
+    """Recheck cached discovery against live grants and the exact publication on every read."""
+    from .experience import projection, verify_source
+    from .task_lifecycle import Lifecycle
+
+    def current() -> dict:
+        scope = execution.draft_binding(entry.app_id, binding["agent_id"], binding["mode"], strict_catalog=True)
+        if scope != binding or scope["owner"] != store.owner or scope["app_id"] != entry.app_id:
+            raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "Application authorization changed")
+        Lifecycle(store, execution).require("design")
+        doc, ref, head = store.load_automation_document(entry.ref_id)
+        experience = projection(doc)
+        if experience:
+            verify_source(store, experience)
+            allowed = (head["active"] == entry.ref_id and bool(entry.activation_id)
+                       and entry.activation_id == head["activation_id"] and experience["origin"] in origins)
+        else:
+            allowed = doc["revision"]["definition"]["policy"].get("ai_callable") is not False
+        if (not allowed or head["current"] != entry.ref_id or ref["task_id"] != entry.task_id
+                or ref["revision"] != entry.revision or ref["definition_digest"] != entry.definition_digest):
+            raise WorkbenchError(409, "WORKBENCH_EXPERIENCE_CHANGED", "Publication changed")
+        return doc
+
+    document = current()
+    return document, lambda: current() == document
 
 
 def format_callable_flows_section(entries: list[CallableFlowEntry]) -> str:
@@ -231,10 +282,12 @@ def format_callable_flows_section(entries: list[CallableFlowEntry]) -> str:
         "## 已沉淀的可调用业务流程（支持单系统复用与跨系统编排）",
         "以下流程由用户在当前已打开的应用中沉淀并允许 AI 调用。遇到匹配或跨系统组合任务时，优先通过 `workbench_invoke_saved_flow` 调用它们，而不是从零摸索页面：",
         "- **数据取数流程（`kind=data_recipe`）**：调用后零幻觉全量采集目标应用数据，直接返回本地 `dataset_id`（`ds_*`）、列名和条数（不向对话暴露明细）。跨系统汇总/对比时，可依次调用系统 A、系统 B 的取数流程拿到 `ds_1`、`ds_2`，再调用 `workbench_query_datasets` / `workbench_analyze_dataset` / `workbench_reconcile_datasets` 及 Word/Excel/PPT 工具完成交付。",
+        "- **已发布的只读经验**：按条目要求传流程号及用户明确提供的核对值。缺少核对值时先询问，禁止从页面反推。只返回运行号和状态。",
         "- **页面操作/录入流程（`kind=automation_flow`）**：",
         "  - 单条录入：传 `flow_id` + `inputs`（键必须使用下方 `inputs[].ref`）；",
         "  - 跨系统 A→B 批量录入：先调用系统 A 取数流程得到 `source_dataset_id`（`ds_*`），再调用系统 B 录入流程并传 `source_dataset_id` + `field_mapping`（格式 `{\"<目标 input ref>\": \"<源数据集列名>\"}`）；",
-        "  - **安全铁律**：含填写/写入的操作流程调用后会生成确认卡片返回 `status=confirmation_required`，此时你必须直接向用户简洁说明准备好的映射与条数，请用户在卡片上点击「试跑前 3 条」或「确认执行」，严禁绕过卡片自行点击提交。",
+        "  - 生成映射提案时返回 `status=preview_only`。只说明字段对应与条数，提示用户在卡片检查映射。"
+        "检查覆盖全部记录，未试跑、未派发。严禁声称已执行或绕过卡片操作页面。",
     ]
     for item in entries[:_MAX_EXPOSED_FLOWS]:
         lines.append(f"- `{json.dumps(item.to_prompt_dict(), ensure_ascii=False)}`")
@@ -251,12 +304,14 @@ def build_proposal_from_dataset(
     inputs: dict[str, Any] | None,
     source_app_name: str = "",
     expected_origin: str = "",
+    agent_id: str = "",
 ) -> dict[str, Any]:
     """Validate inputs or dataset field_mapping and construct a desensitized confirmation proposal."""
     input_by_ref = {item.ref: item for item in entry.inputs}
     clean_mapping: dict[str, str] = {}
     clean_inputs: dict[str, str] = {}
     source_row_count = 0
+    source_digest = None
     sample_preview: list[dict[str, str]] = []
     mode: Literal["single", "batch_from_dataset"] = "single"
 
@@ -276,6 +331,7 @@ def build_proposal_from_dataset(
         if not records:
             raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集为空，无法发起批量录入")
         source_row_count = len(records)
+        source_digest = meta.get("records_sha256")
         catalog = build_field_catalog(records, metadata=meta, max_depth=4, max_fields=120, scan_limit=100)
         available_cols = {item["path"] for item in catalog if isinstance(item.get("path"), str)}
         if not isinstance(field_mapping, dict) or not field_mapping:
@@ -337,6 +393,7 @@ def build_proposal_from_dataset(
     return {
         "proposal_id": proposal_id,
         "owner_key": owner_key,
+        "agent_id": agent_id,
         "flow_id": entry.flow_id,
         "draft_id": entry.ref_id,
         "task_id": entry.task_id,
@@ -355,6 +412,7 @@ def build_proposal_from_dataset(
         "source_dataset_id": source_dataset_id,
         "source_app_name": source_app_name,
         "source_row_count": source_row_count,
+        "source_records_sha256": source_digest,
         "field_mapping": clean_mapping,
         "mapping_display": mapping_display,
         "sample_preview": sample_preview,
@@ -376,6 +434,19 @@ def _read_dotted_value(row: dict[str, Any], path: str) -> Any:
     return cur
 
 
+def _mapped_row(row: dict[str, Any], field_mapping: dict[str, str]) -> dict[str, str]:
+    mapped: dict[str, str] = {}
+    for ref, col in field_mapping.items():
+        value = _read_dotted_value(row, col)
+        if value is None:
+            mapped[ref] = ""
+        elif isinstance(value, bool):
+            mapped[ref] = "true" if value else "false"
+        else:
+            mapped[ref] = str(value).strip()
+    return mapped
+
+
 def extract_mapped_rows_from_dataset(
     session_dir: Path,
     dataset_id: str,
@@ -390,16 +461,7 @@ def extract_mapped_rows_from_dataset(
     for row in records[:cap]:
         if not isinstance(row, dict):
             continue
-        mapped: dict[str, str] = {}
-        for ref, col in field_mapping.items():
-            raw_val = _read_dotted_value(row, col)
-            if raw_val is None:
-                mapped[ref] = ""
-            elif isinstance(raw_val, bool):
-                mapped[ref] = "true" if raw_val else "false"
-            else:
-                mapped[ref] = str(raw_val).strip()
-        out.append(mapped)
+        out.append(_mapped_row(row, field_mapping))
     return out
 
 
@@ -443,9 +505,11 @@ class CallableFlowProposalStore:
 
     @staticmethod
     def public_card_payload(proposal: dict[str, Any]) -> dict[str, Any]:
-        """Return a sanitized frontend-safe confirmation card payload (no raw unmasked inputs)."""
+        """Expose the mapping preview without private inputs or execution authority."""
         return {
             "proposal_id": proposal["proposal_id"],
+            "available_actions": ["check_mapping"],
+            "execution_blocker": "preview_only",
             "flow_id": proposal["flow_id"],
             "draft_id": proposal["draft_id"],
             "task_id": proposal["task_id"],
@@ -489,45 +553,56 @@ def evaluate_proposal_preview(
     flow_ref = (doc.get("revision") or {}).get("flow_ref") if isinstance(doc.get("revision"), dict) else {}
     prop_digest = str(proposal.get("flow_definition_digest") or "").strip()
     doc_digest = str((flow_ref or {}).get("definition_digest") or "").strip()
-    if prop_digest and doc_digest and prop_digest != doc_digest:
+    if prop_digest and prop_digest != doc_digest:
         raise WorkbenchError(
             409,
             "WORKBENCH_PROPOSAL_STALE",
-            "目标流程定义已修订，当前执行提案已失效，请重新生成并确认提案",
+            "目标流程定义已修订，当前映射提案已失效，请重新生成提案",
         )
     prop_rev = proposal.get("flow_revision")
     doc_rev = (flow_ref or {}).get("revision")
-    if prop_rev is not None and doc_rev is not None and int(prop_rev) != int(doc_rev):
+    if prop_rev is not None and prop_rev != doc_rev:
         raise WorkbenchError(
             409,
             "WORKBENCH_PROPOSAL_STALE",
-            "目标流程版本已变更，当前执行提案已失效，请重新生成并确认提案",
+            "目标流程版本已变更，当前映射提案已失效，请重新生成提案",
         )
     required_refs = _required_input_refs_from_doc(doc)
-    mode = str(proposal.get("mode") or "single")
-    mapping_failed_indices: list[int] = []
+    mode = proposal["mode"]
     if mode == "single":
         total = 1
-        scope_rows = 1
-        inputs = proposal.get("inputs") if isinstance(proposal.get("inputs"), dict) else {}
-        if any(not str(inputs.get(ref) or "").strip() for ref in required_refs):
-            mapping_failed_indices.append(1)
-    else:
-        src_ds_id = str(proposal.get("source_dataset_id") or "")
-        field_mapping = proposal.get("field_mapping") if isinstance(proposal.get("field_mapping"), dict) else {}
-        if not src_ds_id:
-            raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集缺失")
-        _, records = load_dataset(session_dir, src_ds_id)
+        rows = (proposal["inputs"],)
+    elif mode == "batch_from_dataset":
+        metadata, records = load_dataset(session_dir, proposal["source_dataset_id"])
         total = len(records)
         if total < 1:
-            raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集中没有可执行的记录")
-        scope_rows = min(total, sample_limit) if execution_mode == "sample_trial" else total
-        mapped_rows = extract_mapped_rows_from_dataset(session_dir, src_ds_id, field_mapping, limit=total)
-        for idx, mapped in enumerate(mapped_rows, 1):
-            if any(ref not in field_mapping or not str(mapped.get(ref) or "").strip() for ref in required_refs):
-                mapping_failed_indices.append(idx)
+            raise WorkbenchError(409, "WORKBENCH_DATASET_EMPTY", "源数据集为空")
+        if total != proposal["source_row_count"] or (
+            proposal.get("source_records_sha256") and proposal["source_records_sha256"] != metadata.get("records_sha256")
+        ):
+            raise WorkbenchError(409, "WORKBENCH_PROPOSAL_STALE", "源记录已变化，请重新生成提案")
+        check_cross_app_write_boundary(
+            source_app_ids=[str(metadata.get("source_app_id") or "")],
+            target_app_id=proposal["app_id"],
+        )
+        rows = (_mapped_row(row, proposal["field_mapping"]) for row in records)
+    else:
+        raise WorkbenchError(400, "INVALID_PROPOSAL_REQUEST", "提案类型无效")
 
-    failed_count = len(mapping_failed_indices)
+    # Row numbers refer to the original dataset. Keep only bounded diagnostics, never field values.
+    failed_count = 0
+    mapping_failed_indices: list[int] = []
+    missing_refs: set[str] = set()
+    for index, values in enumerate(rows, 1):
+        missing = [ref for ref in required_refs if not str(values.get(ref) or "").strip()]
+        if missing:
+            failed_count += 1
+            missing_refs.update(missing)
+            if len(mapping_failed_indices) < 20:
+                mapping_failed_indices.append(index)
+
+    trial_rows = min(total, sample_limit)
+    scope_rows = trial_rows if execution_mode == "sample_trial" else total
     not_started = max(0, total - failed_count)
     summary = {
         "prior_confirmed": 0,
@@ -553,7 +628,15 @@ def evaluate_proposal_preview(
         "succeeded_rows": 0,
         "failed_rows": failed_count,
         "mapping_failed_rows": failed_count,
-        "mapping_failed_indices": mapping_failed_indices[:20],
+        "available_actions": ["check_mapping"],
+        "execution_blocker": "preview_only",
+        "mapping_checked_rows": total,
+        "mapping_valid": failed_count == 0,
+        "proposed_trial_rows": trial_rows,
+        "dispatched_rows": 0,
+        "mapping_failed_indices": mapping_failed_indices,
+        "mapping_indices_truncated": failed_count > len(mapping_failed_indices),
+        "missing_required_refs": [ref for ref in required_refs if ref in missing_refs],
         "not_started": not_started,
         "outcome_summary": summary,
         "waiting_human": False,

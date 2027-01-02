@@ -57,7 +57,7 @@ test('preflight and execute reuse identical parameters with confirm_write_batch,
     dataset_id: 'ds_0123456789abcdef01234567',
     inputs: { dept: 'finance' },
     resume_run_id: 'run_prev1234',
-    resume_from_human: true,
+    checkpoint_id: "human_pause_1",
   };
   const prePayload = buildPreflightPayload(params);
   assert.deepEqual(prePayload, {
@@ -68,7 +68,7 @@ test('preflight and execute reuse identical parameters with confirm_write_batch,
     dataset_id: 'ds_0123456789abcdef01234567',
     inputs: { dept: 'finance' },
     resume_run_id: 'run_prev1234',
-    resume_from_human: true,
+    checkpoint_id: "human_pause_1",
   });
 
   const requestId = createStableRequestId();
@@ -104,7 +104,7 @@ test('preflight and execute reuse identical parameters with confirm_write_batch,
   assert.equal(execPayload.sample_limit, 2);
   assert.equal(execPayload.dataset_id, params.dataset_id);
   assert.equal(execPayload.resume_run_id, 'run_prev1234');
-  assert.equal(execPayload.resume_from_human, true);
+  assert.equal(execPayload.checkpoint_id, "human_pause_1");
   assert.deepEqual(execPayload.inputs, { dept: 'finance' });
 });
 

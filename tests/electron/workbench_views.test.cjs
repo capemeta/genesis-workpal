@@ -15,9 +15,10 @@ const {
 } = require('../../jiuwenswarm/channels/desktop/electron/workbench_views.cjs');
 
 function recordedBatch(script, events, documentId = 'd'.repeat(32)) {
-  const [recording] = JSON.parse(script.slice(script.lastIndexOf('(...[') + 4, -1));
-  return { recording, documentId, seq: events.length, events: events.map((e, i) =>
-    ({ seq: i + 1, control: i + 1, time: e.timestamp, kind: e.kind })) };
+  const [recording] = JSON.parse(script.slice(script.lastIndexOf('(...[') + 4, script.lastIndexOf(', function testAttributes')));
+  const hints = { 1: { tag: 'button', textExact: 'Find' } };
+  return { recording, documentId, hints, seq: events.length, events: events.map((e, i) =>
+    ({ seq: i + 1, control: 1, time: e.timestamp, kind: e.kind })) };
 }
 
 function createElectronMocks() {
@@ -378,7 +379,7 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
       const frame0 = {
         executeJavaScript: async script => {
           this.frame0Calls += 1;
-          if (script.includes('__workpalTeachingV2')) return recordedBatch(script, [{ kind: 'input', timestamp: 100 }]);
+          if (script.includes('__workpalTeachingV3')) return recordedBatch(script, [{ kind: 'input', timestamp: 100 }]);
           if (script.includes('genesis-ai-filled') && script.includes('matchedIds')) {
             return { appliedCount: 1, skipped: [], matchedIds: ['gf-f0-1'], snapshot: [{ fieldId: 'gf-f0-1', prevValue: '' }], submitGuardHighlighted: 0 };
           }
@@ -400,7 +401,7 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
       const frame1 = {
         executeJavaScript: async script => {
           this.frame1Calls += 1;
-          if (script.includes('__workpalTeachingV2')) return recordedBatch(script, [{ kind: 'click', timestamp: 200 }]);
+          if (script.includes('__workpalTeachingV3')) return recordedBatch(script, [{ kind: 'click', timestamp: 200 }]);
           if (script.includes('genesis-ai-filled') && script.includes('matchedIds')) {
             return { appliedCount: 1, skipped: [], matchedIds: ['gf-f1-1'], snapshot: [{ fieldId: 'gf-f1-1', isContentEditable: true, prevValue: '' }], submitGuardHighlighted: 1 };
           }
@@ -419,7 +420,8 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
           return 1;
         },
       };
-      this.webContents.mainFrame = { framesInSubtree: [frame0, frame1] };
+      this.webContents.mainFrame = frame0;
+      frame0.framesInSubtree = [frame0, frame1];
     }
   }
 
@@ -458,15 +460,15 @@ test('workbench views inspect/fill across cross-origin framesInSubtree, capture 
   assert.equal(filled.skipped.length, 0);
   assert.equal(filled.submitGuardHighlighted, 1);
 
-  // Skill recording merges steps chronologically across all frames.
+  // Only main-frame actions are replayable, even when a child has the same control number.
   await wb.startRecording('erp');
   const status = await wb.getRecordingStatus('erp');
   assert.equal(status.recording, true);
-  assert.equal(status.stepCount, 2);
+  assert.equal(status.stepCount, 1);
   const stopped = await wb.stopRecording('erp', status.recordingId);
-  assert.equal(stopped.steps.length, 2);
+  assert.equal(stopped.steps.length, 1);
   assert.equal(stopped.steps[0].kind, 'input');
-  assert.equal(stopped.steps[1].kind, 'click');
+  assert.ok(stopped.gaps.some(gap => gap.reason === 'frame'));
 });
 
 test('Electron mainWindow routes external popups to system browser via shell.openExternal (RFC 8252)', () => {
@@ -665,8 +667,9 @@ test('cross-page recording harvests before will-navigate, autoOpen wakes registe
     constructor(opts) {
       super(opts);
       createdViews.push(this);
+      this.webContents.mainFrame = this.webContents;
       this.webContents.executeJavaScript = async script => {
-        if (script.includes('__workpalTeachingV2')) {
+        if (script.includes('__workpalTeachingV3')) {
           return recordedBatch(script, currentPageSteps, currentPageSteps[0]?.kind === 'input' ? 'c'.repeat(32) : 'b'.repeat(32));
         }
         return true;
@@ -704,6 +707,19 @@ test('cross-page recording harvests before will-navigate, autoOpen wakes registe
   assert.equal(stopped.steps[1].kind, 'input');
   assert.deepEqual(stopped.gaps, [{ after: 1, reason: 'navigation' }]);
   assert.equal(stopped.limitReached, false);
+
+  // Manual reload at the same URL creates a new document. Keep the gap
+  // without turning the native action into a reusable replay capability.
+  currentPageSteps = [{ kind: 'click', label: 'Before', timestamp: 300 }];
+  const manual = await wb.startRecording('crm-app');
+  view.webContents.reload = () => {
+    currentPageSteps = [{ kind: 'input', label: 'After', timestamp: 350 }];
+  };
+  assert.equal(wb.reload('crm-app'), true);
+  const refreshed = await wb.stopRecording('crm-app', manual.recordingId);
+  assert.deepEqual(refreshed.gaps, [{ after: 1, reason: 'navigation' }]);
+  assert.deepEqual(refreshed.steps.map(step => step.kind), ['click', 'input']);
+  assert.doesNotMatch(JSON.stringify(refreshed), /workbench_.*reload|operation_id|observation_id/);
 
   currentPageSteps = Array.from({ length: 241 }, (_, i) => ({
     kind: 'click', label: `Step ${i}`, timestamp: 1000 + i,
@@ -1524,13 +1540,15 @@ test('P5.3 real DOM recording preserves repeated actions, redacts at source and 
     class View extends mocks.FakeWebContentsView {
       constructor(opts) {
         super(opts);
-        this.webContents.mainFrame = { framesInSubtree: page.frames().map(frame => ({
+        const frames = page.frames().map(frame => ({
           executeJavaScript: async script => {
             const result = await frame.evaluate(script);
             batches.push(result);
             return result;
           },
-        })) };
+        }));
+        this.webContents.mainFrame = frames[0];
+        frames[0].framesInSubtree = frames;
       }
     }
     const wb = createWorkbenchViews({ BaseWindow: mocks.FakeBaseWindow, WebContentsView: View,
@@ -1557,12 +1575,13 @@ test('P5.3 real DOM recording preserves repeated actions, redacts at source and 
       await page.frameLocator('iframe').locator('button').click();
       await page.locator('#a').press('Enter');
       const end = await wb.stopRecording('test', recordingId);
-      assert.equal(end.version, 2);
-      assert.deepEqual(end.steps.map(s => s.kind), ['input', 'click', 'click', 'click', 'clear', 'select', 'check', 'click', 'click']);
+      assert.equal(end.version, 3);
+      assert.deepEqual(end.steps.map(s => s.kind), ['input', 'click', 'click', 'click', 'clear', 'select', 'check', 'enter']);
       assert.equal(new Set(end.steps.map(s => s.eventId)).size, end.steps.length);
       assert.equal(end.steps[1].control, end.steps[2].control);
       assert.notEqual(end.steps[1].control, end.steps[3].control);
-      assert.notEqual(end.steps[1].frame, end.steps[7].frame);
+      assert.ok(end.steps.every(s => s.frame_origin === 'main'));
+      assert.ok(end.gaps.some(g => g.reason === 'frame'));
       assert.ok(end.gaps.some(g => g.reason === 'sensitive'));
       assert.doesNotMatch(JSON.stringify([batches, end]), /private-|paused-value/);
       await page.locator('input[type=password],[autocomplete]').evaluateAll(nodes => nodes.forEach(el => el.remove()));
@@ -1571,7 +1590,7 @@ test('P5.3 real DOM recording preserves repeated actions, redacts at source and 
       for (let i = 0; i < 61; i++) await page.keyboard.press('Enter');
       const many = await wb.stopRecording('test', next.recordingId);
       assert.equal(many.steps.length, 61);
-      assert.deepEqual(many.gaps, []);
+      assert.ok(many.gaps.every(g => g.reason === 'unsupported'));
     } finally { wb.close('test'); }
   } finally { await browser.close(); }
 });
@@ -1586,7 +1605,7 @@ test('P5.3 partial batches, duplicate delivery, obsolete document and timeout ca
     if (scenario === 'reject') throw Error('detached private-error');
     return result;
   } };
-  const recorder = createRecorder({ isDestroyed: () => false }, () => [frame], 1);
+  const recorder = createRecorder({ isDestroyed: () => false, mainFrame: frame }, () => [frame], 1);
   await recorder.tick();
   await recorder.tick();
   scenario = 'reject';
@@ -1605,9 +1624,10 @@ test('P5.3 popup, download, close and overlapping tabs cannot grant a recording 
     constructor(opts) {
       super(opts);
       view = this;
+      this.webContents.mainFrame = this.webContents;
       this.webContents.setWindowOpenHandler = handler => { this.popup = handler; };
       this.webContents.executeJavaScript = async code =>
-        code.includes('__workpalTeachingV2') ? recordedBatch(code, []) : true;
+        code.includes('__workpalTeachingV3') ? recordedBatch(code, []) : true;
     }
   }
   const wb = createWorkbenchViews({ BaseWindow: mocks.FakeBaseWindow, WebContentsView: RecordingView,

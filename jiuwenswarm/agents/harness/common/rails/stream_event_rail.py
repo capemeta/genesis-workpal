@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import os
 import re
+import time
 from collections.abc import Mapping
 from typing import Any, List, Optional
 
@@ -395,6 +397,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # and a stale latch would swallow the next round's legitimate call.
         # cleanup_session drops leftovers when the session is destroyed.
         self._emitted_tool_call_ids: set[tuple[str, str]] = set()
+        self._last_saved_context_stamp: dict[str, tuple[Any, ...]] = {}
+        self._last_iteration_save_at: dict[str, float] = {}
+        self._deferred_iteration_stamp: dict[str, tuple[Any, ...]] = {}
         self._symphony_stream_handler = SymphonyToolStreamHandler()
 
     def callback_priority(self, event: AgentCallbackEvent) -> int:
@@ -718,6 +723,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._get_pause_event(sid).set()
         self._conversation_ids.pop(sid, None)
         self._main_sessions.pop(sid, None)
+        last_stamps = getattr(self, "_last_saved_context_stamp", None)
+        if isinstance(last_stamps, dict):
+            last_stamps.pop(sid, None)
+        self._clear_iteration_snapshot_state(sid)
 
     def cleanup_session(
         self, session_id: str = "", *, preserve_tool_call_ids: bool = False,
@@ -741,6 +750,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._conversation_ids.pop(sid, None)
         self._main_sessions.pop(sid, None)
         self._cancelled_tool_results.pop(sid, None)
+        last_stamps = getattr(self, "_last_saved_context_stamp", None)
+        if isinstance(last_stamps, dict):
+            last_stamps.pop(sid, None)
+        self._clear_iteration_snapshot_state(sid)
         # Drop this session's leftover latch entries (interrupted calls that
         # never completed).  Other sessions' entries must stay: shared adapters
         # serve many sessions concurrently.
@@ -867,6 +880,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # before_tool_call) within this invoke can look up per-session state.
         # Sub-agents inherit this from the parent's invoke since they don't
         # fire their own before_invoke (ctx.session is None → early return above).
+        last_stamps = getattr(self, "_last_saved_context_stamp", None)
+        if isinstance(last_stamps, dict):
+            last_stamps.pop(sid, None)
+        self._clear_iteration_snapshot_state(sid)
         ctx.extra[self._SID_KEY] = sid
         try:
             from openjiuwen.core.sys_operation.shell_process_registry import (
@@ -880,9 +897,36 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
+                sid = self._resolve_sid(ctx, ctx.session)
                 await self._project_complete_interruption(ctx)
                 if ctx.inputs.result is not None:
                     await self._save_effective_context(ctx)
+                else:
+                    deferred = getattr(self, "_deferred_iteration_stamp", None)
+                    if isinstance(deferred, dict) and deferred.get(sid) is not None:
+                        await self._save_effective_context(ctx, fsync=False)
+                last_stamps = getattr(self, "_last_saved_context_stamp", None)
+                if isinstance(last_stamps, dict):
+                    last_stamps.pop(sid, None)
+                self._clear_iteration_snapshot_state(sid)
+                from jiuwenswarm.server.runtime.session.session_token_usage import (
+                    flush_session_token_usage_async,
+                )
+
+                build_context = getattr(self._deep_agent, "_build_context", None)
+                flush_ids = {
+                    str(candidate).strip()
+                    for candidate in (sid, getattr(build_context, "session_id", None))
+                    if candidate and str(candidate).strip()
+                }
+                for flush_sid in flush_ids:
+                    try:
+                        await flush_session_token_usage_async(flush_sid)
+                    except Exception:
+                        logger.debug(
+                            "[StreamEventRail] flush_session_token_usage_async failed",
+                            exc_info=True,
+                        )
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
             if token is not None:
@@ -1050,10 +1094,40 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     # before_model_call: pause check + context fix + compression info
     # ------------------------------------------------------------------
 
+    _INTERMEDIATE_SNAPSHOT_INTERVAL_ENV = "JIUWENSWARM_INTERMEDIATE_SNAPSHOT_INTERVAL_SECONDS"
+    _DEFAULT_INTERMEDIATE_SNAPSHOT_INTERVAL_SECONDS = 10.0
+
+    @classmethod
+    def _intermediate_snapshot_interval_seconds(cls) -> float:
+        raw = os.environ.get(cls._INTERMEDIATE_SNAPSHOT_INTERVAL_ENV)
+        if raw is None or not str(raw).strip():
+            return cls._DEFAULT_INTERMEDIATE_SNAPSHOT_INTERVAL_SECONDS
+        try:
+            parsed = float(str(raw).strip())
+        except ValueError:
+            return cls._DEFAULT_INTERMEDIATE_SNAPSHOT_INTERVAL_SECONDS
+        if not math.isfinite(parsed):
+            return cls._DEFAULT_INTERMEDIATE_SNAPSHOT_INTERVAL_SECONDS
+        return max(0.0, parsed)
+
+    def _clear_iteration_snapshot_state(self, sid: str) -> None:
+        last_iter = getattr(self, "_last_iteration_save_at", None)
+        if isinstance(last_iter, dict):
+            last_iter.pop(sid, None)
+        deferred = getattr(self, "_deferred_iteration_stamp", None)
+        if isinstance(deferred, dict):
+            deferred.pop(sid, None)
+
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         sid = self._resolve_sid(ctx, ctx.session)
         await self._wait_for_resume(sid, "before_model_call")
         if self._abort_requested.get(sid, False):
+            deferred = getattr(self, "_deferred_iteration_stamp", None)
+            if isinstance(deferred, dict) and deferred.pop(sid, None) is not None:
+                try:
+                    await self._save_effective_context(ctx, fsync=False)
+                except Exception:  # noqa: BLE001 - best-effort flush before abort
+                    logger.debug("[StreamEventRail] deferred snapshot flush before abort failed", exc_info=True)
             raise asyncio.CancelledError("Agent abort requested")
 
         self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
@@ -1062,23 +1136,205 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
-        await self._save_effective_context(ctx)
+        await self._save_effective_context(ctx, skip_if_unchanged=True)
         await self._emit_llm_call_signal(ctx, "llm_call_start")
 
     async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
         # Native Core fires this only after all tool results have been installed.
-        await self._save_effective_context(ctx)
+        # The first iteration of each invoke always checkpoints immediately so
+        # short runs and unit contracts persist right away; subsequent rapid
+        # iterations within the configured interval coalesce intermediate
+        # 690KB+ SQLite commits while bounding the hard-crash window to
+        # <= interval seconds (and before_model_call / after_invoke still force
+        # durable fsync=True commits on external mutations and invoke end).
+        sid = self._resolve_sid(ctx, ctx.session)
+        interval = self._intermediate_snapshot_interval_seconds()
+        last_iter = getattr(self, "_last_iteration_save_at", None)
+        deferred = getattr(self, "_deferred_iteration_stamp", None)
+        if (
+            interval > 0.0
+            and isinstance(last_iter, dict)
+            and isinstance(deferred, dict)
+            and self._main_sessions.get(sid) is ctx.session
+            and self._deep_agent is not None
+            and ctx.session is not None
+        ):
+            last_saved_at = last_iter.get(sid)
+            if last_saved_at is not None and (time.monotonic() - last_saved_at) < interval:
+                react = getattr(self._deep_agent, "react_agent", None)
+                if react is not None:
+                    cur_stamp = self._effective_context_stamp(ctx, react.context_engine)
+                    if cur_stamp is not None:
+                        deferred[sid] = cur_stamp
+                        return
+        saved = await self._save_effective_context(ctx, fsync=False)
+        if saved:
+            if isinstance(last_iter, dict):
+                last_iter[sid] = time.monotonic()
+            if isinstance(deferred, dict):
+                deferred.pop(sid, None)
 
-    async def _save_effective_context(self, ctx: AgentCallbackContext) -> None:
+    @staticmethod
+    def _effective_context_stamp(
+        ctx: AgentCallbackContext,
+        context_engine: Any,
+    ) -> tuple[Any, ...] | None:
+        """Build a lightweight fingerprint of the effective model context.
+
+        Used only to avoid a redundant back-to-back snapshot when
+        ``before_model_call`` immediately follows ``after_react_iteration``
+        with zero changes to messages, offload handles, recovery cursor, or
+        committed snapshot reference. Returns ``None`` whenever any required
+        state cannot be inspected, failing safe to a full snapshot save.
+        """
+        session = ctx.session
+        if session is None:
+            return None
+        try:
+            session_id = str(session.get_session_id())
+            context = context_engine.get_context(session_id=session_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if context is None:
+            return None
+        try:
+            messages = context.get_messages()
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(messages, list):
+            return None
+        # Fail safe when multiple contexts belong to this session in the pool
+        # so we never skip saving a sibling context that may have mutated, while
+        # remaining unaffected by unrelated concurrent sessions in the same pool.
+        context_pool = getattr(context_engine, "_context_pool", None)
+        if isinstance(context_pool, dict):
+            same_session_count = sum(
+                1
+                for item in context_pool.values()
+                if callable(getattr(item, "session_id", None)) and item.session_id() == session_id
+            )
+            if same_session_count > 1:
+                return None
+        from jiuwenswarm.server.runtime.session.context_snapshot import SNAPSHOT_KEY
+
+        ref = session.get_state(SNAPSHOT_KEY)
+        if not isinstance(ref, dict) or not ref.get("file") or not ref.get("sha256"):
+            return None
+
+        def _content_fp(content: Any) -> Any:
+            if isinstance(content, (str, bytes)):
+                return (type(content).__name__, len(content), hash(content))
+            if isinstance(content, list):
+                parts = []
+                for part in content:
+                    if isinstance(part, dict):
+                        text = part.get("text")
+                        parts.append((
+                            part.get("type"),
+                            len(text) if isinstance(text, str) else None,
+                            hash(text) if isinstance(text, str) else None,
+                            len(part),
+                        ))
+                    elif isinstance(part, str):
+                        parts.append(("str", len(part), hash(part)))
+                    else:
+                        parts.append((type(part).__name__, id(part)))
+                return ("list", tuple(parts))
+            return (type(content).__name__, id(content))
+
+        msg_fp = tuple(
+            (
+                id(msg),
+                type(msg).__name__,
+                _content_fp(getattr(msg, "content", None)),
+                len(getattr(msg, "tool_calls", None) or ()),
+                getattr(msg, "tool_call_id", None),
+                tuple(
+                    (getattr(msg, "metadata", None) or {}).get("jiuwenswarm_request_ids") or ()
+                ),
+            )
+            for msg in messages
+        )
+        covered = getattr(context, "history_recovery_covered", None)
+        cursor = getattr(context, "history_recovery_cursor", None)
+        cursor_key = (
+            (str(cursor.path), cursor.generation, cursor.offset)
+            if cursor is not None
+            else None
+        )
+        voice_cursor = getattr(context, "duplex_history_cursor", None)
+        voice_cursor_key = (
+            (str(voice_cursor.path), voice_cursor.generation, voice_cursor.offset)
+            if voice_cursor is not None
+            else None
+        )
+        voice_ids = getattr(context, "duplex_history_ids", None)
+        offloads = getattr(context, "offload_messages", None)
+        offload_fp = (
+            tuple(
+                sorted(
+                    (str(k), tuple(id(item) for item in v))
+                    for k, v in offloads.items()
+                    if isinstance(v, list)
+                )
+            )
+            if isinstance(offloads, dict)
+            else None
+        )
+        return (
+            id(session),
+            ref.get("file"),
+            ref.get("sha256"),
+            cursor_key,
+            voice_cursor_key,
+            frozenset(voice_ids) if isinstance(voice_ids, (set, frozenset, list, tuple)) else None,
+            frozenset(covered) if isinstance(covered, (set, frozenset, list, tuple)) else None,
+            offload_fp,
+            msg_fp,
+        )
+
+    async def _save_effective_context(
+        self,
+        ctx: AgentCallbackContext,
+        *,
+        skip_if_unchanged: bool = False,
+        fsync: bool = True,
+    ) -> bool:
         sid = self._resolve_sid(ctx, ctx.session)
         if self._main_sessions.get(sid) is not ctx.session or self._deep_agent is None:
-            return
+            return False
         react = getattr(self._deep_agent, "react_agent", None)
         if react is None or ctx.session is None:
-            return
+            return False
+        last_stamps = getattr(self, "_last_saved_context_stamp", None)
+        deferred = getattr(self, "_deferred_iteration_stamp", None)
+        if skip_if_unchanged and isinstance(last_stamps, dict):
+            prev_stamp = last_stamps.get(sid)
+            deferred_stamp = deferred.get(sid) if isinstance(deferred, dict) else None
+            if prev_stamp is not None or deferred_stamp is not None:
+                cur_stamp = self._effective_context_stamp(ctx, react.context_engine)
+                if cur_stamp is not None and (cur_stamp == prev_stamp or cur_stamp == deferred_stamp):
+                    from jiuwenswarm.server.runtime.session.context_snapshot import has_snapshot_hint
+                    from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+                    if await run_history_io(has_snapshot_hint, str(ctx.session.get_session_id())):
+                        return False
+        if isinstance(last_stamps, dict):
+            last_stamps.pop(sid, None)
+        if isinstance(deferred, dict):
+            deferred.pop(sid, None)
         from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
 
-        await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
+        saved = await save_context_snapshot(
+            context_engine=react.context_engine,
+            session=ctx.session,
+            fsync=fsync,
+        )
+        if saved and isinstance(last_stamps, dict):
+            new_stamp = self._effective_context_stamp(ctx, react.context_engine)
+            if new_stamp is not None:
+                last_stamps[sid] = new_stamp
+        return bool(saved)
 
     @staticmethod
     def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:
@@ -1413,9 +1669,15 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if not conv_id:
             return
         if tool_name == "todo_write":
-            # Publish the main agent's task-list snapshot from its workspace.
-            # A resumed or supplemented turn may use a different stream session.
-            await self._emit_todo_updated(session, conv_id)
+            # Publish the main agent's task-list snapshot directly from the
+            # committed tool_write payload when available, avoiding a redundant
+            # todo.json disk read immediately after TodoWriteTool saved it.
+            todos_override = self._extract_todos_from_tool_result(tool_result)
+            await self._emit_todo_updated(
+                session,
+                conv_id,
+                todos_override=todos_override,
+            )
 
     # ------------------------------------------------------------------
     # on_model_exception: attempt context repair
@@ -1691,20 +1953,46 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             logger.debug("tool_update emit failed", exc_info=True)
             return False
 
-    async def _emit_todo_updated(self, session: Session, session_id: str) -> None:
-        """Load the main agent's todo list and push a todo.updated event to the frontend."""
-        todo_tool = self._get_todo_tool()
-        if todo_tool is None:
-            logger.debug("[StreamEventRail] TodoWriteTool not available")
-            return
+    @staticmethod
+    def _extract_todos_from_tool_result(tool_result: Any) -> list[Any] | None:
+        """Extract the authoritative todo list returned by ``TodoWriteTool``."""
+        payload = tool_result
+        if not isinstance(payload, Mapping):
+            data = getattr(tool_result, "data", None)
+            if isinstance(data, Mapping):
+                payload = data
+        if not isinstance(payload, Mapping):
+            return None
+        if payload.get("conflict"):
+            return None
+        todos = payload.get("todos")
+        if isinstance(todos, list):
+            return todos
+        return None
 
-        try:
-            todos_data = await todo_tool.load_todos(session_id)
-        except Exception as exc:
-            logger.debug(
-                "[StreamEventRail] Failed to load todos: %s", exc
-            )
-            return
+    async def _emit_todo_updated(
+        self,
+        session: Session,
+        session_id: str,
+        *,
+        todos_override: list[Any] | None = None,
+    ) -> None:
+        """Load the main agent's todo list and push a todo.updated event to the frontend."""
+        if todos_override is not None:
+            todos_data = todos_override
+        else:
+            todo_tool = self._get_todo_tool()
+            if todo_tool is None:
+                logger.debug("[StreamEventRail] TodoWriteTool not available")
+                return
+
+            try:
+                todos_data = await todo_tool.load_todos(session_id)
+            except Exception as exc:
+                logger.debug(
+                    "[StreamEventRail] Failed to load todos: %s", exc
+                )
+                return
 
         todos = self._format_todos_for_frontend(todos_data)
 

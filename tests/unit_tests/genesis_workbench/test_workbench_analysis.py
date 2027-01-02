@@ -30,10 +30,15 @@ async def test_browser_capture_counts_chart_and_word_share_committed_records(tmp
         read_targets={"orders": ["https://orders.example.test"]},
         emit=lambda event, payload: events.append((event, payload)),
     )
+    from dataclasses import replace
+    from jiuwenswarm.genesis_workbench.collection_state import CollectionState
+
+    denied = replace(collector, collections=CollectionState())
+    capture = next(t for t in build_workbench_host_tools(denied) if t.card.name == "workbench_capture_visible_table")
+    unauthorized = json.loads(await capture.invoke({"target_app_id": "foreign", "dataset_name": "不可访问"}))
+    assert unauthorized["code"] == "TARGET_NOT_AUTHORIZED" and denied.inputs_blocked
     tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
     capture = tools["workbench_capture_visible_table"]
-    unauthorized = json.loads(await capture.invoke({"target_app_id": "foreign", "dataset_name": "不可访问"}))
-    assert unauthorized["code"] == "TARGET_NOT_AUTHORIZED"
     source = json.loads(await capture.invoke({"dataset_name": "当前预约", "required_headers": ["预约时间"]}))
     assert source["total_records"] == 4 and source["pages_fetched"] == 1
     assert calls == [{"required_headers": ["预约时间"]}]

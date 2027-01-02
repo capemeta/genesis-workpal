@@ -159,26 +159,38 @@ function collectSimilarCandidatesDom(request) {
   return { ok: true, candidates: items };
 }
 
-const { intersectStrategyResults } = require('./workbench_element_evidence.cjs');
+const { intersectStrategyResults, testAttributes } = require('./workbench_element_evidence.cjs');
 
 function selectStrategyMatches(strategies, locate, plural = false) {
-  const sets = (Array.isArray(strategies) ? strategies.slice(0, 5) : []).map(strategy => ({
-    strong: ['id', 'test_id', 'attr', 'css_safe', 'role', 'text', 'label'].includes(strategy?.by),
-    ids: locate(strategy),
-  }));
+  const sets = [];
+  for (const strategy of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
+    const ids = locate(strategy);
+    const identity = strategy?.by === 'test_id' ||
+      (strategy?.by === 'attr' && ['data-test', 'data-testid'].includes(strategy.name));
+    if (identity && !ids.length) return [];
+    sets.push({ strong: ['id', 'test_id', 'attr', 'css_safe', 'role', 'text', 'label'].includes(strategy?.by), ids });
+  }
   const result = intersectStrategyResults(sets);
   if (plural && result.status === 'conflict') return [];
   return result.status === 'conflict' ? [...new Set(sets.flatMap(set => set.ids))] : result.ids;
 }
 
 // Inject the scanner explicitly because the isolated world has no module scope.
+function hasFrameChain(value) {
+  return value !== null && typeof value === 'object' && Object.entries(value).some(([key, item]) =>
+    (['frame_chain', 'frameChain'].includes(key) && (!Array.isArray(item) || item.length)) || hasFrameChain(item));
+}
+
 function automationScript(fn, payload) {
-  const scan = payload.withinRow || payload.rowGuard ? scanTablePageDom.toString() : 'undefined';
-  const helpers = intersectStrategyResults.toString() + '\n' + selectStrategyMatches.toString();
+  if (hasFrameChain(payload)) return '({ ok: false, status: "unsupported_frame_chain" })';
+  const hasRowScope = payload.op === 'browser.turn_read_page' || payload.withinRow || payload.rowGuard ||
+    (Array.isArray(payload.fields) && payload.fields.some(field => field?.scope?.withinRow));
+  const scan = hasRowScope ? scanTablePageDom.toString() : 'undefined';
+  const helpers = [intersectStrategyResults, selectStrategyMatches, testAttributes].join('\n');
   return '(() => {' + helpers + ';return (' + fn.toString() + ')(' + JSON.stringify(payload) + ', ' + scan + ');})()';
 }
 
-function scanTablePageDom(request, resolveRow = false) {
+function scanTablePageDom(request, resolveRow = false, allowTurn = false) {
   const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
   const safeCss = sel => {
     if (typeof sel !== 'string') return false;
@@ -244,16 +256,8 @@ function scanTablePageDom(request, resolveRow = false) {
     }
     return [];
   };
-  const locateByStrategies = (root, strategies, plural = false) => {
-    if (typeof selectStrategyMatches === 'function') {
-      return selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el => isVisible(el) && !skipFixedClone(el)), plural);
-    }
-    for (const s of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
-      const found = locateOneStrategy(root, s).filter(el => isVisible(el) && !skipFixedClone(el));
-      if (found.length) return found;
-    }
-    return [];
-  };
+  const locateByStrategies = (root, strategies, plural = false) =>
+    selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el => isVisible(el) && !skipFixedClone(el)), plural);
 
   // Skip fixed-column duplicate clones in ElementUI / AntDesign tables
   const skipFixedClone = el => {
@@ -271,49 +275,113 @@ function scanTablePageDom(request, resolveRow = false) {
   const tableRoot = tables[0];
   const guard = globalThis.__workpalAutomationGuard;
   if (request.guardRequired && !guard?.valid()) return fail('precondition_changed');
-  const tableInstance = guard?.tableId(tableRoot) ?? null;
-  if (resolveRow && (request.tableInstance ?? null) !== tableInstance) return fail('precondition_changed');
-
-  // Build header -> column index map (supports ElementUI split header/body tables)
   const headerMap = new Map();
   const duplicateHeaders = new Set();
-  const findHeaders = () => {
-    const scope = (tableRoot !== document && tableRoot.closest && tableRoot.closest('.el-table,.ant-table,[role="table"],[role="grid"]')) || tableRoot;
-    const headerRow = scope.querySelector('thead tr,[role="row"]:has([role="columnheader"]),tr:has(th)');
-    if (!headerRow) return;
-    const ths = [...headerRow.children].filter(el => el.tagName === 'TH' || el.tagName === 'TD' || el.getAttribute('role') === 'columnheader');
-    ths.forEach((th, idx) => {
-      const label = clean(th.innerText || th.textContent || '');
-      if (headerMap.has(label)) duplicateHeaders.add(label);
-      if (label && !headerMap.has(label)) headerMap.set(label, idx);
-    });
-  };
-  try { findHeaders(); } catch { return fail('scope_missing'); }
   const keyColumnRefs = Array.isArray(request?.keyColumnRefs) ? request.keyColumnRefs : [];
   if (resolveRow && (!keyColumnRefs.length || !Array.isArray(request.expectedKeyParts) ||
       keyColumnRefs.length !== request.expectedKeyParts.length)) return fail('row_key_missing');
 
   const rowStrategies = request?.rowStrategies || [{ by: 'css_safe', selector: 'tbody > tr' }];
-  // Row sets are plural. Conflicting locators must never union rows from different lists.
   const rowNodes = locateByStrategies(tableRoot, rowStrategies, true).filter(el => !skipFixedClone(el));
   const columns = request?.columns || {};
+  const gridSelector = 'table,[role="grid"],[role="table"],[role="treegrid"]';
+  const cellSelector = 'td,th,[role="cell"],[role="gridcell"],[role="rowheader"],[role="columnheader"]';
+  const cellsOf = row => [...row.children].filter(cell => cell.matches(cellSelector));
+  const grid = tableRoot.matches(gridSelector) ? tableRoot : tableRoot.closest(gridSelector);
+  const positive = (el, attr, expected) => {
+    const value = el.getAttribute(attr);
+    return value === null || (/^[1-9]\d*$/.test(value) && Number(value) === expected);
+  };
+  const visible = el => isVisible(el) && !el.closest('[hidden],[aria-hidden="true"],[inert]');
+  const isSelection = cell => Boolean(cell.querySelector('input[type="checkbox"],[role="checkbox"]'));
+  const validateGrid = () => {
+    if (!grid) {
+      // A list may use row-local locators, but never borrow a grid's column positions.
+      if (tableRoot.querySelector(gridSelector) || Object.values(columns).some(c => !c?.strategies?.length)) return null;
+      if (rowNodes.some(row => row.querySelector(gridSelector))) return null;
+      return 'list';
+    }
+    if (grid.querySelector(gridSelector) || grid.hasAttribute('aria-owns')) return null;
+    const native = grid.tagName === 'TABLE';
+    const component = grid.closest('.el-table,.ant-table');
+    const peers = component ? [...component.querySelectorAll(gridSelector)].filter(el => !skipFixedClone(el)) : [grid];
+    if (!peers.includes(grid) || peers.length > 2) return null;
+    // Fixed clones are excluded at table selection. A marked row inside the
+    // primary table can still span later rows, so it cannot be skipped here.
+    const allRows = [...grid.querySelectorAll('tr,[role="row"]')];
+    if (allRows.some(row => skipFixedClone(row) || row.parentElement?.closest('tr,[role="row"]'))) return null;
+    let headers = allRows.filter(row => row.closest('thead') || row.querySelector('[role="columnheader"]'));
+    if (!headers.length && native && allRows[0]?.querySelector('th:not([scope="row"])')) headers = [allRows[0]];
+    if (peers.length === 2) {
+      const peer = peers.find(el => el !== grid);
+      if (headers.length || !native || peer.tagName !== 'TABLE' || peer.querySelector('tbody tr,tfoot tr,table')) return null;
+      headers = [...peer.querySelectorAll('thead tr')];
+      if (headers.length !== 1 || peer.rows.length !== 1) return null;
+    }
+    if (headers.length > 1 || (headers.length && allRows.includes(headers[0]) && allRows[0] !== headers[0])) return null;
+    const header = headers[0];
+    if (header && header.closest('tfoot')) return null;
+    if (header && header.querySelector('th[scope="row"],[role="rowheader"]')) return null;
+    const dataRows = allRows.filter(row => row !== header && !row.closest('tfoot'));
+    const dataSet = new Set(dataRows);
+    if (rowNodes.some(row => !dataSet.has(row))) return null;
+    if (request.readPage && (rowNodes.length !== dataRows.length ||
+        rowNodes.some((row, i) => row !== dataRows[i]) || !header ||
+        grid.closest('[aria-busy=true]') || grid.querySelector('[aria-busy=true]'))) return null;
+    const headerCells = header ? cellsOf(header) : [];
+    const width = headerCells.length || (dataRows.length ? cellsOf(dataRows[0]).length : 0);
+    if ((header && !headerCells.length) || !positive(grid, 'aria-colcount', width) ||
+        !positive(grid, 'aria-rowcount', allRows.length)) return null;
+    const checkRow = (row, index) => {
+      if (!visible(row) || row.hasAttribute('aria-owns') || !positive(row, 'aria-rowindex', index) ||
+          !positive(row, 'aria-colindex', 1) || row.matches('.summary-row,.ant-table-summary,.el-table__row--summary,' +
+            '.ant-table-placeholder,.ant-table-measure-row,.el-table__empty-block,[data-row-type="summary"]')) return false;
+      const cells = cellsOf(row);
+      if (!width || cells.length !== width || cells.length !== row.children.length) return false;
+      return cells.every((cell, col) => {
+        if (!visible(cell) || cell.hasAttribute('aria-owns') || !positive(cell, 'aria-colindex', col + 1) ||
+            !positive(cell, 'aria-rowindex', index) || cell.rowSpan > 1 || cell.colSpan > 1 ||
+            ['rowspan', 'colspan', 'aria-rowspan', 'aria-colspan'].some(attr => !positive(cell, attr, 1))) return false;
+        if (row !== header && cell.matches('[role="columnheader"],th[scope="col"]')) return false;
+        if (row !== header && header && (isSelection(cell) !== isSelection(headerCells[col]))) return false;
+        if (row !== header && header && cell.hasAttribute('data-column-key') &&
+            cell.getAttribute('data-column-key') !== headerCells[col].getAttribute('data-column-key')) return false;
+        if (header && row !== header && cell.hasAttribute('headers') &&
+            (!headerCells[col].id || cell.getAttribute('headers') !== headerCells[col].id)) return false;
+        return true;
+      });
+    };
+    if (header && !checkRow(header, 1)) return null;
+    if (dataRows.some((row, index) => !checkRow(row, index + 1 + Number(Boolean(header))))) return null;
+    const labels = headerCells.map((th, idx) => {
+      const label = clean(th.innerText || th.textContent || '');
+      if (headerMap.has(label)) duplicateHeaders.add(label);
+      if (label && !headerMap.has(label)) headerMap.set(label, idx);
+      return label;
+    });
+    if (Object.values(columns).some(c => c?.by === 'header_match' &&
+        (!headerMap.has(clean(c.header)) || duplicateHeaders.has(clean(c.header))))) return null;
+    return JSON.stringify([native, width, labels, headerCells.map(cell => [
+      cell.id, cell.getAttribute('data-column-key'), isSelection(cell),
+    ])]);
+  };
+  let layout;
+  try { layout = validateGrid(); } catch { layout = null; }
+  const tableInstance = guard?.tableId(tableRoot, layout) ?? null;
+  if (!layout) return fail(resolveRow ? 'precondition_changed' : 'scope_ambiguous');
+  if (resolveRow && (request.tableInstance ?? null) !== tableInstance) return fail('precondition_changed');
   const rows = [];
   const seenKeys = new Set();
   let duplicateKeysDetected = false;
 
   for (let i = 0; i < rowNodes.length; i++) {
     const rowEl = rowNodes[i];
-    const grid = rowEl.closest?.('table,[role="grid"],[role="table"]');
-    if (keyColumnRefs.length && grid && !tableRoot.contains?.(grid) && !grid.contains(tableRoot)) {
-      return fail('scope_ambiguous');
-    }
-    const cellNodes = [...rowEl.children].filter(el => el.tagName === 'TD' || el.tagName === 'TH' || el.getAttribute('role') === 'cell' || el.getAttribute('role') === 'gridcell');
+    const cellNodes = grid ? cellsOf(rowEl) : [];
     const cells = {};
     const cellMissing = [];
     for (const [colRef, spec] of Object.entries(columns)) {
       let cellEl = null;
       if (spec.by === 'header_match') {
-        if (duplicateHeaders.has(clean(spec.header))) return fail('scope_ambiguous');
         const idx = headerMap.get(clean(spec.header));
         if (idx !== undefined && idx < cellNodes.length) cellEl = cellNodes[idx];
       } else if (spec.by === 'col_index' && Number.isInteger(spec.index) && spec.index >= 0 && spec.index < cellNodes.length) {
@@ -349,7 +417,11 @@ function scanTablePageDom(request, resolveRow = false) {
     if (seenKeys.has(rawKey)) duplicateKeysDetected = true;
     seenKeys.add(rawKey);
 
+    // Bind all visible cells, including columns outside the filter, to the guarded action.
+    const rowStamp = request.readPager && !resolveRow && guard?.pagerId
+      ? guard.pagerId(rowEl, rowEl.innerText) : null;
     rows.push({
+      ...(rowStamp ? { rowStamp } : {}),
       domIndex: i,
       rawKey,
       tableInstance,
@@ -412,8 +484,36 @@ function scanTablePageDom(request, resolveRow = false) {
   let nextButtonState = 'missing';
   let candidateCount = 0;
   let nextBtnEl = null;
+  // Navigation is available only through a named control owned by this table.
+  const readMode = request.readPage && request.readPager;
+  if (request.readPage && tableRoot.tagName !== 'TABLE' && readMode) return fail('scope_ambiguous');
   const nextStrategies = request?.nextStrategies || [];
-  if (nextStrategies.length) {
+  if (readMode) {
+    if (!['read_next', 'read_append'].includes(readMode) || !grid?.id || grid !== tableRoot ||
+        document.querySelectorAll('#' + CSS.escape(grid.id)).length !== 1 ||
+        grid.matches('[aria-owns],[data-virtualized=true]') || grid.closest('[data-virtualized=true],.virtual-list')) {
+      return fail('scope_ambiguous');
+    }
+    const label = readMode === 'read_next' ? /^(?:下一页|Next(?: page)?)$/i : /^(?:加载更多|Load more)$/i;
+    const controls = [...document.querySelectorAll('nav button, [role=navigation] button, .pagination button, .pager button')]
+      .filter(button => {
+        const panel = button.closest('nav,[role=navigation],.pagination,.pager');
+        const linked = panel.getAttribute('aria-controls') || panel.getAttribute('data-for-table');
+        return linked === grid.id && label.test(clean(button.innerText)) && isVisible(button);
+      });
+    if (controls.length !== 1) return fail('pager_ambiguous');
+    const button = controls[0];
+    const name = clean(button.getAttribute('aria-label') || button.innerText);
+    if ((button.hasAttribute('role') && button.getAttribute('role') !== 'button') ||
+        (button.hasAttribute('aria-controls') && button.getAttribute('aria-controls') !== grid.id) ||
+        !label.test(name) || button.type !== 'button' || button.form || button.hasAttribute('form') ||
+        button.closest('a,form,[contenteditable]:not([contenteditable=false]),[inert],[aria-hidden=true]') ||
+        button.matches('[formaction],[popovertarget],[command],[aria-haspopup],[download],[formtarget]') ||
+        button.querySelector('a,input,button,select,textarea,[role=button]')) return fail('pager_ambiguous');
+    nextBtnEl = button;
+    candidateCount = 1;
+    nextButtonState = button.matches(':disabled,[aria-disabled=true],.disabled,.is-disabled') ? 'disabled' : 'enabled';
+  } else if (nextStrategies.length) {
     const foundNext = locateByStrategies(document, nextStrategies);
     candidateCount = foundNext.length;
     if (foundNext.length === 1) {
@@ -440,25 +540,88 @@ function scanTablePageDom(request, resolveRow = false) {
       tableScope?.getAttribute?.('aria-busy') === 'true' ||
       tableScope?.querySelector?.('.el-loading-mask,.ant-spin-spinning,[aria-busy="true"]')
     );
-    const pagerRoot = nextBtnEl?.closest?.('.el-pagination,.ant-pagination,[role="navigation"],.pagination') || null;
+    const pagerRoot = nextBtnEl?.closest?.('nav,.el-pagination,.ant-pagination,[role="navigation"],.pagination,.pager') || null;
     if (pagerRoot) {
-      const activeNode = pagerRoot.querySelector?.('.active,.ant-pagination-item-active,[aria-current="page"]');
-      const curNum = activeNode ? parseInt(clean(activeNode.innerText || activeNode.textContent || ''), 10) : NaN;
-      if (Number.isInteger(curNum) && curNum >= 1) pagerCurrent = curNum;
-      const totalNode = pagerRoot.querySelector?.('.el-pagination__total,.ant-pagination-total-text');
-      const totalTxt = totalNode ? clean(totalNode.innerText || totalNode.textContent || '') : '';
-      const totalMatch = totalTxt.match(/(?:共|total)\s*([0-9,]+)/i);
-      if (totalMatch) {
-        const parsedTotal = parseInt(totalMatch[1].replace(/,/g, ''), 10);
-        if (Number.isInteger(parsedTotal) && parsedTotal >= 0) pagerTotalRows = parsedTotal;
+      const panel = pagerRoot.parentElement;
+      const target = tableRoot.closest?.('table,[role="grid"],[role="table"]') || tableRoot;
+      const linked = pagerRoot.getAttribute('data-for-table') || pagerRoot.getAttribute('aria-controls');
+      const tables = [...panel.querySelectorAll('table,[role="grid"],[role="table"]')].filter(el => !skipFixedClone(el));
+      const belongs = linked ? target.id && target.id === linked && document.getElementById(linked) === target
+        : tables.length === 1 && tables[0] === target && !panel.querySelector('[role="list"]');
+      if (!belongs) nextButtonState = 'ambiguous';
+      else {
+        const activeNodes = [...pagerRoot.querySelectorAll('.active,.ant-pagination-item-active,[aria-current="page"]')].filter(isVisible);
+        const numbers = new Set(activeNodes.map(el => clean(el.innerText || el.textContent || '')));
+        const pages = new Set();
+        const totals = new Set();
+        for (const el of pagerRoot.querySelectorAll('span,div,p,.el-pagination__total,.ant-pagination-total-text')) {
+          if (!isVisible(el) || el.closest('button,a,[hidden],[aria-hidden="true"]')) continue;
+          const text = clean(el.innerText || el.textContent || '');
+          const page = text.match(/^(?:共\s*(\d+)\s*页|第\s*(\d+)\s*\/\s*(\d+)\s*页|Page\s+(\d+)\s+of\s+(\d+))(?:[,，\s]+(?:共\s*)?(\d+)\s*(?:条|records|items|results))?$/i);
+          if (page) {
+            if (page[2] || page[4]) numbers.add(page[2] || page[4]);
+            pages.add(Number(page[1] || page[3] || page[5]));
+            if (page[6]) totals.add(Number(page[6]));
+          }
+          const total = text.match(/^(?:共|Total)\s*(\d+|\d{1,3}(?:,\d{3})+)\s*(?:条(?:记录|数据)?|records|items|results)$/i);
+          if (total) totals.add(Number(total[1].replaceAll(',', '')));
+        }
+        const current = [...numbers][0];
+        if (numbers.size === 1 && /^[1-9]\d*$/.test(current) && Number.isSafeInteger(Number(current))) pagerCurrent = Number(current);
+        if (pages.size === 1 && Number.isSafeInteger([...pages][0]) && [...pages][0] > 0) pagerPageCount = [...pages][0];
+        if (totals.size === 1 && Number.isSafeInteger([...totals][0])) pagerTotalRows = [...totals][0];
+        if (pages.size > 1 || totals.size > 1 || numbers.size > 1 ||
+            (pagerPageCount !== null && pagerCurrent > pagerPageCount)) nextButtonState = 'ambiguous';
       }
-      const pageNums = [...(pagerRoot.querySelectorAll?.('.number,.ant-pagination-item,button,a') || [])]
-        .map(el => parseInt(clean(el.innerText || el.textContent || ''), 10))
-        .filter(n => Number.isInteger(n) && n >= 1);
-      if (pageNums.length) pagerPageCount = Math.max(...pageNums);
     }
-  } catch {}
+  } catch {
+    nextButtonState = 'ambiguous';
+  }
 
+  let turn = null;
+  if (readMode) {
+    const nav = nextBtnEl.closest('nav,[role=navigation],.pagination,.pager');
+    const query = nav?.getAttribute('data-query-id') || tableRoot.getAttribute('data-query-id');
+    const total = pagerTotalRows;
+    if (!guard?.valid() || !nav ||
+        (nav.hasAttribute('data-for-table') && nav.getAttribute('data-for-table') !== grid.id) ||
+        !query?.trim() || query.length > 256 ||
+        [nav, tableRoot].some(node => node.hasAttribute('data-query-id') && node.getAttribute('data-query-id') !== query) ||
+        !Number.isSafeInteger(pagerCurrent) || !Number.isSafeInteger(pagerPageCount) ||
+        !Number.isSafeInteger(total) || nextButtonState === 'ambiguous' ||
+        (nav.hasAttribute('aria-controls') && nav.getAttribute('aria-controls') !== grid.id)) return fail('pager_unverified');
+    pagerBusy ||= Boolean(nav.closest('[aria-busy=true]') || nav.querySelector('[aria-busy=true]'));
+    const panel = nav.parentElement;
+    if (panel.querySelectorAll('table,[role="grid"],[role="table"]').length !== 1 || !panel.contains(grid) ||
+        !guard.pagerId || panel.closest('[aria-busy=true]') || panel.matches('[aria-hidden=true]') ||
+        grid.closest('[class*="virtual" i]') || grid.querySelector('[class*="virtual" i]') ||
+        grid.querySelector('tbody input,tbody textarea,tbody select,tbody [contenteditable]')) return fail('scope_ambiguous');
+    const filters = [...panel.querySelectorAll('input,select,textarea,[contenteditable=true],[aria-pressed],[aria-selected]')]
+      .filter(item => !nav.contains(item))
+      .map(item => [item.id, item.name, item.value, item.checked, item.getAttribute('aria-pressed'),
+        item.getAttribute('aria-selected'), item.isContentEditable ? item.textContent : null]);
+    const key = JSON.stringify([layout, query, location.href, readMode, pagerPageCount, total, filters,
+      [...grid.querySelectorAll('th')].map(th => th.getAttribute('aria-sort'))]);
+    const receipt = {
+      scopeId: guard.pagerId(tableRoot, key),
+      pagerId: guard.pagerId(nav, key),
+      turnId: guard.pagerId(nextBtnEl, JSON.stringify([key, pagerCurrent, nextButtonState, rows, location.href])),
+    };
+    if (allowTurn && request.op === 'browser.turn_read_page') {
+      if (request.turnId !== receipt.turnId || request.scopeId !== receipt.scopeId ||
+          request.pagerId !== receipt.pagerId || pagerBusy || nextButtonState !== 'enabled' ||
+          pagerCurrent >= pagerPageCount || rows.length >= total || duplicateKeysDetected ||
+          (globalThis.__workpalMaskControl && globalThis.__workpalMaskControl !== 'none')) return fail('precondition_changed');
+      const rect = nextBtnEl.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !nextBtnEl.contains(hit) || !guard.valid() || !nextBtnEl.isConnected ||
+          guard.sentTurns.has(receipt.turnId)) return fail('precondition_changed');
+      guard.sentTurns.add(receipt.turnId);
+      HTMLElement.prototype.click.call(nextBtnEl);
+      return { ok: true, status: 'turn_sent', turnId: receipt.turnId };
+    }
+    turn = receipt;
+  }
   const queryRef = typeof location !== 'undefined'
     ? String((location.pathname || '') + (location.search || '') + (location.hash || '')) || null
     : null;
@@ -467,10 +630,12 @@ function scanTablePageDom(request, resolveRow = false) {
     ok: true,
     pageUrl: typeof location !== 'undefined' ? String(location.href || '') : '',
     rowCount: rows.length,
+    ...(request.readPage ? { pageId: guard?.pageId?.(tableRoot, layout) } : {}),
     tableInstance,
     rows,
     duplicateKeysDetected,
     nextButtonState,
+    ...(turn ? { turn } : {}),
     pager: {
       current: pagerCurrent,
       pageCount: pagerPageCount,
@@ -658,41 +823,9 @@ async function execAutomationStepDom(request, scan) {
     }
     return [];
   };
-  const isStrongStrategy = (spec) =>
-    Boolean(spec && ['id', 'test_id', 'attr', 'css_safe', 'role', 'text', 'label'].includes(spec.by));
-  const locateByStrategies = (root, strategies, onlyVisible = true, preferUnique = true) => {
-    let candidates = [];
-    if (typeof selectStrategyMatches === 'function') {
-      return selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el =>
-        !skipFixedClone(el) && (onlyVisible ? isVisible(el) : el instanceof Element && el.isConnected)));
-    }
-    let strongMatched = false;
-    for (const strategy of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
-      const raw = locateOneStrategy(root, strategy).filter(el => !skipFixedClone(el));
-      const found = onlyVisible ? raw.filter(isVisible) : raw.filter(el => el instanceof Element && el.isConnected);
-      if (!found.length) continue;
-      if (!preferUnique) return found;
-      const strong = isStrongStrategy(strategy);
-      // A second strategy may disambiguate the original set, but cannot switch objects.
-      // When two strong strategies both match disjoint real nodes, treat as conflict (ambiguous).
-      if (!candidates.length) {
-        candidates = found;
-        strongMatched = strong;
-      } else {
-        const allowed = new Set(candidates);
-        const common = found.filter(el => allowed.has(el));
-        if (!common.length) {
-          if (strong && strongMatched) {
-            return [...new Set([...candidates, ...found])];
-          }
-          continue;
-        }
-        candidates = common;
-        if (strong) strongMatched = true;
-      }
-    }
-    return candidates;
-  };
+  const locateByStrategies = (root, strategies, onlyVisible = true) =>
+    selectStrategyMatches(strategies, s => locateOneStrategy(root, s).filter(el =>
+      !skipFixedClone(el) && (onlyVisible ? isVisible(el) : el instanceof Element && el.isConnected)));
 
   // The scan index is a display hint only. Resolve the live key again after each await.
   const resolveScope = () => {
@@ -717,6 +850,13 @@ async function execAutomationStepDom(request, scan) {
   };
 
   const op = request?.op;
+  if (op === 'browser.turn_read_page') {
+    if (!scan || !request.guardRequired || !request.turnId || request.dryRun !== false ||
+        !request.readPage || !request.readPager || request.expectedOrigin !== location.origin) {
+      return { ok: false, status: 'precondition_changed' };
+    }
+    return scan(request, false, true);
+  }
   const allowedOps = new Set(['element_exists', 'browser.verify_candidate', 'browser.click', 'browser.fill', 'browser.select', 'browser.check', 'browser.wait_for', 'browser.download', 'data.extract_fields']);
   if (!allowedOps.has(op)) {
     return { ok: false, status: 'unsupported_op', durationMs: Date.now() - startedAt };
@@ -912,7 +1052,7 @@ async function execAutomationStepDom(request, scan) {
 
     const rawFields = Array.isArray(request.fields) ? request.fields : [];
     const hasPerFieldScopes = rawFields.some(f => f && f.scope && typeof f.scope === 'object');
-    if (!hasPerFieldScopes && !stepScope.ok) {
+    if (!stepScope.ok && (!hasPerFieldScopes || request.rowGuard || request.withinRow)) {
       return {
         ok: false,
         status: stepScope.status,
@@ -926,7 +1066,17 @@ async function execAutomationStepDom(request, scan) {
       };
     }
 
+    // A failed row binding invalidates the entire read, even if another field is global.
+    for (const field of rawFields) {
+      if (!field?.scope?.withinRow) continue;
+      const scope = resolveFieldScope(field.scope);
+      if (!scope.ok) {
+        return { ok: false, status: scope.status, observed: { dispatch: 'not_dispatched', effect: 'read' } };
+      }
+    }
     const extracted = {};
+    const readTargets = {};
+    const experienceFields = {};
     const missing = [];
     const missingReasons = {};
     for (const field of rawFields) {
@@ -948,6 +1098,24 @@ async function execAutomationStepDom(request, scan) {
         continue;
       }
       const el = found[0];
+      if (request.experienceProbe && field.extract === 'text') {
+        const guard = globalThis.__workpalAutomationGuard;
+        if (request.guardRequired && guard?.valid() && location.origin === request.expectedOrigin &&
+            !location.hash && !location.search && !el.children.length && el.parentElement &&
+            !el.closest('form,button,a,[contenteditable],[inert],[aria-hidden=true],[aria-busy=true],[role=button]') &&
+            !el.matches('input,textarea,select,script,style') && isVisible(el)) {
+          experienceFields[field.alias] = { tag: el.tagName, parent: el.parentElement.tagName,
+            node: guard.pageId(el, 'experience-text') };
+        }
+      }
+      if (field.scope?.withinRow?.readPage) {
+        if (!globalThis.__workpalAutomationGuard?.pageId || !isVisible(el) || el.closest('[aria-busy=true],[aria-hidden=true]')) {
+          missing.push(field.alias);
+          missingReasons[field.alias] = 'missing';
+          continue;
+        }
+        readTargets[field.alias] = globalThis.__workpalAutomationGuard.pageId(el, 'read-field');
+      }
       if (field.extract === 'value') extracted[field.alias] = String(el.value ?? '');
       else if (field.extract === 'attr' && field.attrName) extracted[field.alias] = String(el.getAttribute(field.attrName) ?? '');
       else extracted[field.alias] = clean(el.innerText || el.textContent || '');
@@ -959,6 +1127,8 @@ async function execAutomationStepDom(request, scan) {
         dispatch: 'not_dispatched',
         effect: 'read',
         extracted,
+        ...(Object.keys(readTargets).length ? { readTargets } : {}),
+        ...(request.experienceProbe ? { experience: { path: location.pathname, fields: experienceFields } } : {}),
         missing,
         missingReasons,
         ...(request.actionCorrelationId ? { actionCorrelationId: request.actionCorrelationId } : {}),
@@ -1167,6 +1337,30 @@ async function execAutomationStepDom(request, scan) {
   }
   const el = found[0];
   const fieldAction = ['browser.fill', 'browser.select', 'browser.check'].includes(op);
+  const purchase = request.purchase;
+  const purchaseForm = () => {
+    const form = el.form;
+    if (!request.guardRequired || !globalThis.__workpalAutomationGuard?.valid() ||
+        location.origin !== request.expectedOrigin || location.pathname !== purchase.path ||
+        location.search || location.hash || !form || form.id !== 'purchase' ||
+        form.dataset.organization !== purchase.organization || form.dataset.currency !== 'CNY' ||
+        form.dataset.principal !== purchase.principal || form.dataset.grant !== purchase.grant ||
+        form.closest('[data-autosave],[data-auto-save]') ||
+        form.querySelector('[data-autosave],[data-auto-save],[aria-busy=true]')) return null;
+    const controls = ['#order', '#amount', '#submitOrder', 'input[name="operation_id"]'];
+    if (controls.some(selector => document.querySelectorAll(selector).length !== 1 ||
+        document.querySelector(selector).form !== form)) return null;
+    const hidden = form.querySelector('input[name="operation_id"]');
+    const button = form.querySelector('#submitOrder');
+    if (!hidden || hidden.type !== 'hidden' || hidden.value || hidden.disabled || !button ||
+        button.tagName !== 'BUTTON' || button.type !== 'button' || button.disabled ||
+        form.elements.length !== 4 || form.querySelectorAll('input[type=text],input:not([type])').length !== 2 ||
+        (op === 'browser.click' ? el !== button : op !== 'browser.fill' || !['order','amount'].includes(el.id))) return null;
+    return hidden;
+  };
+  if (purchase && !purchaseForm()) {
+    return { ok: false, status: 'purchase_unverified', observed: { dispatch: 'not_dispatched' } };
+  }
   if (request.dryRun && !request.preflight) {
     return { ok: true, status: 'dry_run_matched', observed: { dispatch: 'not_dispatched', matchCount: 1 }, durationMs: Date.now() - startedAt };
   }
@@ -1276,10 +1470,22 @@ async function execAutomationStepDom(request, scan) {
         return { ok: false, status: 'field_dependency_changed', observed: { dispatch: 'not_dispatched' } };
       }
     }
+    if (purchase) {
+      const hidden = purchaseForm();
+      if (!hidden || !/^[a-f0-9]{32}$/.test(purchase.operation) || request.requiredFields?.length !== 2 ||
+          !request.consumeFields || !stillBound()) {
+        return { ok: false, status: 'purchase_unverified', observed: { dispatch: 'not_dispatched' } };
+      }
+      hidden.value = purchase.operation;
+      if (hidden.value !== purchase.operation) {
+        return { ok: false, status: 'purchase_unverified', observed: { dispatch: 'not_dispatched' } };
+      }
+    }
     dispatchClick(el);
     if (request.consumeFields) fields?.clear();
     const observed = { matchCount: 1, dispatch: 'dispatched' };
     if (request.requiredFields?.length) observed.fieldsVerified = true;
+    if (purchase) observed.purchaseOperation = purchase.operation;
     return { ok: true, status: 'applied', observed, durationMs: Date.now() - startedAt };
   }
 
@@ -1304,7 +1510,8 @@ async function execAutomationStepDom(request, scan) {
     const root = formRoot(el);
     const modal = activeModal?.wrapper;
     const identity = formIdentity(root);
-    const bound = () => stillBound() && activeModal?.wrapper === modal && (authorizedAutosave || !mayPersist()) &&
+    const bound = () => stillBound() && (!purchase || Boolean(purchaseForm())) &&
+      activeModal?.wrapper === modal && (authorizedAutosave || !mayPersist()) &&
       !isDisabledTarget(el) && formRoot(el) === root &&
       formIdentity(root) === identity && !el.matches(':disabled,[readonly],[aria-readonly=true]');
     if (!root || !bound() || !dependenciesValid(root)) return unknown('FIELD_CONTEXT_CHANGED');
@@ -1319,15 +1526,18 @@ async function execAutomationStepDom(request, scan) {
     const tag = el.tagName;
     const optionLabel = opt => clean(opt.label ?? opt.innerText ?? opt.textContent);
     const byCode = rule.optionBy === 'value';
+    if (op === 'browser.select' && request.selectMode &&
+        request.selectMode !== (tag === 'SELECT' ? 'native' : 'custom')) return unknown('OPTION_UNRESOLVED');
     const findOption = options => {
       const hits = options.filter(item => {
-        const value = item.value ?? item.getAttribute('data-value');
-        return (rule.optionBy !== 'label' && value === expected) || (!byCode && optionLabel(item) === expected);
+        const value = item.tagName === 'OPTION' ? item.value : item.getAttribute('data-value');
+        return byCode ? value === expected : optionLabel(item) === expected;
       });
       if (hits.length !== 1) return null;
       const hit = hits[0];
-      const code = hit.value ?? hit.getAttribute('data-value');
-      if (!code || options.filter(o => (o.value ?? o.getAttribute('data-value')) === code).length !== 1 ||
+      const code = hit.tagName === 'OPTION' ? hit.value : hit.getAttribute('data-value');
+      if (!code || !optionLabel(hit) || hit.closest('optgroup:disabled,[aria-disabled=true]') ||
+          options.filter(o => (o.tagName === 'OPTION' ? o.value : o.getAttribute('data-value')) === code).length !== 1 ||
           hit.matches(':disabled,[aria-disabled=true],.is-disabled,.ant-select-item-option-disabled') ||
           (!byCode && options.filter(o => optionLabel(o) === optionLabel(hit)).length > 1)) return null;
       return hit;
@@ -1398,28 +1608,44 @@ async function execAutomationStepDom(request, scan) {
       }
       const option = findOption([...el.options]);
       if (!option) return unknown('OPTION_UNRESOLVED');
+      if (rule.optionBy === 'label' && clean(expected) !== expected) return unknown('OPTION_UNRESOLVED');
       const code = option.value;
       const label = optionLabel(option);
       if (rule.label && label !== rule.label) return unknown('OPTION_CONFLICT');
       verify = () => {
         const current = findOption([...el.options]);
-        return !!current && current.selected && current.value === code && optionLabel(current) === label && el.value === code;
+        return !el.multiple && !el.matches('[aria-busy=true]') && !!current && current.selected && current.value === code && optionLabel(current) === label && el.value === code;
       };
       apply = () => {
+        if (!bound() || option !== findOption([...el.options]) || option.value !== code || optionLabel(option) !== label) return;
         el.value = code;
         change();
       };
     } else {
-      const listId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+      const ownedList = () => {
+        const controls = el.getAttribute('aria-controls');
+        const owns = el.getAttribute('aria-owns');
+        if (controls && owns && controls !== owns) return null;
+        const id = controls || owns;
+        return id && id.length <= 128 && !/\s/.test(id) ? id : null;
+      };
+      const listId = ownedList();
+      if (el.getAttribute('role') !== 'combobox' || (el.tagName === 'BUTTON' && el.type !== 'button')) {
+        return unknown('OPTION_UNBOUND');
+      }
       if (!listId || !byCode || !expected || !el.hasAttribute('data-value') ||
           el.getAttribute('aria-expanded') !== 'false') return unknown('OPTION_UNBOUND');
       const label = () => clean(el.tagName === 'INPUT' ? el.value : el.innerText);
       let chosen = rule.label || null;
-      verify = () => !!chosen && el.getAttribute('data-value') === expected && label() === chosen &&
+      if (el.getAttribute('data-value') === expected && (!chosen || label() !== chosen)) {
+        return unknown('OPTION_READBACK_REQUIRED');
+      }
+      verify = () => ownedList() === listId && !!chosen && el.getAttribute('data-value') === expected && label() === chosen &&
         el.getAttribute('aria-expanded') === 'false';
       apply = async () => {
         const previous = document.getElementById(listId);
-        if (previous && isVisible(previous)) return;
+        if (ownedList() !== listId || (previous && isVisible(previous)) ||
+            !probeClickableHitTest(el).reachable || !bound()) return;
         dispatchClick(el);
         const deadline = Date.now() + 900;
         do {
@@ -1427,19 +1653,25 @@ async function execAutomationStepDom(request, scan) {
           if ((globalThis.__workpalMaskControl || 'none') !== 'none') return;
           if (!bound() || !dependenciesValid(root, plan)) return;
           if (el.getAttribute('aria-expanded') !== 'true') continue;
-          if ((el.getAttribute('aria-controls') || el.getAttribute('aria-owns')) !== listId) return;
+          if (ownedList() !== listId) return;
           const list = document.getElementById(listId);
-          if (!list || !isVisible(list) || list.matches('[aria-busy=true],[aria-multiselectable=true]')) continue;
+          if (!list || !isVisible(list) || !list.matches('[role=listbox]') || list.matches('[aria-busy=true],[aria-multiselectable=true]')) continue;
           if (list.querySelector('[aria-busy=true]') || list.querySelector('[aria-setsize="-1"]')) continue;
           if (document.querySelectorAll('#' + CSS.escape(listId)).length !== 1) return;
-          const options = [...list.querySelectorAll('[role=option],.el-select-dropdown__item,.ant-select-item-option')].filter(isVisible);
-          if (options.some(opt => Number(opt.getAttribute('aria-setsize')) > options.length)) continue;
+          const options = [...list.querySelectorAll('[role=option],.el-select-dropdown__item,.ant-select-item-option')];
+          if (!options.length || options.length > 5000 || options.some(opt =>
+            opt.hasAttribute('aria-setsize') && Number(opt.getAttribute('aria-setsize')) !== options.length)) continue;
           const option = findOption(options);
-          if (!option) continue;
+          if (!option || !isVisible(option)) continue;
           const text = optionLabel(option);
           if (!text || (chosen && chosen !== text)) return;
-          const optHit = probeClickableHitTest(option);
-          if (!optHit.reachable) return;
+          const hit = probeClickableHitTest(option);
+          if (!hit.reachable || !bound() || !dependenciesValid(root, plan) ||
+              ownedList() !== listId || document.getElementById(listId) !== list ||
+              !list.contains(option) || el.getAttribute('aria-expanded') !== 'true' ||
+              list.matches('[aria-busy=true],[aria-multiselectable=true]') || list.querySelector('[aria-busy=true]') ||
+              findOption([...list.querySelectorAll('[role=option],.el-select-dropdown__item,.ant-select-item-option')]) !== option ||
+              optionLabel(option) !== text) return;
           chosen = text;
           dispatchClick(option);
           return;
@@ -1653,6 +1885,9 @@ function observeCandidatesDom(request, scan) {
       const attr = spec.by === 'id' ? 'id' : 'data-testid';
       return [...root.querySelectorAll('[' + attr + '="' + CSS.escape(String(spec.value || '')) + '"]')];
     }
+    if (spec.by === 'attr' && /^(data-[a-z0-9_-]{1,40}|name|type|title|aria-label|placeholder)$/.test(spec.name)) {
+      return [...root.querySelectorAll('[' + spec.name + '="' + CSS.escape(String(spec.value || '')) + '"]')];
+    }
     if (spec.by === 'css_safe' && safeCss(spec.selector)) {
       try { return [...root.querySelectorAll(spec.selector)]; } catch { return []; }
     }
@@ -1664,16 +1899,8 @@ function observeCandidatesDom(request, scan) {
     }
     return [];
   };
-  const locateFirst = (root, strategies) => {
-    if (typeof selectStrategyMatches === 'function') {
-      return selectStrategyMatches(strategies, s => locateOne(root, s).filter(isVisible));
-    }
-    for (const s of (Array.isArray(strategies) ? strategies.slice(0, 5) : [])) {
-      const found = locateOne(root, s).filter(isVisible);
-      if (found.length > 0) return found;
-    }
-    return [];
-  };
+  const locateFirst = (root, strategies) =>
+    selectStrategyMatches(strategies, s => locateOne(root, s).filter(isVisible));
 
   let scopeRoot = document;
   if (request?.rowGuard || request?.unboundScope || (request?.withinStrategies && !request.withinStrategies.length)) {
@@ -1746,9 +1973,9 @@ function observeCandidatesDom(request, scan) {
   const hasExplicitScope = Boolean(request?.withinRow || (Array.isArray(request?.withinStrategies) && request.withinStrategies.length));
   const selector = isExtractMode
     ? (hasExplicitScope
-      ? '[data-testid],[data-field],td,th,span[id],div[id],dd,p,button,a'
-      : '[data-testid],[data-field],button,a,input,textarea,select,[role="button"],[role="link"]')
-    : 'button,a,input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[data-testid],[data-action]';
+      ? '[data-testid],[data-test],[data-field],td,th,span[id],div[id],dd,p,button,a'
+      : '[data-testid],[data-test],[data-field],button,a,input,textarea,select,[role="button"],[role="link"]')
+    : 'button,a,input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[data-testid],[data-test],[data-action]';
   const pool = scopeRoot.querySelectorAll(selector);
   if (pool.length > 400) return { ok: false, status: 'scan_incomplete', candidates: [] };
   const rawNodes = [...pool].filter(el => {
@@ -1776,7 +2003,9 @@ function observeCandidatesDom(request, scan) {
     const searchPool = [textRaw, formLabel, placeholderAttr, ariaLabel, titleAttr].filter(Boolean).join(' ').toLowerCase();
     const lowerText = textRaw.toLowerCase();
     const stableClasses = [...(el.classList || [])].filter(c => !isDynamicToken(c)).slice(0, 4);
-    const testId = clean(el.getAttribute('data-testid') || '');
+    const identity = testAttributes(el);
+    if (!identity) continue;
+    const { testId, dataTest } = identity;
     const idAttr = clean(el.getAttribute('id') || '');
     const dataAction = clean(el.getAttribute('data-action') || '');
     const nameAttr = clean(el.getAttribute('name') || '');
@@ -1796,12 +2025,13 @@ function observeCandidatesDom(request, scan) {
     for (const c of stableClasses) {
       if (hintClasses.has(c.toLowerCase())) score += 12;
     }
-    if (testId) score += 5;
+    if (testId || dataTest) score += 5;
     if (score === 0 && rawNodes.length <= 12) score = 1;
     if (score <= 0) continue;
 
     const strategies = [];
-    if (testId && testId.length <= 120) strategies.push({ by: 'test_id', value: testId });
+    if (testId) strategies.push({ by: 'test_id', value: testId });
+    if (dataTest) strategies.push({ by: 'attr', name: 'data-test', value: dataTest });
     if (idAttr && !isDynamicId(idAttr)) strategies.push({ by: 'id', value: idAttr });
     if (formLabel && formLabel.length <= 80 && strategies.length < 5) {
       strategies.push({ by: 'label', value: formLabel });
@@ -1827,7 +2057,7 @@ function observeCandidatesDom(request, scan) {
 
     const displayLabel = formLabel && placeholderAttr && formLabel !== placeholderAttr
       ? `${formLabel} (${placeholderAttr})`
-      : (textRaw || placeholderAttr || testId || nameAttr || tag);
+      : (textRaw || placeholderAttr || testId || dataTest || nameAttr || tag);
     scored.push({
       el,
       tag,

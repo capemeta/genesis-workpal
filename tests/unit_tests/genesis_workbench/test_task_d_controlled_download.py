@@ -62,6 +62,7 @@ def _make_export_doc(
         "schema_version": 2,
         "kind": "workbench_automation_flow",
         "purpose": "automation",
+        "recording_contract": 2,
         "app_ref": "app_erp",
         "inputs": {},
         "policy": {"risk_tier": "readonly", "max_pages": 1, "max_rows": 100},

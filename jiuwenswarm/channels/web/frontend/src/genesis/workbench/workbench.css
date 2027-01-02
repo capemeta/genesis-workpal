@@ -3023,23 +3023,10 @@
 }
 
 .gwb-ai-approval-card {
-  padding: 10px;
-  border-radius: 9px;
-  border: 1px solid #f59e0b;
-  background: #fffbeb;
-  color: #92400e;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gwb-ai-approval-card__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #b45309;
+  --wp-interaction-line: #f59e0b;
+  --wp-interaction-surface: #fffbeb;
+  --wp-interaction-ink: #92400e;
+  --wp-interaction-accent: #92400e;
 }
 
 .gwb-ai-approval-card__detail {
@@ -10367,6 +10354,18 @@
   gap: 5px;
   font-size: 11.5px;
   color: var(--color-text-secondary);
+}
+
+.gwb-flow-proposal__report {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-surface-card);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .gwb-flow-proposal__actions {

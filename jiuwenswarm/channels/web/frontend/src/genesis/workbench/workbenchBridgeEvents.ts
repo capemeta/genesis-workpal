@@ -5,6 +5,8 @@
  * target views (mounted on the next React render after activeNav switches) never drop payloads.
  */
 
+import type { ProposalStudioTarget } from './workbenchApi';
+
 export const OPEN_ASSISTANTS_WORKBENCH_EVENT = 'workpal:open-assistants-workbench';
 export const OPEN_WORKFLOWS_STUDIO_EVENT = 'workpal:open-workflows-studio';
 export const OPEN_WORKBENCH_APP_EVENT = 'workpal:open-workbench-app';
@@ -16,6 +18,7 @@ export interface OpenAssistantsWorkbenchDetail {
 }
 
 export interface OpenWorkflowsStudioDetail {
+  proposalTarget?: ProposalStudioTarget;
   appId?: string;
   taskId?: string;
 }

@@ -8,7 +8,9 @@ from __future__ import annotations
 _BROWSER_TASK_PROMPT = {
     "cn": (
         "## 浏览器子智能体路由规则（高优先级）\n\n"
-        "- 当用户明确要求使用浏览器，或任务需要打开/跳转真实页面、点击、输入、登录、"
+        "- 当用户显式指定某个当前已安装且可用的技能来完成任务时，优先遵从该技能的说明与工具链，"
+        "不强行改派 `browser_agent`，也不把该技能自身的 CLI 调用视为违规。\n"
+        "- 否则，当用户明确要求使用浏览器，或任务需要打开/跳转真实页面、点击、输入、登录、"
         "购物车操作、截图、检查页面显示内容、读取指定站点搜索结果时，立即调用同步 "
         "`task_tool`，将 `subagent_type` 设为 `\"browser_agent\"`，并在 "
         "`task_description` 中写明完整目标。不要使用 `subagent_spawn` 启动 browser_agent。\n"
@@ -44,16 +46,18 @@ _BROWSER_TASK_PROMPT = {
         "本任务恢复限制，按 resume_denial_reason、deadline 和已有事实解释，不推断整个浏览器服务卡死。\n"
         "模型返回 model_output_incomplete/model_output_empty 表示没有正常收尾；先根据已有来源回答，"
         "确有缺失才在原 deadline 内续跑，不重新执行已 ACK 的动作。\n"
-        "- 不要通过 Bash、代码执行、子进程、Shell 命令或直接启动 Chrome/Edge "
-        "来执行浏览器自动化。\n"
+        "- 除用户显式指定并遵从当前已安装技能自带的工具链外，不要通过 Bash、代码执行、子进程、"
+        "Shell 命令或直接启动 Chrome/Edge 来执行浏览器自动化。\n"
         "- `task_tool` 或 `browser_agent` 不可用时，明确说明不可用，不要改用命令行启动浏览器。"
     ),
     "en": (
-        "## Browser Agent Routing Rules (High Priority)\n- Explicit browser requests or real-page"
+        "## Browser Agent Routing Rules (High Priority)\n- When the user explicitly specifies an "
+        "installed, available skill for the task, honor that skill and its own CLI/tooling first "
+        "instead of overriding it with `browser_agent`.\n- Otherwise, explicit browser requests or real-page"
         " navigation, interaction/login/cart, screenshots/rendered inspection or specified-site "
         "search must use synchronous task_tool(subagent_type=\"browser_agent\") with the complete "
         "objective; never subagent_spawn or browser automation via code/script execution, shell, "
-        "subprocesses or direct Chrome/Edge launches. This "
+        "subprocesses or direct Chrome/Edge launches (outside an explicitly requested installed skill). This "
         "synchronous capability overrides generic delegation authorization/critical-path "
         "restrictions. If unavailable, report that instead of launching a browser by shell.\n- "
         "Preserve user constraints, budgets, dates, strict > comparisons, chosen object and "

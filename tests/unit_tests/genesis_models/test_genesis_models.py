@@ -23,12 +23,14 @@ from jiuwenswarm.genesis_auth.errors import GenesisAuthError
 from jiuwenswarm.genesis_auth.oidc import GenesisAuthService
 from jiuwenswarm.genesis_auth.store import GenesisSessionRecord, GenesisSessionStore, GenesisUserProfile
 from jiuwenswarm.genesis_models.catalog import (
+    DEFAULT_GENESIS_MAX_OUTPUT_TOKENS,
     GENESIS_PLATFORM_MODEL_SOURCE,
     GenesisEnterpriseModel,
     GenesisModelCatalogService,
     build_genesis_model_entry,
     clear_genesis_models_cache,
     is_genesis_model_entry,
+    resolve_genesis_default_max_tokens,
 )
 from jiuwenswarm.genesis_models.proxy import GenesisModelProxy, sanitize_gateway_chat_payload
 from jiuwenswarm.genesis_models.proxy_state import (
@@ -1169,7 +1171,178 @@ def test_usage_proxy_service_and_router_endpoints(
     ]
 
 
+@pytest.mark.parametrize(
+    ("model_type", "context_window", "max_input_tokens", "max_output_tokens", "expected"),
+    [
+        ("chat", 1_048_576, None, 393_216, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS),
+        ("chat", 131_072, None, 65_536, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS),
+        ("chat", 131_072, None, 16_384, 16_384),
+        ("chat", 65_536, None, 8_192, 8_192),
+        ("chat", 65_536, None, 65_536, 16_384),
+        ("chat", 32_768, None, 32_768, 8_192),
+        ("chat", 8_192, None, 4_096, 2_048),
+        ("chat", 2_048, None, 2_048, 1_024),
+        ("chat", 8_192, None, 1_024, 1_024),
+        ("chat", 131_072, 100_000, 65_536, 31_072),
+        ("chat", 131_072, 98_304, 65_536, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS),
+        ("chat", 32_768, 32_768, 16_384, 16_384),
+        ("chat", None, None, 393_216, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS),
+        ("chat", 131_072, None, None, None),
+        ("vision", 131_072, None, 65_536, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS),
+        ("image", 131_072, None, 65_536, None),
+        ("video", 131_072, None, 65_536, None),
+    ],
+)
+def test_resolve_genesis_default_max_tokens_policy(
+    model_type: str,
+    context_window: int | None,
+    max_input_tokens: int | None,
+    max_output_tokens: int | None,
+    expected: int | None,
+) -> None:
+    model = GenesisEnterpriseModel(
+        id="m-policy",
+        display_name="Policy Model",
+        model_type=model_type,
+        context_window=context_window,
+        max_input_tokens=max_input_tokens,
+        max_output_tokens=max_output_tokens,
+    )
+    assert resolve_genesis_default_max_tokens(model) == expected
 
 
+def test_genesis_model_from_dict_rejects_boolean_token_limits() -> None:
+    parsed = GenesisEnterpriseModel.from_dict(
+        {
+            "id": "m-bool",
+            "display_name": "Bool Guard",
+            "context_window": True,
+            "max_input_tokens": True,
+            "max_output_tokens": True,
+        },
+    )
+    assert parsed is not None
+    assert parsed.context_window is None
+    assert parsed.max_input_tokens is None
+    assert parsed.max_output_tokens is None
+    entry = build_genesis_model_entry(
+        parsed,
+        proxy_base_url="http://127.0.0.1:19199/api/genesis/model-proxy/v1",
+        local_proxy_key="k" * 32,
+    )
+    assert "context_window" not in entry["model_config_obj"]
+    assert "max_tokens" not in entry["model_config_obj"]
+
+
+def test_genesis_model_default_max_tokens_propagates_end_to_end_and_allows_explicit_override(
+    isolated_data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent_gateway.common.model_selection import ModelSelection
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+    from jiuwenswarm.server.runtime.agent_adapter.model_factory import build_model_from_entry
+    from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
+
+    parsed = GenesisEnterpriseModel.from_dict(
+        {
+            "id": "0d397ea6-7636-454d-9d7f-7323a68bdcfb",
+            "display_name": "DeepSeek-Flash",
+            "provider_code": "minimax",
+            "provider_name": "MiniMax",
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+            "supports_reasoning": True,
+            "reasoning_mode": "custom",
+        },
+    )
+    assert parsed is not None
+
+    entry = build_genesis_model_entry(
+        parsed,
+        proxy_base_url="http://127.0.0.1:19199/api/genesis/model-proxy/v1",
+        local_proxy_key="secret-local-proxy-key",
+        tenant_name="Acme Corp",
+    )
+    assert entry["model_config_obj"] == {
+        "context_window": 1_048_576,
+        "max_tokens": DEFAULT_GENESIS_MAX_OUTPUT_TOKENS,
+    }
+    assert entry["genesis_meta"]["max_output_tokens"] == 393_216
+
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_models.catalog.list_genesis_model_entries",
+        lambda allow_network=False: [entry],
+    )
+    catalog = ModelCatalog({"models": {"defaults": [], "groups": []}})
+    resolved = ModelSelectionResolver(catalog).resolve(
+        ModelSelection(type="model", id=entry["model_id"]),
+    )
+
+    for model_instance in (
+        build_model_from_selection(resolved),
+        build_model_from_entry(entry["model_client_config"], entry["model_config_obj"]),
+    ):
+        default_params = model_instance._client._build_request_params(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            temperature=None,
+            top_p=None,
+            model=None,
+            stop=None,
+            max_tokens=None,
+            stream=True,
+        )
+        assert default_params["max_tokens"] == DEFAULT_GENESIS_MAX_OUTPUT_TOKENS
+        sanitized = sanitize_gateway_chat_payload(default_params)
+        assert sanitized["max_tokens"] == DEFAULT_GENESIS_MAX_OUTPUT_TOKENS
+
+        override_params = model_instance._client._build_request_params(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            temperature=None,
+            top_p=None,
+            model=None,
+            stop=None,
+            max_tokens=16,
+            stream=False,
+        )
+        assert override_params["max_tokens"] == 16
+
+
+def test_catalog_surfaces_distinct_governance_gate_errors_and_skips_empty_filter(
+    isolated_data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_service = _seed_authenticated_service(isolated_data_dir)
+    filter_calls = {"count": 0}
+
+    def _spy_filter(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        filter_calls["count"] += 1
+        return models
+
+    monkeypatch.setattr("jiuwenswarm.genesis_governance.model_bridge.filter_managed_models", _spy_filter)
+    catalog_service = GenesisModelCatalogService(
+        auth_service=auth_service,
+        http_client_factory=lambda _t: pytest.fail("should not hit model gateway when governance gate blocks"),
+    )
+
+    for gate_code, expected_phrase in (
+        ("GOVERNANCE_REAUTH_REQUIRED", "重新登录"),
+        ("GOVERNANCE_HANDSHAKING", "正在同步"),
+        ("GOVERNANCE_NOTICE_REQUIRED", "告知"),
+        ("GOVERNANCE_UPGRADE_REQUIRED", "升级"),
+    ):
+        monkeypatch.setattr(
+            "jiuwenswarm.genesis_governance.model_bridge.managed_stream_headers",
+            lambda code=gate_code: (True, {}, code),
+        )
+        res = catalog_service.get_catalog(force_refresh=True)
+        assert res["authenticated"] is True
+        assert res["gateway_ready"] is False
+        assert res["models"] == []
+        assert res["error"]["code"] == gate_code
+        assert expected_phrase in res["error"]["message"] or expected_phrase in res["error"]["hint"]
+    assert filter_calls["count"] == 0
 
 

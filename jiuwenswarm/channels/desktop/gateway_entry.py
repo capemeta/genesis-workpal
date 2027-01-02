@@ -43,6 +43,10 @@ def main() -> None:
     configure_isolation_env(env)
     os.environ.update(env)
 
+    from jiuwenswarm.genesis_gateway_patch import install_web_lineage_patch
+
+    install_web_lineage_patch()
+
     from agent_gateway.app_gateway import main as gateway_main
 
     gateway_main()

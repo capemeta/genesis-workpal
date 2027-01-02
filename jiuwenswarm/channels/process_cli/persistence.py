@@ -9,11 +9,16 @@ import asyncio
 
 async def flush_session_writes(*, timeout_seconds: float = 5.0) -> None:
     """Wait for both independent writer barriers within one shutdown window."""
-    from jiuwenswarm.server.runtime.session import session_history, session_metadata
+    from jiuwenswarm.server.runtime.session import (
+        session_history,
+        session_metadata,
+        session_token_usage,
+    )
 
     queues = (
         ("history", session_history.flush_pending_writes),
         ("metadata", session_metadata.flush_pending_writes),
+        ("token_usage", session_token_usage.flush_pending_writes),
     )
     flush_timeout = timeout_seconds - min(0.5, timeout_seconds / 10)
     results = await asyncio.gather(

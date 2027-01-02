@@ -828,3 +828,121 @@ async def test_keycloak_draft_and_records_belong_to_the_authenticated_owner(api)
         assert publisher.calls == 1
     finally:
         await server.close()
+
+
+@pytest.mark.asyncio
+async def test_genesis_private_hub_uses_stable_oidc_scope_across_token_rotation(tmp_path, monkeypatch):
+    root = tmp_path / "resources"
+    root.mkdir()
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Demo skill\n---\nbody\n", encoding="utf-8")
+
+    hub_url = "https://poc.example.internal/api/hub-gateway"
+    uploaded_auths: list[tuple[str, str | None]] = []
+
+    class CapturePublisher:
+        async def publish(self, request, *, auth):
+            uploaded_auths.append((auth.access_token, auth.oauth_provider))
+            return PublishResult(
+                "remote-genesis-id",
+                request.identity,
+                "pending_moderation",
+                request.visibility,
+                False,
+            )
+
+    state = {"session": ("token-v1", "https://poc.example.internal/genesis-auth|tenant-a|user-1")}
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.is_trusted_genesis_hub_url",
+        lambda url: url == hub_url,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.genesis_publish_session",
+        lambda: state["session"],
+    )
+
+    server = AssetPublishAPI(
+        tmp_path / "state",
+        publisher=CapturePublisher(),
+        resolver=lambda kind, local_id: root,
+        hub_url=hub_url,
+    )
+    ref = {"kind": "skill", "local_id": "demo"}
+    try:
+        # 1. Signed in: prepare under token-v1, rotate to token-v2 before commit, then describe/records.
+        draft = await server.call(
+            "prepare",
+            {**ref, "metadata": {"asset_name": "demo", "version": "1.0.0", "description": "Demo"}},
+            gateway_user="desktop-user",
+        )
+        assert draft["can_submit"] is True
+
+        state["session"] = ("token-v2", "https://poc.example.internal/genesis-auth|tenant-a|user-1")
+        operation = await server.call(
+            "commit",
+            {"draft_id": draft["draft_id"], "request_id": "req-genesis-1"},
+            gateway_user="desktop-user",
+        )
+        await server.service.wait_idle()
+        assert uploaded_auths == [("token-v2", "keycloak")]
+
+        described = await server.call("describe", ref, gateway_user="desktop-user")
+        assert described["identity_verified"] is True
+        assert len(described["records"]) == 1
+        assert described["records"][0]["operation_id"] == operation["operation_id"]
+
+        records = await server.call("records", ref, gateway_user="desktop-user")
+        assert records["identity_verified"] is True
+        assert len(records["records"]) == 1
+
+        # 2. Different Genesis user cannot view user-1's records.
+        state["session"] = ("token-other", "https://poc.example.internal/genesis-auth|tenant-a|user-2")
+        other_described = await server.call("describe", ref, gateway_user="desktop-user")
+        assert other_described["identity_verified"] is True
+        assert other_described["records"] == []
+
+        # 3. Signed out in private Genesis Hub: describe keeps local defaults; write/records fail closed.
+        state["session"] = None
+        signed_out = await server.call("describe", ref, gateway_user="desktop-user")
+        assert signed_out["defaults"]["asset_name"] == "demo"
+        assert signed_out["records"] == []
+        assert signed_out["identity_verified"] is False
+        for method in ("records", "prepare", "commit", "status"):
+            with pytest.raises(PublishAPIError, match="AUTH_REQUIRED"):
+                await server.call(
+                    method,
+                    params(**ref, metadata={"asset_name": "demo", "version": "1.0.1", "description": "Demo"}),
+                    gateway_user="desktop-user",
+                )
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
+async def test_untrusted_hub_url_does_not_reuse_genesis_session(tmp_path, monkeypatch):
+    root = tmp_path / "resources"
+    root.mkdir()
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Demo skill\n---\nbody\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.is_trusted_genesis_hub_url",
+        lambda url: False,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.genesis_platform_hub.genesis_publish_session",
+        lambda: pytest.fail("Untrusted Hub URL must never read Genesis OIDC session"),
+    )
+
+    server = AssetPublishAPI(
+        tmp_path / "state",
+        publisher=Publisher(),
+        resolver=lambda kind, local_id: root,
+        hub_url="https://untrusted.example.com",
+    )
+    try:
+        described = await server.call("describe", {"kind": "skill", "local_id": "demo"}, gateway_user="u")
+        assert described["records"] == []
+        assert described["identity_verified"] is False
+        with pytest.raises(PublishAPIError, match="AUTH_REQUIRED"):
+            await server.call("records", {"kind": "skill", "local_id": "demo"}, gateway_user="u")
+    finally:
+        await server.close()

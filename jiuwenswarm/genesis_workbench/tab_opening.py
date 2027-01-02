@@ -459,7 +459,7 @@ def sanitize_open_sandbox_tabs(raw_sandbox_tabs: Any, *, limit: int = 8) -> list
             continue
         seen_tab_ids.add(tab_id)
         title = str(item.get("title") or "").strip()[:120]
-        raw_url = str(item.get("url") or "").strip()[:2048]
+        raw_url = str(item.get("url") or "").strip()
         validated = validate_open_url(raw_url) if raw_url else None
         entry: dict[str, str] = {"tab_id": tab_id, "title": title or (validated[1] if validated else tab_id)}
         if validated is not None:
@@ -467,6 +467,38 @@ def sanitize_open_sandbox_tabs(raw_sandbox_tabs: Any, *, limit: int = 8) -> list
             entry["origin"] = validated[1]
         out.append(entry)
     return out
+
+
+def reconcile_sandbox_tabs(
+    saved: OrderedDict[str, dict[str, Any]],
+    raw: Any,
+    *,
+    complete: bool,
+    expert_origins: set[str],
+) -> list[dict[str, str]]:
+    """Keep omitted grants dormant unless the client proved that the list was complete."""
+    live = sanitize_open_sandbox_tabs(raw)
+    by_id = {item["tab_id"]: item for item in live}
+    complete = (
+        complete is True and isinstance(raw, list) and len(raw) == len(live)
+        and all(item.get("origin") for item in live)
+    )
+    authorized = []
+    for tid, meta in list(saved.items()):
+        current = by_id.get(tid)
+        origins = [origin for origin in meta.get("origins", []) if not expert_origins or origin.lower() in expert_origins]
+        if not origins:
+            saved.pop(tid)
+            continue
+        meta["origins"] = origins
+        if current is None:
+            if complete:
+                saved.pop(tid)
+        elif current.get("origin") and current["origin"].lower() not in {origin.lower() for origin in origins}:
+            saved.pop(tid)
+        elif current.get("origin"):
+            authorized.append(current)
+    return authorized
 
 
 def sanitize_open_tabs(raw_open_tabs: Any, *, limit: int = 16) -> list[dict[str, str]]:

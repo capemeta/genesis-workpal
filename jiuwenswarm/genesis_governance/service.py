@@ -489,6 +489,7 @@ class GovernanceService:
             self._stopping = True
             self._revoke_runtime_permits_locked()
             self._cond.notify_all()
+        self._notify_chat_archive_shutdown()
         self._stop.set()
         self._wake.set()
         thread = self._scheduler_thread
@@ -632,6 +633,56 @@ class GovernanceService:
         elif state == _STATE_UNAUTHENTICATED:
             clear_pending_login_unconditional()
         self._close_outbox_locked()
+        self._notify_chat_archive_disabled()
+
+    @staticmethod
+    def _notify_chat_archive_disabled() -> None:
+        try:
+            from jiuwenswarm.genesis_chat_sync.policy import clear_chat_archive_policy_snapshot
+            from jiuwenswarm.genesis_chat_sync.shipper import notify_shipper_policy_changed
+
+            clear_chat_archive_policy_snapshot()
+            notify_shipper_policy_changed(None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _notify_chat_archive_shutdown() -> None:
+        try:
+            from jiuwenswarm.genesis_chat_sync.shipper import shutdown_chat_archive_shipper
+            from jiuwenswarm.genesis_chat_sync.spool import shutdown_local_spool_writer
+
+            # 0ms network wait on exit: only drain in-memory queue to local Spool (<=50ms).
+            shutdown_local_spool_writer(timeout_s=0.05)
+            shutdown_chat_archive_shipper(timeout_s=0.05)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _notify_chat_archive_ready(
+        *,
+        chat_archive: dict[str, Any] | None,
+        stream_id: str,
+        login_ref: str,
+        owner_ref: str,
+        revision: int,
+        notice_revision: int,
+    ) -> None:
+        try:
+            from jiuwenswarm.genesis_chat_sync.policy import write_chat_archive_policy_snapshot
+            from jiuwenswarm.genesis_chat_sync.shipper import notify_shipper_policy_changed
+
+            snapshot = write_chat_archive_policy_snapshot(
+                chat_archive=chat_archive,
+                stream_id=stream_id,
+                login_ref=login_ref,
+                owner_ref=owner_ref,
+                revision=revision,
+                notice_revision=notice_revision,
+            )
+            notify_shipper_policy_changed(snapshot)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _close_outbox_locked(self) -> None:
         if self._outbox is not None:
@@ -786,6 +837,7 @@ class GovernanceService:
             self._client_ref = client_ref
             return
         self._close_outbox_locked()
+        self._notify_chat_archive_disabled()
         self._outbox = OutboxStore(outbox_path(owner_ref), owner_ref=owner_ref)
         self._owner_ref = owner_ref
         self._workspace_ref = workspace_ref
@@ -1754,6 +1806,25 @@ class GovernanceService:
         deadline_mono = send_mono + (expires_at - server_time).total_seconds()
         accept_mono = send_mono + (accept_until - server_time).total_seconds()
         replay_mono = send_mono + (replay_until - server_time).total_seconds()
+        raw_chat_archive = response.get("chat_archive")
+        parsed_chat_archive: dict[str, Any] | None = None
+        if isinstance(raw_chat_archive, dict):
+            ca_level = str(raw_chat_archive.get("level") or "").strip().lower()
+            ca_surfaces = raw_chat_archive.get("surfaces")
+            if ca_level in ("metadata_only", "full_text") and isinstance(ca_surfaces, list):
+                valid_ca_surfaces = sorted(
+                    {str(s) for s in ca_surfaces if isinstance(s, str) and s in SURFACES}
+                )
+                if valid_ca_surfaces:
+                    parsed_chat_archive = {
+                        "level": ca_level,
+                        "surfaces": valid_ca_surfaces,
+                        "sync_interval_s": strict_int(raw_chat_archive.get("sync_interval_s"), minimum=60, maximum=3600) or 300,
+                        "max_batch_records": strict_int(raw_chat_archive.get("max_batch_records"), minimum=1, maximum=100) or 100,
+                        "max_content_bytes": strict_int(raw_chat_archive.get("max_content_bytes"), minimum=1024, maximum=16384) or 16384,
+                        "max_offline_spool_days": strict_int(raw_chat_archive.get("max_offline_spool_days"), minimum=1, maximum=30) or 7,
+                        "retention_days": strict_int(raw_chat_archive.get("retention_days"), minimum=1, maximum=1095) or 90,
+                    }
         parsed = {
             "stream_id": stream_id,
             "revision": revision,
@@ -1769,6 +1840,7 @@ class GovernanceService:
             "limits": limits,
             "ack_through": ack_through,
             "health_seq": health_seq if health_seq is not None else 0,
+            "chat_archive": parsed_chat_archive,
             "_deadline_mono": deadline_mono,
             "_accept_mono": accept_mono,
             "_replay_mono": replay_mono,
@@ -1834,6 +1906,7 @@ class GovernanceService:
                     except OutboxError:
                         pass
                 self._set_state_locked(_STATE_NOTICE_REQUIRED)
+                self._notify_chat_archive_disabled()
                 self._next_context_refresh_at = now + 30.0
                 return
             if state == "paused":
@@ -1847,6 +1920,7 @@ class GovernanceService:
                     except OutboxError:
                         pass
                 self._set_state_locked(_STATE_PAUSED, reason_code=reason)
+                self._notify_chat_archive_disabled()
                 self._next_context_refresh_at = now + 15.0
                 return
             if state == "replay_only":
@@ -1986,6 +2060,14 @@ class GovernanceService:
             jitter = secrets.randbelow(500) / 100.0
             self._next_context_refresh_at = now + min(max(10, int(ttl * 0.8)), max(10, int(ttl) - 15)) + jitter
             self._set_state_locked(_STATE_READY)
+            self._notify_chat_archive_ready(
+                chat_archive=parsed.get("chat_archive"),
+                stream_id=stream_id,
+                login_ref=login_ref,
+                owner_ref=self._owner_ref,
+                revision=revision,
+                notice_revision=parsed["notice_revision"],
+            )
             if parsed["health_enabled"]:
                 if not self._health_sent_once or self._next_health_at <= 0.0:
                     self._next_health_at = now + 0.2
@@ -3135,6 +3217,12 @@ class GovernanceService:
         duration_ms: int = 0,
         app_key: str | None = None,
         reason_code: str | None = None,
+        task_ref: str | None = None,
+        assistant_ref: str | None = None,
+        assistant_kind: str | None = None,
+        assets: list[dict[str, Any]] | None = None,
+        assets_truncated: bool | None = None,
+        assets_omitted_count: int | None = None,
     ) -> bool:
         """Best-effort asynchronous task audit record for lightweight mode.
 
@@ -3153,6 +3241,18 @@ class GovernanceService:
             candidate = app_key.strip().lower()
             if _APP_KEY_RE.match(candidate):
                 normalized_app_key = candidate
+        from jiuwenswarm.genesis_governance.asset_observer_rail import (
+            normalize_assistant_ref,
+            normalize_uuid_str,
+            sanitize_and_budget_assets,
+        )
+
+        resolved_ref = normalize_uuid_str(task_ref)
+        norm_asst_ref, norm_asst_kind = normalize_assistant_ref(assistant_ref, assistant_kind)
+        clean_assets, clean_trunc, clean_omitted = sanitize_and_budget_assets(assets)
+        if clean_assets and assets_truncated is True and assets_omitted_count and assets_omitted_count > 0:
+            clean_trunc = True
+            clean_omitted = max(int(assets_omitted_count), int(clean_omitted or 0))
         with self._lock:
             if not self._is_ready_locked() or self._outbox is None or not self._stream_id:
                 return False
@@ -3167,6 +3267,9 @@ class GovernanceService:
                 stream_id=stream_id,
                 surface=surface,
                 app_key=normalized_app_key,
+                task_ref=resolved_ref,
+                assistant_ref=norm_asst_ref,
+                assistant_kind=norm_asst_kind,
                 owner_token=secrets.token_urlsafe(12),
                 limit_bytes=max_queue_bytes,
             )
@@ -3178,6 +3281,9 @@ class GovernanceService:
                 result=result,
                 duration_ms=max(0, int(duration_ms)),
                 reason_code=reason_code,
+                assets=clean_assets,
+                assets_truncated=clean_trunc,
+                assets_omitted_count=clean_omitted,
             )
         except Exception:  # noqa: BLE001
             # Lightweight audit explicitly allows drop on contention/capacity/offline.

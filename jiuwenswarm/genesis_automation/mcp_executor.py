@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 from jiuwenswarm.agents.harness.common.electron_sideview import (
     FORCE_MANAGED_ENV,
+    electron_spawn_host_stale,
     load_electron_browser_endpoints,
 )
 
@@ -60,7 +61,10 @@ def resolve_workbench_browser_launch(
         # Task Space browser driver or resolver, which may be managed/extension
         # and cannot lease these WebContents. Use the Electron-owned endpoints.
         if env.get("JIUWENSWARM_ELECTRON", "").strip() == "1":
-            # Electron-spawned services receive authoritative endpoints directly.
+            # Electron-spawned services receive authoritative endpoints directly,
+            # unless the spawning Electron host has exited (e.g. a resident Worker
+            # reattached by a newer Electron instance): refresh from the live
+            # discovery file while keeping non-endpoint env like diagnostic log.
             command = env.get("PLAYWRIGHT_MCP_COMMAND", "").strip()
             try:
                 args = json.loads(env.get("PLAYWRIGHT_MCP_ARGS") or "[]")
@@ -69,6 +73,20 @@ def resolve_workbench_browser_launch(
                 args, direct_env = [], {}
             if isinstance(direct_env, dict):
                 env.update({str(key): str(value) for key, value in direct_env.items()})
+            if electron_spawn_host_stale(env):
+                discovered = load_electron_browser_endpoints(
+                    require_opt_in=False,
+                    ignore_driver_mode=True,
+                )
+                if not discovered:
+                    return None
+                command = str(discovered.get("mcp_command") or "").strip()
+                args = discovered.get("mcp_args")
+                discovered_env = discovered.get("env_json")
+                if isinstance(discovered_env, dict):
+                    env.update({str(key): str(value) for key, value in discovered_env.items()})
+                env["PLAYWRIGHT_MCP_CDP_ENDPOINT"] = str(discovered.get("cdp_endpoint") or "")
+                env["PLAYWRIGHT_MCP_TARGET_RESOLVER"] = str(discovered.get("target_resolver") or "")
             if not env.get("PLAYWRIGHT_MCP_CDP_ENDPOINT", "").strip() or not env.get(
                 "PLAYWRIGHT_MCP_TARGET_RESOLVER", "",
             ).strip():

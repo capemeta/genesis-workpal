@@ -27,7 +27,8 @@ from jiuwenswarm.genesis_workbench.measurement import (
 
 
 if TYPE_CHECKING:
-    from jiuwenswarm.genesis_workbench.task_planning import TaskIntent
+    from jiuwenswarm.genesis_workbench.task_planning import TaskIntent, TabReadPlan
+    from .collection_state import ReadTask
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,22 @@ class TurnEvidence:
     fill_plan_count: int = 0
     reconciled_sources: dict[str, str] = field(default_factory=dict)
     external_web_browsing: bool = False
+    planned_inputs: list["ReadTask"] = field(default_factory=list)
+
+    def covers_tabs(self, plans: list["TabReadPlan"]) -> bool:
+        """Require one host-bound position per alias, even when two reads share a tab."""
+        assigned = [
+            key for task in self.planned_inputs for key in ([task.successor] if task.successor else task.ids)
+        ]
+        if len(assigned) != len(set(assigned)):
+            return False
+        return bool(plans) and len(plans) == len(self.planned_inputs) and all(
+            task.alias == plan.alias and (not plan.tab_id or task.tab == plan.tab_id)
+            and task.settled and not task.active and not task.hard and task.ids
+            and all(key in self.sources and task.accepts(self.sources[key])
+                    for key in ([task.successor] if task.successor else task.ids))
+            for plan, task in zip(plans, self.planned_inputs)
+        )
 
     def record_output(self, artifact: dict[str, Any], ids: list[str]) -> None:
         if not re.fullmatch(r"[a-f0-9]{64}", str(artifact.get("delivery_sha256"))) or not artifact.get("checked_artifact_ref"):
@@ -384,10 +401,6 @@ class TurnEvidence:
                 missing.append("chart")
         if self.intent:
             missing.extend(self.intent.gaps(self))
-            # P0-3: Multi-source joint analysis (>=2 systems, not pure fill) MUST execute
-            # a real SQL/reconciliation/aggregation calculation — never pretend observed via LLM hand-waving!
-            if self.intent.route == "multi_source" and self.intent.tab_plans and len(self.sources) < len(self.intent.tab_plans):
-                missing.append("scope")
             if (
                 self.intent.route == "multi_source"
                 and len(self.intent.tab_plans) >= 2

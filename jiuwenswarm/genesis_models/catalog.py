@@ -30,6 +30,11 @@ GENESIS_PLATFORM_MODEL_SOURCE = "genesis-platform"
 # Do NOT use ":" in model_id — JiuwenSwarm encodes selections as "model:<id>" / "model_group:<id>[:<route_id>]"
 # and parses them with split(":", 2).
 GENESIS_MODEL_ID_PREFIX = "genesis_"
+# Default per-request output budget for Genesis chat/vision models (32K fits long
+# office deliverables plus reasoning tokens without over-reserving shared windows).
+DEFAULT_GENESIS_MAX_OUTPUT_TOKENS = 32_768
+_MIN_GENESIS_WINDOW_OUTPUT_CAP = 2_048
+_CHAT_COMPLETION_MODEL_TYPES: frozenset[str] = frozenset({"chat", "vision"})
 ModelEgressZone = Literal["local", "intranet", "external", "unknown"]
 VALID_MODEL_EGRESS_ZONES: frozenset[str] = frozenset({"local", "intranet", "external", "unknown"})
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -57,6 +62,62 @@ _GOVERNANCE_WAKEUP_CODES: frozenset[str] = frozenset(
         "GOVERNANCE_REQUIRED",
     },
 )
+
+
+def _governance_catalog_error(governance_error: str) -> dict[str, Any]:
+    """Map an actionable governance gate code to a user-facing catalog error payload."""
+    code = str(governance_error or "GOVERNANCE_NOT_READY").strip().upper()
+    mapping: dict[str, tuple[str, str, bool]] = {
+        "GOVERNANCE_HANDSHAKING": (
+            "正在同步组织策略与模型目录…",
+            "后台正在建立受管组织连接，通常数秒内自动就绪，也可点击重试。",
+            True,
+        ),
+        "GOVERNANCE_REAUTH_REQUIRED": (
+            "组织受管登录态已过期，请重新登录",
+            "当前登录已超过组织安全有效期或缺少必要授权，刷新无法恢复，请重新登录后获取模型目录。",
+            True,
+        ),
+        "GOVERNANCE_NOTICE_REQUIRED": (
+            "请先确认组织合规告知",
+            "完成组织托管与安全审计告知确认后，模型目录将自动同步。",
+            True,
+        ),
+        "GOVERNANCE_UPGRADE_REQUIRED": (
+            "当前客户端版本低于组织最低要求",
+            "请先升级 WorkPal 客户端后再使用企业模型目录。",
+            False,
+        ),
+        "GOVERNANCE_PERMISSION_DENIED": (
+            "当前账号或组织暂未获准访问受管模型",
+            "请联系组织管理员确认账号与租户托管权限。",
+            False,
+        ),
+        "GOVERNANCE_PAUSED": (
+            "受管组织策略已暂停，模型目录暂不可用",
+            "请联系组织管理员确认托管策略状态后重试。",
+            True,
+        ),
+        "GOVERNANCE_RESTRICTED": (
+            "受管配置受限，模型目录暂不可用",
+            "请检查客户端托管环境配置或联系管理员处理。",
+            False,
+        ),
+    }
+    if code in mapping:
+        message, hint, recoverable = mapping[code]
+        return {
+            "code": code,
+            "message": message,
+            "hint": hint,
+            "recoverable": recoverable,
+        }
+    return {
+        "code": "GOVERNANCE_NOT_READY",
+        "message": "受管组织策略尚未就绪，模型目录暂不可用",
+        "hint": "请等待组织策略协商完成或联系管理员确认托管策略已发布。",
+        "recoverable": True,
+    }
 
 
 def _extract_gateway_403_info(resp: httpx.Response) -> tuple[bool, str, str]:
@@ -207,6 +268,12 @@ def _sanitize_billing_badge(raw: Any, *, resource_scope: str) -> dict[str, Any] 
     }
 
 
+def _parse_positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
 @dataclass
 class GenesisEnterpriseModel:
     """Normalized enterprise model metadata returned by Platform /api/model-gateway/v1/models."""
@@ -245,12 +312,9 @@ class GenesisEnterpriseModel:
         model_id = str(data.get("id") or "").strip()
         if not model_id:
             return None
-        ctx = data.get("context_window")
-        context_window = int(ctx) if isinstance(ctx, int) and ctx > 0 else None
-        raw_max_in = data.get("max_input_tokens")
-        max_input_tokens = int(raw_max_in) if isinstance(raw_max_in, int) and raw_max_in > 0 else None
-        raw_max_out = data.get("max_output_tokens")
-        max_output_tokens = int(raw_max_out) if isinstance(raw_max_out, int) and raw_max_out > 0 else None
+        context_window = _parse_positive_int(data.get("context_window"))
+        max_input_tokens = _parse_positive_int(data.get("max_input_tokens"))
+        max_output_tokens = _parse_positive_int(data.get("max_output_tokens"))
         raw_scope = str(data.get("resource_scope") or "").strip().lower()
         owned_by = str(data.get("owned_by") or "enterprise").strip().lower() or "enterprise"
         if raw_scope in {"tenant", "user"}:
@@ -337,6 +401,46 @@ def is_genesis_model_entry(entry: Any) -> bool:
     return entry.get("source") == GENESIS_PLATFORM_MODEL_SOURCE
 
 
+def resolve_genesis_default_max_tokens(model: GenesisEnterpriseModel) -> int | None:
+    """Compute a safe default request ``max_tokens`` for a Genesis enterprise model.
+
+    Omitting ``max_tokens`` lets some upstream providers/gateways fall back to a
+    small default (e.g. 2048 tokens), truncating reasoning-enabled or long office
+    responses. Conversely, forwarding ``model.max_output_tokens`` verbatim (e.g.
+    393216) can trigger 400 errors on shared-window endpoints when
+    ``prompt_tokens + max_tokens > context_window``.
+
+    Args:
+        model: Normalized Genesis enterprise model metadata.
+
+    Returns:
+        Positive integer ``max_tokens`` default, or ``None`` when not applicable.
+    """
+    if model.model_type not in _CHAT_COMPLETION_MODEL_TYPES:
+        return None
+    max_output = _parse_positive_int(model.max_output_tokens)
+    if max_output is None:
+        return None
+
+    effective = min(max_output, DEFAULT_GENESIS_MAX_OUTPUT_TOKENS)
+    context_window = _parse_positive_int(model.context_window)
+    if context_window is None:
+        return effective
+
+    max_input = _parse_positive_int(model.max_input_tokens)
+    if max_input is None:
+        # Reserve at least 75% of shared windows for prompt/context (128K -> 32K,
+        # 64K -> 16K, 32K -> 8K), while never exceeding half of an ultra-small window.
+        window_cap = min(
+            max(1, context_window // 2),
+            max(_MIN_GENESIS_WINDOW_OUTPUT_CAP, context_window // 4),
+        )
+        return min(effective, window_cap)
+    if max_input < context_window:
+        return min(effective, context_window - max_input)
+    return effective
+
+
 def build_genesis_model_entry(
     model: GenesisEnterpriseModel,
     *,
@@ -354,8 +458,12 @@ def build_genesis_model_entry(
     # Never place client connection keys (model_provider / api_base / api_key) here because
     # ModelRequestConfig has extra='allow' and forwards unknown keys to OpenAI AsyncCompletions.create().
     model_config_obj: dict[str, Any] = {}
-    if model.context_window is not None:
-        model_config_obj["context_window"] = model.context_window
+    context_window = _parse_positive_int(model.context_window)
+    if context_window is not None:
+        model_config_obj["context_window"] = context_window
+    default_max_tokens = resolve_genesis_default_max_tokens(model)
+    if default_max_tokens is not None:
+        model_config_obj["max_tokens"] = default_max_tokens
 
     return {
         "model_id": f"{GENESIS_MODEL_ID_PREFIX}{model.id}",
@@ -498,12 +606,14 @@ class GenesisModelCatalogService:
                 }
 
         result = self._fetch_and_cache(tenant_name=tenant_name)
-        try:
-            from jiuwenswarm.genesis_governance.model_bridge import filter_managed_models
+        raw_models = list(result.get("models") or [])
+        if raw_models:
+            try:
+                from jiuwenswarm.genesis_governance.model_bridge import filter_managed_models
 
-            result = {**result, "models": filter_managed_models(list(result.get("models") or []))}
-        except Exception:  # noqa: BLE001
-            pass
+                result = {**result, "models": filter_managed_models(raw_models)}
+            except Exception:  # noqa: BLE001
+                pass
         return result
 
     def _fetch_and_cache(self, *, tenant_name: str) -> dict[str, Any]:
@@ -555,12 +665,7 @@ class GenesisModelCatalogService:
                 "models": [],
                 "quota": None,
                 "synced_at": time.time(),
-                "error": {
-                    "code": "GOVERNANCE_NOT_READY",
-                    "message": "受管组织策略尚未就绪，模型目录暂不可用",
-                    "hint": "请等待组织策略协商完成或联系管理员确认托管策略已发布。",
-                    "recoverable": True,
-                },
+                "error": _governance_catalog_error(governance_error),
             }
         if governance_headers:
             headers.update(governance_headers)

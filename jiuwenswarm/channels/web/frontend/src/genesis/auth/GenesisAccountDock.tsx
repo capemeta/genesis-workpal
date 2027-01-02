@@ -14,7 +14,12 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useDeveloperModeEnabled } from '../developerMode';
 import { GenesisDockHoverCard, useGenesisDockHoverCard } from '../GenesisDockHoverCard';
-import { openGovernanceInfoModal, useGovernanceStatus } from '../governance/governanceStatus';
+import {
+  notifyGovernanceRefreshNeeded,
+  openGovernanceInfoModal,
+  useGovernanceStatus,
+} from '../governance/governanceStatus';
+import { deriveEffectiveAccountState } from './effectiveAuthState';
 import { webClient } from '../../services/webClient';
 import { GenesisCreditsCard } from '../models/GenesisCreditsCard';
 import {
@@ -186,50 +191,58 @@ export function GenesisAccountDock() {
   const displayName = session?.user.display_name || t('genesis.auth.defaultUser');
   const subtitle = session?.user.email || session?.user.username || session?.user.tenant_name || '';
 
-  const authDegraded = Boolean(session?.platform_auth_degraded);
-  const sessionExpired = !authenticated && status === 'expired';
-  const statusTone = sessionExpired
-    ? 'error'
-    : !authenticated
-      ? 'signed-out'
-      : status === 'expired'
-        ? 'error'
-        : session?.platform_connected && !authDegraded
-          ? 'online'
-          : 'degraded';
+  const effectiveAuth = deriveEffectiveAccountState({ authenticated, status, session }, governanceStatus);
+  const authDegraded = effectiveAuth.authDegraded;
+  const sessionExpired = effectiveAuth.sessionExpired;
+  const statusTone = effectiveAuth.tone;
 
-  const healthMessage = authDegraded
-    ? session?.platform_auth_message || session?.platform_status_message || t('genesis.auth.platformDegraded')
-    : session?.platform_status_message ||
-      (session?.platform_connected
-        ? t('genesis.auth.platformOnline')
-        : t('genesis.auth.platformDegraded'));
+  const healthMessage = effectiveAuth.governanceReauthRequired
+    ? t('genesis.auth.governanceReauthRequiredDesc')
+    : effectiveAuth.governanceNoticeRequired
+      ? t('genesis.auth.governanceNoticeRequiredDesc')
+      : effectiveAuth.governanceBlocked
+        ? t('genesis.auth.governanceBlockedDesc')
+        : authDegraded
+          ? session?.platform_auth_message || session?.platform_status_message || t('genesis.auth.platformDegraded')
+          : session?.platform_status_message ||
+            (session?.platform_connected
+              ? t('genesis.auth.platformOnline')
+              : t('genesis.auth.platformDegraded'));
 
-  const buttonLabel = authenticated
-    ? displayName
-    : sessionExpired
-      ? t('genesis.auth.reSignIn')
+  const buttonLabel = effectiveAuth.reauthRequired
+    ? t('genesis.auth.reSignIn')
+    : authenticated
+      ? displayName
       : t('genesis.auth.signInShort');
   const buttonTitle = authenticated
     ? `${displayName}${healthMessage ? ` · ${healthMessage}` : ''}`
     : sessionExpired
       ? t('genesis.auth.sessionExpiredHint')
       : t('genesis.auth.signInTooltip');
-  const statusBadgeLabel =
-    statusTone === 'error'
+  const statusBadgeLabel = effectiveAuth.governanceReauthRequired
+    ? t('genesis.auth.statusReauthRequired')
+    : statusTone === 'error'
       ? t('genesis.auth.statusExpired')
-      : statusTone === 'online'
-        ? t('genesis.auth.statusConnected')
-        : authDegraded
-          ? t('genesis.auth.statusAuthDegraded')
-          : t('genesis.auth.statusPlatformPending');
+      : effectiveAuth.governanceNoticeRequired
+        ? t('genesis.auth.statusNoticeRequired')
+        : effectiveAuth.governanceBlocked
+          ? t('genesis.auth.statusGovernanceBlocked')
+          : statusTone === 'online'
+            ? t('genesis.auth.statusConnected')
+            : authDegraded
+              ? t('genesis.auth.statusAuthDegraded')
+              : t('genesis.auth.statusPlatformPending');
   const signedInDetailParts = [
     session?.user.email || session?.user.username || '',
     session?.user.tenant_name || '',
   ].filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx);
-  const signedInHoverDesc = authDegraded
-    ? healthMessage
-    : signedInDetailParts.join(' · ') || healthMessage;
+  const signedInHoverDesc =
+    effectiveAuth.governanceReauthRequired ||
+    effectiveAuth.governanceNoticeRequired ||
+    effectiveAuth.governanceBlocked ||
+    authDegraded
+      ? healthMessage
+      : signedInDetailParts.join(' · ') || healthMessage;
 
   const hoverBilling = quota?.billing ?? null;
   const hoverBillingEnabled = hoverBilling?.billing_enabled !== false;
@@ -297,7 +310,7 @@ export function GenesisAccountDock() {
       <button
         ref={triggerRef}
         type="button"
-        className={`genesis-account-dock${authenticated ? ' genesis-account-dock--signed-in' : ''}`}
+        className={`genesis-account-dock${authenticated ? ' genesis-account-dock--signed-in' : ''}${effectiveAuth.reauthRequired ? ' genesis-account-dock--expired' : ''}`}
         onClick={handleClick}
         aria-label={buttonTitle}
         aria-expanded={authenticated ? menuOpen : undefined}
@@ -378,7 +391,9 @@ export function GenesisAccountDock() {
               data-testid="genesis-account-popover"
             >
               <div className="genesis-account-popover__header">
-                <div className="genesis-account-popover__avatar">
+                <div
+                  className={`genesis-account-popover__avatar${effectiveAuth.reauthRequired ? ' genesis-account-popover__avatar--expired' : ''}`}
+                >
                   {session.user.avatar_url ? (
                     <img src={session.user.avatar_url} alt="" />
                   ) : (
@@ -386,7 +401,20 @@ export function GenesisAccountDock() {
                   )}
                 </div>
                 <div className="genesis-account-popover__identity">
-                  <div className="genesis-account-popover__name">{displayName}</div>
+                  <div className="genesis-account-popover__name-row">
+                    <div
+                      className={`genesis-account-popover__name${effectiveAuth.reauthRequired ? ' genesis-account-popover__name--expired' : ''}`}
+                    >
+                      {displayName}
+                    </div>
+                    {effectiveAuth.reauthRequired ? (
+                      <span className="genesis-account-popover__expired-pill" data-testid="genesis-account-expired-pill">
+                        {effectiveAuth.governanceReauthRequired
+                          ? t('genesis.auth.statusReauthRequired')
+                          : t('genesis.auth.statusExpired')}
+                      </span>
+                    ) : null}
+                  </div>
                   {subtitle ? <div className="genesis-account-popover__meta">{subtitle}</div> : null}
                   {session.user.tenant_name ? (
                     <span className="genesis-account-popover__org">{session.user.tenant_name}</span>
@@ -402,7 +430,10 @@ export function GenesisAccountDock() {
                 <button
                   type="button"
                   className="genesis-account-popover__refresh"
-                  onClick={() => void refreshSession(true)}
+                  onClick={() => {
+                    notifyGovernanceRefreshNeeded();
+                    void refreshSession(true);
+                  }}
                   disabled={refreshing}
                   title={t('genesis.auth.refreshSession')}
                   aria-label={t('genesis.auth.refreshSession')}
@@ -434,14 +465,35 @@ export function GenesisAccountDock() {
                   <>
                     <button
                       type="button"
-                      className="genesis-account-popover__item"
+                      className="genesis-account-popover__cta-btn"
+                      data-testid="genesis-account-reauth-btn"
                       onClick={() => {
                         setMenuOpen(false);
                         openLoginDialog('login');
                       }}
                     >
-                      <UserRound size={15} aria-hidden />
-                      <span>{t('genesis.auth.switchAccount')}</span>
+                      <ExternalLink size={15} aria-hidden />
+                      <span>
+                        {effectiveAuth.governanceReauthRequired
+                          ? t('genesis.auth.reSignIn')
+                          : t('genesis.auth.switchAccount')}
+                      </span>
+                    </button>
+                    <div className="genesis-account-popover__divider" />
+                  </>
+                ) : effectiveAuth.governanceNoticeRequired ? (
+                  <>
+                    <button
+                      type="button"
+                      className="genesis-account-popover__cta-btn"
+                      data-testid="genesis-account-review-notice"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        notifyGovernanceRefreshNeeded();
+                      }}
+                    >
+                      <Shield size={15} aria-hidden />
+                      <span>{t('genesis.models.reviewGovernanceNotice')}</span>
                     </button>
                     <div className="genesis-account-popover__divider" />
                   </>

@@ -44,6 +44,8 @@ class Candidate:
     unsafe: bool = False
     target: str = ""
     rect: tuple[int, int, int, int] | None = None
+    frame_scope: str = ""
+    attempt_eligible: bool = True
 
     @classmethod
     def from_payload(cls, raw: Mapping[str, Any]) -> "Candidate | None":
@@ -78,6 +80,8 @@ class Candidate:
             unsafe=bool(raw.get("unsafe", False)),
             target=str(raw.get("target") or ""),
             rect=rect,
+            frame_scope=raw["frame_scope"] if isinstance(raw.get("frame_scope"), str) else "",
+            attempt_eligible=raw.get("attempt_eligible", True) is True,
         )
 
 

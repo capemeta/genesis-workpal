@@ -12,6 +12,12 @@
 > See [Platform Skill Integration Design](docs/workpal/Platform技能接入落地设计方案_2026-12-03.md) for Genesis Platform skill discovery, verified download, and pre-task online admission.
 > See [Domestic PC & Kylin V10 Adaptation Guide (Chinese)](docs/workpal/国产电脑适配/国产电脑与麒麟V10开发及跨平台适配最佳实践_2026-12-15.md) and [LoongArch64 Kylin V10 Live Status & AI Handoff Manual (Chinese)](docs/workpal/国产电脑适配/龙芯3A6000麒麟V10适配进展与实操台账_2026-12-16.md) for Kylin V10 / LoongArch64 setup, ABI 1.0/2.0 analysis, live target state, and cross-platform packaging.
 > See the [WorkPal client distribution and update architecture (Chinese)](docs/workpal/统一市场%20发布设计/WorkPal客户端分发与更新架构定稿_2026-12-29.md) for the current Admin + Portal architecture, cross-platform delivery contracts, security baseline, and phased consolidation plan (superseding the December 12–17 draft documents).
+> See the [Skyvern research and App Assistant automation optimization proposals (Chinese)](docs/workpal/应用助理/开源项目-Skyvern调研与WorkPal应用助理自动化优化建议_2027-01-01.md) for the source-level comparison, boundaries, and prioritized suggestions that supplement the 12-26 and 12-28 designs.
+> See the [Stagehand research and App Assistant automation optimization proposals (Chinese)](docs/workpal/应用助理/开源项目-Stagehand调研与WorkPal应用助理自动化优化建议_2027-01-01.md) for the decision-protocol, candidate-context, and bounded self-heal recommendations, plus the reflection round and final plan.
+> See the [App Assistant browser automation and lightweight RPA design & implementation baseline (Chinese)](docs/workpal/应用助理/WorkPal应用助理浏览器自动化与轻量RPA设计实现现状_2027-01-01.md) for the current architecture, contracts, storage layout, and an open-source comparison dimension index.
+> The [App Assistant browser automation and lightweight RPA roadmap (Chinese)](docs/workpal/应用助理/WorkPal应用助理浏览器自动化与轻量RPA后续开发总体设计与落地路线_2027-01-01.md) covers A5 acceptance, safe navigation and recording, workflow reuse, and controlled writes.
+> The [pagination, recording, and batch automation design (Chinese)](docs/workpal/应用助理/WorkPal应用助理十项调研取舍与分页录制批处理落地设计_2027-01-01.md) documents the decisions from ten project reviews, source references, and acceptance cases.
+> The [BrowserSkill comparison (Chinese)](docs/workpal/应用助理/开源项目-BrowserSkill调研与WorkPal应用助理自动化优化建议_2027-01-01.md) covers table extraction experiments, recording, and checks before browser actions.
 
 ---
 

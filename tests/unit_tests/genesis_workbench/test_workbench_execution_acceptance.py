@@ -316,12 +316,14 @@ async def test_runtime_http_resume_binds_original_sandbox_and_stops_failed_pager
         if resumed:
             assert args["resume_state"]["captured_rows"] == 1
             assert args["resume_state"]["scope_digest"] == "c" * 64
+            assert args["resume_state"]["version"] == 1
         count = 2 if resumed else 1
         return True, json.dumps({
             "ok": True, "mode": args["mode"], "source_url": origin + "/reports", "frame_id": "main",
             "pages_fetched": count, "columns": ["amount", "id"] if state == "project" else ["id"],
             "records": [{"id": str(count), "amount": "5"} if state == "project" else {"id": str(count)}],
-            **({"resumed_from_pages": 1} if resumed else {"resume_checkpoint": {
+            **({"resumed_from_pages": 1, "resume_mode": "same_page", "resume_scope_digest": "c" * 64}
+               if resumed else {"resume_checkpoint": {
                 "captured_pages": 1, "captured_rows": 1, "canonical_url": origin + "/reports",
                 "last_page_fingerprint": "a" * 64, "scope_digest": "c" * 64,
             }}),
@@ -336,6 +338,7 @@ async def test_runtime_http_resume_binds_original_sandbox_and_stops_failed_pager
     async def build(*, entry, agent, allowed_origins, collector):
         collector.browser_snapshot_available = True
         collector.read_secondary_browser = read
+        collector.read_observation = read
 
         async def stream(inputs):
             if not observations:
@@ -378,6 +381,14 @@ async def test_runtime_http_resume_binds_original_sandbox_and_stops_failed_pager
         assert TAB_B in paused.text and f.calls == [TAB_B]
         source = {"tab_id": TAB_C if state == "same-origin-other" else TAB_B, "title": "Reports",
                   "url": "https://changed.example.test" if state == "changed" else origin + "/reports"}
+        if state == "live":
+            for key in ("resume_ticket_id", "nav_choice", "tab_choice", "plan_token", "task_contract",
+                        "resume_state", "observed_recipe_id", "clarification_reply"):
+                mixed = await client.post(API + "/turn", json={
+                    **payload, "turn_request_id": "next-page", "resume_on_current_page": True,
+                    "resume_dataset_id": observations[0], key: "mixed",
+                })
+                assert "INVALID_WORKBENCH_REQUEST" in mixed.text and f.calls == [TAB_B], mixed.text
         resumed = await client.post(API + "/turn", json={
             **payload, "turn_request_id": "next-page", "resume_on_current_page": True,
             "resume_dataset_id": observations[0], "open_sandbox_tabs": [] if state == "closed" else [source],
@@ -390,6 +401,415 @@ async def test_runtime_http_resume_binds_original_sandbox_and_stops_failed_pager
             assert f.calls == [TAB_B, TAB_B] and "event: turn.done" in resumed.text, resumed.text
         else:
             assert "COLLECTION_SCOPE_MISMATCH" in resumed.text and f.calls == [TAB_B], resumed.text
+
+
+@pytest.mark.skipif(not os.getenv("SWARM_TEST_MODULES") or not os.getenv("SWARM_TEST_BROWSER"),
+                    reason="Requires local Chromium and WorkPal MCP")
+@pytest.mark.parametrize("merged", [False, True])
+async def test_dom_resume_http_real_stdio_two_pauses_and_replay(tmp_path, monkeypatch, merged):
+    import shutil
+    import socket
+
+    from openjiuwen.core.foundation.tool import McpServerConfig
+    from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
+    from playwright.async_api import async_playwright
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+    from jiuwenswarm.genesis_workbench.datasets import load_dataset
+    from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
+
+    f = runtime_fixture(tmp_path, monkeypatch)
+    wrapper = Path(__file__).resolve().parents[3] / "jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs"
+    node = shutil.which("node")
+    pages, answers, packets = [], [], []
+    page_size = 2 if merged else 1
+
+    async def render(route):
+        pg = int(route.request.url.rsplit("=", 1)[1])
+        pages.append(pg)
+        link = f'<a href="?page={pg + 1}">下一页</a>' if pg < 3 else ""
+        modal = ('<div role="dialog" aria-modal="true" style="position:fixed;inset:0;z-index:50;background:gray">'
+                 '请先人工处理弹窗</div>' if pg < 3 else "")
+        body = f"<tr><td>甲{pg}</td><td>value{pg}</td><td>omit</td></tr>"
+        footer = ""
+        if merged:
+            body = (f'<tr><td>甲{pg}</td><td>value{pg}</td><td rowspan="2">omit</td></tr>'
+                    f'<tr><td>乙{pg}</td><td>other{pg}</td></tr>')
+            footer = "<tfoot><tr><td>Total</td><td>180</td><td>USD</td></tr></tfoot>"
+        await route.fulfill(content_type="text/html", body=f"""<!doctype html><meta charset="utf-8">
+          <table><thead><tr><th>id</th><th>name</th><th>extra</th></tr></thead>
+          <tbody>{body}</tbody>{footer}</table>
+          <div class="pager"><span class="active" aria-current="page">{pg}</span>共 3 页，共 {3 * page_size} 条 {link}</div>{modal}""")
+
+    async def build(*, entry, collector, **_):
+        browser = BrowserMoveStdioClient(config)
+        assert await browser.connect(timeout=15)
+        pool = WorkbenchBrowserPool(browser, collector, lambda *_: None)
+        entry.browser_router, entry.browser_client = pool, browser
+        collector.browser_snapshot_available = True
+
+        async def read(tab, name, args):
+            ok, data = await pool.read_tab_unlocked(tab, name, args)
+            packets.append(json.loads(data))
+            return ok, data
+
+        collector.read_observation = read
+        collector.read_registered_browser = lambda name, args: read(TAB_A, name, args)
+
+        async def stream(inputs):
+            if not packets:
+                tool = next(item for item in build_workbench_host_tools(collector)
+                            if item.card.name == "workbench_capture_visible_table")
+                await tool.invoke({"dataset_name": "table", "tab_id": TAB_A, "table_index": 1,
+                                   "collect_all_pages": True, "mode": "project", "columns": ["name"], "record_key": "id"})
+                yield {"type": "tool", "payload": {}}
+                pytest.fail("A blocked page cannot be advanced by the model")
+            else:
+                dataset_id, = collector.evidence.sources
+                assert dataset_id in inputs["query"]
+                answers.append(load_dataset(entry.session_dir, dataset_id)[1])
+                yield {"type": "answer", "payload": {"content": "Observed rows on three pages"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(f.bridge, "_build_deep_agent", build)
+    async with async_playwright() as playwright, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=f.app), base_url="http://localhost",
+    ) as client:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        browser_context = await playwright.chromium.launch_persistent_context(
+            str(tmp_path / "isolated"), headless=True, executable_path=os.environ["SWARM_TEST_BROWSER"],
+            args=[f"--remote-debugging-port={port}"], timeout=15000,
+        )
+        try:
+            page = browser_context.pages[0]
+            await page.route(ORIGIN + "/orders*", render)
+            await page.goto(ORIGIN + "/orders?page=1")
+            cdp = await browser_context.new_cdp_session(page)
+            target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+            env = {
+                "NODE_PATH": os.environ["SWARM_TEST_MODULES"], "PLAYWRIGHT_MCP_TARGET_ID": target,
+                "PLAYWRIGHT_MCP_CDP_ENDPOINT": f"http://127.0.0.1:{port}",
+                "PLAYWRIGHT_MCP_SESSION_ID": "workbench:fixture", "WORKBENCH_EXPECTED_APP_ID": "",
+                "WORKBENCH_ACTION_POLICY": "guided_auto", "WORKBENCH_ALLOWED_ORIGINS": ORIGIN,
+            }
+            config = McpServerConfig(server_name="fixture", server_path=node, client_type="stdio",
+                                     params={"command": node, "args": [str(wrapper)], "env": env})
+            context = await bind(client)
+            payload = {**context, "user_prompt": "Read the pages", "turn_request_id": "dom-page-1"}
+            prior = []
+            for number in (1, 2):
+                response = await client.post(API + "/turn", json=payload)
+                assert "event: turn.incomplete" in response.text and "resume_collection" in response.text, response.text
+                recovery = next(json.loads(line[6:])["recovery"] for line in response.text.splitlines()
+                                if line.startswith("data: ") and '"resume_collection"' in line)
+                assert recovery["captured_pages"] == number
+                assert recovery["captured_rows"] == number * page_size
+                assert packets[-1]["coverage"]["expected_rows"] == 3 * page_size
+                assert "omit" not in json.dumps(packets[-1])
+                ds = recovery["resume_dataset_id"]
+                assert ds not in prior
+                prior.append(ds)
+                assert pages == list(range(1, number + 1)) and not answers
+                await page.locator('[role="dialog"]').evaluate("node => node.remove()")
+                payload.update(turn_request_id=f"dom-page-{number + 1}", resume_on_current_page=True, resume_dataset_id=ds)
+            final = await client.post(API + "/turn", json=payload)
+            assert "event: turn.done" in final.text, final.text
+            repeated = await client.post(API + "/turn", json=payload)
+            assert "WORKBENCH_REQUEST_ALREADY_ACCEPTED" in repeated.text
+            conflict = await client.post(API + "/turn", json={**payload, "resume_dataset_id": prior[0]})
+            assert "WORKBENCH_REQUEST_CONFLICT" in conflict.text
+            assert pages == [1, 2, 3] and len(packets) == 3
+            assert [p.get("resume_mode") for p in packets] == [None, "same_page", "same_page"]
+            expected = []
+            for i in (1, 2, 3):
+                expected.append({"id": f"甲{i}", "name": f"value{i}"})
+                if merged:
+                    expected.append({"id": f"乙{i}", "name": f"other{i}"})
+            assert answers == [expected]
+            for i, ds in enumerate(prior, 1):
+                assert load_dataset(f.bridge.execution.match_context(context).directory, ds)[1] == expected[:i * page_size]
+        finally:
+            await browser_context.close()
+
+
+@pytest.mark.skipif(not os.getenv("SWARM_TEST_MODULES") or not os.getenv("SWARM_TEST_BROWSER"),
+                    reason="Requires local Chromium, WorkPal MCP and the frontend dependencies")
+@pytest.mark.parametrize("changed", [False, True])
+async def test_recovery_stdio_http_to_workbench_store_and_history(tmp_path, monkeypatch, changed):
+    import shutil
+    import socket
+    from hashlib import sha256
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from openpyxl import load_workbook
+    from openjiuwen.core.foundation.tool import McpServerConfig
+    from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
+    from playwright.async_api import async_playwright
+
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+    from jiuwenswarm.genesis_workbench.datasets import load_dataset
+    from jiuwenswarm.genesis_workbench.page_observation import PageReader
+    from jiuwenswarm.genesis_workbench.source_binding import project_sequences
+    from jiuwenswarm.genesis_workbench.task_planning import api_catalog
+    from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
+
+    channels = Path(__file__).resolve().parents[3] / "jiuwenswarm/channels"
+    front = channels / "web/frontend"
+    if not (front / "node_modules/esbuild").is_dir():
+        pytest.skip("Install frontend dependencies")
+    bundle = tmp_path / "recovery.js"
+    script = """
+      require('esbuild').buildSync({stdin:{contents:`
+        import {createRoot} from 'react-dom/client';
+        import {useWorkbenchStore as store} from './src/genesis/workbench/useWorkbenchStore';
+        import {collectionPresentation} from './src/genesis/workbench/collectionPresentation';
+        import {resolveWorkbenchReviewNotice} from './src/genesis/workbench/workbenchUxHelpers';
+        import {WorkbenchCollectionCard} from './src/genesis/workbench/WorkbenchCollectionCard';
+        import i18n from './src/i18n';
+        const root = createRoot(document.querySelector('main'));
+        window.run = async ({tabId, appId, url}) => {
+          store.setState({activeTabId:tabId,openTabs:[{tabId,appId,url,source:'org',embedded:true}],
+            aiDrawerOpen:true,execModeByTab:{[tabId]:'guided_auto'}});
+          await store.getState().runAiAnalysis(tabId, null, '帮我看下这张表');
+          const msg = store.getState().messagesByTab[tabId].at(-1);
+          const {cards,recovered,rows} = collectionPresentation(msg);
+          window.paint = async language => {
+            await i18n.changeLanguage(language);
+            root.render(<>{cards.map((item, i) => <WorkbenchCollectionCard key={i} item={item}
+              recovered={recovered.has(item.dataset_id)} t={i18n.t.bind(i18n)} history={false}
+              onDraft={() => {throw Error('unexpected draft')}}/>)}</>);
+          };
+          await window.paint('zh');
+          return {msg,rows,notice:resolveWorkbenchReviewNotice(msg)};
+        };
+      `,resolveDir:process.cwd(),loader:'tsx'},bundle:true,jsx:'automatic',platform:'browser',
+      loader:{'.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.woff':'empty','.woff2':'empty','.ttf':'empty'},
+      define:{'import.meta.env':'{}'},outfile:process.argv[1]});
+    """
+    subprocess.run(["node", "-e", script, str(bundle)], cwd=front, check=True, timeout=45)
+    calls, ids, events, errors = [], [], [], []
+    observed_collector = []
+    files = []
+    resumed = False
+
+    async def serve(request):
+        if request.path == "/":
+            return web.Response(text="<html>Orders</html>", content_type="text/html")
+        number = int(request.query["page"])
+        calls.append(number)
+        if number == 2 and not resumed:
+            return web.Response(status=503)
+        return web.json_response({"rows": [{"id": number, "v": 99 if number == 1 and resumed and changed else number}],
+                                  "total": 2})
+
+    async def build(*, entry, collector, **_):
+        observed_collector.append(collector)
+        browser = BrowserMoveStdioClient(config)
+        assert await browser.connect(timeout=15)
+        pool = WorkbenchBrowserPool(browser, collector, lambda *_: None)
+        entry.browser_router, entry.browser_client = pool, browser
+        collector.browser_snapshot_available = True
+        collector.read_observation = pool.read_tab_unlocked
+
+        async def stream(_inputs):
+            try:
+                async for event in collect():
+                    yield event
+            except Exception as exc:
+                errors.append(repr(exc))
+                raise
+
+        async def collect():
+            nonlocal resumed
+            reader = PageReader(collector, TAB_A)
+            async with collector.browser_read_lock:
+                baseline = await reader.baseline()
+                assert baseline
+            await page.evaluate("fetch('/data?page=1').then(r => r.json())")
+            # The renderer can finish before CDP has indexed the response body.
+            async with asyncio.timeout(8):
+                while True:
+                    async with collector.browser_read_lock:
+                        updated = await reader.baseline()
+                    if updated.seq > baseline.seq:
+                        break
+                    await asyncio.sleep(0.05)
+            async with collector.browser_read_lock:
+                _, _, listing = await reader.pair({}, lambda: None)
+            catalog = project_sequences(collector, TAB_A, api_catalog(TAB_A, listing, []), full=True)
+            tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
+            params = {"req_id": next(item["reqId"] for item in catalog if item["urlPath"] == "/data"),
+                      "dataset_name": "Orders", "fetch_all_pages": True, "page_param": "page",
+                      "record_key": "id", "scope_filters": {}}
+            for retry in (False, True):
+                resumed = retry
+                result = json.loads(await tools["workbench_capture_api_dataset"].invoke(params))
+                if "dataset_id" not in result:
+                    errors.append(result)
+                    return
+                ids.append(result["dataset_id"])
+                params["retry_dataset_id"] = ids[0]
+            if not changed:
+                collector.emit_collection_provenance(ids[-1], {"source_kind": "api"})
+                metric = json.loads(await tools["workbench_analyze_dataset"].invoke({
+                    "dataset_id": ids[-1], "name": "Count", "metric": "count",
+                }))
+                saved = json.loads(await tools["workbench_export_excel"].invoke({"dataset_id": metric["dataset_id"]}))
+                files.append(Path(saved["file_path"]))
+            yield {"type": "answer", "payload": {"content": "Orders"}}
+
+        return SimpleNamespace(stream=stream)
+
+    app = web.Application()
+    app.router.add_get("/", serve)
+    app.router.add_get("/data", serve)
+    async with TestServer(app) as server, async_playwright() as pw:
+        origin = str(server.make_url("/")).rstrip("/")
+        fixture = runtime_fixture(tmp_path, monkeypatch, origin=origin)
+        monkeypatch.setattr(fixture.bridge, "_build_deep_agent", build)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        context = await pw.chromium.launch_persistent_context(
+            str(tmp_path / "browser"), headless=True, executable_path=os.environ["SWARM_TEST_BROWSER"],
+            args=[f"--remote-debugging-port={port}"], timeout=15000,
+        )
+        try:
+            page = context.pages[0]
+            await page.goto(origin)
+            cdp = await context.new_cdp_session(page)
+            target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+            env = {
+                "NODE_PATH": os.environ["SWARM_TEST_MODULES"], "PLAYWRIGHT_MCP_TARGET_ID": target,
+                "PLAYWRIGHT_MCP_CDP_ENDPOINT": f"http://127.0.0.1:{port}",
+                "PLAYWRIGHT_MCP_SESSION_ID": "workbench:fixture", "WORKBENCH_EXPECTED_APP_ID": "",
+                "WORKBENCH_ACTION_POLICY": "guided_auto", "WORKBENCH_ALLOWED_ORIGINS": origin,
+            }
+            node = shutil.which("node")
+            config = McpServerConfig(server_name="fixture", server_path=node, client_type="stdio", params={
+                "command": node, "args": [str(channels / "desktop/electron/target_mcp_wrapper.cjs")], "env": env,
+            })
+            ui = await context.new_page()
+            patch_received = asyncio.Event()
+            patches = []
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fixture.app), base_url="http://localhost") as client:
+                async def forward(route):
+                    url = route.request.url
+                    if "/runtime/" in url:
+                        response = await client.post(API + "/" + url.split("/runtime/")[-1], json=route.request.post_data_json)
+                        events.append(response.text)
+                        await route.fulfill(status=response.status_code, body=response.content,
+                                            content_type=response.headers["content-type"])
+                    elif "/messages/patch" in url:
+                        patches.append(route.request.post_data_json)
+                        patch_received.set()
+                        await route.fulfill(json={})
+                    else:
+                        await route.fulfill(content_type="text/html", body="<main></main>")
+
+                await ui.route("**/*", forward)
+                await ui.goto("http://localhost/")
+                await ui.add_script_tag(path=bundle)
+                result = await ui.evaluate("args => window.run(args)", {"tabId": TAB_A, "appId": APP, "url": origin})
+                msg = result["msg"]
+                assert not errors and len(ids) == 2, (errors, calls, events, msg)
+                assert calls == [1, 1, 2, 2, 2, 1, 2, 1, 2], calls
+                assert len(events) == 2
+                assert not observed_collector[0]._emitted_collections
+                assert observed_collector[0].emit is None
+                session = json.loads(events[1].split("data: ", 1)[1].splitlines()[0])["wb_session_id"]
+                directory = tmp_path / "workbench_sessions" / session
+                assert load_dataset(directory, ids[0])[1] == [{"id": 1, "v": 1}]
+                assert len(load_dataset(directory, ids[1])[1]) == 2
+                badge = ui.get_by_test_id("genesis-collection-recovered")
+                if changed:
+                    assert msg["turnOutcome"] in {"incomplete", "failed"} and not msg.get("collectionView")
+                    assert not await badge.count() and not files
+                else:
+                    assert msg["turnOutcome"] == "observed" and msg["collectionView"]["recovered"] == ids[:1], (msg, events)
+                    assert result["rows"] == 2 and "partial_coverage" not in result["notice"]["reasons"]
+                    assert len(files) == 1 and files[0].is_file() and files[0].is_relative_to(directory)
+                    artifact = next(json.loads(part.split("data: ", 1)[1]) for part in events[1].split("\n\n")
+                                    if part.startswith("event: ui.artifact\n"))
+                    assert sha256(files[0].read_bytes()).hexdigest() == artifact["delivery_sha256"]
+                    workbook = load_workbook(files[0], read_only=True)
+                    try:
+                        assert list(workbook.worksheets[1].values) == [("period", "group", "count"), (None, None, 2)]
+                    finally:
+                        workbook.close()
+                    await badge.wait_for(timeout=3000)
+                    assert "已由后续采集恢复" in await badge.inner_text()
+                    assert not await ui.get_by_test_id("workbench-recovery-retry").count()
+                    await ui.evaluate("window.paint('en')")
+                    await ui.get_by_text("Recovered by a later collection").wait_for(timeout=3000)
+                    summary = ui.locator("details summary").first
+                    await summary.focus()
+                    await ui.keyboard.press("Enter")
+                    assert await summary.evaluate("el => el.parentElement.open && document.activeElement === el")
+                assert "recovered_dataset_id" not in json.dumps(msg)
+                await asyncio.wait_for(patch_received.wait(), timeout=4)
+                assert "collectionView" not in json.dumps(patches) and "recovered_dataset_id" not in json.dumps(patches)
+                for patch in patches:
+                    history_store.patch_session_message(
+                        wb_session_id=session, owner_key=fixture.owner, base_dir=directory.parent, **patch,
+                    )
+                history = history_store.get_session_detail(session, owner_key=fixture.owner, base_dir=directory.parent)
+                card = history["messages"][-1]
+                assert card["historyVerification"] == "unknown" and "collectionView" not in card
+                assert card["collections"][0]["coverage"]["status"] == "partial"
+                if not changed:
+                    artifact_card = card.get("excelArtifact") or card["artifacts"][0]
+                    assert artifact_card["historyIntegrity"] == "unchanged"
+        finally:
+            await context.close()
+
+
+async def test_http_cancel_releases_collection_links_and_rejects_late_provenance(tmp_path, monkeypatch):
+    fixture = runtime_fixture(tmp_path, monkeypatch)
+    ready = asyncio.Event()
+    seen = []
+    key = "ds_" + "a" * 32
+
+    async def build(*, collector, **_):
+        async def stream(_inputs):
+            collector.emit_collection({
+                "dataset_id": key, "name": "Orders", "source_kind": "api_capture", "source_app_id": APP,
+                "source_tab_id": TAB_A, "total_records": 1, "records_sha256": "b" * 64,
+                "coverage": {"channel": "api_capture", "status": "partial", "reason": "COLLECTION_TIMEOUT",
+                             "traversal": "interrupted", "captured_rows": 1},
+            }, required_full=True)
+            seen.append(collector)
+            ready.set()
+            await asyncio.Event().wait()
+            yield {"type": "answer", "payload": {"content": "Unexpected"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(fixture.bridge, "_build_deep_agent", build)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fixture.app), base_url="http://localhost") as client:
+        ctx = await bind(client)
+        task = asyncio.create_task(client.post(API + "/turn", json={
+            **ctx, "user_prompt": "查看订单", "turn_request_id": "cancel-collection-01",
+        }))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=10)
+            collector, = seen
+            assert key in collector._emitted_collections
+            response = await client.post(API + "/cancel", json={
+                "wb_session_id": ctx["wb_session_id"], "turn_id": collector.turn_id,
+            })
+            assert response.json()["cancelled"]
+            terminal = await asyncio.wait_for(task, timeout=10)
+            assert "TURN_CANCELLED" in terminal.text and "event: turn.done" not in terminal.text
+            assert collector.emit is None and collector.collections.sealed and not collector._emitted_collections
+            collector.emit_collection_provenance(key, {"source_kind": "api"})
+            assert not collector._emitted_collections
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_runtime_http_turn_retries_and_history_use_server_evidence(tmp_path, monkeypatch):
@@ -761,6 +1181,7 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
 
                 calls = []
                 count_results = []
+                pager_failures = []
                 await browser_fixture.post(origin + "/open-hundred", timeout=15)
 
                 reading_cards = False
@@ -785,7 +1206,15 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
                                 calls.append(name)
                                 tool = runtime_bridge.MCPTool(mcp_client=browser, tool_info=cards[name])
                                 result = await runtime_bridge._invoke_pagination(browser, tool, args)
-                                return bool(getattr(result, "success", True)), tool.render_for_llm(result)
+                                rendered = tool.render_for_llm(result)
+                                if not reading_cards:
+                                    try:
+                                        packet = json.loads(rendered)
+                                    except (TypeError, ValueError):
+                                        packet = None
+                                    if isinstance(packet, dict) and packet.get("error"):
+                                        pager_failures.append((packet["error"], packet.get("reason")))
+                                return bool(getattr(result, "success", True)), rendered
 
                             collector.read_registered_browser = read
                             tools = {item.card.name: item for item in build_workbench_host_tools(collector)}
@@ -817,7 +1246,6 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
                                 "dataset_name": "JSP", "record_key": "ID", "mode": "count", "collect_all_pages": True,
                             }))
                             count_results.append(result)
-                            assert result["retained_records"] == 0 and result["coverage"]["captured_rows"] == 100, result
                             yield {"type": "answer", "payload": {"content": "Unproven success"}}
                         finally:
                             await browser.disconnect(timeout=5)
@@ -829,7 +1257,11 @@ async def test_runtime_http_with_real_chromium_and_mcp(tmp_path, monkeypatch):
                     **jsp, "turn_request_id": "count-100-pages", "user_prompt": "核实全部记录的条数",
                 })
                 assert calls == ["workbench_collect_paginated_table"], counted.text
-                assert (await browser_fixture.get(origin + "/hits")).json()["hundred"] == list(range(1, 101)), count_results
+                pages = (await browser_fixture.get(origin + "/hits")).json()["hundred"]
+                assert pages == list(range(1, 101)), (pager_failures, count_results)
+                # Assertions inside the agent stream are converted into ordinary turn failures.
+                assert len(count_results) == 1 and count_results[0].get("retained_records") == 0, count_results
+                assert count_results[0]["coverage"]["captured_rows"] == 100, count_results
                 assert "event: ui.collection" in counted.text and "WORKBENCH_FULL_SCOPE_UNVERIFIED" in counted.text
                 assert "event: turn.done" not in counted.text and "Unproven success" not in counted.text
                 assert not list((tmp_path / "workbench_sessions/wb_jsp_count/work/datasets").glob("ds_*"))
@@ -1568,6 +2000,192 @@ async def test_dom_budget_stops_turn_without_scope_keywords(tmp_path, monkeypatc
     assert ("DOM_LIMIT_PREDICTED" if predicted else "ROW_LIMIT_REACHED") in response.text
     assert "event: ui.collection" in response.text
     assert calls == ["workbench_collect_paginated_table"]
+
+
+@pytest.mark.parametrize("fault", [
+    "recovered", "independent", "changed", "unrelated_error", "drift", "interrupted",
+    "recomputed", "missing_metric", "different_sql", "published", "late_drift",
+    "new_report", "tampered", "late_revocation",
+])
+async def test_http_recovery_checks_the_selected_dataset_until_delivery(tmp_path, monkeypatch, fault):
+    from jiuwenswarm.genesis_workbench.page_observation import NativeRecord, PageReader, TargetObservation
+    from jiuwenswarm.genesis_workbench.workbench_toolset import build_workbench_host_tools
+
+    fixture = runtime_fixture(tmp_path, monkeypatch)
+    reads, checks, ids = [], [], []
+    checked = {}
+    history = fault in {"new_report", "tampered", "late_revocation", "recomputed", "missing_metric", "different_sql", "published", "late_drift"}
+    old_results, new_results = [], []
+
+    async def build(*, entry, collector, **_):
+        async def observe(tab, name, args):
+            assert name == "workbench_capture_api" and tab == TAB_A
+            rid = args["req_id"]
+            packet = {
+                "ok": True, "observation_version": 1, "bindingId": "binding", "routeKey": "route",
+                "reqId": rid, "documentGeneration": 1, "queryGeneration": 1, "startSeq": 1,
+            }
+            if args.get("verify_only"):
+                checks.append(rid)
+                if ids and len(ids) == 2 and (rid == "first" or fault == "drift" or fault == "late_drift" and len(checks) == 2):
+                    return False, "WORKBENCH_QUERY_SCOPE_CHANGED"
+            else:
+                reads.append(rid)
+                if fault == "interrupted" and len(reads) == 2:
+                    return False, "COLLECTION_TIMEOUT"
+                initial = rid == "first"
+                assert ("expected_scope_digest" in args) == (not initial and fault != "independent")
+                packet.update(
+                    records=[{"id": 1, "v": 2 if not initial and fault == "changed" else 1}] + ([{"id": 2, "v": 3}] if history else []),
+                    source_url=ORIGIN + "/orders", pages_fetched=1,
+                    coverage={
+                        "status": "partial" if initial else "unknown", "scope_digest": "d" * 64,
+                        "channel": "api_capture", "traversal": "interrupted" if initial else "exhausted",
+                        "passes": 1 if initial else 2, "issues": ["COLLECTION_TIMEOUT"] if initial else [],
+                        "consistency": "unchecked" if initial else "matched",
+                        "reason": "COLLECTION_TIMEOUT" if initial else "FULL_SCOPE_UNVERIFIED",
+                        "distinct_keys": 2 if history else 1, "duplicate_keys": 0, "missing_keys": 0,
+                    },
+                )
+            return True, json.dumps(packet)
+
+        async def stream(_inputs):
+            collector.browser_snapshot_available = True
+            collector.read_observation = observe
+            records = tuple(
+                NativeRecord(rid, 1, 1, "a" * 64, "b" * 64, "GET", "/orders", "rows", True, True, ())
+                for rid in ("first", "fresh")
+            )
+            collector.source_observations[TAB_A] = TargetObservation(
+                PageReader(collector, TAB_A).scope, "binding", "route", 1, 1, 1, True, True,
+                ("first", "fresh"), records, origin=ORIGIN,
+            )
+            tools = {t.card.name: t for t in build_workbench_host_tools(collector)}
+            tool = tools["workbench_capture_api_dataset"]
+            args = {"dataset_name": "orders", "fetch_all_pages": True, "record_key": "id", "scope_filters": {}}
+
+            async def invoke(name, params):
+                result = json.loads(await tools[name].invoke(params))
+                assert result["ok"], result
+                return result
+
+            async def calculate(source, results):
+                sql = "SELECT id, v FROM orders"
+                if results is new_results and fault == "different_sql":
+                    sql += " WHERE v > 0"
+                query = await invoke("workbench_query_datasets", {
+                    "datasets": {"orders": source}, "sql": sql, "name": "orders",
+                })
+                results.append(query["dataset_id"])
+                if results is new_results and fault == "missing_metric":
+                    return
+                metric = await invoke("workbench_analyze_dataset", {
+                    "dataset_id": results[0], "name": "Count", "metric": "count",
+                })
+                results.append(metric["dataset_id"])
+
+            if history:
+                await calculate(ids[0], old_results)
+                if fault == "published":
+                    await invoke("workbench_export_excel", {"dataset_id": old_results[-1]})
+            else:
+                initial = json.loads(await tool.invoke({**args, "req_id": "first"}))
+                ids.append(initial["dataset_id"])
+            if fault == "unrelated_error":
+                collector.evidence.failed_tools.add(tool.card.name)
+            if fault != "independent":
+                args["retry_dataset_id"] = ids[0]
+            if fault == "interrupted":
+                call = SimpleNamespace(tool_name=tool.card.name, tool_args={**args, "req_id": "fresh"})
+                entry.context_rail.tool_start_observer(call)
+                call.tool_result = await tool.invoke(call.tool_args)
+                assert json.loads(call.tool_result)["code"] == "COLLECTION_TIMEOUT"
+                entry.context_rail.tool_observer(call)
+                assert not collector.evidence.failed_tools and collector.hard_collection_failure
+            fresh = json.loads(await tool.invoke({**args, "req_id": "fresh"}))
+            ids.append(fresh["dataset_id"])
+            if history and fault != "published":
+                await calculate(ids[1], new_results)
+                if fault in {"recomputed", "late_drift", "tampered", "late_revocation"}:
+                    artifact = await invoke("workbench_export_excel", {"dataset_id": new_results[-1]})
+                    if fault == "tampered":
+                        assert Path(artifact["file_path"]).resolve().is_relative_to(tmp_path.resolve())
+                        Path(artifact["file_path"]).write_bytes(b"replaced")
+                    if fault == "late_revocation":
+                        def revoke(directory, app_id, agent, inputs, *, known_app_origins, known_temporary_origins):
+                            checked["revoked"] = ids[0] in inputs
+                            raise runtime_bridge.WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "revoked")
+
+                        monkeypatch.setattr(runtime_bridge, "_authorize_dataset_sources", revoke)
+                if fault == "new_report":
+                    await invoke("workbench_generate_word_report", {
+                        "title": "Orders", "sections": [{"dataset_id": new_results[-1], "chart_type": "none"}],
+                        "overview_dataset_id": new_results[0],
+                    })
+                assert set(collector.evidence.results) == set(old_results + new_results)
+            checks.clear()
+            checked["ids"] = collector.evidence.checked_datasets
+            yield {"type": "answer", "payload": {"content": "Recovered"}}
+
+        return SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(fixture.bridge, "_build_deep_agent", build)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fixture.app), base_url="http://localhost") as client:
+        ctx = await bind(client)
+        request = {**ctx, "user_prompt": "帮我看下这张表", "turn_request_id": "observe-retry-001"}
+        if history:
+            from jiuwenswarm.genesis_workbench.datasets import save_dataset
+            directory = fixture.bridge.execution.authorize(ctx["wb_session_id"], ctx["session_instance_id"]).directory
+            old, _, _ = save_dataset(
+                directory, '[{"id":1,"v":1}]', name="Orders", source_app_id=APP, source_tab_id=TAB_A,
+                source_url=ORIGIN + "/orders", pages_fetched=1, source_kind="api_capture",
+                coverage={"status": "partial", "channel": "api_capture", "scope_digest": "d" * 64,
+                          "issues": ["COLLECTION_TIMEOUT"], "reason": "COLLECTION_TIMEOUT"},
+            )
+            ids.append(old["dataset_id"])
+            request["user_prompt"] = "请重采 " + ids[0]
+        response = await client.post(API + "/turn", json=request)
+        expected = ["first", "fresh", "fresh"] if fault == "interrupted" else ["first", "fresh"]
+        if history:
+            expected = ["fresh"]
+            assert len(old_results) == 2, response.text
+            assert len(new_results) == {"missing_metric": 1, "published": 0}.get(fault, 2), response.text
+        assert reads == expected and len(ids) == 2, response.text
+        cards = [json.loads(frame.split("data: ", 1)[1]) for frame in response.text.split("\n\n")
+                 if frame.startswith("event: ui.collection\n")]
+        linked = [item for item in cards if "recovered_dataset_id" in item]
+        if history or fault in {"independent", "changed"}:
+            assert not linked
+        elif fault in {"recovered", "interrupted", "drift"}:
+            assert linked and all((item["recovered_dataset_id"], item["dataset_id"]) == tuple(ids) for item in linked)
+            assert cards[0]["coverage"]["status"] == "partial"
+        if fault in {"recovered", "interrupted", "recomputed", "new_report"}:
+            receipt = _frame(response, "turn.done")["verification"]
+            assert receipt["status"] == "observed"
+            assert [src["dataset_id"] for src in receipt["sources"]] == ids[1:]
+            assert set(checked["ids"]) == {ids[1], *new_results}
+            if history:
+                assert not any(key in json.dumps(receipt) for key in [ids[0], *old_results])
+                assert receipt["facts"][0]["dataset_id"] == new_results[-1]
+                assert receipt["deliveries"][0]["dataset_ids"] == new_results[-1:]
+                assert receipt["deliveries"][0]["format"] == ("docx" if fault == "new_report" else "xlsx")
+                assert receipt["facts"][0]["total"] == "2"
+                assert "event: ui.artifact" in response.text
+                assert "event: text.final" not in response.text
+            assert checks == ["fresh", "fresh"]
+        else:
+            assert "event: turn.done" not in response.text and "event: text.final" not in response.text
+            assert "event: turn.incomplete" in response.text or "event: turn.error" in response.text
+            if history:
+                assert not checked.get("ids")
+                if fault == "late_revocation":
+                    assert checked.get("revoked")
+                assert ("event: ui.artifact" in response.text) == (
+                    fault in {"published", "late_drift", "tampered", "late_revocation"}
+                )
+                assert not (directory / runtime_bridge._LAST_DATA_CONTEXT_FILE).exists()
+        await client.post(API + "/turn", json=request)
+        assert reads == expected
 
 
 async def test_registered_pagination_closes_transport_on_cancellation():
@@ -3280,10 +3898,10 @@ async def test_p52_api_requires_fresh_unambiguous_location_and_complete_checks(t
             assert value not in json.dumps(draft)
         if teach:
             scope = (await client.get(API + "/task-drafts", params=ctx)).json()
-            steps = [{"kind": "input", "frame": 1, "control": 1, "target": "s1.city"},
-                     {"kind": "click", "frame": 1, "control": 2, "mark": "result"}]
+            steps = [{"kind": "input", "frame": 1, "frame_origin": "main", "control": 1, "target": "s1.city"},
+                     {"kind": "click", "frame": 1, "frame_origin": "main", "control": 2, "mark": "result"}]
             body = {k: ctx[k] for k in ("app_id", "agent_id", "mode")}
-            body.update(scope=scope["scope"], name="区域查询演示", steps=steps, gaps=[], version=2,
+            body.update(scope=scope["scope"], name="区域查询演示", steps=steps, gaps=[], version=3,
                         base_id=draft["draft_id"], read_only=True)
             endpoint = API + "/task-drafts/teaching"
             for change in [{"read_only": False}, {"version": 1}, {"steps": steps[:1]},
@@ -3294,7 +3912,7 @@ async def test_p52_api_requires_fresh_unambiguous_location_and_complete_checks(t
                            {"steps": [steps[0], {**steps[1], "mark": "pagination"}]},
                            {"steps": [{**steps[0], "value": "private-example"}, steps[1]]}]:
                 assert (await client.post(endpoint, json={**body, **change})).status_code == 409
-            note = {**body, "steps": [{"kind": "click", "frame": 1, "control": 1, "mark": "pagination"}],
+            note = {**body, "steps": [{"kind": "click", "frame": 1, "frame_origin": "main", "control": 1, "mark": "pagination"}],
                     "base_id": None, "read_only": False, "gaps": [{"after": 1, "reason": "timeout"}]}
             draft_only = (await client.post(endpoint, json=note)).json()
             assert draft_only["runnable"] is False and draft_only["status"] == "needs_review"
@@ -3417,7 +4035,9 @@ async def test_p52_api_requires_fresh_unambiguous_location_and_complete_checks(t
 
 def test_p52_history_does_not_persist_confirmation_or_draft_material(tmp_path):
     messages = [{"role": "assistant", "id": "msg-1", "content": "report", "verifiedInput": {"original": "secret-1"},
-                 "taskPlan": {"token": "secret-2"}, "verificationCandidate": {"url": "secret-3"}}]
+                 "taskPlan": {"token": "secret-2"}, "verificationCandidate": {"url": "secret-3"},
+                 "collectionView": {"recovered": ["secret-4"]},
+                 "collections": [{"coverage": {"status": "partial"}, "recovered_dataset_id": "secret-5"}]}]
     history_store.save_session_snapshot(wb_session_id="wb_history_safe", app_id=APP, app_name="App", owner_key="operator-a",
                                         base_dir=tmp_path, messages=messages)
     saved, = tmp_path.rglob("messages.jsonl")

@@ -51,6 +51,8 @@ LEGACY_MESSAGES_JSON_FILENAME = "messages.json"
 COMPACT_LINE_THRESHOLD = 500
 COMPACT_BYTE_THRESHOLD = 2 * 1024 * 1024
 _TRANSIENT_MESSAGE_FIELDS = frozenset({
+    "collectionView",
+    "recovered_dataset_id",
     "taskPlan",
     "verifiedInput",
     "verificationCandidate",
@@ -614,7 +616,13 @@ def _count_session_screenshots(messages: list[dict[str, Any]]) -> int:
 
 def _strip_transient_fields(data: dict[str, Any]) -> dict[str, Any]:
     """Remove transient UI/confirmation fields that must never be persisted to disk."""
-    return {k: v for k, v in data.items() if k not in _TRANSIENT_MESSAGE_FIELDS}
+    stored = {k: v for k, v in data.items() if k not in _TRANSIENT_MESSAGE_FIELDS}
+    if isinstance(stored.get("collections"), list):
+        stored["collections"] = [
+            {key: value for key, value in item.items() if key not in {"recovered_dataset_id", "collectionView"}}
+            for item in stored["collections"] if isinstance(item, dict)
+        ]
+    return stored
 
 
 def _is_safe_session_file(path: Path) -> bool:
@@ -2134,6 +2142,8 @@ def _annotate_history_evidence(
         terminal = msg_terminals.get(turn_id, {}) if isinstance(turn_id, str) else {}
         recorded = terminal.get("event")
         message.pop("verification", None)
+        message.pop("collectionView", None)
+        message.pop("recovered_dataset_id", None)
         message.pop("verificationCandidate", None)
         message.pop("taskPlan", None)
         message.pop("verifiedInput", None)
@@ -2153,7 +2163,8 @@ def _annotate_history_evidence(
         message["canCompileSkill"] = False
         collections = message.get("collections")
         if isinstance(collections, list):
-            for item in collections:
+            message["collections"] = _strip_transient_fields({"collections": collections})["collections"]
+            for item in message["collections"]:
                 if isinstance(item, dict) and isinstance(item.get("coverage"), dict):
                     if item["coverage"].get("status") == "complete":
                         item["coverage"].update(status="unknown", reason="HISTORICAL_COLLECTION")
@@ -2322,8 +2333,11 @@ def delete_session(
         session_dir, binding = _require_owned_session_dir(wb_session_id, owner_key=owner, base_dir=base_dir)
         if session_dir.parent.resolve() != root or session_dir.resolve() != session_dir:
             raise WorkbenchError(403, "INVALID_SESSION_PATH", "会话路径无效")
-    with claim_session_activity(wb_session_id, base_dir=root), _claim_session_assets(wb_session_id, root):
+    from .reload_operations import check_delete
+
+    with claim_execution(wb_session_id, base_dir=root), _claim_session_assets(wb_session_id, root):
         if session_dir.exists():
+            check_delete(session_dir)
             _tombstone_session(session_dir)
             shutil.rmtree(session_dir)
     return {"deleted": True, "wb_session_id": wb_session_id, "app_id": binding["app_id"]}

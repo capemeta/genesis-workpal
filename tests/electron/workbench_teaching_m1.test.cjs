@@ -12,6 +12,7 @@ test('workbench_recording captures sanitized control hints without leaking raw i
   class FakeElement {
     constructor({ tag, type = '', id = '', attrs = {}, classes = [], text = '', value = '', labels = [] }) {
       this.tagName = tag.toUpperCase();
+      this.isConnected = true;
       this.type = type;
       this.id = id;
       this._attrs = attrs;
@@ -84,7 +85,7 @@ test('workbench_recording captures sanitized control hints without leaking raw i
     executeJavaScript: async (code) => vm.runInContext(code, ctx),
   };
 
-  const recorder = createRecorder({ isDestroyed: () => false }, () => [frame], 4);
+  const recorder = createRecorder({ isDestroyed: () => false, mainFrame: frame }, () => [frame], 4);
   await recorder.tick();
 
   // Simulate trusted user actions: fill input, blur, click submit, fill password
@@ -112,6 +113,44 @@ test('workbench_recording captures sanitized control hints without leaking raw i
   assert.deepEqual(Array.from(final.controls[firstRef].stableClasses), ['el-input__inner']);
   assert.equal(final.controls[secondRef].testId, 'btn-submit-row');
   assert.equal(final.controls[secondRef].accessibleName, '提交');
+});
+
+test('frame order and main-frame replacement cannot authorize a child action', async () => {
+  const frame = (kind, id) => ({
+    async executeJavaScript(script) {
+      const recording = JSON.parse(script.slice(script.lastIndexOf('(...[') + 4, script.lastIndexOf(', function testAttributes')))[0];
+      return {
+        recording, documentId: id.repeat(32), seq: 1, hints: { 1: { tag: 'button', testId: id } },
+        events: [{ seq: 1, control: 1, kind, time: 1 }],
+      };
+    },
+  });
+  const child = frame('click', 'a');
+  const main = frame('input', 'b');
+  const contents = { mainFrame: main, isDestroyed: () => false };
+  const recorder = createRecorder(contents, () => [child, main], 4);
+  await recorder.tick();
+  const result = await recorder.stop();
+  assert.deepEqual(result.steps.map(s => [s.frame, s.frame_origin, s.kind]), [[2, 'main', 'input']]);
+  assert.deepEqual(result.gaps, [{ after: 0, reason: 'frame' }]);
+  assert.deepEqual(Object.keys(result.controls), ['c_2_1']);
+
+  const original = main.executeJavaScript;
+  main.executeJavaScript = async code => {
+    contents.mainFrame = child;
+    return original(code);
+  };
+  const changed = await createRecorder(contents, () => [main], 4).stop();
+  assert.deepEqual(changed.steps, []);
+  assert.equal(changed.gaps[0].reason, 'frame');
+});
+
+test('automation script refuses nested unsupported frame chains before evaluation', () => {
+  const { automationScript, execAutomationStepDom } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
+  const payload = { op: 'browser.click', fields: [{ scope: { frame_chain: ['child'] } }] };
+  const result = vm.runInNewContext(automationScript(execAutomationStepDom, payload));
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'unsupported_frame_chain');
 });
 
 test('workbench_targets highlight_verify reports unique, ambiguous, multiple, none and blocks unsafe css', () => {
@@ -151,7 +190,8 @@ test('workbench_targets highlight_verify reports unique, ambiguous, multiple, no
     },
   };
   const ctx = vm.createContext(sandbox);
-  const runInspect = (req) => vm.runInContext(`(${inspectTargets.toString()})(${JSON.stringify(req)})`, ctx);
+  const { automationScript } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
+  const runInspect = (req) => vm.runInContext(automationScript(inspectTargets, req), ctx);
 
   // 1. Unique match
   const rUnique = runInspect({
@@ -227,6 +267,7 @@ test('workbench_recording recognizes ElementUI dropdowns, sidebar menus, and cur
     getAttribute(name) { return this._attrs[name] ?? null; }
     hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this._attrs, name); }
     matches(sel) {
+      if (sel.startsWith('[role=option]')) return this.classList.includes('el-select-dropdown__item');
       if (sel.includes('.el-select-dropdown__item')) {
         return this.classList.some((c) => ['el-select-dropdown__item', 'el-menu-item'].includes(c));
       }
@@ -277,7 +318,7 @@ test('workbench_recording recognizes ElementUI dropdowns, sidebar menus, and cur
   };
   const ctx = vm.createContext(sandbox);
   const frame = { executeJavaScript: async (code) => vm.runInContext(code, ctx) };
-  const recorder = createRecorder({ isDestroyed: () => false }, () => [frame], 4);
+  const recorder = createRecorder({ isDestroyed: () => false, mainFrame: frame }, () => [frame], 4);
   await recorder.tick();
 
   listeners.get('click')({ isTrusted: true, type: 'click', composedPath: () => [menuSpan] });
@@ -288,18 +329,11 @@ test('workbench_recording recognizes ElementUI dropdowns, sidebar menus, and cur
   listeners.get('click')({ isTrusted: true, type: 'click', composedPath: () => [readonlySelectInput] });
 
   const final = await recorder.stop();
-  assert.equal(final.steps.length, 6);
+  assert.equal(final.steps.length, 4);
   assert.equal(final.steps[0].kind, 'click');
-  assert.equal(final.steps[1].kind, 'click');
-  assert.equal(final.steps[2].kind, 'click');
-  assert.equal(final.steps[3].kind, 'manual');
-  assert.equal(final.steps[4].kind, 'manual');
-  assert.equal(final.steps[5].kind, 'click');
-  assert.equal(final.controls[final.steps[5].controlRef].dataAttrs.placeholder, '请选择事项名称');
+  assert.deepEqual(final.steps.map(s => s.kind), ['click', 'click', 'manual', 'manual']);
+  assert.deepEqual(final.gaps.map(g => g.reason), ['unsupported', 'unsupported']);
+  assert.doesNotMatch(JSON.stringify(final), /行政审批局/);
   assert.equal(final.controls[final.steps[0].controlRef].accessibleName, '证明申请');
-  assert.equal(final.controls[final.steps[1].controlRef].accessibleName, '行政审批局');
-  assert.equal(final.controls[final.steps[2].controlRef].accessibleName, '新建证明申请');
-  // Giant multi-block container must NOT dump concatenated page text into accessibleName or textExact
-  assert.equal(final.controls[final.steps[3].controlRef].accessibleName, undefined);
-  assert.equal(final.controls[final.steps[3].controlRef].textExact, undefined);
+  assert.equal(final.controls[final.steps[1].controlRef].accessibleName, '新建证明申请');
 });

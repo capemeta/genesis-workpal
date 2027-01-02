@@ -62,7 +62,7 @@ class FieldDriver:
 
 def form_document():
     teaching = Teaching(
-        version=2,
+        version=3,
         page_path="/orders",
         controls={
             **{
@@ -72,7 +72,7 @@ def form_document():
             "c_1_4": RecordedControlHint(tag="button", role="button", accessibleName="Save", testId="save"),
         },
         steps=[
-            TeachingStep(kind="click" if i == 4 else "input", frame=1, control=i, control_ref=f"c_1_{i}")
+            TeachingStep(kind="click" if i == 4 else "input", frame=1, frame_origin="main", control=i, control_ref=f"c_1_{i}")
             for i in range(1, 5)
         ],
         gaps=[],

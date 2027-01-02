@@ -888,7 +888,12 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
             >
               {governanceStatus.state === 'ready'
                 ? t('genesis.models.managedCustomModelsHiddenNotice')
-                : t('genesis.models.managedCustomModelsPendingPolicyNotice')}
+                : governanceStatus.actionRequired === 'reauth_required'
+                  ? t('genesis.models.managedCustomModelsReauthNotice')
+                  : governanceStatus.actionRequired === 'notice_required' ||
+                      governanceStatus.state === 'notice_required'
+                    ? t('genesis.models.managedCustomModelsNoticeRequiredNotice')
+                    : t('genesis.models.managedCustomModelsPendingPolicyNotice')}
             </div>
           ) : (
             <SettingsSection

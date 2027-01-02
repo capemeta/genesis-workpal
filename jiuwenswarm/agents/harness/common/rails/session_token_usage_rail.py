@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,7 +13,10 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.common.utils import logger
-from jiuwenswarm.server.runtime.session.session_token_usage import record_session_token_usage
+from jiuwenswarm.server.runtime.session.session_token_usage import (
+    enqueue_session_token_usage,
+    flush_session_token_usage_async,
+)
 
 _SUBAGENT_HOOK_MARKER_ATTR = "jiuwenswarm_session_token_usage_hooked"
 _RECORDED_CALL_MARKER = "_jiuwenswarm_session_token_usage_recorded_v1"
@@ -89,8 +91,7 @@ async def record_model_token_usage(
         return
 
     try:
-        await asyncio.to_thread(
-            record_session_token_usage,
+        enqueue_session_token_usage(
             session_id=session_id,
             request_id=request_id,
             attribution=attribution,
@@ -133,9 +134,20 @@ class SessionTokenUsageRail(DeepAgentRail):
         if isinstance(inputs, Mapping):
             session_id = inputs.get("conversation_id")
         if session_id:
-            for invocation_id, (_, execution_id) in list(self.invocation_products.items()):
+            flushed_products: set[str] = set()
+            for invocation_id, (product_id, execution_id) in list(self.invocation_products.items()):
                 if execution_id == session_id:
                     self.invocation_products.pop(invocation_id, None)
+                    if product_id:
+                        flushed_products.add(product_id)
+            mapped = self.session_products.get(str(session_id))
+            if mapped:
+                flushed_products.add(mapped)
+            for product_id in flushed_products:
+                try:
+                    await flush_session_token_usage_async(product_id)
+                except Exception:
+                    logger.debug("[SessionTokenUsage] flush on subagent after_invoke failed", exc_info=True)
 
 
 def attach_session_token_usage_rail(

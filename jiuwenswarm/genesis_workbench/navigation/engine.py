@@ -1,7 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-
 """Navigation engine: resolve a menu path against the live page and open it safely.
-
 Strategies in this milestone (M1): exact, structural (word-form containment guarded by
 contrast words) and an interim single model repair that is never allowed to cross a
 contrast word. The browser only reports; every decision is made here.
@@ -20,9 +18,10 @@ from jiuwenswarm.genesis_workbench.navigation.ask import (
 )
 from jiuwenswarm.genesis_workbench.navigation.diag import log_nav_diag
 from jiuwenswarm.genesis_workbench.navigation.landing import grade_landing
-from jiuwenswarm.genesis_workbench.navigation.matching import is_exact, norm_label, path_matches, squash_label
+from jiuwenswarm.genesis_workbench.navigation.matching import is_exact, path_matches, squash_label
 from jiuwenswarm.genesis_workbench.navigation.memory import (
     NavFingerprint,
+    NavigationAttempts,
     NavMemoryEntry,
     NavMemoryStore,
     fingerprint_matches_candidate,
@@ -35,6 +34,7 @@ from jiuwenswarm.genesis_workbench.navigation.policy import (
     is_contrast_near,
 )
 from jiuwenswarm.genesis_workbench.navigation.primitives import BrowserPrimitives
+from jiuwenswarm.genesis_workbench.page_observation import Baseline, InvalidObservation
 from jiuwenswarm.genesis_workbench.navigation.strategies.llm import LlmStrategy
 from jiuwenswarm.genesis_workbench.navigation.strategies.vision import VisionStrategy
 
@@ -45,10 +45,6 @@ MAX_ROUNDS = 8
 _UNSAFE_ACT_ERRORS = frozenset({
     "UNSAFE_ACTION_TARGET", "UNSAFE_WRITE_BLOCKED", "UNSAFE_WRITE_REQUEST_DETECTED", "OUT_OF_SCOPE_NAVIGATION",
     "UNSAFE_DIALOG", "WORKBENCH_PAGE_OUTSIDE_SCOPE", "LINK_REQUIRES_MANUAL_ACTION",
-})
-_RETRYABLE_CLICK_ERRORS = frozenset({"NOT_CLICKABLE", "NAVIGATION_NO_EFFECT", "ACTION_FAILED"})
-_REOPEN_CLICK_REASONS = frozenset({
-    "not_visible", "outside_viewport", "out_of_viewport", "detached", "covered", "intercepted", "timeout", "",
 })
 
 
@@ -65,13 +61,13 @@ class _Resolution:
 class _Run:
     started: float
     deadline: float
+    baseline: Baseline | None = None
     rounds: int = 0
     clicks: int = 0
     scans: int = 0
-    stale: int = 0
     repair_used: bool = False
-    reveal_attempts: dict[str, int] = field(default_factory=dict)
-    expanded_parents: set[str] = field(default_factory=set)
+    attempts: NavigationAttempts = field(default_factory=NavigationAttempts)
+    tried: dict[str, str] = field(default_factory=dict)
     last_scan: ScanResult | None = None
     strategy: str = "exact"
     tier: Tier = Tier.A
@@ -86,13 +82,8 @@ class _Run:
     memory_rejected: frozenset[str] = field(default_factory=frozenset)
     llm_rounds: int = 0
     llm_elapsed_s: float = 0.0
-    llm_tried_ids: set[str] = field(default_factory=set)
     vision_rounds: int = 0
-    vision_tried_ids: set[str] = field(default_factory=set)
     leaf_via_click: bool = False
-    leaf_reopen_used: bool = False
-    last_error: str = ""
-    last_reason: str = ""
 
 
 class NavigationEngine:
@@ -211,8 +202,15 @@ class NavigationEngine:
                     run.memory_state = "miss"
             else:
                 run.memory_state = "disabled"
-        nav_start_seq = await self._prim.baseline_seq()
-        result = await self._loop(target, run, nav_start_seq)
+        try:
+            baseline = await self._prim.baseline_seq()
+        except InvalidObservation:
+            return NavResult(False, "WORKBENCH_QUERY_SCOPE_CHANGED")
+        if isinstance(baseline, Baseline):
+            run.baseline = baseline
+        result = await self._loop(target, run, run.baseline.seq if run.baseline else baseline)
+        if result.ok and run.baseline:
+            result.meta.update(run.baseline.meta())
         self._log(run, result)
         return result
 
@@ -229,7 +227,6 @@ class NavigationEngine:
                 return self._scan_failure(raw, target)
             run.last_scan = scan
             resolution = self._resolve(scan, target, run)
-
             if resolution.kind in {"drift", "missing"} and run.memory_entry is not None and self._interactive:
                 # Persisted memory drifted (fingerprint changed or candidate vanished):
                 # downgrade cleanly to interactive resolution on the original request.
@@ -272,8 +269,8 @@ class NavigationEngine:
                         target=target,
                         requested_leaf=run.requested_leaf or target[-1],
                         prompt=self._prompt,
-                        expanded_parents=run.expanded_parents,
-                        tried_ids=run.llm_tried_ids,
+                        expanded_parents={c.label for c in scan.candidates if c.id in run.tried},
+                        tried_ids=set(run.tried),
                         rejected_labels=self._rejected_labels(run, target[-1]),
                         rounds_used=run.llm_rounds,
                         elapsed_s=run.llm_elapsed_s,
@@ -282,7 +279,6 @@ class NavigationEngine:
                     run.llm_rounds += 1
                     run.llm_elapsed_s += spent
                     if proposal is not None:
-                        run.llm_tried_ids.add(proposal.candidate.id)
                         if proposal.action == "expand":
                             step = await self._expand_parent(scan, proposal.candidate, run)
                             if step is not None:
@@ -324,15 +320,15 @@ class NavigationEngine:
                         scan,
                         target=target,
                         requested_leaf=run.requested_leaf or target[-1],
-                        expanded_parents=run.expanded_parents,
-                        tried_ids=run.vision_tried_ids,
+                        expanded_parents=set(),
+                        tried_ids=set(run.tried),
+                        project_tried=run.attempts.project,
                         rejected_labels=self._rejected_labels(run, target[-1]),
                         rounds_used=run.vision_rounds,
                         remaining_deadline_s=run.deadline - time.monotonic(),
                     )
                     run.vision_rounds += 1
                     if v_prop is not None:
-                        run.vision_tried_ids.add(v_prop.candidate.id)
                         run.last_scan = v_prop.scan
                         if v_prop.action == "expand":
                             step = await self._expand_parent(v_prop.scan, v_prop.candidate, run)
@@ -409,11 +405,23 @@ class NavigationEngine:
         for c in candidates:
             if not c.path:
                 out.append(c)
-            elif semantic_expanded and any(squash_label(p) in run.expanded_parents for p in c.path):
-                out.append(c)
+            elif semantic_expanded and scan and run:
+                owners = scan.ancestors(c)
+                if not owners and not c.parent_id:
+                    # Older scans report only a path. Require one exact owner in the same frame.
+                    owners = [
+                        a for a in scan.candidates
+                        if a.frame == c.frame and a.frame_scope == c.frame_scope
+                        and (*a.path, a.label) == tuple(c.path)
+                    ]
+                    if len(owners) != 1:
+                        continue
+                if any(a.id in run.tried for a in owners):
+                    out.append(c)
         return out
 
     def _resolve(self, scan: ScanResult, target: list[str], run: _Run) -> _Resolution:
+        run.tried = run.attempts.project(scan)
         leaf_label, parents = target[-1], target[:-1]
         exact = [c for c in scan.candidates if is_exact(leaf_label, c.label)]
         safe_exact = [c for c in exact if not c.unsafe]
@@ -433,7 +441,7 @@ class NavigationEngine:
                 return _Resolution("ambiguous", options=narrowed_fp)
             has_unexpanded_parent = any(
                 c.visible and not c.unsafe and not c.expanded
-                and squash_label(p) not in run.expanded_parents
+                and c.id not in run.tried
                 and is_exact(p, c.label)
                 for p in parents
                 for c in scan.candidates
@@ -454,7 +462,7 @@ class NavigationEngine:
         ):
             has_unexpanded_requested_parent = any(
                 c.visible and not c.unsafe and not c.expanded
-                and squash_label(p) not in run.expanded_parents
+                and c.id not in run.tried
                 and is_exact(p, c.label)
                 for p in parents
                 for c in scan.candidates
@@ -488,11 +496,9 @@ class NavigationEngine:
         # Lazily rendered subtrees: the parent is visible and collapsed, its children do not exist yet.
         for depth in range(len(parents) - 1, -1, -1):
             label = parents[depth]
-            if squash_label(label) in run.expanded_parents:
-                continue
             owners = [
                 c for c in scan.candidates
-                if c.visible and not c.unsafe and not c.expanded and is_exact(label, c.label)
+                if c.visible and not c.unsafe and not c.expanded and c.id not in run.tried and is_exact(label, c.label)
             ]
             owners = self._narrow(owners, parents[:depth])
             if len(owners) == 1:
@@ -504,126 +510,36 @@ class NavigationEngine:
     async def _expand_parent(self, scan: ScanResult, owner: Candidate | None, run: _Run) -> NavResult | None:
         assert owner is not None
         res = await self._prim.act(scan, owner, via="click", label=f"展开菜单「{owner.label}」", kind_hint="toggle")
-        owner_key = squash_label(owner.label)
         if res["ok"]:
             run.clicks += 1
-            if owner_key:
-                run.expanded_parents.add(owner_key)
+            run.attempts.record(scan, owner, "click")
             return None
-        if str(res.get("error") or "") not in {"STALE_SCAN", "CANDIDATE_GONE"}:
-            if owner_key:
-                run.expanded_parents.add(owner_key)
-        return self._tolerate_or_fail(res, scan, [owner.label], run)
+        return self._act_failure(res, scan, [owner.label])
 
     async def _reveal(
         self, scan: ScanResult, leaf: Candidate, target: list[str], run: _Run, nav_start_seq: int,
     ) -> NavResult | None:
-        opener = next((a for a in scan.ancestors(leaf) if a.visible and not a.unsafe), None)
+        ancestors = scan.ancestors(leaf)
+        if any(a.unsafe for a in ancestors):
+            return self._fail(FailureClass.UNSAFE, scan, target)
+        opener = next((a for a in ancestors if a.visible), None)
         if opener is None:
             if leaf.kind == "link" and leaf.href_path:
                 return await self._open_leaf(scan, leaf, target, run, nav_start_seq, prefer_goto=True)
             return self._fail(FailureClass.LEAF_NOT_REVEALED, scan, target)
-        key = norm_label(opener.label) + "|" + opener.frame
-        attempts = run.reveal_attempts.get(key, 0)
-        if attempts >= 2:
-            # Last resort (D-02): a hidden same-origin link can still be opened directly.
-            if leaf.kind == "link" and leaf.href_path:
-                return await self._open_leaf(scan, leaf, target, run, nav_start_seq, prefer_goto=True)
-            extra: dict[str, Any] = {"error": run.last_error or FailureClass.NO_EFFECT.value}
-            if run.last_reason:
-                extra["reason"] = run.last_reason
-            return self._fail(FailureClass.LEAF_NOT_REVEALED, scan, target, **extra)
+        previous = run.attempts.project(scan).get(opener.id)
+        if previous == "hover":
+            return self._fail(FailureClass.LEAF_NOT_REVEALED, scan, target)
         # A hidden leaf cannot sit in an expanded group: click first, hover second.
-        via = "click" if attempts == 0 else "hover"
+        via = "hover" if previous == "click" else "click"
         res = await self._prim.act(
             scan, opener, via=via, label=f"展开菜单「{opener.label}」", kind_hint="toggle",
         )
         if res["ok"]:
-            run.reveal_attempts[key] = attempts + 1
+            run.attempts.record(scan, opener, via)
             run.clicks += 1
             return None
-        if str(res.get("error") or "") not in {"STALE_SCAN", "CANDIDATE_GONE"}:
-            run.reveal_attempts[key] = attempts + 1
-        return self._tolerate_or_fail(res, scan, target, run)
-
-    def _tolerate_or_fail(self, res: dict[str, Any], scan: ScanResult, target: list[str], run: _Run) -> NavResult | None:
-        """A silent expand step is retried through the next scan; real failures stop."""
-        error = str(res.get("error") or "")
-        run.last_error = error
-        if isinstance(res.get("reason"), str) and res["reason"]:
-            run.last_reason = res["reason"][:80]
-        if error in {"NAVIGATION_NO_EFFECT", "NOT_CLICKABLE"}:
-            return None
-        if error in {"STALE_SCAN", "CANDIDATE_GONE"} and run.stale < 2:
-            run.stale += 1
-            return None
         return self._act_failure(res, scan, target)
-
-    def _find_reopen_parent(self, scan: ScanResult, leaf: Candidate, target: list[str]) -> Candidate | None:
-        """Find the visible parent toggle to reopen when a popup/hover leaf disappears before click."""
-        opener = next((a for a in scan.ancestors(leaf) if a.visible and not a.unsafe), None)
-        if opener is not None:
-            return opener
-        parents = target[:-1]
-        for depth in range(len(parents) - 1, -1, -1):
-            label = parents[depth]
-            owners = [c for c in scan.candidates if c.visible and not c.unsafe and is_exact(label, c.label)]
-            owners = self._narrow(owners, parents[:depth])
-            if len(owners) == 1:
-                return owners[0]
-        return None
-
-    def _is_fatal_act_result(self, res: dict[str, Any]) -> bool:
-        """True when an act failure must halt immediately and never fall back to goto."""
-        if res.get("unsafe_effect") is True:
-            return True
-        error = str(res.get("error") or "")
-        return error in _UNSAFE_ACT_ERRORS or error in {
-            "NEW_PAGE_OPENED", "NAVIGATION_BUDGET_EXCEEDED", "NAVIGATION_TIMEOUT",
-        }
-
-    async def _reopen_and_retry_leaf_click(
-        self, scan: ScanResult, leaf: Candidate, target: list[str], run: _Run,
-    ) -> tuple[ScanResult, Candidate, dict[str, Any], bool] | None:
-        """Re-expand a collapsed/hover parent once and retry clicking the leaf before goto fallback.
-
-        Returns ``(scan, leaf, res, fatal)``; when ``fatal`` is True, callers must surface ``res``
-        immediately without attempting a ``goto`` fallback.
-        """
-        if time.monotonic() >= run.deadline:
-            return scan, leaf, {"ok": False, "error": FailureClass.BUDGET_EXCEEDED.value}, True
-        opener = self._find_reopen_parent(scan, leaf, target)
-        if opener is None:
-            return None
-        run.leaf_reopen_used = True
-        # Prefer hover first so a hover-popup menu reopens without toggling an already open group closed.
-        reopen_res = await self._prim.act(
-            scan, opener, via="hover", label=f"展开菜单「{opener.label}」", kind_hint="toggle",
-        )
-        if not reopen_res["ok"]:
-            if self._is_fatal_act_result(reopen_res):
-                return scan, leaf, reopen_res, True
-            if str(reopen_res.get("error") or "") in _RETRYABLE_CLICK_ERRORS and time.monotonic() < run.deadline:
-                reopen_res = await self._prim.act(
-                    scan, opener, via="click", label=f"展开菜单「{opener.label}」", kind_hint="toggle",
-                )
-        if not reopen_res["ok"]:
-            if self._is_fatal_act_result(reopen_res):
-                return scan, leaf, reopen_res, True
-            return None
-        run.clicks += 1
-        rescan, _ = await self._prim.scan(target[-1])
-        run.scans += 1
-        if rescan is None:
-            return None
-        run.last_scan = rescan
-        refreshed = self._resolve(rescan, target, run)
-        if refreshed.kind != "found" or refreshed.leaf is None or not refreshed.leaf.visible:
-            return None
-        retry_res = await self._prim.act(
-            rescan, refreshed.leaf, via="click", label=f"打开菜单「{refreshed.leaf.label}」", expect_list_api=True,
-        )
-        return rescan, refreshed.leaf, retry_res, self._is_fatal_act_result(retry_res)
 
     async def _open_leaf(
         self, scan: ScanResult, leaf: Candidate, target: list[str], run: _Run, nav_start_seq: int,
@@ -631,28 +547,6 @@ class NavigationEngine:
     ) -> NavResult:
         via = "goto" if prefer_goto else "click"
         label = f"进入「{leaf.label}」" if via == "goto" else f"打开菜单「{leaf.label}」"
-        res = await self._prim.act(scan, leaf, via=via, label=label, expect_list_api=True)
-        fatal_reopen = False
-        if (
-            not res["ok"]
-            and via == "click"
-            and not run.leaf_reopen_used
-            and str(res.get("error") or "") in {"NOT_CLICKABLE", "CANDIDATE_GONE", "ACTION_FAILED"}
-            and str(res.get("reason") or "") in _REOPEN_CLICK_REASONS
-        ):
-            retried = await self._reopen_and_retry_leaf_click(scan, leaf, target, run)
-            if retried is not None:
-                scan, leaf, res, fatal_reopen = retried
-        if (
-            not res["ok"]
-            and not fatal_reopen
-            and via == "click"
-            and leaf.kind == "link"
-            and leaf.href_path
-            and str(res.get("error") or "") in (_RETRYABLE_CLICK_ERRORS | {"CANDIDATE_GONE"})
-        ):
-            via = "goto"
-            res = await self._prim.act(scan, leaf, via="goto", label=f"进入「{leaf.label}」", expect_list_api=True)
         expected = {
             "href_path": leaf.href_path or "",
             "labels": [*target[:-1], leaf.label],
@@ -660,36 +554,32 @@ class NavigationEngine:
                 c.href_path for c in scan.candidates if c.href_path and c.href_path != leaf.href_path
             ][:200],
         }
-        already_on_target = False
-        verify: dict[str, Any] | None = None
-        if not res["ok"]:
-            if str(res.get("error") or "") == "STALE_SCAN" and run.stale < 2:
-                run.stale += 1
-                return await self._loop(target, run, nav_start_seq)
-            if str(res.get("error") or "") == "NAVIGATION_NO_EFFECT" and not res.get("unsafe_effect"):
-                pre_verify = await self._prim.verify(expected)
-                pre_grade, _ = grade_landing(pre_verify, res.get("effect"))
-                # When the leaf carries a concrete href_path, only a URL match ("strong") proves we are
-                # already on the target; a bare active_menu ("medium") CSS class on another URL is not enough.
-                accept_already = pre_grade == "strong" if leaf.href_path else pre_grade in {"strong", "medium"}
-                if accept_already:
-                    already_on_target = True
-                    verify = pre_verify
-                    res = {
-                        **res,
-                        "ok": True,
-                        "url": res.get("url") or pre_verify.get("url") or "",
-                    }
-            if not res["ok"]:
-                return self._act_failure(res, scan, target)
+        res = await self._prim.act(scan, leaf, via=via, label=label, expect_list_api=True, expected=expected)
+        no_effect = (
+            not res["ok"] and res.get("error") == "NAVIGATION_NO_EFFECT" and not res.get("unsafe_effect")
+            and res.get("dispatched") is not False
+        )
+        if not res["ok"] and not no_effect:
+            if res.get("error") in {"ACTION_FAILED", "NOT_CLICKABLE"} and res.get("dispatched") is True:
+                if isinstance(res.get("action_id"), str) and res["action_id"]:
+                    await self._prim.verify(expected, action_id=res["action_id"])
+            return self._act_failure(res, scan, target)
+
+        action_id = res.get("action_id")
+        if not isinstance(action_id, str) or not action_id:
+            return self._act_failure({"error": "NAVIGATION_RECEIPT_INVALID"}, scan, target)
+        verify = await self._prim.verify(expected, action_id=action_id)
+        already_on_target = verify.get("already_on_target") is True
         actual_via = str(res.get("via") or via)
-        run.leaf_via_click = False if already_on_target else actual_via in {"click", "hover"}
+        run.leaf_via_click = not already_on_target and actual_via in {"click", "hover"}
         if run.leaf_via_click:
             run.clicks += 1
-
-        if verify is None:
-            verify = await self._prim.verify(expected)
         grade, contradiction = grade_landing(verify, res.get("effect"))
+        if no_effect and grade not in {"verify_error", "contradiction"}:
+            # A read-only check can establish an existing landing. Never issue another action.
+            if not already_on_target or (grade != "strong" and (leaf.href_path or grade != "medium")):
+                return self._act_failure(res, scan, target)
+            res = {**res, "url": res.get("url") or verify.get("url") or ""}
 
         # Guard against false-positive medium landing when a click on a link with known href_path
         # only toggled a sidebar active class without any actual URL/DOM/API transition.
@@ -702,35 +592,10 @@ class NavigationEngine:
             and int(effect_dict.get("new_list_api_count") or 0) == 0
         )
         if leaf.href_path and grade in {"medium", "weak"} and explicitly_no_transition:
-            if (
-                actual_via == "click"
-                and leaf.kind == "link"
-                and time.monotonic() < run.deadline
-            ):
-                goto_res = await self._prim.act(
-                    scan, leaf, via="goto", label=f"进入「{leaf.label}」", expect_list_api=True,
-                )
-                if goto_res["ok"]:
-                    res = goto_res
-                    actual_via = "goto"
-                    run.leaf_via_click = False
-                    verify = await self._prim.verify(expected)
-                    grade, contradiction = grade_landing(verify, res.get("effect"))
-                    goto_effect = res.get("effect") if isinstance(res.get("effect"), dict) else None
-                    goto_no_transition = (
-                        goto_effect is not None
-                        and not goto_effect.get("url_changed")
-                        and not goto_effect.get("doc_replaced")
-                        and int(goto_effect.get("new_list_api_count") or 0) == 0
-                    )
-                    if grade in {"medium", "weak"} and goto_no_transition:
-                        await self._record_memory_landing_failure(run)
-                        return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED")
-                else:
-                    return self._act_failure(goto_res, scan, target)
-            else:
-                await self._record_memory_landing_failure(run)
-                return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED")
+            await self._record_memory_landing_failure(run)
+            return self._fail(
+                FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED", dispatch_unverified=True,
+            )
         if grade == "verify_error":
             err_code = contradiction or "VERIFY_FAILED"
             klass = (
@@ -738,12 +603,16 @@ class NavigationEngine:
                 if any(tok in err_code for tok in ("TIMEOUT", "BUDGET"))
                 else FailureClass.ACT_FAILED
             )
-            return self._fail(klass, scan, target, error=err_code)
+            return self._fail(klass, scan, target, error=err_code, dispatch_unverified=True)
         if grade == "contradiction":
             await self._record_memory_landing_failure(run)
-            if contradiction == "out_of_scope":
-                return self._fail(FailureClass.UNSAFE, scan, target, error="OUT_OF_SCOPE_NAVIGATION", unsafe_effect=True)
-            return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error=contradiction or "LANDING_MISMATCH")
+            if contradiction in {"out_of_scope", "unsafe_effect"}:
+                error = "OUT_OF_SCOPE_NAVIGATION" if contradiction == "out_of_scope" else "UNSAFE_WRITE_REQUEST_DETECTED"
+                return self._fail(FailureClass.UNSAFE, scan, target, error=error, unsafe_effect=True)
+            return self._fail(
+                FailureClass.LANDING_MISMATCH, scan, target, error=contradiction or "LANDING_MISMATCH",
+                dispatch_unverified=True,
+            )
         # Tier C (semantic approximation) or effect_only landing with no identifying signal:
         # in interactive mode (when not already relying on persisted memory), pause with
         # confirmMenu (open-then-confirm, D-05) instead of blindly accepting a possible /login redirect.
@@ -788,9 +657,9 @@ class NavigationEngine:
                 },
             )
         # Unattended, memory-hit, or unconfirmed landing with no identifying evidence cannot pass.
-        if grade in {"none", "effect_only"}:
+        if grade in {"none", "effect_only", "weak"}:
             await self._record_memory_landing_failure(run)
-            return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED")
+            return self._fail(FailureClass.LANDING_MISMATCH, scan, target, error="LANDING_UNCONFIRMED", dispatch_unverified=True)
         meta: dict[str, Any] = {
             "nav_start_seq": nav_start_seq or int(res.get("nav_start_seq") or 0),
             "resolved_menu_path": [*target[:-1], leaf.label],
@@ -917,6 +786,11 @@ class NavigationEngine:
         extra: dict[str, Any] = {"error": error}
         if res.get("unsafe_effect") is True:
             extra["unsafe_effect"] = True
+        if res.get("dispatched") is False:
+            extra["dispatched"] = False
+        elif error != "UNSAFE_WRITE_BLOCKED":
+            # A missing or unreadable receipt cannot prove that no input was sent.
+            extra["dispatch_unverified"] = True
         if isinstance(res.get("reason"), str) and res["reason"]:
             extra["reason"] = res["reason"][:80]
         changed_keys = res.get("changed_keys")

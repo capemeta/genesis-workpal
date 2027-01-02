@@ -221,3 +221,221 @@ def test_public_usage_read_and_write_follow_workspace_journal(tmp_path, monkeypa
     assert usage.get_session_token_usage("session")["main"]["input_tokens"] == 7
     with sqlite3.connect(tmp_path / "session" / "session_token_usage.sqlite3") as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_ledger_recovers_if_database_replaced_or_tables_dropped_after_init_cache(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    ledger = SessionTokenUsageLedger(tmp_path, "sess_recreate")
+    ledger.record("call-1", "main", 10, 2)
+    db_path = tmp_path / "session_token_usage.sqlite3"
+    assert ledger.snapshot()["revision"] == 1
+
+    # Drop tables in-place (same inode) to verify OperationalError self-healing.
+    with closing(sqlite3.connect(db_path)) as conn:
+        with conn:
+            conn.execute("DROP TABLE usage_events")
+            conn.execute("DROP TABLE usage_state")
+    ledger.record("call-2", "main", 25, 5)
+    snap = ledger.snapshot()
+    assert snap["revision"] == 1
+    assert snap["main"]["input_tokens"] == 25
+    assert snap["main"]["output_tokens"] == 5
+
+    # Delete and recreate file completely.
+    db_path.unlink()
+    ledger.record("call-3", "others", 40, 8)
+    snap2 = ledger.snapshot()
+    assert snap2["revision"] == 1
+    assert snap2["others"]["input_tokens"] == 40
+
+
+def test_enqueue_background_writes_preserve_read_after_write_consistency_and_contextvars(
+    tmp_path, monkeypatch,
+):
+    import contextvars
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+
+    tenant_var: contextvars.ContextVar[str] = contextvars.ContextVar("test_tenant", default="default")
+    observed_tenants: list[str] = []
+    orig_resolved = usage._record_session_token_usage_resolved
+
+    def _spy_resolved(**kwargs):
+        observed_tenants.append(tenant_var.get())
+        return orig_resolved(**kwargs)
+
+    monkeypatch.setattr(usage, "_record_session_token_usage_resolved", _spy_resolved)
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
+
+    token = tenant_var.set("tenant_alpha")
+    try:
+        for i in range(1, 21):
+            usage.enqueue_session_token_usage(
+                session_id="sess_async",
+                request_id=f"req-{i}",
+                attribution={"role": "leader"},
+                input_tokens=10,
+                output_tokens=2,
+            )
+    finally:
+        tenant_var.reset(token)
+
+    # Immediate read must auto-flush and see all 20 writes with tenant ContextVar preserved.
+    snap = usage.get_session_token_usage("sess_async")
+    assert snap["revision"] == 20
+    assert snap["main"]["input_tokens"] == 200
+    assert snap["main"]["output_tokens"] == 40
+    assert observed_tenants == ["tenant_alpha"] * 20
+
+
+def test_enqueue_backpressure_falls_back_to_sync_without_losing_records(tmp_path, monkeypatch):
+    import threading
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+
+    gate = threading.Event()
+    entered = threading.Event()
+    orig_resolved = usage._record_session_token_usage_resolved
+
+    def _blocking_resolved(**kwargs):
+        if kwargs["request_id"] == "req-0":
+            entered.set()
+            gate.wait(timeout=5.0)
+        return orig_resolved(**kwargs)
+
+    tiny_writer = usage._SessionTokenUsageWriteQueue(max_size=1)
+    monkeypatch.setattr(usage, "_TOKEN_USAGE_WRITER", tiny_writer)
+    monkeypatch.setattr(usage, "_record_session_token_usage_resolved", _blocking_resolved)
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
+
+    try:
+        usage.enqueue_session_token_usage(
+            session_id="sess_bp", request_id="req-0", attribution=None, input_tokens=1, output_tokens=1,
+        )
+        assert entered.wait(timeout=2.0)
+        # Queue capacity=1: req-1 fills queue, req-2 triggers sync backpressure fallback.
+        usage.enqueue_session_token_usage(
+            session_id="sess_bp", request_id="req-1", attribution=None, input_tokens=2, output_tokens=2,
+        )
+        usage.enqueue_session_token_usage(
+            session_id="sess_bp", request_id="req-2", attribution=None, input_tokens=3, output_tokens=3,
+        )
+    finally:
+        gate.set()
+
+    snap = usage.get_session_token_usage("sess_bp")
+    assert snap["revision"] == 3
+    assert snap["main"]["input_tokens"] == 6
+    assert snap["main"]["output_tokens"] == 6
+
+
+def test_background_write_failure_does_not_deadlock_flush_or_subsequent_writes(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+
+    orig_resolved = usage._record_session_token_usage_resolved
+
+    def _flaky_resolved(**kwargs):
+        if kwargs["request_id"] == "bad-call":
+            raise RuntimeError("simulated disk error")
+        return orig_resolved(**kwargs)
+
+    monkeypatch.setattr(usage, "_record_session_token_usage_resolved", _flaky_resolved)
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
+
+    usage.enqueue_session_token_usage(
+        session_id="sess_err", request_id="bad-call", attribution=None, input_tokens=99, output_tokens=99,
+    )
+    usage.enqueue_session_token_usage(
+        session_id="sess_err", request_id="good-call", attribution=None, input_tokens=15, output_tokens=5,
+    )
+
+    assert usage.flush_session_token_usage("sess_err", timeout=5.0) is True
+    snap = usage.get_session_token_usage("sess_err")
+    assert snap["revision"] == 1
+    assert snap["main"]["input_tokens"] == 15
+    assert snap["main"]["output_tokens"] == 5
+
+
+def test_enqueue_rejects_blank_request_id_synchronously(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
+
+    with pytest.raises(ValueError, match="request_id is required"):
+        usage.enqueue_session_token_usage(
+            session_id="sess_blank",
+            request_id="   ",
+            attribution=None,
+            input_tokens=1,
+            output_tokens=1,
+        )
+
+
+@pytest.mark.asyncio
+async def test_rails_after_invoke_and_flush_pending_writes_drain_queued_usage(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import SessionTokenUsageRail
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+    from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
+    from openjiuwen.core.single_agent.rail.base import InvokeInputs
+
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
+
+    # 1. Subagent SessionTokenUsageRail flushes mapped product session on after_invoke.
+    sub_rail = SessionTokenUsageRail()
+    sub_rail.session_products["sub-exec-1"] = "sess_rail_flush"
+    sub_model_ctx = SimpleNamespace(
+        extra={},
+        session=SimpleNamespace(get_session_id=lambda: "sub-exec-1"),
+        inputs=SimpleNamespace(
+            context_usage_request_id="sub-req-1",
+            context_usage_attribution={
+                "execution_session_id": "sub-exec-1",
+                "invocation_id": "inv-1",
+                "product_session_id": "sess_rail_flush",
+            },
+            response=SimpleNamespace(usage_metadata={"input_tokens": 12, "output_tokens": 3}),
+        ),
+    )
+    await sub_rail.after_model_call(sub_model_ctx)
+    await sub_rail.after_invoke(
+        SimpleNamespace(inputs=SimpleNamespace(conversation_id="sub-exec-1"))
+    )
+    assert usage._TOKEN_USAGE_WRITER.pending_count("sess_rail_flush") == 0
+
+    # 2. Main JiuSwarmStreamEventRail flushes pending writes on after_invoke.
+    usage.enqueue_session_token_usage(
+        session_id="sess_rail_flush",
+        request_id="main-req-1",
+        attribution={"role": "leader"},
+        input_tokens=30,
+        output_tokens=7,
+    )
+    stream_rail = JiuSwarmStreamEventRail()
+    stream_rail._deep_agent = SimpleNamespace(_build_context=SimpleNamespace(session_id="sess_rail_flush"))
+    invoke_ctx = SimpleNamespace(
+        extra={},
+        session=SimpleNamespace(get_session_id=lambda: "sess_rail_flush"),
+        inputs=InvokeInputs(conversation_id="sess_rail_flush", query="hi", result=None),
+    )
+    await stream_rail.after_invoke(invoke_ctx)
+    assert usage._TOKEN_USAGE_WRITER.pending_count("sess_rail_flush") == 0
+
+    # 3. Global flush_pending_writes drains all sessions.
+    usage.enqueue_session_token_usage(
+        session_id="sess_rail_flush",
+        request_id="main-req-2",
+        attribution={"role": "leader"},
+        input_tokens=5,
+        output_tokens=1,
+    )
+    assert usage.flush_pending_writes(timeout=5.0) is True
+    assert usage._TOKEN_USAGE_WRITER.pending_count() == 0
+    snap = usage.get_session_token_usage("sess_rail_flush")
+    assert snap["revision"] == 3
+    assert snap["main"]["input_tokens"] == 35
+    assert snap["others"]["input_tokens"] == 12

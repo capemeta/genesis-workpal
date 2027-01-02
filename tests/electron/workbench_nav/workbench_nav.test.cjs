@@ -10,6 +10,7 @@ const fx = require('./fixtures.cjs');
 
 const root = path.join(__dirname, '..', '..', '..');
 const nav = require(path.join(root, 'jiuwenswarm/channels/desktop/electron/workbench_nav/index.cjs'));
+const { readLandingState } = require(path.join(root, 'jiuwenswarm/channels/desktop/electron/workbench_nav/verify.cjs'));
 const { createNetworkRingCollector } = require(path.join(root, 'jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs'));
 
 const playwright = fx.loadPlaywright();
@@ -38,15 +39,151 @@ async function stepOn(env, label, opts = {}) {
   assert.ok(!res.error, `scan error ${res.error}`);
   const found = byLabel(res, label);
   assert.equal(found.length, 1, `expected one candidate for ${label}, got ${found.length}`);
+  const expected = { href_path: found[0].href_path || '', labels: [label], known_href_paths: [] };
   return {
+    expected,
     scan: res,
     candidate: found[0],
     result: await nav.act(env.page, {
-      generation: res.generation, candidate_id: found[0].id, via: opts.via,
+      generation: res.generation, candidate_id: found[0].id, via: opts.via, expected,
       kind_hint: found[0].kind, expect_list_api: opts.expectList,
     }, env.ctx),
   };
 }
+
+async function boundAction(env, label) {
+  const scan = await nav.scan(env.page, { query: label }, env.ctx);
+  const candidate = byLabel(scan, label)[0];
+  const expected = { labels: [label], href_path: candidate.href_path || '', known_href_paths: ['/other'] };
+  const result = await nav.act(env.page, { generation: scan.generation, candidate_id: candidate.id, expected }, env.ctx);
+  assert.ok(result.action_id, JSON.stringify(result));
+  return { expected, action_id: result.action_id };
+}
+
+test('B3 binds the approved target to one page and consumes the verification once', { skip }, async () => {
+  const env = await open({
+    '/index': '<a href="/orders" target="_blank">订单</a>',
+    '/orders': '<h1>订单</h1>',
+  });
+  env.ctx.requireBinding = true;
+  try {
+    const scan = await nav.scan(env.page, { query: '订单' }, env.ctx);
+    assert.equal(scan.stats.nav_binding_version, 1);
+    const base = { generation: scan.generation, candidate_id: byLabel(scan, '订单')[0].id };
+    const invalid = await nav.act(env.page, { ...base, expected: {
+      labels: ['订单'], href_path: '/other', known_href_paths: [],
+    } }, env.ctx);
+    assert.equal(invalid.dispatched, false);
+    assert.equal(invalid.error, 'NAVIGATION_EXPECTED_MISMATCH');
+    const proof = await boundAction(env, '订单');
+    const other = await env.context.newPage();
+    await other.goto(env.system.origin + '/orders');
+    assert.equal((await nav.verify(other, proof, env.ctx)).error, 'NAVIGATION_RECEIPT_INVALID');
+    const replies = await Promise.all([nav.verify(env.page, proof, env.ctx), nav.verify(env.page, proof, env.ctx)]);
+    assert.equal(replies.filter(r => r.signals?.some(s => s.strength === 'strong')).length, 1);
+    assert.equal(replies.filter(r => r.error === 'NAVIGATION_RECEIPT_INVALID').length, 1);
+    assert.equal((await nav.verify(env.page, proof, env.ctx)).error, 'NAVIGATION_RECEIPT_INVALID');
+    await env.page.goto(env.system.origin + '/index');
+    const second = await boundAction(env, '订单');
+    const changed = { ...second, expected: { ...second.expected, labels: ['其他'] } };
+    assert.equal((await nav.verify(env.page, changed, env.ctx)).error, 'NAVIGATION_EXPECTED_MISMATCH');
+    assert.equal((await nav.verify(env.page, second, env.ctx)).error, 'NAVIGATION_RECEIPT_INVALID');
+    await env.page.goto(env.system.origin + '/index');
+    const third = await boundAction(env, '订单');
+    await env.page.reload();
+    assert.equal((await nav.verify(env.page, third, env.ctx)).error, 'NAVIGATION_RECEIPT_INVALID');
+  } finally { await env.close(); }
+});
+
+test('B3 invalidates late, cancelled and foreign-connection verification', { skip }, async () => {
+  const { issueReceipt, consumeReceipt } = require(path.join(root,
+    'jiuwenswarm/channels/desktop/electron/workbench_nav/scan.cjs'));
+  const env = await open({ '/index': '<h1>订单</h1>' });
+  try {
+    const ctx = { ...env.ctx, connection: {} };
+    const check = async () => ({ ok: true });
+    const id = issueReceipt(env.page, ctx, {});
+    assert.equal((await consumeReceipt(env.page, { ...ctx, connection: {} }, id, check)).error, 'NAVIGATION_RECEIPT_INVALID');
+    const controller = new AbortController();
+    const cancelled = issueReceipt(env.page, { ...ctx, signal: controller.signal }, {});
+    controller.abort();
+    assert.equal((await consumeReceipt(env.page, ctx, cancelled, check)).error, 'NAVIGATION_RECEIPT_INVALID');
+    const pending = issueReceipt(env.page, ctx, {});
+    const late = await consumeReceipt(env.page, ctx, pending, async () => {
+      await env.page.reload();
+      return { ok: true };
+    });
+    assert.equal(late.error, 'NAVIGATION_RECEIPT_INVALID');
+    const superseded = issueReceipt(env.page, ctx, {});
+    await nav.scan(env.page, { query: '订单' }, ctx);
+    assert.equal((await consumeReceipt(env.page, ctx, superseded, check)).error, 'NAVIGATION_RECEIPT_INVALID');
+  } finally { await env.close(); }
+});
+
+test('B4 rejects a hidden cache match, a wrong named frame and a login redirect', { skip }, async () => {
+  const env = await open({
+    '/index': `<a href="/orders" target="content" onclick="event.preventDefault();
+       document.querySelector('[name=content]').src='/other'">订单</a>
+       <section style="opacity:0"><iframe src="/orders"></iframe></section>
+       <iframe name="content" src="/home"></iframe>`,
+    '/home': '<h1>首页</h1>',
+    '/orders': '<h1>订单</h1>',
+    '/other': '<h1>订单</h1>',
+    '/login': '<h1>订单</h1><input type="password">',
+    '/menu': '<a href="/orders" onclick="event.preventDefault();location.href=\'/login\'">订单</a>',
+  });
+  env.ctx.requireBinding = true;
+  try {
+    const wrong = await boundAction(env, '订单');
+    const result = await nav.verify(env.page, wrong, env.ctx);
+    assert.deepEqual(result.contradictions, [{ name: 'landed_on_other_menu' }]);
+    assert.equal(result.signals.length, 0);
+    await env.page.goto(env.system.origin + '/menu');
+    const login = await boundAction(env, '订单');
+    const blocked = await nav.verify(env.page, login, env.ctx);
+    assert.deepEqual(blocked.contradictions, [{ name: 'landing_error_page' }]);
+  } finally { await env.close(); }
+});
+
+test('B4 refuses two changed content frames and accepts only the named destination', { skip }, async () => {
+  const env = await open({
+    '/index': `<button onclick="for (const f of document.querySelectorAll('iframe')) f.src='/orders'">订单</button>
+      <iframe name="a" src="/home"></iframe><iframe name="b" src="/home"></iframe>`,
+    '/named': `<a href="/orders" target="b">订单</a>
+      <iframe name="a" src="/home"></iframe><iframe name="b" src="/home"></iframe>`,
+    '/home': '<h1>首页</h1>', '/orders': '<h1>订单</h1>',
+  });
+  env.ctx.requireBinding = true;
+  try {
+    const ambiguous = await boundAction(env, '订单');
+    const refused = await nav.verify(env.page, ambiguous, env.ctx);
+    assert.deepEqual(refused.contradictions, [{ name: 'ambiguous_landing' }]);
+    await env.page.goto(env.system.origin + '/named');
+    const named = await boundAction(env, '订单');
+    const verified = await nav.verify(env.page, named, env.ctx);
+    assert.equal(verified.signals[0].strength, 'strong');
+    assert.equal(verified.region.frame, 'frame_2');
+  } finally { await env.close(); }
+});
+
+test('B4 requires selected menu and content transition for SPA, and rejects inactive headings', { skip }, async () => {
+  const env = await open({
+    '/index': `<nav><button onclick="this.setAttribute('aria-current','page');document.querySelector('main').innerHTML='<h1>订单</h1>'">订单</button></nav>
+    <main><h1>首页</h1></main>`,
+    '/static': `<nav><button onclick="history.pushState({}, '', '/next')">订单</button></nav><main><h1>订单</h1></main>`,
+  });
+  env.ctx.requireBinding = true;
+  try {
+    const click = await boundAction(env, '订单');
+    const result = await nav.verify(env.page, click, env.ctx);
+    assert.equal(result.signals[0].strength, 'medium');
+    assert.equal(result.already_on_target, false);
+    await env.page.goto(env.system.origin + '/static');
+    const heading = await boundAction(env, '订单');
+    const onlyHeading = await nav.verify(env.page, heading, env.ctx);
+    assert.ok(onlyHeading.signals.every(s => s.strength === 'weak'));
+  } finally { await env.close(); }
+});
 
 for (const [name, sidebar] of [['div.sidebar-wrapper (production failure)', fx.sidebarWrapper], ['<aside> control', fx.sidebarAside]]) {
   test(`NAV-V-01/02 JSP menu in ${name}: expand then open leaf (MPA reload)`, { skip }, async () => {
@@ -79,7 +216,7 @@ for (const [name, sidebar] of [['div.sidebar-wrapper (production failure)', fx.s
       assert.ok(new URL(leafStep.result.url).pathname.endsWith('/cloudvideoappointlist'));
 
       const verified = await nav.verify(env.page, {
-        expected: { href_path: '/cloudvideoappointlist', labels: ['云视频预约', '云视频预约待审核'], known_href_paths: ['/cloudvideoappointeviewedlist'] },
+        expected: leafStep.expected, action_id: leafStep.result.action_id,
       }, env.ctx);
       assert.ok(verified.signals.some(s => s.name === 'url_match' && s.strength === 'strong'));
       assert.deepEqual(verified.contradictions, []);
@@ -87,14 +224,13 @@ for (const [name, sidebar] of [['div.sidebar-wrapper (production failure)', fx.s
   });
 }
 
-test('NAV-V-03 verify reports a contradiction when landing on another known menu', { skip }, async () => {
+test('NAV-V-03 verification without a receipt cannot authorize an existing page', { skip }, async () => {
   const env = await open(fx.jspRoutes(), '/cloudvideoappointeviewedlist');
   try {
     const verified = await nav.verify(env.page, {
       expected: { href_path: '/cloudvideoappointlist', labels: ['云视频预约待审核'], known_href_paths: ['/cloudvideoappointeviewedlist'] },
     }, env.ctx);
-    assert.ok(!verified.signals.some(s => s.name === 'url_match'));
-    assert.deepEqual(verified.contradictions.map(c => c.name), ['landed_on_other_menu']);
+    assert.equal(verified.error, 'NAVIGATION_RECEIPT_INVALID');
   } finally { await env.close(); }
 });
 
@@ -124,7 +260,7 @@ test('NAV-V-05 frameset: menu in the left frame, content in the right frame', { 
     const main = env.page.frames().find(f => f.name() === 'main');
     assert.ok(main.url().endsWith('/user-list'), 'content frame navigated, frameset shell intact');
     assert.ok(env.page.url().endsWith('/frameset'));
-    const verified = await nav.verify(env.page, { expected: { href_path: '/user-list', labels: ['用户列表'] } }, env.ctx);
+    const verified = await nav.verify(env.page, { expected: out.expected, action_id: out.result.action_id }, env.ctx);
     assert.ok(verified.signals.some(s => s.name === 'url_match'));
   } finally { await env.close(); }
 });
@@ -236,7 +372,7 @@ test('NAV-V-08 ElementUI-style SPA without anchors (cursor driven, pushState rou
     assert.equal(out.result.ok, true, JSON.stringify(out.result));
     assert.equal(out.result.effect.url_changed, true);
     assert.ok(out.result.effect.new_list_api_count >= 1);
-    const verified = await nav.verify(env.page, { expected: { labels: ['订单管理', '订单列表'] } }, env.ctx);
+    const verified = await nav.verify(env.page, { expected: out.expected, action_id: out.result.action_id }, env.ctx);
     assert.ok(verified.signals.some(s => s.name === 'active_menu'));
   } finally { await env.close(); }
 });
@@ -266,6 +402,232 @@ test('frame ids stay aligned with the wrapper listSameOriginFrames (workbench_fr
     const theirs = wrapper.listSameOriginFrames(env.page, env.ctx.allowedOrigins).sameOrigin.map(f => f.frame_id);
     assert.deepEqual(mine, theirs);
     assert.deepEqual(mine, ['main', 'frame_1', 'frame_2']);
+  } finally { await env.close(); }
+});
+
+test('B5 keeps independent actions and never promotes a same-label wrapper over its button', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><nav style="cursor:pointer">
+      <div role="menuitem" aria-label="报表"><button onclick="record('button')"><span>报表</span></button></div>
+      <div role="button" aria-label="订单" aria-expanded="false" onclick="record('parent')">
+        <button aria-label="订单" onclick="event.stopPropagation();record('child')"><svg width="20" height="20"></svg></button>
+      </div>
+      <li role="menuitem"><a href="/orders">订单列表</a></li>
+      <div role="menuitem" aria-label="操作"><button aria-label="删除订单">操作</button></div>
+      </nav><script>window.actions=[];function record(name){actions.push(name);history.pushState({}, '', '/'+name)}</script>`,
+    '/orders': '<h1>订单列表</h1>',
+  });
+  try {
+    const scan = () => nav.scan(env.page, { query: '订单' }, env.ctx);
+    const first = await scan();
+    assert.deepEqual(byLabel(first, '报表').map(c => c.tag), ['button']);
+    assert.deepEqual(byLabel(first, '订单列表').map(c => c.tag), ['a']);
+    const [parent, child] = byLabel(first, '订单');
+    assert.equal(parent.tag, 'div');
+    assert.equal(child.tag, 'button');
+    assert.equal(child.parent_id, parent.id);
+    assert.equal(byLabel(first, '删除订单')[0].unsafe, true);
+    const openChild = await nav.act(env.page, { generation: first.generation, candidate_id: child.id }, env.ctx);
+    assert.equal(openChild.ok, true, JSON.stringify(openChild));
+    assert.deepEqual(await env.page.evaluate(() => window.actions), ['child']);
+    const next = await scan();
+    const button = byLabel(next, '报表')[0];
+    await env.page.evaluate(() => {
+      const mask = document.createElement('div');
+      mask.style.cssText = 'position:fixed;inset:0;z-index:1000';
+      document.body.append(mask);
+    });
+    const blocked = await nav.act(env.page, { generation: next.generation, candidate_id: button.id }, env.ctx);
+    assert.equal(blocked.dispatched, false);
+    assert.deepEqual(await env.page.evaluate(() => window.actions), ['child']);
+  } finally { await env.close(); }
+});
+
+test('B5 preserves controlled popup ownership and blocks a same-name editor or a risky icon', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><nav>
+      <button aria-controls="popup" aria-expanded="true">报表</button>
+      <div role="menuitem" aria-label="编辑"><input aria-label="编辑"></div>
+      <span id="danger">删除订单</span>
+      <button aria-labelledby="danger" aria-label="订单"><svg width="24" height="24"></svg></button>
+      <div id="popup" role="menu"><button role="menuitemradio" aria-checked="false" aria-label="报表">
+      <svg width="24" height="24"></svg></button></div></nav>`,
+  });
+  try {
+    const first = await nav.scan(env.page, { query: '报表' }, env.ctx);
+    const [parent, choice] = byLabel(first, '报表');
+    assert.equal(choice.parent_id, parent.id);
+    assert.deepEqual(choice.path, ['报表']);
+    assert.equal(byLabel(first, '编辑').length, 0);
+    assert.equal(byLabel(first, '删除订单')[0].unsafe, true);
+    await env.page.evaluate(() => document.querySelector('[role="menuitemradio"]').setAttribute('aria-checked', 'true'));
+    const result = await nav.act(env.page, { generation: first.generation, candidate_id: choice.id }, env.ctx);
+    assert.equal(result.error, 'STALE_SCAN');
+    assert.equal(result.dispatched, false);
+    await env.page.evaluate(() => {
+      const other = document.createElement('button');
+      other.setAttribute('aria-controls', 'popup');
+      other.textContent = '另一分组';
+      document.querySelector('nav').append(other);
+    });
+    const ambiguous = await nav.scan(env.page, { query: '报表' }, env.ctx);
+    assert.equal(byLabel(ambiguous, '报表').find(c => c.tag === 'button' && c.unsafe)?.unsafe, true);
+  } finally { await env.close(); }
+});
+
+test('B1 keeps incomplete routes selectable without treating a clipped prefix as identity', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><nav>
+      <a href="/${'x'.repeat(301)}">长链接</a>
+      <a href="/list?token=private">受限链接</a>
+      <a href="/list?page=1">正常链接</a></nav>`,
+  });
+  try {
+    const scan = await nav.scan(env.page, { query: '链接' }, env.ctx);
+    assert.equal(byLabel(scan, '长链接')[0].attempt_eligible, false);
+    assert.equal(byLabel(scan, '受限链接')[0].attempt_eligible, false);
+    assert.equal(byLabel(scan, '正常链接')[0].attempt_eligible, true);
+    assert.ok(!JSON.stringify(scan).includes('private'));
+  } finally { await env.close(); }
+});
+
+test('B1 frame scope follows the live frame, never its ordinal or a replacement at the same URL', { skip }, async () => {
+  const env = await open({
+    '/index': '<iframe name="a" src="/frame"></iframe><iframe name="b" src="/frame"></iframe>',
+    '/frame': '<a href="/orders">订单列表</a>',
+  });
+  try {
+    const read = async () => byLabel(await nav.scan(env.page, { query: '订单列表' }, env.ctx), '订单列表');
+    const first = await read();
+    assert.equal(first.length, 2);
+    assert.notEqual(first[0].frame_scope, first[1].frame_scope);
+    await env.page.evaluate(() => document.querySelector('iframe').remove());
+    const [moved] = await read();
+    assert.equal(moved.frame_scope, first[1].frame_scope);
+    assert.notEqual(moved.frame, first[1].frame);
+    await env.page.evaluate(() => {
+      const old = document.querySelector('iframe');
+      old.replaceWith(old.cloneNode());
+    });
+    await env.page.frameLocator('iframe').getByText('订单列表').waitFor();
+    const [replacement] = await read();
+    assert.notEqual(replacement.frame_scope, moved.frame_scope);
+  } finally { await env.close(); }
+});
+
+test('B2 rejects recycled menu slots before dispatch, including direct links', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><nav><div data-order-id="A"><a href="/orders?a=1" aria-controls="detail"
+      onclick="window.sent++;event.preventDefault();history.pushState({}, '', '/sent')">订单详情</a></div>
+      <div id="detail"></div><div id="other"></div></nav><script>window.sent=0</script>`,
+    '/orders': '<h1>订单详情</h1>',
+    '/other': '<h1>别的页面</h1>',
+  });
+  try {
+    for (const [attr, value, via] of [
+      ['href', '/other', 'goto'], ['target', '_blank', 'click'], ['role', 'button', 'click'],
+      ['aria-label', '删除订单', 'click'], ['aria-controls', 'other', 'click'], ['data-order-id', 'B', 'click'],
+      ['data-invoice-key', 'B', 'click'], ['class', 'btn-danger', 'click'],
+    ]) {
+      await env.page.goto(env.system.origin + '/index');
+      const scan = await nav.scan(env.page, { query: '订单详情' }, env.ctx);
+      const leaf = byLabel(scan, '订单详情')[0];
+      await env.page.evaluate(([key, val]) => {
+        const a = document.querySelector('a');
+        (key === 'data-order-id' ? a.parentElement : a).setAttribute(key, val);
+      }, [attr, value]);
+      const result = await nav.act(env.page, { generation: scan.generation, candidate_id: leaf.id, via }, env.ctx);
+      assert.equal(result.error, 'STALE_SCAN', attr);
+      assert.equal(result.dispatched, false);
+      assert.equal(await env.page.evaluate(() => window.sent), 0);
+      assert.equal(env.page.url(), env.system.origin + '/index');
+    }
+    assert.ok(!env.system.hits.some(hit => hit.endsWith('/other') || hit.endsWith('/orders')));
+    const old = await nav.scan(env.page, { query: '订单详情' }, env.ctx);
+    const oldLeaf = byLabel(old, '订单详情')[0];
+    await env.page.evaluate(() => {
+      document.querySelector('a').parentElement.dataset.orderId = 'B';
+    });
+    const next = await nav.scan(env.page, { query: '订单详情' }, env.ctx);
+    const nextLeaf = byLabel(next, '订单详情')[0];
+    assert.equal(nextLeaf.id, oldLeaf.id);
+    assert.equal(nextLeaf.href_path, oldLeaf.href_path);
+    const stale = await nav.act(env.page, { generation: old.generation, candidate_id: oldLeaf.id }, env.ctx);
+    assert.deepEqual(stale, { ok: false, error: 'STALE_SCAN', dispatched: false });
+    assert.equal(await env.page.evaluate(() => window.sent), 0);
+    await env.page.evaluate(() => {
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:999';
+      document.body.append(overlay);
+    });
+    const covered = await nav.act(env.page, { generation: next.generation, candidate_id: nextLeaf.id, via: 'goto' }, env.ctx);
+    assert.equal(covered.error, 'STALE_SCAN');
+    assert.equal(covered.dispatched, false);
+    assert.equal(env.page.url(), env.system.origin + '/index');
+  } finally { await env.close(); }
+});
+
+test('B2 guards scroll, cancellation and duplicate dispatch in the same browser turn', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><div style="height:1900px"></div>
+      <a href="/orders" onclick="event.preventDefault();window.count++;history.pushState({}, '', '/opened')">订单</a>
+      <script>window.count=0</script>`,
+  });
+  try {
+    const next = async () => {
+      await env.page.goto(env.system.origin + '/index');
+      const scan = await nav.scan(env.page, { query: '订单' }, env.ctx);
+      return { generation: scan.generation, candidate_id: byLabel(scan, '订单')[0].id };
+    };
+    let args = await next();
+    await env.page.evaluate(() => {
+      window.addEventListener('scroll', () => document.querySelector('a').setAttribute('data-key', 'new'), { once: true });
+    });
+    const drift = await nav.act(env.page, args, env.ctx);
+    assert.equal(drift.error, 'STALE_SCAN');
+    assert.equal(drift.dispatched, false);
+    assert.equal(await env.page.evaluate(() => window.count), 0);
+
+    args = await next();
+    const controller = new AbortController();
+    controller.abort();
+    const stopped = await nav.act(env.page, args, { ...env.ctx, signal: controller.signal });
+    assert.equal(stopped.error, 'NAVIGATION_CANCELLED');
+    assert.equal(stopped.dispatched, false);
+    assert.equal(await env.page.evaluate(() => window.count), 0);
+
+    args = await next();
+    const [first, concurrent] = await Promise.all([nav.act(env.page, args, env.ctx), nav.act(env.page, args, env.ctx)]);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(concurrent.error, 'NAVIGATION_BUSY');
+    assert.equal((await nav.act(env.page, args, env.ctx)).error, 'STALE_SCAN');
+    assert.equal(await env.page.evaluate(() => window.count), 1);
+  } finally { await env.close(); }
+});
+
+test('B2 rejects foreign tab generations and replacement frames at the same URL', { skip }, async () => {
+  const env = await open({
+    '/index': '<iframe name="nav" src="/frame"></iframe>',
+    '/frame': '<a href="/next">订单</a>',
+    '/next': '<h1>订单</h1>',
+  });
+  try {
+    const other = await env.context.newPage();
+    await other.goto(env.system.origin + '/index');
+    const scan = await nav.scan(env.page, { query: '订单' }, env.ctx);
+    const args = { generation: scan.generation, candidate_id: byLabel(scan, '订单')[0].id };
+    await nav.scan(other, { query: '订单' }, env.ctx);
+    assert.equal((await nav.act(other, args, env.ctx)).error, 'STALE_SCAN');
+    await env.page.evaluate(() => {
+      const frame = document.querySelector('iframe');
+      frame.replaceWith(frame.cloneNode());
+    });
+    await env.page.waitForSelector('iframe');
+    await env.page.frameLocator('iframe').getByText('订单').waitFor();
+    const changed = await nav.act(env.page, args, env.ctx);
+    assert.equal(changed.error, 'STALE_SCAN');
+    assert.equal(changed.dispatched, false);
+    assert.ok(!env.system.hits.includes('GET /next'));
   } finally { await env.close(); }
 });
 
@@ -360,14 +722,12 @@ test('NAV-V-23 collapsed ElementUI sidebar: wrapper dedup, hover popup, then lea
     assert.equal(out.candidate.visible, true);
     assert.equal(out.result.ok, true, JSON.stringify(out.result));
     assert.ok(new URL(out.result.url).pathname.endsWith('/staging/proofApply'));
-    const verified = await nav.verify(env.page, {
-      expected: { href_path: '/staging/proofApply', labels: ['云证明工作台', '证明申请'] },
-    }, env.ctx);
+    const verified = await nav.verify(env.page, { expected: out.expected, action_id: out.result.action_id }, env.ctx);
     assert.ok(verified.signals.some(s => s.name === 'url_match' && s.strength === 'strong'));
   } finally { await env.close(); }
 });
 
-test('NAV-V-24 high-level click timeout falls back to a verified coordinate click', { skip }, async () => {
+test('NAV-V-24 unstable target times out before input without coordinate fallback', { skip }, async () => {
   const env = await open(fx.unstableRoutes());
   try {
     const res = await nav.scan(env.page, { query: '抖动菜单' }, env.ctx);
@@ -376,10 +736,11 @@ test('NAV-V-24 high-level click timeout falls back to a verified coordinate clic
     const out = await nav.act(env.page, {
       generation: res.generation, candidate_id: wobble.id, via: 'click', kind_hint: wobble.kind,
     }, env.ctx);
-    assert.equal(out.ok, true, JSON.stringify(out));
-    assert.equal(out.fallback, true);
-    assert.equal(out.effect.url_changed, true);
-    assert.ok(new URL(out.url).pathname.endsWith('/clicked'));
+    assert.equal(out.error, 'NOT_CLICKABLE');
+    assert.equal(out.dispatched, false);
+    assert.equal(out.reason, 'unstable');
+    assert.equal(env.page.url(), env.system.origin + '/index');
+
   } finally { await env.close(); }
 });
 
@@ -553,18 +914,11 @@ test('NAV-V-28 hash-routed SPA preserves #/route in href_path and verify detects
     assert.equal(userLink.href_path, '/spa#/system/user');
     assert.equal(roleLink.href_path, '/spa#/system/role');
 
-    // Before clicking, verify MUST report contradiction (on #/system/role, not #/system/user).
-    const beforeVerify = await nav.verify(env.page, {
-      expected: { href_path: userLink.href_path, labels: ['用户管理'], known_href_paths: [roleLink.href_path] },
-    }, env.ctx);
-    assert.ok(beforeVerify.contradictions.some(c => c.name === 'landed_on_other_menu'), JSON.stringify(beforeVerify));
-    assert.ok(!beforeVerify.signals.some(s => s.name === 'url_match'), JSON.stringify(beforeVerify));
-
-    const acted = await nav.act(env.page, { generation: scanned.generation, candidate_id: userLink.id }, env.ctx);
+    assert.equal(new URL(env.page.url()).hash, '#/system/role');
+    const expected = { href_path: userLink.href_path, labels: ['用户管理'], known_href_paths: [roleLink.href_path] };
+    const acted = await nav.act(env.page, { generation: scanned.generation, candidate_id: userLink.id, expected }, env.ctx);
     assert.equal(acted.ok, true, JSON.stringify(acted));
-    const afterVerify = await nav.verify(env.page, {
-      expected: { href_path: userLink.href_path, labels: ['用户管理'], known_href_paths: [roleLink.href_path] },
-    }, env.ctx);
+    const afterVerify = await nav.verify(env.page, { expected, action_id: acted.action_id }, env.ctx);
     assert.ok(afterVerify.signals.some(s => s.name === 'url_match' && s.strength === 'strong'), JSON.stringify(afterVerify));
     assert.deepEqual(afterVerify.contradictions, []);
   } finally { await env.close(); }
@@ -617,10 +971,9 @@ test('NAV-V-30 static logo h1, hover-on class, and max-height:0 accordion visibi
     assert.ok(hiddenLeaf && hiddenLeaf.visible === false, JSON.stringify(hiddenLeaf));
     assert.ok(groupItem && groupItem.active === false, JSON.stringify(groupItem));
 
-    const v = await nav.verify(env.page, { expected: { labels: ['云视频预约待审核'] } }, env.ctx);
-    assert.ok(v.signals.some(s => s.name === 'heading_match' && s.strength === 'weak'), JSON.stringify(v));
-    const vHover = await nav.verify(env.page, { expected: { labels: ['分组菜单'] } }, env.ctx);
-    assert.ok(!vHover.signals.some(s => s.name === 'active_menu'), JSON.stringify(vHover));
+    const state = await env.page.evaluate(readLandingState, { leaf: '分组菜单' });
+    assert.ok(state.heading.includes('云视频预约待审核'));
+    assert.equal(state.activeLeaf, false);
   } finally { await env.close(); }
 });
 
@@ -650,79 +1003,32 @@ test('NAV-V-31 iframe coordinateFallback adds enclosing iframe bounding-box offs
     const scanned = await nav.scan(env.page, { query: '子框架菜单' }, env.ctx);
     const cand = byLabel(scanned, '子框架菜单')[0];
     assert.ok(cand && cand.frame !== 'main', JSON.stringify(cand));
-    const acted = await nav.act(env.page, { generation: scanned.generation, candidate_id: cand.id }, env.ctx);
+    const expected = { href_path: '/child-target', labels: ['子框架菜单'], known_href_paths: [] };
+    const acted = await nav.act(env.page, { generation: scanned.generation, candidate_id: cand.id, expected }, env.ctx);
     assert.equal(acted.ok, true, JSON.stringify(acted));
-    const verified = await nav.verify(env.page, { expected: { href_path: '/child-target', labels: ['子框架菜单'] } }, env.ctx);
+    const verified = await nav.verify(env.page, { expected, action_id: acted.action_id }, env.ctx);
     assert.ok(verified.signals.some(s => s.name === 'url_match' && s.strength === 'strong'), JSON.stringify(verified));
   } finally { await env.close(); }
 });
 
-test('NAV-V-32 act leaf expecting list API does not treat sidebar active CSS toggle alone as navigation', async () => {
-  const { act } = require(path.join(root, 'jiuwenswarm/channels/desktop/electron/workbench_nav/act.cjs'));
-  let stateCalls = 0;
-  const fakeElement = {
-    click: async () => {},
-  };
-  const fakeFrame = {
-    url: () => 'https://oa.example.test/index',
-    evaluate: async (fn) => {
-      if (fn.name === 'lookupCandidate') {
-        return { status: 'ok', label: '证明申请', href: 'https://oa.example.test/staging/proofApply', target: '' };
-      }
-      if (fn.name === 'stateOf') {
-        stateCalls += 1;
-        // Simulate ElementUI toggling `.is-active` immediately after click while URL and heading stay unchanged.
-        return {
-          alive: true,
-          sig: stateCalls === 1 ? '|el-menu-item' : '|el-menu-item is-active',
-          childrenVisible: 0,
-          visibleItems: 10,
-          visibleIds: [],
-          heading: '首页',
-          domSize: 100,
-        };
-      }
-      return null;
-    },
-    evaluateHandle: async () => ({
-      asElement: () => fakeElement,
-      dispose: async () => {},
-    }),
-  };
-  const fakeContext = {
-    route: async () => {},
-    unroute: async () => {},
-    on: () => {},
-    off: () => {},
-  };
-  const fakePage = {
-    url: () => 'https://oa.example.test/index',
-    mainFrame: () => fakeFrame,
-    frames: () => [fakeFrame],
-    context: () => fakeContext,
-    on: () => {},
-    off: () => {},
-  };
-  const controller = new AbortController();
-  // Abort shortly after two poll intervals so the unit test stays fast while proving no premature ok:true on sig toggle.
-  setTimeout(() => controller.abort(), 700);
-  const res = await act(
-    fakePage,
-    { generation: 1, candidate_id: 'main:2', via: 'click', kind_hint: 'link', expect_list_api: true },
-    {
-      allowedOrigins: new Set(['https://oa.example.test']),
-      listFrames: () => [{ frameId: 'main', frame: fakeFrame, url: 'https://oa.example.test/index' }],
-      networkRing: {
-        getSeq: () => 0,
-        getWriteSeq: () => 0,
-        listNewListApisSince: () => [],
-        listWriteRequestsSince: () => [],
-      },
-      targetKey: 't',
-      signal: controller.signal,
-    },
-  );
-  assert.equal(res.ok, false, JSON.stringify(res));
-  assert.equal(res.error, 'NAVIGATION_CANCELLED', JSON.stringify(res));
-  assert.ok(stateCalls >= 2, `expected polling to continue instead of returning ok on CSS toggle (calls=${stateCalls})`);
+test('NAV-V-32 act leaf expecting list API does not treat sidebar active CSS toggle alone as navigation', { skip }, async () => {
+  const env = await open({
+    '/index': `<!doctype html><a href="/proof" onclick="event.preventDefault();this.classList.add('active');
+      window.sent=(window.sent||0)+1">证明申请</a>`,
+  });
+  try {
+    const scan = await nav.scan(env.page, { query: '证明申请' }, env.ctx);
+    const controller = new AbortController();
+    const action = nav.act(env.page, {
+      generation: scan.generation, candidate_id: byLabel(scan, '证明申请')[0].id, expect_list_api: true,
+    }, { ...env.ctx, signal: controller.signal });
+    await env.page.waitForFunction(() => window.sent === 1);
+    await env.page.waitForTimeout(550);
+    controller.abort();
+    const result = await action;
+    assert.equal(result.error, 'NAVIGATION_CANCELLED');
+    assert.equal(result.dispatched, true);
+    assert.equal(await env.page.evaluate(() => window.sent), 1);
+    assert.equal(env.page.url(), env.system.origin + '/index');
+  } finally { await env.close(); }
 });

@@ -79,15 +79,15 @@ def _seed_draft_chain_r1_to_r8(tmp_path: Path, scope: dict[str, str]) -> list[di
         scope=store.namespace,
         name="订单审批流程",
         read_only=False,
-        version=2,
+        version=3,
         page_path="/orders/approve",
         controls={
             "c_1_1": RecordedControlHint(tag="button", role="button", accessibleName="通过", testId="btn-ok-v1"),
             "c_1_2": RecordedControlHint(tag="button", role="button", accessibleName="确认", testId="btn-confirm-v1"),
         },
         steps=[
-            TeachingStep(kind="click", frame=1, control=1, control_ref="c_1_1"),
-            TeachingStep(kind="click", frame=1, control=2, control_ref="c_1_2"),
+            TeachingStep(kind="click", frame=1, frame_origin="main", control=1, control_ref="c_1_1"),
+            TeachingStep(kind="click", frame=1, frame_origin="main", control=2, control_ref="c_1_2"),
         ],
         gaps=[],
     ))

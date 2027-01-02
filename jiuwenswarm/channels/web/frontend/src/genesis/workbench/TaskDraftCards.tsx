@@ -6,6 +6,10 @@ import { useTranslation } from 'react-i18next';
 
 import {
   isReadOnlyAutomationDraft,
+  canPreviewTableRead,
+  readReceiptKey,
+  runtimeInputs,
+  missingRuntimeInput,
   isStrictlyCompletedReceipt,
   type OaDraftPrefillReviewCardModel,
 } from './automationAdmission';
@@ -15,48 +19,6 @@ import {
   automationStopReason, favoriteTask, fetchTaskDrafts, reviseAutomationDraft, runAutomationDraft, saveTaskDraft, switchTaskRevision,
   type CatalogScope, type TaskEntry, type DraftTrial, type SkillMethod, type TaskCatalog, type TaskDraft, type TeachingNote, type VerifiedInput,
 } from './workbenchApi';
-
-type AutomationInputField = { ref: string; label: string; required: boolean };
-
-function extractAutomationInputs(draft: TaskDraft): AutomationInputField[] {
-  const def = draft.pending ?? draft.definition;
-  const rawSteps = Array.isArray(def?.steps) ? def.steps : [];
-  const meta = draft.catalog?.input_meta ?? {};
-  const targets = draft.catalog?.targets ?? {};
-  const seen = new Set<string>();
-  const entries: AutomationInputField[] = [];
-  const visit = (nodes: unknown[]) => {
-    for (const raw of nodes) {
-      if (!raw || typeof raw !== 'object') continue;
-      const step = raw as Record<string, unknown>;
-      const op = typeof step.op === 'string' ? step.op : '';
-      const binding = (op === 'browser.fill' ? step.value_binding : op === 'browser.select' ? step.option_binding : undefined) as
-        | { source?: string; ref?: string }
-        | undefined;
-      if (binding?.source === 'input' && typeof binding.ref === 'string' && binding.ref && !seen.has(binding.ref)) {
-        seen.add(binding.ref);
-        const targetRef = typeof step.target_ref === 'string' ? step.target_ref : '';
-        const targetLabel = targetRef ? targets[targetRef]?.label : undefined;
-        entries.push({
-          ref: binding.ref,
-          label: meta[binding.ref]?.label || targetLabel || binding.ref,
-          required: meta[binding.ref]?.required !== false,
-        });
-      }
-      if (Array.isArray(step.body)) visit(step.body);
-      if (Array.isArray(step.then)) visit(step.then);
-      if (Array.isArray(step.else)) visit(step.else);
-    }
-  };
-  visit(rawSteps);
-  for (const [ref, info] of Object.entries(meta)) {
-    if (!seen.has(ref)) {
-      seen.add(ref);
-      entries.push({ ref, label: info?.label || ref, required: info?.required !== false });
-    }
-  }
-  return entries;
-}
 
 function Goals({ goals }: { goals: TaskDraft['summary']['goals'] }) {
   const { t } = useTranslation();
@@ -293,13 +255,17 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
   const [active, setActive] = useState(selectedId);
   const [editing, setEditing] = useState(false);
   const [input, setInput] = useState<Record<string, string>>({});
+  const pageAbort = useRef<AbortController | null>(null);
   const [runningDraftId, setRunningDraftId] = useState<string | null>(null);
   const [togglingCallableId, setTogglingCallableId] = useState<string | null>(null);
   const [expandedParamDraftId, setExpandedParamDraftId] = useState<string | null>(null);
   const [automationInputsByDraft, setAutomationInputsByDraft] = useState<Record<string, Record<string, string>>>({});
-  const [quickRunFeedback, setQuickRunFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [quickRunFeedback, setQuickRunFeedback] = useState<Record<string, { ok: boolean; text: string; previewId?: string }>>({});
   const scope: CatalogScope = { app_id: appId, agent_id: agentId, mode };
   const flowRunBlocked = automationDisabled ?? disabled;
+  const viewKey = JSON.stringify([appId, agentId, mode, tabId, tabUrl]);
+  const viewRef = useRef(viewKey);
+  viewRef.current = viewKey;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -310,7 +276,9 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
     setExpandedParamDraftId(null);
     setAutomationInputsByDraft({});
     setQuickRunFeedback({});
-  }, [appId, agentId, mode]);
+    setRunningDraftId(null);
+    return () => pageAbort.current?.abort();
+  }, [viewKey]);
   useEffect(() => {
     if (refreshNonce && refreshNonce > 0) {
       reading.clear();
@@ -376,7 +344,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       forceRefreshRef.current = true;
       setRefresh((n) => n + 1);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || viewRef.current !== viewKey) return;
       setQuickRunFeedback((prev) => ({
         ...prev,
         [draft.draft_id]: {
@@ -390,13 +358,16 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
   };
   const handleQuickRunAutomation = async (draft: TaskDraft, suppliedInputs?: Record<string, string>) => {
     if (!tabId || runningDraftId) return;
-    const dynamicFields = extractAutomationInputs(draft);
+    if (draft.catalog?.recording_blocked || (!isReadOnlyAutomationDraft(draft) && !canPreviewTableRead(draft, mode))) return;
+    const dynamicFields = runtimeInputs(draft);
+    const readPage = draft.catalog?.parameterized_page;
+    const previewId = quickRunFeedback[draft.draft_id]?.previewId;
     const values = suppliedInputs ?? automationInputsByDraft[draft.draft_id] ?? {};
     if (dynamicFields.length > 0 && suppliedInputs === undefined) {
       setExpandedParamDraftId((prev) => (prev === draft.draft_id ? null : draft.draft_id));
       return;
     }
-    const missing = dynamicFields.find((f) => f.required && !(values[f.ref] ?? '').trim());
+    const missing = missingRuntimeInput(dynamicFields, values);
     if (missing) {
       setExpandedParamDraftId(draft.draft_id);
       setQuickRunFeedback((prev) => ({
@@ -408,6 +379,8 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       }));
       return;
     }
+    const control = draft.catalog?.read_paging && previewId ? new AbortController() : null;
+    pageAbort.current = control;
     setRunningDraftId(draft.draft_id);
     setQuickRunFeedback((prev) => {
       const next = { ...prev };
@@ -422,10 +395,24 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       const res = await runAutomationDraft(scope, draft.draft_id, {
         tab_id: tabId,
         expected_origin: expectedOrigin,
-        execution_mode: 'execute',
+        execution_mode: readPage && !previewId ? 'dry_run' : 'execute',
+        ...(previewId ? { preview_run_id: previewId, ...(draft.catalog?.read_paging ? { confirm_page_turns: true } : {}) } : {}),
         inputs: values,
-      });
-      if (!mountedRef.current) return;
+      }, control?.signal);
+      if (!mountedRef.current || viewRef.current !== viewKey) return;
+      if (readPage && res.status === 'completed' && res.read_page &&
+          res.execution_mode === (previewId ? 'execute' : 'dry_run')) {
+        setQuickRunFeedback(prev => ({
+          ...prev,
+          [draft.draft_id]: {
+            ok: Boolean(previewId),
+            text: t(readReceiptKey(res.read_page, !previewId), res.read_page),
+            ...(previewId ? {} : { previewId: res.run_id }),
+          },
+        }));
+        return;
+      }
+      if (readPage && res.status === 'completed') throw new Error(t('workbenchSkills.changed'));
       if (isStrictlyCompletedReceipt(res)) {
         setExpandedParamDraftId(null);
         setAutomationInputsByDraft((prev) => {
@@ -456,16 +443,18 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
         }));
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || viewRef.current !== viewKey) return;
       setQuickRunFeedback((prev) => ({
         ...prev,
         [draft.draft_id]: {
           ok: false,
-          text: err instanceof Error ? err.message : t('workbenchSkills.changed'),
+          text: control?.signal.aborted ? t('workbenchFlow.studio.pagingStopped')
+            : err instanceof Error ? err.message : t('workbenchSkills.changed'),
         },
       }));
     } finally {
-      if (mountedRef.current) setRunningDraftId(null);
+      if (pageAbort.current === control) pageAbort.current = null;
+      if (mountedRef.current && viewRef.current === viewKey) setRunningDraftId(null);
     }
   };
   return <section className={`gwb-scope gwb-task-draft${unified ? ' gwb-task-draft--unified' : ''}`} aria-busy={busy} data-testid="workbench-draft-list">
@@ -527,12 +516,14 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
       if (draft.purpose === 'automation' || draft.definition?.purpose === 'automation') {
         const riskTier = draft.summary.risk_tier;
         const riskKey = riskTier ? `workbenchFlow.studio.riskTier_${riskTier}` : null;
-        const isBatchWrite = !isReadOnlyAutomationDraft(draft) || riskTier === 'write_batch';
-        const dynamicFields = extractAutomationInputs(draft);
+        const recordingBlocked = Boolean(draft.catalog?.recording_blocked);
+        const isBatchWrite = recordingBlocked || Boolean(draft.catalog?.experience || draft.catalog?.check_role) ||
+          (!isReadOnlyAutomationDraft(draft) && !canPreviewTableRead(draft, mode)) || riskTier === 'write_batch';
+        const dynamicFields = runtimeInputs(draft);
         const paramValues = automationInputsByDraft[draft.draft_id] ?? {};
         const paramsExpanded = expandedParamDraftId === draft.draft_id;
         const isRunning = runningDraftId === draft.draft_id;
-        const isCallable = draft.summary.ai_callable !== false;
+        const isCallable = !recordingBlocked && draft.summary.ai_callable !== false;
         const isToggling = togglingCallableId === draft.draft_id;
         const fb = quickRunFeedback[draft.draft_id];
         return <div className={`gwb-automation-row${unified ? ' gwb-automation-row--unified' : ''}`} key={draft.draft_id}>
@@ -552,6 +543,7 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
               <small>
                 {t('workbenchFlow.studio.stepCount', { count: draft.definition?.steps?.length ?? 0 })}
                 {riskKey ? ` · ${t(riskKey)}` : ''}
+                {recordingBlocked ? ` · ${t('workbenchFlow.studio.recordingReviewRequired')}` : ''}
                 {dynamicFields.length > 0 ? ` · ${t('workbenchSkills.paramCountHint', { count: dynamicFields.length })}` : ''}
               </small>
             </button>
@@ -566,7 +558,8 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
                   data-testid={`workbench-automation-quickrun-${draft.draft_id}`}
                   onClick={() => dispatchOpenWorkflowsStudio({ appId, taskId: draft.flow_ref.task_id })}
                 >
-                  <span>{t('workbenchSkills.openBatchRun')}</span>
+                  <span>{t(draft.catalog?.experience || draft.catalog?.check_role ? 'workbenchSkills.openStudio' : recordingBlocked
+                    ? 'workbenchTeaching.openStudioRefine' : 'workbenchSkills.openBatchRun')}</span>
                   <ArrowUpRight size={12} aria-hidden />
                 </button>
               ) : (
@@ -588,10 +581,15 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
                 </button>
               )
             )}
-            <button
+            {draft.catalog?.experience ? (
+              <button type="button" className="gwb-btn-secondary"
+                onClick={() => dispatchOpenWorkflowsStudio({ appId, taskId: draft.flow_ref.task_id })}>
+                {t(isCallable ? 'workbenchFlow.studio.publishedRead' : 'workbenchFlow.studio.reviewRead')}
+              </button>
+            ) : <button
               type="button"
               className={`gwb-ai-callable-pill${isCallable ? ' is-on' : ''}`}
-              disabled={isToggling || busy || editing}
+              disabled={recordingBlocked || isToggling || busy || editing}
               aria-pressed={isCallable}
               title={t(isCallable ? 'workbenchSkills.aiCallableOnTip' : 'workbenchSkills.aiCallableOffTip')}
               data-testid={`workbench-automation-callable-${draft.draft_id}`}
@@ -599,9 +597,9 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
             >
               <Sparkles size={11} aria-hidden />
               <span>{t(isCallable ? 'workbenchSkills.aiCallableOn' : 'workbenchSkills.aiCallableOff')}</span>
-            </button>
+            </button>}
           </div>
-          {paramsExpanded && dynamicFields.length > 0 && (
+          {!recordingBlocked && paramsExpanded && dynamicFields.length > 0 && (
             <div className="gwb-automation-params" data-testid={`workbench-automation-params-${draft.draft_id}`}>
               <div className="gwb-automation-params__hint">{t('workbenchSkills.quickRunParamsHint')}</div>
               <div className="gwb-automation-params__grid">
@@ -610,19 +608,24 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
                     <span>{field.label}</span>
                     <input
                       type="text"
-                      maxLength={120}
+                      maxLength={draft.catalog?.parameterized_page ? 120 : 4096} autoComplete="off"
                       disabled={isRunning}
                       value={paramValues[field.ref] ?? ''}
                       placeholder={t('workbenchFlow.studio.trialInputPlaceholder', { label: field.label })}
-                      onChange={(ev) =>
+                      onChange={(ev) => {
+                        setQuickRunFeedback(prev => {
+                          const next = { ...prev };
+                          delete next[draft.draft_id];
+                          return next;
+                        });
                         setAutomationInputsByDraft((prev) => ({
                           ...prev,
                           [draft.draft_id]: {
                             ...(prev[draft.draft_id] ?? {}),
                             [field.ref]: ev.target.value,
                           },
-                        }))
-                      }
+                        }));
+                      }}
                     />
                   </label>
                 ))}
@@ -636,8 +639,14 @@ export function TaskDraftList({ appId, agentId, mode, tabId, tabUrl, disabled, a
                   onClick={() => void handleQuickRunAutomation(draft, paramValues)}
                 >
                   <Play size={11.5} aria-hidden />
-                  <span>{isRunning ? t('workbenchSkills.runningFlow') : t('workbenchSkills.quickRunConfirm')}</span>
+                  <span>{isRunning ? t('workbenchSkills.runningFlow') : draft.catalog?.parameterized_page
+                    ? t(fb?.previewId
+                      ? draft.catalog.read_paging ? 'workbenchFlow.studio.confirmPaging' : 'workbenchFlow.studio.executePage'
+                      : 'workbenchFlow.studio.previewPage')
+                    : t('workbenchSkills.quickRunConfirm')}</span>
                 </button>
+                {isRunning && pageAbort.current && <button type="button" className="gwb-btn-secondary"
+                  onClick={() => pageAbort.current?.abort()}>{t('workbenchFlow.studio.stopPaging')}</button>}
                 <button
                   type="button"
                   className="gwb-portal-jump-btn"

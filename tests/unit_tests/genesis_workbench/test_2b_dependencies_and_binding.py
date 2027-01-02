@@ -53,7 +53,7 @@ def _save_and_compile_three_input_flow(store: DraftStore, *, name: str = "录入
         "scope": store.namespace,
         "name": name,
         "read_only": False,
-        "version": 2,
+        "version": 3,
         "page_path": "/orders/new",
         "controls": {
             "c_1_1": {"tag": "input", "accessibleName": "订单编号", "testId": "order-no"},
@@ -62,10 +62,10 @@ def _save_and_compile_three_input_flow(store: DraftStore, *, name: str = "录入
             "c_1_4": {"tag": "button", "accessibleName": "提交", "textExact": "提交", "testId": "submit-btn"},
         },
         "steps": [
-            {"kind": "input", "frame": 1, "control": 1, "control_ref": "c_1_1"},
-            {"kind": "input", "frame": 1, "control": 2, "control_ref": "c_1_2"},
-            {"kind": "input", "frame": 1, "control": 3, "control_ref": "c_1_3"},
-            {"kind": "click", "frame": 1, "control": 4, "control_ref": "c_1_4"},
+            {"kind": "input", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"},
+            {"kind": "input", "frame": 1, "frame_origin": "main", "control": 2, "control_ref": "c_1_2"},
+            {"kind": "input", "frame": 1, "frame_origin": "main", "control": 3, "control_ref": "c_1_3"},
+            {"kind": "click", "frame": 1, "frame_origin": "main", "control": 4, "control_ref": "c_1_4"},
         ],
         "gaps": [],
     })
@@ -295,6 +295,48 @@ def test_g5_04_all_moved_to_row_field_vs_outside_loop_input_across_all_consumers
     assert _required_input_refs_from_doc(doc_b) == ["arg_1"]
 
 
+@pytest.mark.parametrize("invalid_rows", [0, 1, 21])
+def test_proposal_checks_all_rows_outside_trial_without_returning_raw_values(tmp_path: Path, invalid_rows: int):
+    from jiuwenswarm.genesis_workbench.datasets import save_dataset
+
+    store = DraftStore(tmp_path, _scope())
+    compiled, _ = _save_and_compile_three_input_flow(store)
+    doc, ref, _ = store.load_automation_document(compiled["draft_id"])
+    entry = CallableFlowEntry(
+        flow_id="flow:app_erp:" + compiled["draft_id"], kind="automation_flow", app_id="app_erp", app_name="ERP",
+        tab_id="tab_1", ref_id=compiled["draft_id"], task_id=ref["task_id"], name="录入订单", risk_tier="write_batch",
+        inputs=tuple(_extract_automation_inputs_and_loop(compiled)[0]),
+        definition_digest=ref["definition_digest"], revision=ref["revision"],
+    )
+    records = [{"code": "private-value", "memo": False, "qty": 0 if i < 3 else "  "} for i in range(3 + invalid_rows)]
+    meta, _, _ = save_dataset(
+        tmp_path, json.dumps(records), name="orders", source_app_id="app_crm",
+        source_url="https://crm.example.org/orders", pages_fetched=1,
+    )
+    proposal = build_proposal_from_dataset(
+        session_dir=tmp_path, owner_key="owner-2b", entry=entry, source_dataset_id=meta["dataset_id"],
+        field_mapping={"arg_1": "code", "arg_2": "memo", "arg_3": "qty"}, inputs=None,
+    )
+    for intent in ("dry_run", "sample_trial", "execute"):
+        preview = evaluate_proposal_preview(
+            session_dir=tmp_path, proposal=proposal, doc=doc, execution_mode=intent, sample_limit=3,
+        )
+        assert preview["mapping_checked_rows"] == len(records)
+        assert preview["proposed_trial_rows"] == 3 and preview["dispatched_rows"] == 0
+        assert preview["mapping_failed_rows"] == invalid_rows
+        assert preview["mapping_valid"] == (invalid_rows == 0)
+        assert preview["mapping_failed_indices"] == list(range(4, 4 + min(20, invalid_rows)))
+        assert preview["mapping_indices_truncated"] == (invalid_rows > 20)
+        assert preview["missing_required_refs"] == (["arg_3"] if invalid_rows else [])
+        assert "private-value" not in json.dumps(preview)
+    proposal["source_records_sha256"] = "0" * 64
+    with pytest.raises(WorkbenchError) as changed:
+        evaluate_proposal_preview(
+            session_dir=tmp_path, proposal=proposal, doc=doc, execution_mode="dry_run", sample_limit=3,
+        )
+    assert changed.value.code == "WORKBENCH_PROPOSAL_STALE"
+
+
 def test_g5_15_stale_proposal_blocked_after_revision(tmp_path: Path):
     store = DraftStore(tmp_path, _scope())
     compiled, _ = _save_and_compile_three_input_flow(store, name="提案失效测试")
@@ -332,6 +374,8 @@ def test_g5_15_stale_proposal_blocked_after_revision(tmp_path: Path):
         sample_limit=3,
     )
     assert prev_ok["outcome_summary"]["failed"] == 0
+    assert prev_ok["mapping_checked_rows"] == 1 and prev_ok["dispatched_rows"] == 0
+    assert prev_ok["mapping_valid"] and prev_ok["execution_blocker"] == "preview_only"
 
     # Revise draft to v2 (delete remark step) -> old proposal MUST be rejected as WORKBENCH_PROPOSAL_STALE!
     v2 = store.revise_automation_draft(
@@ -381,6 +425,7 @@ def _make_dataset_runner(
         "schema_version": 2,
         "app_ref": "local_app",
         "purpose": "automation",
+        "recording_contract": 2,
         "scope": {"filters": "explicit_only", "time_zone": "Asia/Shanghai"},
         "inputs": {},
         "policy": {

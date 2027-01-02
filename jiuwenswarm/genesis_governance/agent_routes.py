@@ -207,7 +207,21 @@ def build_governance_router() -> APIRouter:
         pstatus, body = await _read_json_object(request)
         if pstatus != 200 or body is None:
             return _parse_error_response(pstatus)
-        if set(body.keys()) - {"surface", "local_key", "result", "duration_ms", "app_key", "reason_code"}:
+        allowed_keys = {
+            "surface",
+            "local_key",
+            "result",
+            "duration_ms",
+            "app_key",
+            "reason_code",
+            "task_ref",
+            "assistant_ref",
+            "assistant_kind",
+            "assets",
+            "assets_truncated",
+            "assets_omitted_count",
+        }
+        if set(body.keys()) - allowed_keys:
             return _error(400, "INVALID_REQUEST")
         surface = body.get("surface")
         local_key = body.get("local_key")
@@ -215,6 +229,12 @@ def build_governance_router() -> APIRouter:
         duration_ms = body.get("duration_ms", 0)
         app_key = body.get("app_key")
         reason_code = body.get("reason_code")
+        task_ref = body.get("task_ref")
+        assistant_ref = body.get("assistant_ref")
+        assistant_kind = body.get("assistant_kind")
+        assets = body.get("assets")
+        assets_truncated = body.get("assets_truncated")
+        assets_omitted_count = body.get("assets_omitted_count")
         if (
             not isinstance(surface, str)
             or surface not in _LIGHTWEIGHT_SURFACES
@@ -225,6 +245,12 @@ def build_governance_router() -> APIRouter:
             or not _is_non_negative_int(duration_ms)
             or (app_key is not None and (not isinstance(app_key, str) or len(app_key) > 64))
             or (reason_code is not None and (not isinstance(reason_code, str) or len(reason_code) > 64))
+            or (task_ref is not None and (not isinstance(task_ref, str) or not _UUID_RE.match(task_ref)))
+            or (assistant_ref is not None and (not isinstance(assistant_ref, str) or len(assistant_ref) > 64))
+            or (assistant_kind is not None and assistant_kind not in ("official", "enterprise", "hub", "local"))
+            or (assets is not None and (not isinstance(assets, list) or len(assets) > 8))
+            or (assets_truncated is not None and type(assets_truncated) is not bool)
+            or (assets_omitted_count is not None and (type(assets_omitted_count) is not int or assets_omitted_count < 0))
         ):
             return _error(400, "INVALID_REQUEST")
         recorded = await asyncio.to_thread(
@@ -235,6 +261,12 @@ def build_governance_router() -> APIRouter:
             duration_ms=duration_ms,
             app_key=app_key,
             reason_code=reason_code,
+            task_ref=task_ref,
+            assistant_ref=assistant_ref,
+            assistant_kind=assistant_kind,
+            assets=assets,
+            assets_truncated=assets_truncated,
+            assets_omitted_count=assets_omitted_count,
         )
         return JSONResponse({"ok": True, "recorded": bool(recorded)})
 
@@ -248,9 +280,11 @@ def build_governance_router() -> APIRouter:
         def _work() -> dict[str, Any]:
             service = get_governance_service()
             status = service.status()
+            public = service.public_status()
             policy = status.get("policy") if isinstance(status, dict) else None
             return {
                 "state": status.get("state"),
+                "action_required": public.get("action_required") or "",
                 "login_status": (status.get("login") or {}).get("status"),
                 "stream_id": (policy or {}).get("stream_id") or "",
                 "revision": (policy or {}).get("revision") or 0,
@@ -293,29 +327,39 @@ def build_governance_router() -> APIRouter:
     return router
 
 
+def ensure_governance_resumed_async() -> None:
+    """Idempotently start background governance session resume in the Worker authority.
+
+    Safe to invoke early in Worker startup (zero OpenJiuwen SDK imports) so
+    platform context negotiation overlaps with heavy SDK module loading.
+    """
+    global _RESUME_STARTED
+    from jiuwenswarm.genesis_governance.config import is_governance_active
+
+    if not is_governance_active():
+        return
+    # Ensure shared loopback secret exists for Web host -> AgentServer forwarding.
+    read_or_create_internal_secret()
+    with _MOUNT_LOCK:
+        if not _RESUME_STARTED:
+            _RESUME_STARTED = True
+            threading.Thread(
+                target=get_governance_service().resume_if_needed,
+                name="gov-startup",
+                daemon=True,
+            ).start()
+        else:
+            # Re-mount in tests or restarts still wakes the single authority idempotently.
+            get_governance_service().reconcile_async()
+
+
 def register_governance_http_routes(app: Any) -> None:
     """Idempotently mount governance routes on the AgentServer FastAPI app and resume managed state."""
-    global _RESUME_STARTED
     if not getattr(app.state, "_governance_routes_mounted", False):
         router = build_governance_router()
         app.include_router(router)
         app.state._governance_routes_mounted = True
-    from jiuwenswarm.genesis_governance.config import is_governance_active
-
-    if is_governance_active():
-        # Ensure shared loopback secret exists for Web host -> AgentServer forwarding.
-        read_or_create_internal_secret()
-        with _MOUNT_LOCK:
-            if not _RESUME_STARTED:
-                _RESUME_STARTED = True
-                threading.Thread(
-                    target=get_governance_service().resume_if_needed,
-                    name="gov-startup",
-                    daemon=True,
-                ).start()
-            else:
-                # Re-mount in tests or restarts still wakes the single authority idempotently.
-                get_governance_service().reconcile_async()
+    ensure_governance_resumed_async()
 
 
 def reset_governance_mount_state() -> None:

@@ -256,6 +256,88 @@ test('real Chromium separates DOM pagination, skipped pages and a virtual viewpo
   }
 });
 
+test('BS-1 and BS-2b separate declarations, shared cells and page evidence', async t => {
+  const { chromium } = require(resolve(process.env.SWARM_TEST_MODULES, 'playwright'));
+  const browser = await chromium.launch({ executablePath: process.env.WORKPAL_TEST_CHROMIUM || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const origin = 'https://orders.invalid';
+  const allowed = new Set([origin]);
+  const head = '<table><thead><tr><th>ID</th><th>Amount</th></tr></thead>';
+  const rows = '<tbody><tr><td>A</td><td>100</td></tr><tr><td>B</td><td>80</td></tr></tbody>';
+  const merged = '<tbody><tr><td>A</td><td rowspan="2">100</td></tr><tr><td>B</td></tr></tbody>';
+  const pages = '<nav>Page 1 of 1, 2 records</nav>';
+  const read = (args = {}) => collectPaginatedTable(page, { record_key: 'ID', ...args }, allowed);
+  const single = () => readVisibleTable(page, 1, allowed, []);
+  const total = () => read({ mode: 'page_total' });
+  let html = head + rows + '</table>';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.goto(origin + '/orders');
+  for (const invalid of ['Total 100 USD', 'Total 1,23 records', 'Total 1.2 records', 'Total -2 records',
+    'Total 9007199254740992 records', 'Total 0 records', '<span>Total</span><div>2 records</div>',
+    '<span hidden>Total 2 records</span>', '<span>Total 2 records</span> USD']) {
+    await page.setContent(html + '<div>' + invalid + '</div>');
+    assert.equal((await total()).error, 'FULL_SCOPE_UNVERIFIED', invalid);
+  }
+  const footer = '<tfoot><tr><td>Total</td><td>180</td></tr></tfoot>';
+  await page.setContent(head + rows + footer + '</table>');
+  assert.equal((await read()).coverage.expected_rows, undefined);
+  await page.setContent(head + rows + footer + '</table>' + pages);
+  assert.equal((await read()).coverage.expected_rows, 2);
+  await page.setContent(head + rows + '<tfoot><tr><td colspan="2">' + pages + '</td></tr></tfoot></table>');
+  assert.equal((await total()).coverage.expected_rows, 2);
+  await page.setContent(html + '<div class="pagination"><span aria-current="page">3</span>Total 22 records</div>');
+  assert.equal((await single()).page_evidence, undefined);
+  assert.equal((await total()).coverage.expected_rows, 22);
+  await page.setContent(html + '<nav data-for-table="other">Total 99 records</nav>');
+  assert.equal((await total()).error, 'FULL_SCOPE_UNVERIFIED');
+  await page.setContent(html + '<div class="pager" aria-controls="other"><span>Total 99 records</span></div>' +
+    '<nav aria-controls="other">Total 88 records</nav><p>Total 2 records</p>');
+  assert.equal((await total()).coverage.expected_rows, 2);
+  await page.setContent(html + '<span aria-controls="other">Total 99 records</span>');
+  assert.equal((await total()).error, 'FULL_SCOPE_UNVERIFIED');
+  await page.setContent(html + '<nav>Page 1 of 2, 2 records <a rel="next" href="?page=2">Next</a></nav>');
+  assert.equal((await read()).error, 'COLLECTION_TOTAL_CONFLICT');
+  await page.setContent(html + '<p>Total <strong>1,000</strong> records</p>');
+  assert.equal((await total()).coverage.expected_rows, 1000);
+  await page.setContent(html + pages + '<p>Total 99 records</p>');
+  assert.equal((await read()).error, 'COLLECTION_TOTAL_CONFLICT');
+  await page.setContent(head + merged + '</table>' + pages);
+  assert.equal((await single()).error, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal((await read()).error, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal((await read({ mode: 'project', columns: ['Amount'] })).error, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal((await read({ mode: 'project', columns: ['ID'], required_headers: ['Amount'] })).error, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal((await read({ mode: 'count', record_key: 'Amount' })).error, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal((await read({ mode: 'count', record_key: undefined })).error, 'TABLE_ROWS_UNSUPPORTED');
+  const projected = await read({ mode: 'project', columns: ['ID'] });
+  assert.deepEqual(projected.records, [{ ID: 'A' }, { ID: 'B' }]);
+  assert.equal(JSON.stringify(projected).includes('sharedColumns'), false);
+  const count = await read({ mode: 'count' });
+  assert.deepEqual(count.records, []);
+  assert.equal(count.coverage.distinct_keys, 2);
+  for (const bad of [merged.replace('rowspan="2"', 'rowspan="0"'), merged.replace('rowspan="2"', 'rowspan="bad"'),
+    rows.replace('<td>100', '<td hidden>100'), rows.replace('<td>100', '<td colspan="2">100'),
+    rows.replace('<td>100', '<td aria-colindex="3">100'), rows.replace('<td>100', '<td aria-rowspan="2">100'),
+    merged.replace('<tr><td>B', '<tr hidden><td>C</td></tr><tr><td>B')]) {
+    await page.setContent(head + bad + '</table>');
+    assert.equal((await read({ mode: 'count' })).error, 'TABLE_ROWS_UNSUPPORTED');
+  }
+  await page.setContent('<div role="grid" aria-colcount="3"><div role="row"><span role="columnheader">ID</span>' +
+    '<span role="columnheader" aria-colindex="3">Amount</span></div><div role="row"><span role="gridcell">A</span>' +
+    '<span role="gridcell" aria-colindex="3">100</span></div></div>');
+  assert.equal((await single()).error, 'TABLE_HEADERS_UNSUPPORTED');
+  html = head + rows + '</table><nav>Page 1 of 2, 4 records <a rel="next" href="?page=2">Next</a></nav>';
+  await page.unroute('**/*');
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+    body: route.request().url().includes('page=2') ? head + merged.replace('>A<', '>C<').replace('>B<', '>D<') +
+      '</table><nav>Page 2 of 2, 4 records</nav>' : html }));
+  await page.goto(origin + '/orders?page=1');
+  const stopped = await read();
+  assert.equal(stopped.coverage.reason, 'TABLE_ROWS_UNSUPPORTED');
+  assert.equal(stopped.resume_checkpoint, undefined);
+  assert.deepEqual(stopped.records.map(row => row.ID), ['A', 'B']);
+});
+
 test('DOM budget preflight and exact boundaries never certify a full read', { timeout: 120000 }, async () => {
   const { chromium } = require(resolve(process.env.SWARM_TEST_MODULES, 'playwright'));
   const hits = [];

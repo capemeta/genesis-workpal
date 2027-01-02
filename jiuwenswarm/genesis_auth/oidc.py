@@ -1430,6 +1430,11 @@ class GenesisAuthService:
                         "expires_in": None,
                         "message": err_desc or "为保障账号安全，网页端需重新验证身份",
                     }
+                logger.warning(
+                    "Auth web-sso-handoff forbidden: target_app=%s error=%s",
+                    cleaned_target,
+                    err_code or "forbidden",
+                )
                 return {
                     "supported": False,
                     "mode": "direct",
@@ -1441,15 +1446,31 @@ class GenesisAuthService:
                     "message": "",
                 }
             elif resp.status_code not in {404, 405, 501}:
+                err_code, err_desc = _safe_error_text(resp)
+                normalized_code = err_code.strip().lower()
+                safe_reason = (
+                    normalized_code
+                    if normalized_code and re.fullmatch(r"[a-z0-9_]{2,64}", normalized_code)
+                    else f"http_{resp.status_code}"
+                )
+                logger.warning(
+                    "Auth web-sso-handoff degraded to direct open: target_app=%s status=%d reason=%s",
+                    cleaned_target,
+                    resp.status_code,
+                    safe_reason,
+                )
+                degraded_message = ""
+                if normalized_code == "unsupported_target":
+                    degraded_message = err_desc or "当前目标应用暂未开通跨端免登，已为你直接打开页面"
                 return {
                     "supported": False,
                     "mode": "direct",
-                    "reason": f"http_{resp.status_code}",
+                    "reason": safe_reason,
                     "reauth_required": False,
                     "launch_url": resolved_fallback,
                     "bootstrap_url": None,
                     "expires_in": None,
-                    "message": "",
+                    "message": degraded_message,
                 }
 
         # Compatibility fallback for embedded Electron partition using legacy Platform exchange endpoint.

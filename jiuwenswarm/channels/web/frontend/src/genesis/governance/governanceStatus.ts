@@ -6,6 +6,7 @@ export interface GovernanceStatusSnapshot {
   managed: boolean;
   mode: GovernanceReleaseMode;
   state: string;
+  actionRequired: string;
   allowPersonalPool: boolean | null;
   localCustomModelsBlocked: boolean;
   hasManagedNotice: boolean;
@@ -15,6 +16,7 @@ const DEFAULT_SNAPSHOT: GovernanceStatusSnapshot = {
   managed: false,
   mode: 'unknown',
   state: '',
+  actionRequired: '',
   allowPersonalPool: null,
   localCustomModelsBlocked: false,
   hasManagedNotice: false,
@@ -41,6 +43,7 @@ function sameSnapshot(a: GovernanceStatusSnapshot, b: GovernanceStatusSnapshot):
     a.managed === b.managed &&
     a.mode === b.mode &&
     a.state === b.state &&
+    a.actionRequired === b.actionRequired &&
     a.allowPersonalPool === b.allowPersonalPool &&
     a.localCustomModelsBlocked === b.localCustomModelsBlocked &&
     a.hasManagedNotice === b.hasManagedNotice
@@ -60,6 +63,7 @@ export function setGovernanceMode(mode: GovernanceReleaseMode): void {
           managed: false,
           mode,
           state: mode === 'ordinary' ? 'ordinary' : '',
+          actionRequired: '',
           allowPersonalPool: null,
           localCustomModelsBlocked: false,
           hasManagedNotice: false,
@@ -77,6 +81,7 @@ export function setGovernanceManaged(value: boolean): void {
 export function setGovernanceStatusSnapshot(raw: {
   managed?: boolean;
   state?: string;
+  action_required?: string;
   allow_personal_pool?: boolean;
   local_custom_models_blocked?: boolean;
   managed_notice?: Record<string, unknown> | null;
@@ -84,6 +89,7 @@ export function setGovernanceStatusSnapshot(raw: {
   const managed = Boolean(raw?.managed);
   const mode: GovernanceReleaseMode = managed ? 'managed' : 'ordinary';
   const state = typeof raw?.state === 'string' ? raw.state : managed ? '' : 'ordinary';
+  const actionRequired = managed && typeof raw?.action_required === 'string' ? raw.action_required : '';
   const allowPersonalPool =
     managed && typeof raw?.allow_personal_pool === 'boolean' ? raw.allow_personal_pool : null;
   const localCustomModelsBlocked =
@@ -99,6 +105,7 @@ export function setGovernanceStatusSnapshot(raw: {
     managed,
     mode,
     state,
+    actionRequired,
     allowPersonalPool,
     localCustomModelsBlocked,
     hasManagedNotice,

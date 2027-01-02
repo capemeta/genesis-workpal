@@ -52,7 +52,10 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
           export function automationStopReason() { throw new Error('Unexpected call to automationStopReason'); }
           export function favoriteTask() { throw new Error('Unexpected call to favoriteTask'); }
           export function reviseAutomationDraft() { throw new Error('Unexpected call to reviseAutomationDraft'); }
-          export function runAutomationDraft() { throw new Error('Unexpected call to runAutomationDraft'); }
+          export async function runAutomationDraft(scope, id, params) {
+            window.preview = params;
+            return { execution_mode: params.execution_mode, status: 'completed' };
+          }
           export function saveTaskDraft() { throw new Error('Unexpected call to saveTaskDraft'); }
           export function switchTaskRevision() { throw new Error('Unexpected call to switchTaskRevision'); }
           export async function compileTeachingNote(scope, noteId, options) {
@@ -61,7 +64,10 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
               throw new Error('compile failed');
             }
             window.retryCompile = { scope, noteId, options };
-            return base;
+            return { ...base, catalog: { requires_batch: true, effective_inputs: [
+              { ref:'arg_1', referenced:true, label:'Region', required:true },
+              { ref:'arg_2', referenced:false, label:'Unused', required:true }
+            ] } };
           }
           const base = { draft_id:'wbd_'+'a'.repeat(64), flow_ref:{namespace:'c'.repeat(64),task_id:'task_'+'a'.repeat(48),revision:1,definition_digest:'b'.repeat(64)},
             definition:{schema_version:2,purpose:'verified',steps:[{op:'data.collect'}]},status:'draft', runnable:false, summary: {
@@ -77,7 +83,7 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
             window.sent=data;
             return {...base, draft_id:'wbd_'+'b'.repeat(64), summary:{ ...base.summary, name:data.name,
               goals:base.summary.goals,
-              teaching:{version:2,steps:data.steps,gaps:data.gaps} }};
+              teaching:{version:3,steps:data.steps,gaps:data.gaps} }};
           }` }));
       }}],
     });
@@ -90,7 +96,7 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
       await site.setContent('<input type="text"><button>Find</button>');
       const frame = { executeJavaScript: code => site.evaluate(code) };
       await page.exposeFunction('startRecording', async () => {
-        recorder = createRecorder({ isDestroyed: () => false }, () => [frame], 4);
+        recorder = createRecorder({ isDestroyed: () => false, mainFrame: frame }, () => [frame], 4);
         await recorder.tick();
         return recorder.status();
       });
@@ -183,12 +189,31 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
       await page.getByTestId('teaching-compiled-card').waitFor();
       const saved = await page.evaluate(() => window.sent);
       assert.equal(saved.steps.length, 4);
+      assert.equal(saved.version, 3);
+      assert.ok(saved.steps.every(step => step.frame_origin === 'main'));
+      assert.equal(saved.steps[1].control_ref, saved.steps[2].control_ref);
+      assert.notEqual(saved.steps[2].control_ref, saved.steps[3].control_ref);
+      assert.ok(saved.steps.every(step => saved.controls[step.control_ref]));
       assert.equal(saved.name, 'Weekly inventory');
       const first = await page.evaluate(() => window.firstCompile);
       assert.equal(first.noteId, 'wbd_'+'b'.repeat(64));
       assert.deepEqual(await page.evaluate(() => window.retryCompile), first);
       assert.doesNotMatch(JSON.stringify(saved), /private-|eventId|recordingId/);
       assert.doesNotMatch(await page.innerText('#root'), /workbenchTeaching\./);
+      const preview = page.getByTestId('workbench-teaching-debug-run-btn');
+      await preview.click();
+      assert.equal(await page.evaluate(() => window.preview), undefined);
+      await page.getByText(/Region/, { exact: false }).last().waitFor();
+      assert.equal(await page.getByTestId('teaching-param-arg_2').count(), 0);
+      await page.getByTestId('teaching-param-arg_1').fill('A01');
+      await preview.click();
+      await page.getByTestId('teaching-debug-passed').waitFor();
+      const params = await page.evaluate(() => window.preview);
+      assert.equal(params.execution_mode, 'dry_run');
+      assert.deepEqual(params.inputs, { arg_1:'A01' });
+      assert.equal(await page.getByTestId('teaching-debug-passed').innerText(), words.debugPassed);
+      await page.getByTestId('teaching-param-arg_1').fill('B02');
+      assert.equal(await page.getByTestId('teaching-debug-passed').count(), 0);
       await page.getByTestId('workbench-teaching-done-btn').click();
       await page.getByText('Done', { exact: true }).click();
       await btn('start').click();
@@ -206,6 +231,72 @@ test('P5.3 teaching panel captures a real page, pauses, repairs, compiles and di
     }
   } finally {
     if (recorder?.status().recording) await recorder.stop();
+    await browser.close();
+  }
+});
+
+test('C7 dataset mapping follows the selected range and rejects incomplete uploads', {
+  skip: !process.env.SWARM_TEST_MODULES,
+}, async () => {
+  const { chromium } = createRequire(import.meta.url)(resolve(process.env.SWARM_TEST_MODULES, 'playwright'));
+  const browser = await chromium.launch({ executablePath: process.env.WORKPAL_TEST_CHROMIUM });
+  try {
+    const bundle = await build({
+      stdin: {
+        contents: `
+          import { createRoot } from 'react-dom/client';
+          import i18n from 'i18next';
+          import { initReactI18next } from 'react-i18next';
+          import { UpgradeDatasetModal } from './src/genesis/workbench/AutomationBatchModal';
+          const steps = ['before','city','region','after'].map(label => ({
+            id: label, label, blocked: false, op: 'browser.fill', parameter: { source: 'input' },
+          }));
+          window.show = async (locale, resources) => {
+            await i18n.use(initReactI18next).init({ lng: locale, resources: { [locale]: { translation: resources } } });
+            createRoot(document.getElementById('root')).render(
+              <UpgradeDatasetModal steps={steps} open busy={false} formFields={[]} onClose={()=>{}}
+                onUpload={async file => ({filename:file.filename, dataset_id:'ds_1', row_count:1,
+                  headers:['order','before','city','region','after'], truncated:file.filename === 'large.csv'})}
+                onConfirm={async payload => { window.sent = payload; }} />
+            );
+          };`,
+        resolveDir: process.cwd(), loader: 'tsx',
+      },
+      write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+    });
+    for (const lang of ['zh', 'en']) {
+      const page = await browser.newPage();
+      const resources = JSON.parse(readFileSync('src/i18n/locales/' + lang + '.json', 'utf8'));
+      await page.setContent('<div id="root"></div>');
+      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.evaluate(([lang, data]) => window.show(lang, data), [lang, resources]);
+      const range = page.getByTestId('workbench-batch-range');
+      const submit = page.getByTestId('workbench-upgrade-dataset-submit');
+      const upload = name => page.getByTestId('workbench-dataset-file-input')
+        .setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from('order,city\\n1,A01') });
+      await upload('large.csv');
+      await page.getByText(resources.workbenchFlow.studio.datasetIncomplete).waitFor();
+      assert.equal(await submit.isDisabled(), true);
+      await upload('orders.csv');
+      const key = page.getByTestId('workbench-dataset-key');
+      await key.waitFor();
+      assert.equal(await submit.isDisabled(), true);
+      await key.selectOption('order');
+      assert.equal(await submit.isDisabled(), true);
+      await range.locator('select').first().selectOption('2');
+      await range.locator('select').last().selectOption('1');
+      assert.equal(await submit.isDisabled(), true);
+      await range.locator('select').first().selectOption('1');
+      await range.locator('select').last().selectOption('2');
+      assert.deepEqual(await range.locator('li').allTextContents(), ['city', 'region']);
+      await submit.click();
+      const payload = await page.evaluate(() => window.sent);
+      assert.deepEqual(payload.step_ids, ['city', 'region']);
+      assert.deepEqual(payload.field_mapping, { city: 'city', region: 'region' });
+      assert.equal(payload.key_header, 'order');
+      await page.close();
+    }
+  } finally {
     await browser.close();
   }
 });

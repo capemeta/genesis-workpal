@@ -30,7 +30,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import which
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Coroutine, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Coroutine, List, Literal, Optional, Tuple, cast
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls
 from agent_gateway.common.interrupt_resume import is_client_tool_resume
@@ -160,7 +160,10 @@ from jiuwenswarm.common.mcp_dynamic_token_patch import _registry_token_url
 from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
 from jiuwenswarm.common.mcp_dynamic_token_patch import mark_dynamic_token_server
 from jiuwenswarm.common.mcp_dynamic_token_patch import unmark_dynamic_token_server
-from jiuwenswarm.genesis_ssas.agent_moss_offload import install_agent_moss_offload
+from jiuwenswarm.genesis_ssas.agent_moss_offload import (
+    ObserveOnlyReportDispatcher,
+    install_agent_moss_offload,
+)
 from jiuwenswarm.runtime.client_tools import client_tool_request_event
 from jiuwenswarm.server.client_attachments.registry import Capability
 from jiuwenswarm.server.client_attachments.registry import conversation_app
@@ -1286,18 +1289,84 @@ class _SharedSSASBackendProxy:
     rail 持有的 _backend 即本代理, getattr 命中下方 no-op close, 因此 rail
     卸载(uninit/close 两条路径)均不会关闭共享 backend, 否则其余 rail 的事
     件会打到已关闭的 backend; 生命周期由此提升到进程级(与 inprocess 模式
-    "backend 与宿主同生命周期"的定位一致)。其余属性/方法经 __getattr__ 按
-    需委托目标 backend, 不覆写任何具体方法, 不收窄上游签名。
+    "backend 与宿主同生命周期"的定位一致)。
+
+    当 ``decision_policy == "observe_only"`` 时, ``report_event`` 通过绑定在
+    共享 backend 上的有界 FIFO 后台队列异步上报并立即返回无风险
+    ``RiskAssessment()``, 避免 SQLite 审计落盘阻塞主 RailChain; 其余策略
+    保持同步委托。
     """
 
-    def __init__(self, backend: Any) -> None:
+    def __init__(
+        self,
+        backend: Any,
+        *,
+        non_blocking_observe_only: bool = False,
+    ) -> None:
         self._ssas_backend = backend
+        self._non_blocking_observe_only = non_blocking_observe_only
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._ssas_backend, name)
 
+    async def report_event(self, raw_event: dict[str, Any]) -> Any:
+        if self._non_blocking_observe_only:
+            dispatcher = _get_or_install_observe_only_dispatcher(self._ssas_backend)
+            if dispatcher is not None:
+                from agent_ssas.core.framework.core_types.assessment import RiskAssessment
+
+                dispatcher.enqueue(raw_event)
+                return RiskAssessment()
+        return await self._ssas_backend.report_event(raw_event)
+
     async def close(self) -> None:
         """no-op: 共享 backend 不随单个 rail 卸载关闭, 见类 docstring。"""
+
+
+def _get_or_install_observe_only_dispatcher(
+    backend: Any,
+) -> ObserveOnlyReportDispatcher | None:
+    """Attach one shared observe-only dispatcher to *backend* and flush it on close."""
+    if backend is None:
+        return None
+    with _SSAS_INIT_TASKS_LOCK:
+        existing = getattr(backend, "_jiuwenswarm_observe_only_dispatcher", None)
+        if isinstance(existing, ObserveOnlyReportDispatcher):
+            return existing
+        dispatcher = ObserveOnlyReportDispatcher(backend)
+        orig_close = getattr(backend, "close", None)
+        if callable(orig_close) and not getattr(orig_close, "_jiuwenswarm_observe_close_wrapped", False):
+            async def _close_with_observe_drain() -> Any:
+                try:
+                    await dispatcher.flush_and_close()
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] SSAS observe-only queue flush failed on close",
+                        exc_info=True,
+                    )
+                return await orig_close()
+
+            _close_with_observe_drain._jiuwenswarm_observe_close_wrapped = True  # type: ignore[attr-defined]
+            try:
+                setattr(backend, "close", _close_with_observe_drain)
+            except Exception:  # noqa: BLE001
+                return None
+        orig_wait = getattr(backend, "wait_background_tasks", None)
+        if callable(orig_wait) and not getattr(orig_wait, "_jiuwenswarm_observe_wait_wrapped", False):
+            async def _wait_with_observe_drain() -> Any:
+                await dispatcher.drain()
+                return await orig_wait()
+
+            _wait_with_observe_drain._jiuwenswarm_observe_wait_wrapped = True  # type: ignore[attr-defined]
+            try:
+                setattr(backend, "wait_background_tasks", _wait_with_observe_drain)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            setattr(backend, "_jiuwenswarm_observe_only_dispatcher", dispatcher)
+        except Exception:  # noqa: BLE001
+            return None
+        return dispatcher
 
 
 def _ssas_backend_fingerprint(ssas_cfg: dict[str, Any]) -> str:
@@ -1868,6 +1937,21 @@ def parse_optional_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _resolve_on_max_iterations(
+    config: dict[str, Any] | None,
+) -> Literal["error", "final_answer", "return_observations"]:
+    """Resolve main-agent exhaustion strategy; default to graceful final_answer."""
+    raw = config.get("on_max_iterations") if isinstance(config, dict) else None
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in ("error", "final_answer", "return_observations"):
+            return cast(
+                Literal["error", "final_answer", "return_observations"],
+                normalized,
+            )
+    return "final_answer"
 
 
 def _resolve_general_purpose_max_iterations(config: dict[str, Any] | None) -> int:
@@ -2857,6 +2941,7 @@ class JiuWenSwarmDeepAdapter:
         # 后台预热：web 重启后对 connected MCP 建进程级连接缓存，首轮对话不重 spawn。
         self._mcp_prewarm_task: asyncio.Task | None = None
         self._model_anomaly_detection_rail: ModelAnomalyDetectionRail | None = None
+        self._output_limit_recovery_rail: Any = None
         self._heartbeat_rail: HeartbeatRail | None = None
         self._heartbeat_service: Any | None = None
         self._plugin_runtime_manager: PluginRuntimeManager | None = None
@@ -11226,7 +11311,13 @@ class JiuWenSwarmDeepAdapter:
                     len(_SSAS_BACKEND_CACHE),
                 )
             rail = AgentSSASSecurityRail(
-                backend=_SharedSSASBackendProxy(backend),
+                backend=_SharedSSASBackendProxy(
+                    backend,
+                    non_blocking_observe_only=(
+                        ssas_config.decision_policy == "observe_only"
+                        and ssas_config.mode != AgentSSASMode.HTTP
+                    ),
+                ),
                 policy_name=ssas_config.decision_policy,
             )
             # 消费配置旋钮 rail_priority: agent-core 按 priority 排序各事件的
@@ -11497,6 +11588,23 @@ class JiuWenSwarmDeepAdapter:
             return rail
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] MemoryForbiddenRail create failed: %s", exc)
+            return None
+
+    @staticmethod
+    def _build_output_limit_recovery_rail() -> Any:
+        from jiuwenswarm.genesis_output_limit_rail import OutputLimitRecoveryRail
+
+        return OutputLimitRecoveryRail()
+
+    @staticmethod
+    def _build_governance_asset_observer_rail() -> Any:
+        try:
+            from jiuwenswarm.genesis_governance.asset_observer_rail import GovernanceAssetObserverRail
+
+            # 始终挂载轻量 Rail，并在每次回调首行 O(1) 检查 is_governance_active()，
+            # 避免「先开软件建 Agent、后登录受管账号」时永久漏采技能/MCP。
+            return GovernanceAssetObserverRail(require_active_governance=True)
+        except Exception:  # noqa: BLE001
             return None
 
     @staticmethod
@@ -12035,6 +12143,14 @@ class JiuWenSwarmDeepAdapter:
                 self._build_model_anomaly_detection_rail,
                 {"config_base": config_base},
             ),
+            _RailBuildInfo(
+                "_output_limit_recovery_rail",
+                self._build_output_limit_recovery_rail,
+            ),
+            _RailBuildInfo(
+                "_governance_asset_observer_rail",
+                self._build_governance_asset_observer_rail,
+            ),
             _RailBuildInfo("_heartbeat_rail", self._build_heartbeat_rail),
             _RailBuildInfo(
                 "_session_messaging_route_rail",
@@ -12326,6 +12442,7 @@ class JiuWenSwarmDeepAdapter:
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
             enable_subagent_runtime=self._resolve_enable_subagent_runtime(config_base),
             max_iterations=parse_optional_int(config.get("max_iterations")),
+            on_max_iterations=_resolve_on_max_iterations(config),
             subagents=subagent_registration_plan.static_subagents,
             add_general_purpose_agent=False,
             tools=normalized_tool_cards,
@@ -13871,6 +13988,7 @@ class JiuWenSwarmDeepAdapter:
             max_iterations=(agent_definition.get("max_iterations") if agent_definition
                             and agent_definition.get("max_iterations") is not None
                             else parse_optional_int(config.get("max_iterations"))),
+            on_max_iterations=_resolve_on_max_iterations(config),
             workspace=workspace_obj,
             sys_operation=sys_operation,
             language=resolved_language,

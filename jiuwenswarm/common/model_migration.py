@@ -27,13 +27,14 @@ def migrate_legacy_model_selections() -> dict[str, int]:
     if is_agentos_runtime():
         return {"sessions": 0, "cron": 0, "ambiguous": 0}
 
+    from jiuwenswarm.common.config import get_config_without_symphony
     from jiuwenswarm.common.external_providers import provider
 
     update_session_model_selection = (
         provider("session_metadata").update_session_model_selection
     )
 
-    mapping = _name_map()
+    mapping = _name_map(ModelCatalog(get_config_without_symphony()))
     report = {"sessions": 0, "cron": 0, "ambiguous": 0}
     session_root = get_agent_sessions_dir()
     if session_root.exists():

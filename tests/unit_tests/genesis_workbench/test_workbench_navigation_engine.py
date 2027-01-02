@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -133,15 +135,18 @@ class FakePrimitives:
             return item, {}
         return None, item or {"error": "SCAN_FAILED"}
 
-    async def act(self, scan, candidate, *, via: str, label: str, expect_list_api: bool = False, kind_hint=None):
+    async def act(self, scan, candidate, *, via: str, label: str, expect_list_api: bool = False, kind_hint=None, expected=None):
         self.calls.append(("act", candidate.label, via, expect_list_api))
         raw = self._acts.pop(0) if self._acts else {}
         result = {"url": f"{ORIGIN}/landed", "nav_start_seq": 9, "via": via, "effect": {"url_changed": True}}
         result.update(raw)
+        result["action_id"] = "fixture-action"
+        self.expected = expected
         result["ok"] = bool(result.get("ok") is not False and not result.get("error"))
         return result
 
-    async def verify(self, expected: dict):
+    async def verify(self, expected: dict, *, action_id: str):
+        assert expected == self.expected and action_id == "fixture-action"
         self.calls.append(("verify", tuple(expected.get("labels") or [])))
         return self._verifies.pop(0) if self._verifies else {
             "signals": [{"name": "url_match", "strength": "strong"}],
@@ -204,25 +209,39 @@ async def test_collapsed_leaf_expands_parent_before_clicking_leaf():
     assert [(call[1], call[2]) for call in acts] == [("云视频预约", "click"), ("云视频预约待审核", "click")]
 
 
-async def test_goto_fallback_is_reported_as_not_click_navigation():
-    leaf = _candidate("main:1", "云视频预约待审核", kind="link", href_path="/cloudvideoappointlist")
+@pytest.mark.parametrize("failure", [
+    {"error": "NOT_CLICKABLE", "reason": "not_visible"},
+    {"error": "ACTION_FAILED", "reason": "detached"},
+    {"error": "NAVIGATION_NO_EFFECT", "dispatched": True},
+    {"error": "STALE_SCAN"},
+    {"error": "STALE_SCAN", "dispatched": False, "reason": "target_changed"},
+    {"error": "CANDIDATE_GONE"},
+    {"error": "NAVIGATION_TIMEOUT"},
+])
+async def test_leaf_failure_never_reopens_or_uses_goto(failure):
+    parent = _candidate("main:1", "云证明工作台", kind="toggle", visible=True)
+    leaf = _candidate("main:2", "证明申请", kind="link", path=("云证明工作台",), href_path="/proof")
     prim = FakePrimitives(
-        [_scan(1, [leaf])],
-        acts=[
-            {"ok": False, "error": "NOT_CLICKABLE"},
-            {"via": "goto", "url": f"{ORIGIN}/cloudvideoappointlist", "effect": {"doc_replaced": True}},
-        ],
+        [_scan(1, [parent, leaf])], acts=[{"ok": False, **failure}], verifies=[{"signals": []}],
     )
-    result = await NavigationEngine(prim).navigate(["云视频预约待审核"])
-    assert result.ok is True
-    assert result.meta["via_click"] is False
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("云视频预约待审核", "click"), ("云视频预约待审核", "goto"),
-    ]
+    result = await NavigationEngine(prim).navigate(["云证明工作台", "证明申请"])
+    assert not result.ok and result.meta["error"] == failure["error"]
+    assert [call[2] for call in prim.calls if call[0] == "act"] == ["click"]
 
 
-async def test_expand_click_then_goto_fallback_keeps_via_click_false():
+async def test_superseded_scan_cannot_rebind_by_public_label_and_path():
+    leaf = _candidate("main:1", "证明申请", kind="link", href_path="/proof")
+    next_leaf = _candidate("main:7", "证明申请", kind="link", href_path="/proof")
+    prim = FakePrimitives(
+        [_scan(1, [leaf]), _scan(2, [next_leaf])],
+        acts=[{"error": "STALE_SCAN", "dispatched": False, "reason": "generation_changed"}],
+    )
+    result = await NavigationEngine(prim).navigate(["证明申请"])
+    assert not result.ok and result.meta["error"] == "STALE_SCAN"
+    assert len([call for call in prim.calls if call[0] == "act"]) == 1
+
+
+async def test_expand_then_no_effect_stops_without_goto():
     parent = _candidate("main:1", "云视频预约", kind="toggle", visible=True)
     hidden = _candidate(
         "main:2", "云视频预约待审核", kind="link", visible=False, parent_id="main:1",
@@ -238,12 +257,12 @@ async def test_expand_click_then_goto_fallback_keeps_via_click_false():
         acts=[
             {"via": "click", "effect": {"children_visible": True}},
             {"ok": False, "error": "NAVIGATION_NO_EFFECT"},
-            {"via": "goto", "url": f"{ORIGIN}/cloudvideoappointlist", "effect": {"doc_replaced": True}},
         ],
+        verifies=[{"signals": []}],
     )
     result = await NavigationEngine(prim).navigate(["云视频预约", "云视频预约待审核"])
-    assert result.ok is True
-    assert result.meta["via_click"] is False
+    assert not result.ok and result.meta["error"] == "NAVIGATION_NO_EFFECT"
+    assert [call[2] for call in prim.calls if call[0] == "act"] == ["click"] * 2
 
 
 async def test_ambiguous_same_name_candidates_fail_with_options():
@@ -467,9 +486,9 @@ async def test_adapter_routes_secondary_tab_id_hook(tmp_path):
         if tool == "workbench_nav_scan":
             return True, _payload_scan([_leaf_payload(label="客户档案", href="/crm/customers")])
         if tool == "workbench_nav_act":
-            return True, json.dumps({"ok": True, "via": "click", "url": f"{ORIGIN}/crm/customers", "effect": {"url_changed": True}})
+            return True, json.dumps({"action_id": "fixture-action", "ok": True, "via": "click", "url": f"{ORIGIN}/crm/customers", "effect": {"url_changed": True}})
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         return True, json.dumps({"ok": True})
 
     collector = _collector(tmp_path, primary, read_secondary_browser=secondary)
@@ -536,61 +555,25 @@ async def test_hidden_leaf_clicks_opener_even_when_expanded_flag_is_stale():
     ]
 
 
-async def test_reveal_stale_scan_retries_same_action_without_consuming_attempt():
-    parent = _candidate("main:1", "云视频预约", kind="toggle", visible=True)
-    hidden = _candidate(
-        "main:2", "云视频预约待审核", kind="link", visible=False, parent_id="main:1",
-        path=("云视频预约",), href_path="/cloudvideoappointlist",
-    )
-    visible = _candidate(
-        "main:2", "云视频预约待审核", kind="link", visible=True, parent_id="main:1",
-        path=("云视频预约",), href_path="/cloudvideoappointlist",
-    )
-    scan1 = _scan(1, [parent, hidden])
-    scan2 = _scan(2, [parent, visible])
-    prim = FakePrimitives(
-        [scan1, scan1, scan2],
-        acts=[
-            {"ok": False, "error": "STALE_SCAN"},
-            {"via": "click", "effect": {"children_visible": True}},
-            {"via": "click", "url": f"{ORIGIN}/cloudvideoappointlist"},
-        ],
-    )
-    result = await NavigationEngine(prim).navigate(["云视频预约", "云视频预约待审核"])
-    assert result.ok is True
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("云视频预约", "click"), ("云视频预约", "click"), ("云视频预约待审核", "click"),
-    ]
-
-
-async def test_expand_parent_stale_scan_retries_expansion():
+@pytest.mark.parametrize("lazy", [False, True])
+async def test_stale_parent_stops_before_expansion_or_hover(lazy):
     parent = _candidate("main:1", "基础数据", kind="toggle", visible=True)
-    peer1 = _candidate("main:2", "其他", kind="link", visible=True)
-    peer2 = _candidate("main:3", "更多", kind="link", visible=True)
-    leaf = _candidate(
-        "main:4", "字典管理", kind="link", visible=True, parent_id="main:1",
+    peers = [_candidate("main:2", "其他", kind="link"), _candidate("main:3", "更多", kind="link")]
+    hidden = _candidate(
+        "main:4", "字典管理", kind="link", visible=False, parent_id="main:1",
         path=("基础数据",), href_path="/dict",
     )
-    scan_lazy = _scan(1, [parent, peer1, peer2])
-    scan_expanded = _scan(2, [parent, peer1, peer2, leaf])
+    scan = _scan(1, [parent, *peers] if lazy else [parent, hidden])
     prim = FakePrimitives(
-        [scan_lazy, scan_lazy, scan_expanded],
-        acts=[
-            {"ok": False, "error": "STALE_SCAN"},
-            {"via": "click", "effect": {"children_visible": True}},
-            {"via": "click", "url": f"{ORIGIN}/dict"},
-        ],
+        [scan, scan],
+        acts=[{"ok": False, "error": "STALE_SCAN", "dispatched": False, "reason": "generation_changed"}],
     )
     result = await NavigationEngine(prim).navigate(["基础数据", "字典管理"])
-    assert result.ok is True
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("基础数据", "click"), ("基础数据", "click"), ("字典管理", "click"),
-    ]
+    assert not result.ok and result.meta["error"] == "STALE_SCAN"
+    assert [(c[1], c[2]) for c in prim.calls if c[0] == "act"] == [("基础数据", "click")]
 
 
-async def test_reveal_exhausted_falls_back_to_goto_for_same_origin_link():
+async def test_reveal_without_effect_stops_without_goto():
     parent = _candidate("main:1", "云视频预约", kind="toggle", visible=True)
     hidden = _candidate(
         "main:2", "云视频预约待审核", kind="link", visible=False, parent_id="main:1",
@@ -602,16 +585,11 @@ async def test_reveal_exhausted_falls_back_to_goto_for_same_origin_link():
         acts=[
             {"ok": False, "error": "NAVIGATION_NO_EFFECT"},
             {"ok": False, "error": "NAVIGATION_NO_EFFECT"},
-            {"via": "goto", "url": f"{ORIGIN}/cloudvideoappointlist", "effect": {"doc_replaced": True}},
         ],
     )
     result = await NavigationEngine(prim).navigate(["云视频预约", "云视频预约待审核"])
-    assert result.ok is True
-    assert result.meta["via_click"] is False
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("云视频预约", "click"), ("云视频预约", "hover"), ("云视频预约待审核", "goto"),
-    ]
+    assert not result.ok and result.meta["error"] == "NAVIGATION_NO_EFFECT"
+    assert [call[2] for call in prim.calls if call[0] == "act"] == ["click"] * 1
 
 
 def test_framework_meta_api_classifier_matches_js_rules():
@@ -626,87 +604,18 @@ def test_framework_meta_api_classifier_matches_js_rules():
     assert is_framework_meta_api("/system/menu/list") is False
 
 
-async def test_leaf_not_visible_reopens_parent_before_goto_fallback():
-    # Mirrors collapsed ElementUI sidebar where the hover popup closes between scan and click
-    # (and the teleported popup leaf may not carry parent_id).
+async def test_parent_unsafe_effect_blocks_all_further_actions():
     parent = _candidate("main:1", "云证明工作台", kind="toggle", visible=True)
-    leaf = _candidate(
-        "main:2", "证明申请", kind="link", visible=True, parent_id=None,
-        href_path="/staging/proofApply",
-    )
-    scan1 = _scan(1, [parent, leaf])
-    scan2 = _scan(2, [parent, leaf])
+    leaf = _candidate("main:2", "证明申请", kind="link", visible=False, parent_id="main:1",
+                      path=("云证明工作台",), href_path="/proof")
     prim = FakePrimitives(
-        [scan1, scan2],
-        acts=[
-            {"ok": False, "error": "NOT_CLICKABLE", "reason": "not_visible"},
-            {"via": "hover", "effect": {"visible_items_increased": True}},
-            {"via": "click", "url": f"{ORIGIN}/staging/proofApply", "effect": {"url_changed": True}},
-        ],
+        [_scan(1, [parent, leaf])],
+        acts=[{"ok": False, "error": "UNSAFE_WRITE_REQUEST_DETECTED", "unsafe_effect": True}],
     )
     result = await NavigationEngine(prim).navigate(["云证明工作台", "证明申请"])
-    assert result.ok is True
-    assert result.meta["via_click"] is True
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("证明申请", "click"), ("云证明工作台", "hover"), ("证明申请", "click"),
-    ]
-
-
-async def test_leaf_reopen_still_falls_back_to_goto_after_one_retry():
-    parent = _candidate("main:1", "云证明工作台", kind="toggle", visible=True)
-    leaf = _candidate(
-        "main:2", "证明申请", kind="link", visible=True, parent_id="main:1",
-        path=("云证明工作台",), href_path="/staging/proofApply",
-    )
-    scan1 = _scan(1, [parent, leaf])
-    scan2 = _scan(2, [parent, leaf])
-    prim = FakePrimitives(
-        [scan1, scan2],
-        acts=[
-            {"ok": False, "error": "NOT_CLICKABLE", "reason": "not_visible"},
-            {"ok": False, "error": "NAVIGATION_NO_EFFECT"},
-            {"via": "click", "effect": {"children_visible": True}},
-            {"ok": False, "error": "NOT_CLICKABLE", "reason": "not_visible"},
-            {"via": "goto", "url": f"{ORIGIN}/staging/proofApply", "effect": {"doc_replaced": True}},
-        ],
-    )
-    result = await NavigationEngine(prim).navigate(["云证明工作台", "证明申请"])
-    assert result.ok is True
-    assert result.meta["via_click"] is False
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("证明申请", "click"),
-        ("云证明工作台", "hover"),
-        ("云证明工作台", "click"),
-        ("证明申请", "click"),
-        ("证明申请", "goto"),
-    ]
-
-
-async def test_leaf_reopen_halts_immediately_on_unsafe_effect_without_goto():
-    parent = _candidate("main:1", "云证明工作台", kind="toggle", visible=True)
-    leaf = _candidate(
-        "main:2", "证明申请", kind="link", visible=True, parent_id="main:1",
-        path=("云证明工作台",), href_path="/staging/proofApply",
-    )
-    scan = _scan(1, [parent, leaf])
-    prim = FakePrimitives(
-        [scan],
-        acts=[
-            {"ok": False, "error": "NOT_CLICKABLE", "reason": "not_visible"},
-            {"ok": False, "error": "UNSAFE_WRITE_REQUEST_DETECTED", "unsafe_effect": True},
-        ],
-    )
-    result = await NavigationEngine(prim).navigate(["云证明工作台", "证明申请"])
-    assert result.ok is False
-    assert result.meta["failure_class"] == FailureClass.UNSAFE.value
+    assert not result.ok and result.meta["failure_class"] == FailureClass.UNSAFE.value
     assert result.meta.get("unsafe_effect") is True
-    acts = [call for call in prim.calls if call[0] == "act"]
-    assert [(call[1], call[2]) for call in acts] == [
-        ("证明申请", "click"),
-        ("云证明工作台", "hover"),
-    ]
+    assert [call[1] for call in prim.calls if call[0] == "act"] == ["云证明工作台"]
 
 
 # ---- adapter: events, locks, evidence -----------------------------------------
@@ -735,6 +644,7 @@ def _payload_scan(candidates, generation=1, clusters=1) -> str:
         "generation": generation,
         "candidates": candidates,
         "stats": {
+            "nav_binding_version": 1,
             "candidates": len(candidates),
             "visible": sum(1 for item in candidates if item.get("visible", True)),
             "collapsed": sum(1 for item in candidates if not item.get("visible", True)),
@@ -746,6 +656,214 @@ def _payload_scan(candidates, generation=1, clusters=1) -> str:
 
 def _leaf_payload(label="云视频预约待审核", href="/cloudvideoappointlist") -> dict:
     return {"id": "main:1", "label": label, "kind": "link", "visible": True, "href_path": href, "region": "sidebar"}
+
+
+@pytest.mark.skipif(
+    not os.getenv("SWARM_TEST_MODULES") or not os.getenv("SWARM_TEST_BROWSER"),
+    reason="Requires local Chromium and WorkPal MCP",
+)
+async def test_navigation_b2_real_stdio_binding_and_dispatch(tmp_path):
+    import shutil
+    import socket
+    from pathlib import Path
+
+    from openjiuwen.core.foundation.tool import McpServerConfig
+    from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
+    from playwright.async_api import async_playwright
+
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+
+    node = shutil.which("node")
+    wrapper = Path(__file__).resolve().parents[3] / "jiuwenswarm/channels/desktop/electron/target_mcp_wrapper.cjs"
+    hits = []
+    calls = []
+    changed = True
+
+    async def page_content(route):
+        path = route.request.url.removeprefix(ORIGIN)
+        hits.append(path)
+        html = ('<a href="/orders" data-order-id="A">订单</a>' if path == "/index" else "<h1>订单</h1>")
+        await route.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+    async with async_playwright() as pw:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        context = await pw.chromium.launch_persistent_context(
+            str(tmp_path / "profile"), executable_path=os.environ["SWARM_TEST_BROWSER"], headless=True,
+            args=[f"--remote-debugging-port={port}"], timeout=15000,
+        )
+        try:
+            page = context.pages[0]
+            await page.route(ORIGIN + "/*", page_content)
+            await page.goto(ORIGIN + "/index")
+            cdp = await context.new_cdp_session(page)
+            target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+            env = {
+                "NODE_PATH": os.environ["SWARM_TEST_MODULES"], "PLAYWRIGHT_MCP_TARGET_ID": target,
+                "PLAYWRIGHT_MCP_CDP_ENDPOINT": f"http://127.0.0.1:{port}", "WORKBENCH_ACTION_POLICY": "guided_auto",
+                "PLAYWRIGHT_MCP_SESSION_ID": "workbench:fixture", "WORKBENCH_EXPECTED_APP_ID": "",
+                "WORKBENCH_ALLOWED_ORIGINS": ORIGIN,
+            }
+            config = McpServerConfig(server_name="fixture", server_path=node, client_type="stdio",
+                                     params={"command": node, "args": [str(wrapper)], "env": env})
+            browser = BrowserMoveStdioClient(config)
+            try:
+                assert await browser.connect(timeout=15)
+
+                async def read(tool, args):
+                    calls.append(tool)
+                    if changed and tool == "workbench_nav_act":
+                        await page.locator("a").evaluate("a => a.dataset.orderId = 'B'")
+                    return await pool.read_tab_unlocked(collector.context_tab_id, tool, args)
+
+                collector = _collector(tmp_path, read)
+                pool = WorkbenchBrowserPool(browser, collector, lambda *_: None)
+                rejected = await run_guided_navigation(collector, ["订单"])
+                assert not rejected.ok and rejected.meta["error"] == "STALE_SCAN", rejected.meta
+                assert rejected.meta["dispatched"] is False and not collector.evidence.pending_operations
+                assert hits == ["/index"] and calls.count("workbench_nav_act") == 1
+                changed = False
+                accepted = await run_guided_navigation(collector, ["订单"])
+                assert accepted.ok and accepted.meta["landing"] == "strong", accepted.meta
+                assert hits == ["/index", "/orders"]
+                assert calls.count("workbench_nav_act") == 2 and calls.count("workbench_nav_verify") == 1
+                assert collector.evidence.navigation_via_spa_click
+            finally:
+                await browser.disconnect(timeout=5)
+        finally:
+            await context.close()
+
+
+@pytest.mark.skipif(not os.getenv("SWARM_TEST_MODULES"), reason="Requires the local Electron and MCP test runtime")
+@pytest.mark.parametrize("direct", [True, False, None], ids=["native", "expand_then_goto", "consecutive"])
+async def test_navigation_b1_b5_electron_connection_and_page_continuity(tmp_path, direct):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from openjiuwen.core.foundation.tool import McpServerConfig
+    from openjiuwen.harness.tools.browser_move.clients import BrowserMoveStdioClient
+
+    from jiuwenswarm.genesis_workbench.browser_pool import WorkbenchBrowserPool
+
+    root = Path(__file__).resolve().parents[3]
+    desktop = root / "jiuwenswarm/channels/desktop/electron"
+    runtime = desktop / "node_modules/electron"
+    binary = runtime / "dist" / (runtime / "path.txt").read_text().strip()
+    fixtures = root / "tests/electron/workbench_nav"
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    host_env = {
+        **os.environ, "WORKPAL_NAV_TEST_PROFILE": str(profile), "WORKPAL_NAV_TEST_DIRECT": str(int(bool(direct))),
+        "WORKPAL_NAV_TEST_CONSECUTIVE": str(int(direct is None)),
+    }
+    host_env.pop("ELECTRON_RUN_AS_NODE", None)
+    host = await asyncio.create_subprocess_exec(
+        str(binary), str(fixtures / "isolated_host.cjs"), env=host_env,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    proof = tmp_path / "proof.jsonl"
+
+    async def receive() -> dict:
+        line = await host.stdout.readline()
+        while line:
+            if line.startswith(b"NAV_PROOF "):
+                return json.loads(line.removeprefix(b"NAV_PROOF "))
+            line = await host.stdout.readline()
+        pytest.fail(f"Electron exited without proof, code={await host.wait()}")
+
+    try:
+        async with asyncio.timeout(15):
+            ready = await receive()
+        origin = ready["origin"]
+        node = shutil.which("node")
+        env = {
+            "NODE_PATH": os.environ["SWARM_TEST_MODULES"], "PLAYWRIGHT_MCP_TARGET_ID": ready["target"],
+            "PLAYWRIGHT_MCP_CDP_ENDPOINT": f"http://127.0.0.1:{ready['port']}",
+            "WORKBENCH_ACTION_POLICY": "guided_auto", "PLAYWRIGHT_MCP_SESSION_ID": "workbench:fixture",
+            "WORKBENCH_EXPECTED_APP_ID": "", "WORKBENCH_ALLOWED_ORIGINS": origin,
+            "WORKPAL_NAV_TEST_PROOF": str(proof),
+            "PLAYWRIGHT_MCP_DIAGNOSTIC_LOG": str(tmp_path / "mcp.jsonl"),
+            "PLAYWRIGHT_MCP_CDP_TIMEOUT": "10000",
+        }
+        config = McpServerConfig(
+            server_name="fixture", server_path=node, client_type="stdio",
+            params={"command": node, "args": ["--require", str(fixtures / "continuity_probe.cjs"),
+                                             str(desktop / "target_mcp_wrapper.cjs")], "env": env},
+        )
+        browser = BrowserMoveStdioClient(config)
+        try:
+            assert await browser.connect(timeout=15)
+
+            async def read(tool, args):
+                return await pool.read_tab_unlocked(collector.context_tab_id, tool, args)
+
+            tab = "tab_" + "1" * 32
+            collector = _collector(
+                tmp_path, read, allowed_origins=[origin], read_targets={"app_cert": [origin]},
+                context_tab_id=tab, read_target_tabs={tab: "app_cert"},
+            )
+            pool = WorkbenchBrowserPool(browser, collector, lambda *_: None)
+            result = await run_guided_navigation(collector, ["订单"] if direct else ["采购", "订单"])
+            assert result.ok and result.meta["landing"] == "strong", result.meta
+        finally:
+            await browser.disconnect(timeout=5)
+        (profile / "release").touch()
+        async with asyncio.timeout(8):
+            final = await receive()
+            assert await host.wait() == 0
+        assert final["released"] and final["sameView"] and final["url"] == origin + "/orders"
+        assert final["hits"].count("GET /orders") == 1 and "GET /wrong" not in final["hits"]
+        events = [json.loads(line) for line in proof.read_text().splitlines()]
+        steps = ["scan", "act", "verify"] if direct else ["scan", "act", "scan", "act", "verify"]
+        assert [item["name"] for item in events] == steps
+        assert all(item[key] for item in events for key in ("samePage", "sameFrame", "sameConnection", "sameTarget", "bound"))
+        assert events[-2]["replaced"] and events[-2]["before"] == origin + "/index"
+        assert events[-2]["via"] == ("goto" if direct is False else "click")
+        assert events[-1]["before"] == events[-2]["after"] == origin + "/orders"
+    finally:
+        if host.returncode is None:
+            host.kill()
+            await host.wait()
+
+
+@pytest.mark.parametrize("fault", ["old_host", "missing_receipt", "mismatched_receipt", "inactive", "heading_only"])
+async def test_b3_b4_fail_closed_without_bound_landing(tmp_path, fault):
+    calls = []
+
+    async def handler(tool, args):
+        calls.append((tool, args))
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"seq": 1, "apis": []})
+        if tool == "workbench_nav_scan":
+            result = json.loads(_payload_scan([_leaf_payload()]))
+            if fault == "old_host":
+                result["stats"].pop("nav_binding_version")
+            return True, json.dumps(result)
+        if tool == "workbench_nav_act":
+            assert args["expected"]["href_path"] == "/cloudvideoappointlist"
+            if fault == "missing_receipt":
+                return True, json.dumps({"ok": True, "dispatched": True})
+            if fault == "inactive":
+                return False, json.dumps({"error": "NAVIGATION_NO_EFFECT", "action_id": "action", "dispatched": True})
+            return True, json.dumps({"ok": True, "action_id": "action", "dispatched": True})
+        assert tool == "workbench_nav_verify"
+        assert args["action_id"] == "action" and args["expected"] == calls[-2][1]["expected"]
+        signal = {"name": "url_match", "strength": "strong"}
+        if fault == "heading_only":
+            signal = {"name": "heading_match", "strength": "weak"}
+        return True, json.dumps({
+            "action_id": "other" if fault == "mismatched_receipt" else "action",
+            "signals": [signal], "contradictions": [], "already_on_target": False,
+        })
+
+    collector = _collector(tmp_path, handler)
+    result = await run_guided_navigation(collector, ["云视频预约待审核"], mode="unattended")
+    assert not result.ok
+    assert sum(tool == "workbench_nav_act" for tool, _ in calls) == int(fault != "old_host")
+    assert bool(collector.evidence.pending_operations) == (fault != "old_host")
 
 
 async def test_adapter_v2_emits_tool_spans_and_sets_spa_click_evidence(tmp_path):
@@ -760,11 +878,11 @@ async def test_adapter_v2_emits_tool_spans_and_sets_spa_click_evidence(tmp_path)
             return True, _payload_scan([_leaf_payload()])
         if tool == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "click", "url": f"{ORIGIN}/cloudvideoappointlist", "nav_start_seq": 6,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": f"{ORIGIN}/cloudvideoappointlist", "nav_start_seq": 6,
                 "effect": {"url_changed": True},
             })
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         pytest.fail(f"unexpected tool {tool}")
 
     collector = _collector(tmp_path, handler)
@@ -786,9 +904,8 @@ async def test_adapter_v2_emits_tool_spans_and_sets_spa_click_evidence(tmp_path)
     assert all(item["status"] == "done" for item in ends)
 
 
-async def test_adapter_v2_goto_fallback_leaves_spa_click_evidence_false(tmp_path):
+async def test_adapter_v2_direct_goto_leaves_spa_click_evidence_false(tmp_path):
     acts = iter([
-        {"ok": False, "error": "NOT_CLICKABLE"},
         {"ok": True, "via": "goto", "url": f"{ORIGIN}/cloudvideoappointlist", "effect": {"doc_replaced": True}},
     ])
 
@@ -796,11 +913,11 @@ async def test_adapter_v2_goto_fallback_leaves_spa_click_evidence_false(tmp_path
         if tool == "workbench_list_apis":
             return True, json.dumps({"seq": 3, "apis": []})
         if tool == "workbench_nav_scan":
-            return True, _payload_scan([_leaf_payload()])
+            return True, _payload_scan([{**_leaf_payload(), "visible": False}])
         if tool == "workbench_nav_act":
-            return True, json.dumps(next(acts), ensure_ascii=False)
+            return True, json.dumps({"action_id": "fixture-action", **next(acts)}, ensure_ascii=False)
         if tool == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         pytest.fail(f"unexpected tool {tool}")
 
     collector = _collector(tmp_path, handler)
@@ -1272,6 +1389,59 @@ async def test_engine_s3_llm_bounded_multi_round_expand_then_open_and_round_cap(
     assert expand_calls["n"] == 3
 
 
+async def test_b1_reprojects_after_renumbering_and_shares_attempts_across_strategies():
+    first = _candidate("main:1", "分组", kind="toggle", path=("采购",))
+    other = _candidate("main:1", "分组", kind="toggle", path=("财务",))
+    moved = _candidate("main:2", "分组", kind="toggle", path=("采购",))
+    scans = [_scan(1, [first]), _scan(2, [other, moved]), _scan(3, [other, moved])]
+    scans.append(ScanResult(4, [other, moved], {"point_candidate_id": "main:2"}))
+    prim = FakePrimitives(scans)
+    prompts = []
+
+    async def propose(payload):
+        prompts.append(payload["tried_ids"])
+        return {"action": "expand", "candidate_id": "main:1", "confidence": "high"}
+
+    vision = VisionStrategy(
+        vision_caller=lambda _: json.dumps({"action": "expand", "x_ratio": 0.3, "y_ratio": 0.2, "confidence": "high"}),
+        env={"WORKPAL_PAGE_VISION": "local"},
+    )
+    result = await NavigationEngine(prim, llm_strategy=LlmStrategy(propose), vision_strategy=vision).navigate(["未知"])
+    assert not result.ok
+    assert prompts == [[], ["main:2"], ["main:1", "main:2"]]
+    assert len([call for call in prim.calls if call[0] == "act"]) == 2
+    assert any(call[0] == "shot" for call in prim.calls)
+
+
+def test_b1_only_unique_strict_matches_in_both_scans_are_excluded():
+    from jiuwenswarm.genesis_workbench.navigation.memory import NavigationAttempts
+
+    old = _candidate("frame_1:1", "菜单", kind="link", href_path="/orders?a=1", frame="frame_1", frame_scope="a")
+    new = _candidate("frame_2:3", "菜单", kind="link", href_path="/orders?a=1", frame="frame_2", frame_scope="a")
+    attempts = NavigationAttempts()
+    attempts.record(_scan(1, [old]), old, "click")
+    assert attempts.project(_scan(2, [new])) == {new.id: "click"}
+    for change in ({"frame_scope": "b"}, {"frame_scope": ""}, {"href_path": "/orders?a=2"},
+                   {"attempt_eligible": False},
+                   {"path": ("其他",)}, {"label": "菜单中心"}, {"kind": "toggle"}, {"target": "_blank"}):
+        assert not attempts.project(_scan(2, [Candidate(**{**vars(new), **change})]))
+    twin = Candidate(**{**vars(new), "id": "frame_2:4"})
+    assert not attempts.project(_scan(2, [new, twin]))
+    assert not attempts.project(ScanResult(2, [new], {"truncated": True}))
+    ambiguous = NavigationAttempts()
+    ambiguous.record(_scan(1, [new, twin]), new, "click")
+    assert not ambiguous.project(_scan(2, [new]))
+
+
+async def test_b5_unsafe_parent_cannot_be_bypassed_by_hidden_leaf_goto():
+    parent = _candidate("main:1", "订单", kind="toggle", unsafe=True)
+    leaf = _candidate("main:2", "详情", kind="link", visible=False, href_path="/orders", parent_id=parent.id)
+    prim = FakePrimitives([_scan(1, [parent, leaf])])
+    result = await NavigationEngine(prim).navigate(["详情"])
+    assert not result.ok and result.meta["failure_class"] == FailureClass.UNSAFE.value
+    assert not any(call[0] == "act" for call in prim.calls)
+
+
 async def test_engine_s4_vision_disabled_or_unavailable_skips_without_shot_or_network(monkeypatch):
     # NAV-V-21: WORKPAL_PAGE_VISION disabled -> zero shots, zero vision calls.
     assert page_vision_policy({"WORKPAL_PAGE_VISION": "off"}) == "off"
@@ -1547,34 +1717,16 @@ async def test_p0_duplicate_leaf_under_wrong_parent_expands_requested_parent_fir
     assert res.meta["resolved_menu_path"] == ["财务管理", "审批列表"]
 
 
-async def test_p0_reopen_retry_outside_viewport_and_vision_point_miss_fresh_scan():
-    """P0-10:
-    - `ACTION_FAILED` with reason `detached` and `NOT_CLICKABLE` with `outside_viewport` trigger parent reopen.
-    - S4 Vision adopts fresh `pt_scan` generation even when `point_candidate_id` is None (no STALE_SCAN).
-    """
-    parent = _candidate("main:1", "云证明工作台", kind="toggle", visible=True, expanded=True, region="sidebar")
-    leaf = _candidate("main:2", "证明申请", kind="link", path=("云证明工作台",), href_path="/proof", region="sidebar")
-    prim_reopen = FakePrimitives(
-        [_scan(1, [parent, leaf]), _scan(2, [parent, leaf])],
-        acts=[
-            {"ok": False, "error": "ACTION_FAILED", "reason": "detached"},
-            {"ok": True, "via": "click", "url": f"{ORIGIN}/home", "effect": {"expanded_changed": True}},
-            {"ok": True, "via": "click", "url": f"{ORIGIN}/proof", "effect": {"url_changed": True}},
-        ],
-        verifies=[STRONG],
-    )
-    res_r = await NavigationEngine(prim_reopen).navigate(["云证明工作台", "证明申请"])
-    assert res_r.ok is True
-
+async def test_p0_vision_point_miss_fresh_scan():
     # Vision point scan misses point_candidate_id -> must adopt generation=2 for label fallback!
     leaf_g1 = _candidate("main:2", "机构信息", kind="link", href_path="/org", region="sidebar")
     leaf_g2 = _candidate("main:2", "机构信息", kind="link", href_path="/org", region="sidebar")
     used_generations: list[int] = []
 
     class GenTrackingPrimitives(FakePrimitives):
-        async def act(self, scan, candidate, *, via: str, label: str, expect_list_api: bool = False, kind_hint=None):
+        async def act(self, scan, candidate, *, via: str, label: str, expect_list_api: bool = False, kind_hint=None, expected=None):
             used_generations.append(scan.generation)
-            return await super().act(scan, candidate, via=via, label=label, expect_list_api=expect_list_api, kind_hint=kind_hint)
+            return await super().act(scan, candidate, via=via, label=label, expect_list_api=expect_list_api, kind_hint=kind_hint, expected=expected)
 
     prim_v = GenTrackingPrimitives(
         [_scan(1, [leaf_g1]), _scan(2, [leaf_g2])],  # 2nd scan is scan(point) without point_candidate_id!
@@ -1656,59 +1808,17 @@ async def test_p1_contrast_boundaries_badges_cjk_pii_and_deferred_alias():
     assert res_drift.ok is False and res_drift.meta["failure_class"] == FailureClass.FINGERPRINT_DRIFT.value
 
 
-async def test_false_positive_medium_landing_without_transition_falls_back_to_goto_or_rejects():
-    """Clicking a link with known href_path that only toggles sidebar active CSS on /index must NOT pass as medium."""
+async def test_false_positive_medium_landing_without_transition_stops_without_goto():
     leaf = _candidate("main:2", "证明申请", kind="link", href_path="/staging/proofApply", region="sidebar")
     medium_only = {"signals": [{"name": "active_menu", "strength": "medium"}], "contradictions": [], "url": f"{ORIGIN}/index"}
-
-    # 1. Click returns ok=True with zero page transition + verify only sees active_menu (medium) -> auto fallback to goto -> strong!
-    prim_recover = FakePrimitives(
+    prim = FakePrimitives(
         [_scan(1, [leaf])],
-        acts=[
-            {
-                "ok": True,
-                "via": "click",
-                "url": f"{ORIGIN}/index",
-                "effect": {"url_changed": False, "doc_replaced": False, "expanded_changed": True, "new_list_api_count": 0},
-            },
-            {
-                "ok": True,
-                "via": "goto",
-                "url": f"{ORIGIN}/staging/proofApply",
-                "effect": {"url_changed": True, "doc_replaced": True, "new_list_api_count": 1},
-            },
-        ],
+        acts=[{"ok": True, "via": "click", "url": f"{ORIGIN}/index", "effect": {"expanded_changed": True}}],
         verifies=[medium_only, STRONG],
     )
-    res_recover = await NavigationEngine(prim_recover).navigate(["证明申请"])
-    assert res_recover.ok is True
-    assert res_recover.meta["landing"] == "strong"
-    assert res_recover.meta["via_click"] is False
-    assert [call[2] for call in prim_recover.calls if call[0] == "act"] == ["click", "goto"]
-
-    # 2. If goto ALSO fails to transition and stays on medium -> reject with LANDING_UNCONFIRMED (never reload /index!).
-    prim_stuck = FakePrimitives(
-        [_scan(1, [leaf])],
-        acts=[
-            {
-                "ok": True,
-                "via": "click",
-                "url": f"{ORIGIN}/index",
-                "effect": {"url_changed": False, "doc_replaced": False, "new_list_api_count": 0},
-            },
-            {
-                "ok": True,
-                "via": "goto",
-                "url": f"{ORIGIN}/index",
-                "effect": {"url_changed": False, "doc_replaced": False, "new_list_api_count": 0},
-            },
-        ],
-        verifies=[medium_only, medium_only],
-    )
-    res_stuck = await NavigationEngine(prim_stuck).navigate(["证明申请"])
-    assert res_stuck.ok is False
-    assert res_stuck.meta["failure_class"] == FailureClass.LANDING_MISMATCH.value
-    assert res_stuck.meta["error"] == "LANDING_UNCONFIRMED"
+    result = await NavigationEngine(prim).navigate(["证明申请"])
+    assert not result.ok and result.meta["error"] == "LANDING_UNCONFIRMED"
+    assert [call[2] for call in prim.calls if call[0] == "act"] == ["click"]
 
     # 3. NAVIGATION_NO_EFFECT on a leaf with known href_path must require 'strong' (URL match) for already_on_target.
     prim_no_effect = FakePrimitives(
@@ -1722,4 +1832,50 @@ async def test_false_positive_medium_landing_without_transition_falls_back_to_go
     res_no_effect = await NavigationEngine(prim_no_effect).navigate(["证明申请"])
     assert res_no_effect.ok is False
     assert res_no_effect.meta["failure_class"] == FailureClass.NO_EFFECT.value
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": "NAVIGATION_NO_EFFECT", "dispatched": True},
+    {"ok": False, "error": "ACTION_FAILED"},
+    {"ok": False, "error": "CONNECTION_LOST"},
+    {"error": "WORKBENCH_IDENTITY_CHANGED", "reason": "localStorage_changed"},
+    {},
+    {"ok": True, "dispatched": False},
+])
+async def test_adapter_ambiguous_dispatch_blocks_further_actions(tmp_path, reply):
+    calls = []
+
+    async def handler(tool, args):
+        calls.append(tool)
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"seq": 0, "apis": []})
+        if tool == "workbench_nav_scan":
+            return True, _payload_scan([_leaf_payload()])
+        if tool == "workbench_nav_verify":
+            return True, json.dumps({"action_id": "fixture-action", "signals": []})
+        return True, json.dumps(reply)
+
+    collector = _collector(tmp_path, handler)
+    result = await run_guided_navigation(collector, ["云视频预约待审核"])
+    assert not result.ok and result.meta["dispatch_unverified"]
+    assert calls[:3] == ["workbench_list_apis", "workbench_nav_scan", "workbench_nav_act"]
+    assert calls.count("workbench_nav_act") == 1
+    assert list(collector.evidence.pending_operations.values()) == [("workbench_nav_act", collector.context_tab_id)]
+
+
+@pytest.mark.parametrize("failure", [ConnectionError, asyncio.CancelledError])
+async def test_interrupted_act_preserves_pending_operation(tmp_path, failure):
+    async def handler(tool, args):
+        if tool == "workbench_list_apis":
+            return True, json.dumps({"seq": 0, "apis": []})
+        if tool == "workbench_nav_scan":
+            return True, _payload_scan([_leaf_payload()])
+        assert tool == "workbench_nav_act"
+        raise failure()
+
+    collector = _collector(tmp_path, handler)
+    with pytest.raises(failure):
+        await run_guided_navigation(collector, ["云视频预约待审核"])
+    assert list(collector.evidence.pending_operations.values()) == [("workbench_nav_act", collector.context_tab_id)]
+
 

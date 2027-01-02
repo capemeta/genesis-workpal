@@ -162,6 +162,26 @@ test('MCP target acquisition/release is authenticated, lazy and member-scoped', 
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN: 'wrong' }), /403/);
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_SESSION_ID: '' }), /SESSION_ID/);
   await assert.rejects(acquireTarget({ ...env, PLAYWRIGHT_MCP_TARGET_RESOLVER: 'http://example.com' }), /loopback/);
+
+  // Unreachable resolver surfaces origin and network cause code without leaking token/query
+  const closedServer = http.createServer();
+  await new Promise(resolve => closedServer.listen(0, '127.0.0.1', resolve));
+  const deadPort = closedServer.address().port;
+  await new Promise(resolve => closedServer.close(resolve));
+  await assert.rejects(
+    acquireTarget({
+      PLAYWRIGHT_MCP_TARGET_RESOLVER: `http://127.0.0.1:${deadPort}`,
+      PLAYWRIGHT_MCP_SESSION_ID: 'workbench:tab_dead',
+      PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN: 'super-secret-token',
+    }),
+    err => {
+      assert.match(err.message, new RegExp(`Electron target resolver unreachable \\(http://127\\.0\\.0\\.1:${deadPort}\\)`));
+      assert.doesNotMatch(err.message, /super-secret-token/);
+      assert.equal(err.resolverOrigin, `http://127.0.0.1:${deadPort}`);
+      assert.ok(err.causeCode, 'expected network error causeCode such as ECONNREFUSED');
+      return true;
+    },
+  );
 });
 
 test('navigation and CDP targetId helpers support both Electron 31 and Electron 32+ WebContents', async () => {

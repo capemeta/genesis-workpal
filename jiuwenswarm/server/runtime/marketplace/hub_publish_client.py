@@ -55,6 +55,7 @@ _KNOWN_ERRORS = frozenset(
         "plugin_type_immutable",
         "file_too_large",
         "rate_limited",
+        "service_unavailable",
     }
 )
 
@@ -298,6 +299,11 @@ class HubPublishClient:
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Content-Length": str(body_size),
         }
+        from jiuwenswarm.genesis_platform_hub import hub_client_headers, is_trusted_genesis_hub_url
+
+        if is_trusted_genesis_hub_url(self.base_url):
+            for key, value in hub_client_headers().items():
+                headers.setdefault(key, value)
         if auth.oauth_provider:
             headers["X-OAuth-Provider"] = auth.oauth_provider
         keycloak = auth.oauth_provider == "keycloak"

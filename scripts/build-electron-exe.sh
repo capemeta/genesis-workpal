@@ -304,6 +304,10 @@ cp "$DESKTOP_DIR/browser_panels.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_views.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_recording.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_targets.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/workbench_observation.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/workbench_handoff.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/workbench_source.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/workbench_observed_post.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_automation_dom.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_element_evidence.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/workbench_session_preload.cjs" "$APP_DIR/"
@@ -422,6 +426,7 @@ fi
 
 REQUIRED_FILES=(main.cjs auto_launch.cjs genesis_env.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs local_apps.cjs browser_panels.cjs workbench_views.cjs workbench_recording.cjs workbench_targets.cjs workbench_automation_dom.cjs workbench_element_evidence.cjs workbench_session_preload.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
+    workbench_handoff.cjs workbench_observation.cjs workbench_source.cjs workbench_observed_post.cjs
     media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html
     node_modules/@playwright/mcp/package.json node_modules/@playwright/mcp/cli.js

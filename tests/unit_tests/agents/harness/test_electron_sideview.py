@@ -249,3 +249,101 @@ def test_swarm_provider_binds_each_members_settings(monkeypatch):
         configs.append(config)
     assert configs[0].server_id != configs[1].server_id
     assert original.mcp_cfg.params == {"command": "node"}
+
+
+def test_stale_electron_spawned_worker_refreshes_from_live_discovery(monkeypatch):
+    from jiuwenswarm.genesis_automation.mcp_executor import resolve_workbench_browser_launch
+
+    live_pid = 4080
+    dead_pid = 129588
+    monkeypatch.setattr(sideview, "_pid_alive", lambda pid: pid == live_pid)
+
+    payload = {
+        "pid": live_pid,
+        "written_at": time.time() * 1000,
+        "cdp_endpoint": "http://127.0.0.1:60720",
+        "target_resolver": "http://127.0.0.1:59606",
+        "mcp_command": "C:/WorkPal/WorkPal.exe",
+        "mcp_args": ["C:/WorkPal/resources/app/target_mcp_wrapper.cjs"],
+        "env_json": {
+            "PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN": "fresh-token",
+            "ELECTRON_RUN_AS_NODE": "1",
+        },
+    }
+    target = sideview.electron_discovery_file_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload), encoding="utf-8")
+
+    # Spawned under dead Electron host (old port 62780)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON_PID", str(dead_pid))
+    monkeypatch.setenv("BROWSER_DRIVER", "remote")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://127.0.0.1:62000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://127.0.0.1:62780")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_COMMAND", "C:/Old/WorkPal.exe")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ARGS", '["C:/Old/target_mcp_wrapper.cjs"]')
+    monkeypatch.setenv(
+        "PLAYWRIGHT_MCP_ENV_JSON",
+        json.dumps({
+            "PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN": "stale-token",
+            "PLAYWRIGHT_MCP_DIAGNOSTIC_LOG": "C:/logs/target_mcp_wrapper.log",
+        }),
+    )
+
+    assert sideview.electron_spawn_host_stale() is True
+
+    # 1. Workbench launch refreshes to live Electron host while keeping diagnostic log
+    launch = resolve_workbench_browser_launch(
+        app_id="cloudvideo",
+        tab_id="tab_abc",
+        exec_mode="guided_auto",
+        auto_open=False,
+        allowed_origins=["https://video.example.test"],
+        require_discovery_opt_in=False,
+    )
+    assert launch is not None
+    cmd, env = launch
+    assert cmd == ["C:/WorkPal/WorkPal.exe", "C:/WorkPal/resources/app/target_mcp_wrapper.cjs"]
+    assert env["PLAYWRIGHT_MCP_TARGET_RESOLVER"] == "http://127.0.0.1:59606"
+    assert env["PLAYWRIGHT_MCP_CDP_ENDPOINT"] == "http://127.0.0.1:60720"
+    assert env["PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN"] == "fresh-token"
+    assert env["PLAYWRIGHT_MCP_DIAGNOSTIC_LOG"] == "C:/logs/target_mcp_wrapper.log"
+    assert env["ELECTRON_RUN_AS_NODE"] == "1"
+
+    # 2. Task Space sideview discovery also refreshes stale env automatically
+    assert sideview.electron_target_resolver_base() == "http://127.0.0.1:59606"
+
+    # 3. When the spawning Electron host is alive, authoritative env wins without consulting discovery
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON_PID", str(live_pid))
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://127.0.0.1:55555")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://127.0.0.1:55556")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ENV_JSON", '{"PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN":"live-env-token"}')
+    assert sideview.electron_spawn_host_stale() is False
+    launch_live = resolve_workbench_browser_launch(
+        app_id="cloudvideo",
+        exec_mode="guided_auto",
+        require_discovery_opt_in=False,
+    )
+    assert launch_live is not None
+    _, live_env = launch_live
+    assert live_env["PLAYWRIGHT_MCP_TARGET_RESOLVER"] == "http://127.0.0.1:55555"
+    assert live_env["PLAYWRIGHT_MCP_TARGET_RESOLVER_TOKEN"] == "live-env-token"
+
+
+def test_stale_electron_spawned_worker_returns_none_when_no_live_discovery(monkeypatch):
+    from jiuwenswarm.genesis_automation.mcp_executor import resolve_workbench_browser_launch
+
+    monkeypatch.setattr(sideview, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON_PID", "129588")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_CDP_ENDPOINT", "http://127.0.0.1:62000")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_TARGET_RESOLVER", "http://127.0.0.1:62780")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_COMMAND", "node")
+    monkeypatch.setenv("PLAYWRIGHT_MCP_ARGS", '["wrapper.cjs"]')
+
+    launch = resolve_workbench_browser_launch(
+        app_id="cloudvideo",
+        exec_mode="guided_auto",
+        require_discovery_opt_in=False,
+    )
+    assert launch is None

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { execAutomationStepDom } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
+const { automationScript, execAutomationStepDom } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
 
 const PLAYWRIGHT_DIR = process.env.SWARM_TEST_MODULES;
 const CHROMIUM_PATH = process.env.SWARM_TEST_BROWSER || process.env.WORKPAL_TEST_CHROMIUM;
@@ -39,10 +39,10 @@ test('G1-05 / G1-19 / G1-06 / G1-13: real Chromium network_idle rejection and pe
     </html>
   `);
 
-  const runDom = (req) => page.evaluate(({ fnSrc, request }) => {
-    const fn = eval(`(${fnSrc})`);
-    return fn(request);
-  }, { fnSrc: execAutomationStepDom.toString(), request: req });
+  const runDom = (req) => page.evaluate(automationScript(execAutomationStepDom, req));
+
+
+
 
   // 1. G1-05: network_idle MUST fail closed immediately without sleeping 400ms and pretending verified
   const t0 = Date.now();

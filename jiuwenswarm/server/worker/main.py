@@ -163,16 +163,15 @@ def _run_worker() -> int:
         parser.error("resident mode requires --socket")
     code_identity_value = None
     session_source = None
-    if args.identity_from_parent:
-        from jiuwenswarm.server.supervisor.identity import data_scope, read_launch_payload
-
-        payload = read_launch_payload()
-        code_identity_value = payload["code_identity"]
     if not args.stub:
         from jiuwenswarm.server.worker.early_import import start_early_import
 
         start_early_import()
     if args.identity_from_parent:
+        from jiuwenswarm.server.supervisor.identity import data_scope, read_launch_payload
+
+        payload = read_launch_payload()
+        code_identity_value = payload["code_identity"]
         if mode == FRONT_LOOPBACK:
             from jiuwenswarm.server.ipc.loopback import FrontConnectSessionSource, LoopbackParameters
 

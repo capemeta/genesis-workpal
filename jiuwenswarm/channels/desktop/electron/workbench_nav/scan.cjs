@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const { collectNavCandidates } = require('./scan_dom.cjs');
 const {
   AMBIGUOUS_ACTION_WORDS,
@@ -41,11 +42,104 @@ function listFrames(page, allowedOrigins) {
   return result;
 }
 
-const generationByPage = new WeakMap();
-function nextGeneration(page) {
-  const next = (generationByPage.get(page) || 0) + 1;
-  generationByPage.set(page, next);
-  return next;
+// A generation is unique within this host, even when different tabs have the same candidate IDs.
+let sequence = 0;
+const scans = new WeakMap();
+const acting = new WeakSet();
+const receipts = new WeakMap();
+const RECEIPT_TTL_MS = 10000;
+
+function invalidate(page) {
+  const receipt = receipts.get(page);
+  if (!receipt) return;
+  receipts.delete(page);
+  clearTimeout(receipt.timer);
+  page.off('close', receipt.expire);
+  page.off('framenavigated', receipt.expire);
+  page.off('framedetached', receipt.expire);
+  page.off('frameattached', receipt.expire);
+  receipt.browser?.off('disconnected', receipt.expire);
+  receipt.signal?.removeEventListener('abort', receipt.expire);
+}
+
+function issueReceipt(page, ctx, evidence) {
+  invalidate(page);
+  if (ctx.signal?.aborted || page.isClosed()) return null;
+  const id = randomUUID();
+  const expire = () => invalidate(page);
+  const browser = page.context().browser();
+  const timer = setTimeout(expire, RECEIPT_TTL_MS);
+  timer.unref();
+  receipts.set(page, {
+    id, expire, browser, timer, signal: ctx.signal, target: ctx.targetKey, connection: ctx.connection,
+    deadline: performance.now() + RECEIPT_TTL_MS, evidence,
+  });
+  for (const event of ['close', 'framenavigated', 'framedetached', 'frameattached']) page.on(event, expire);
+  browser?.once('disconnected', expire);
+  ctx.signal?.addEventListener('abort', expire, { once: true });
+  return id;
+}
+
+async function consumeReceipt(page, ctx, id, check) {
+  const receipt = receipts.get(page);
+  if (!receipt || acting.has(page)) return { error: 'NAVIGATION_RECEIPT_INVALID' };
+  if (receipt.id !== id || receipt.target !== ctx.targetKey || receipt.connection !== ctx.connection ||
+      receipt.browser !== page.context().browser() || receipt.browser?.isConnected() === false ||
+      ctx.signal?.aborted || page.isClosed() || performance.now() > receipt.deadline) {
+    invalidate(page);
+    return { error: 'NAVIGATION_RECEIPT_INVALID' };
+  }
+  acting.add(page);
+  try {
+    const result = await check(receipt.evidence);
+    if (receipts.get(page) !== receipt || ctx.signal?.aborted || page.isClosed() || performance.now() > receipt.deadline) {
+      return { error: 'NAVIGATION_RECEIPT_INVALID' };
+    }
+    return { ...result, action_id: id };
+  } finally {
+    invalidate(page);
+    acting.delete(page);
+  }
+}
+const frameScopes = new WeakMap();
+
+// Frame ordinals are presentation only. Never expose URLs, names or target IDs as scope keys.
+function frameScope(page, entry, targetKey) {
+  const { frame, url } = entry;
+  const name = frame.name?.() || '';
+  const previous = frameScopes.get(frame);
+  if (previous && previous.page === page && previous.targetKey === targetKey &&
+      previous.url === url && previous.name === name) return previous.key;
+  const key = randomUUID();
+  frameScopes.set(frame, { key, page, targetKey, url, name });
+  return key;
+}
+
+function currentScan(page, ctx, generation, id) {
+  const saved = scans.get(page);
+  if (!saved || saved.generation !== generation || saved.targetKey !== ctx.targetKey || !saved.candidates.has(id)) return null;
+  const frames = (ctx.listFrames || listFrames)(page, ctx.allowedOrigins);
+  if (frames.length !== saved.frames.length || frames.some((entry, i) => {
+    const old = saved.frames[i];
+    return entry.frame !== old.frame || entry.frameId !== old.frameId || entry.url !== old.url ||
+      (entry.frame.name?.() || '') !== old.name;
+  })) return null;
+  return frames;
+}
+
+async function withAction(page, args, ctx, execute) {
+  if (acting.has(page)) return { ok: false, error: 'NAVIGATION_BUSY', dispatched: false };
+  invalidate(page);
+  const frames = currentScan(page, ctx, args.generation, args.candidate_id);
+  if (!frames) return { ok: false, error: 'STALE_SCAN', dispatched: false };
+  acting.add(page);
+  try {
+    return await execute(frames, scans.get(page).candidates.get(args.candidate_id));
+  } finally {
+    // One action consumes the scan, even when transport or outcome is uncertain.
+    scans.delete(page);
+    acting.delete(page);
+  }
 }
 
 /**
@@ -57,18 +151,25 @@ async function scan(page, args, ctx) {
   const allowedOrigins = ctx.allowedOrigins;
   const mainUrl = String(page.url?.() || '');
   if (!isUrlAllowed(mainUrl, allowedOrigins)) return { error: 'WORKBENCH_PAGE_OUTSIDE_SCOPE' };
-  const generation = nextGeneration(page);
+  if (acting.has(page)) return { error: 'NAVIGATION_BUSY' };
+  invalidate(page);
+  const generation = ++sequence;
+  const saved = { generation, targetKey: ctx.targetKey, candidates: new Map(), frames: [] };
+  scans.set(page, saved);
   const frames = (ctx.listFrames || listFrames)(page, allowedOrigins);
+  saved.frames = frames.map(entry => ({ ...entry, name: entry.frame.name?.() || '' }));
   const candidates = [];
   const stats = {
-    generation, frames: frames.length, nodes: 0, clickable: 0, filtered: 0, truncated: false,
+    generation, nav_binding_version: 1, frames: frames.length, nodes: 0, clickable: 0, filtered: 0, truncated: false,
     clusters: 0, candidates: 0, visible: 0, collapsed: 0, by_region: { sidebar: 0, top: 0, other: 0 },
   };
   const rawPoint = args?.point && typeof args.point === 'object'
     && Number.isFinite(Number(args.point.x)) && Number.isFinite(Number(args.point.y))
     ? { x: Number(args.point.x), y: Number(args.point.y) }
     : null;
-  for (const { frameId, frame } of frames) {
+  for (const entry of frames) {
+    const { frameId, frame } = entry;
+    const scope = frameScope(page, entry, ctx.targetKey);
     let framePoint = null;
     if (rawPoint && !stats.point_candidate_id) {
       if (frameId === 'main') {
@@ -103,7 +204,7 @@ async function scan(page, args, ctx) {
       stats.frame_errors = (stats.frame_errors || 0) + 1;
       continue;
     }
-    candidates.push(...part.candidates);
+    for (const candidate of part.candidates) candidates.push({ ...candidate, frame_scope: scope });
     for (const key of ['nodes', 'clickable', 'filtered', 'clusters']) stats[key] += part.stats[key] || 0;
     stats.truncated = stats.truncated || Boolean(part.stats.truncated);
     if (frameId === 'main' && part.stats.viewport) stats.viewport = part.stats.viewport;
@@ -119,8 +220,9 @@ async function scan(page, args, ctx) {
     if (item.visible) stats.visible += 1; else stats.collapsed += 1;
     stats.by_region[item.region] = (stats.by_region[item.region] || 0) + 1;
   }
-  if (page.url?.() !== mainUrl) return { error: 'WORKBENCH_PAGE_CHANGED' };
+  if (page.url?.() !== mainUrl || scans.get(page) !== saved) return { error: 'WORKBENCH_PAGE_CHANGED' };
+  saved.candidates = new Map(candidates.map(item => [item.id, { ...item }]));
   return { generation, candidates, stats };
 }
 
-module.exports = { listFrames, normalizeLabel, scan };
+module.exports = { listFrames, normalizeLabel, scan, currentScan, withAction, issueReceipt, consumeReceipt, invalidate };

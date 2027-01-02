@@ -9,25 +9,85 @@ import {
   validateDatasetMappingBeforeSubmit,
 } from './automationAdmission';
 
+type BatchItem = {
+  id: string;
+  label: string;
+  op: string;
+  blocked: boolean;
+  parameter?: { source?: string; ref?: string };
+};
+
+function useBatchRange(steps: BatchItem[]) {
+  const [start, setStart] = useState(-1);
+  const [end, setEnd] = useState(-1);
+  const items = start >= 0 && end >= start ? steps.slice(start, end + 1) : [];
+  const valid = !!items.length && items.every(item => item.id && !item.blocked);
+  return { start, end, setStart, setEnd, items, valid };
+}
+
+function BatchRange({ steps, range }: { steps: BatchItem[]; range: ReturnType<typeof useBatchRange> }) {
+  const { t } = useTranslation();
+  return (
+    <fieldset className="wfs-field" data-testid="workbench-batch-range">
+      <legend>{t('workbenchFlow.studio.repeatRange')}</legend>
+      <div className="wfs-field-row">
+        {(['start', 'end'] as const).map(side => (
+          <label key={side}>
+            {t(side === 'start' ? 'workbenchFlow.studio.rangeStart' : 'workbenchFlow.studio.rangeEnd')}
+            <select value={range[side]} onChange={event => {
+              const idx = Number(event.target.value);
+              if (side === 'start') range.setStart(idx);
+              else range.setEnd(idx);
+            }}>
+              <option value={-1} disabled>{t('workbenchFlow.studio.chooseStep')}</option>
+              {steps.map((step, index) => (
+                <option key={step.id} value={index} disabled={step.blocked}>{index + 1}. {step.label}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      {range.valid ? (
+        <>
+          <p>{t('workbenchFlow.studio.repeatScope', {
+            onceBefore: range.start, count: range.items.length, onceAfter: steps.length - range.end - 1,
+          })}</p>
+          <ol start={range.start + 1}>
+            {range.items.map(step => <li key={step.id}>{step.label}</li>)}
+          </ol>
+        </>
+      ) : <p role="status">{t('workbenchFlow.studio.invalidRange')}</p>}
+    </fieldset>
+  );
+}
+
 interface UpgradeBatchModalProps {
+  steps: BatchItem[];
   open: boolean;
   busy: boolean;
   onClose: () => void;
   onConfirm: (payload: Record<string, unknown>) => Promise<void>;
 }
 
-export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBatchModalProps) {
+export function UpgradeBatchModal({ steps, open, busy, onClose, onConfirm }: UpgradeBatchModalProps) {
+  const range = useBatchRange(steps);
   const { t } = useTranslation();
-  const [filterHeader, setFilterHeader] = useState('状态');
+  const [filterHeader, setFilterHeader] = useState('');
   const [filterComparator, setFilterComparator] = useState('eq');
-  const [filterValue, setFilterValue] = useState('待提交');
+  const [filterValue, setFilterValue] = useState('');
+  const [parameter, setParameter] = useState(false);
+  const canParameterize = range.valid && range.items.length === 1 && steps.length === 1 &&
+    range.items[0].op === 'data.extract_fields';
+  const useParameter = canParameterize && parameter;
   const [keyHeader, setKeyHeader] = useState('');
   const [rowCss, setRowCss] = useState('tbody > tr');
-  const [paginationMode, setPaginationMode] = useState<'next_button' | 'current_page'>('next_button');
+  const [scope, setScope] = useState<'next_button' | 'current_page' | 'read_next' | 'read_append'>('current_page');
+  const paging = useParameter && (scope === 'read_next' || scope === 'read_append');
+  const paginationMode = paging || (!useParameter && scope === 'next_button') ? scope : 'current_page';
   const [maxPages, setMaxPages] = useState(500);
   const [maxRows, setMaxRows] = useState(5000);
-  const [handleConfirmDialog, setHandleConfirmDialog] = useState(true);
-  const [confirmButtonText, setConfirmButtonText] = useState('确定');
+  const [handleConfirmDialog, setHandleConfirmDialog] = useState(false);
+  const [confirmButtonText, setConfirmButtonText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
@@ -35,15 +95,17 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
   const submit = async () => {
     setError(null);
     try {
+      if (!range.valid) return setError(t('workbenchFlow.studio.invalidRange'));
       await onConfirm({
+        step_ids: range.items.map(item => item.id),
         filter_header: filterHeader.trim(),
         filter_comparator: filterComparator,
-        filter_value: filterValue,
+        ...(useParameter ? { filter_parameter: true } : { filter_value: filterValue }),
         key_header: keyHeader.trim(),
         row_strategies: [{ by: 'css_safe', selector: rowCss.trim() || 'tbody > tr' }],
         pagination_mode: paginationMode,
-        max_pages: Math.max(1, Math.min(2000, Number(maxPages) || 500)),
-        max_rows: Math.max(1, Math.min(20000, Number(maxRows) || 5000)),
+        max_pages: paginationMode === 'current_page' ? 1 : Math.max(1, Math.min(paging ? 50 : 2000, Number(maxPages) || 1)),
+        max_rows: Math.max(1, Math.min(paging ? 5000 : 20000, Number(maxRows) || 5000)),
         handle_confirm_dialog: handleConfirmDialog,
         confirm_button_text: confirmButtonText.trim() || '确定',
       });
@@ -76,6 +138,7 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
         </header>
 
         <div className="aw-modal__body">
+          <BatchRange steps={steps} range={range} />
           {error && (
             <div className="aw-banner aw-banner--danger" role="alert">
               <span>{error}</span>
@@ -88,7 +151,7 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
               <input
                 type="text"
                 value={filterHeader}
-                placeholder="例如：状态"
+                placeholder={t('workbenchFlow.studio.filterColumnLabel')}
                 onChange={(e) => setFilterHeader(e.target.value)}
               />
             </div>
@@ -107,11 +170,22 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
             </div>
             {filterComparator !== 'is_empty' && filterComparator !== 'not_empty' && (
               <div className="wfs-field">
-                <label>{t('workbenchFlow.studio.filterValueLabel')}</label>
+                {canParameterize && (
+                  <label>
+                    <input type="checkbox" checked={useParameter} onChange={event => {
+                      setParameter(event.currentTarget.checked);
+                      setScope('current_page');
+                      setHandleConfirmDialog(false);
+                    }} />
+                    {t('workbenchFlow.studio.filterParameter')}
+                  </label>
+                )}
+                {!useParameter && <label>{t('workbenchFlow.studio.filterValueLabel')}</label>}
                 <input
                   type="text"
-                  value={filterValue}
-                  placeholder="例如：待提交"
+                  value={useParameter ? '' : filterValue}
+                  disabled={useParameter}
+                  placeholder={t('workbenchFlow.studio.filterValueLabel')}
                   onChange={(e) => setFilterValue(e.target.value)}
                 />
               </div>
@@ -144,9 +218,18 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
               <label>{t('workbenchFlow.studio.paginationScopeLabel')}</label>
               <select
                 value={paginationMode}
-                onChange={(e) => setPaginationMode(e.target.value as 'next_button' | 'current_page')}
+                onChange={e => {
+                  setScope(e.target.value as typeof scope);
+                  if (useParameter && e.target.value !== 'current_page') {
+                    setMaxPages(20);
+                    setMaxRows(rows => Math.min(5000, rows));
+                  }
+                }}
               >
-                <option value="next_button">{t('workbenchFlow.studio.paginationNextBtn')}</option>
+                {useParameter ? <>
+                  <option value="read_next">{t('workbenchFlow.studio.readNext')}</option>
+                  <option value="read_append">{t('workbenchFlow.studio.readAppend')}</option>
+                </> : <option value="next_button">{t('workbenchFlow.studio.paginationNextBtn')}</option>}
                 <option value="current_page">{t('workbenchFlow.studio.paginationCurrentOnly')}</option>
               </select>
             </div>
@@ -155,8 +238,9 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
               <input
                 type="number"
                 min={1}
-                max={2000}
-                value={maxPages}
+                max={paging ? 50 : 2000}
+                value={paginationMode === 'current_page' ? 1 : maxPages}
+                disabled={paginationMode === 'current_page'}
                 onChange={(e) => setMaxPages(Number(e.target.value))}
               />
             </div>
@@ -165,7 +249,7 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
               <input
                 type="number"
                 min={1}
-                max={20000}
+                max={paging ? 5000 : 20000}
                 value={maxRows}
                 onChange={(e) => setMaxRows(Number(e.target.value))}
               />
@@ -175,6 +259,7 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
           <label className="wfs-checkbox-line">
             <input
               type="checkbox"
+              disabled={useParameter}
               checked={handleConfirmDialog}
               onChange={(e) => setHandleConfirmDialog(e.target.checked)}
             />
@@ -196,7 +281,13 @@ export function UpgradeBatchModal({ open, busy, onClose, onConfirm }: UpgradeBat
             <button
               type="button"
               className="aw-btn aw-btn--primary"
-              disabled={busy}
+              disabled={busy || !range.valid || (useParameter && (
+                !filterHeader.trim() || !keyHeader.trim() || (paging && (
+                  !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 50 ||
+                  !Number.isInteger(maxRows) || maxRows < 1 || maxRows > 5000
+                )) ||
+                handleConfirmDialog || !['eq', 'neq'].includes(filterComparator)
+              ))}
               data-testid="workbench-upgrade-batch-submit"
               onClick={() => void submit()}
             >
@@ -562,6 +653,7 @@ export function InsertIfModal({ open, busy, parentLoopId, onClose, onConfirm }: 
 }
 
 interface UpgradeDatasetModalProps {
+  steps: BatchItem[];
   runtime?: boolean;
   open: boolean;
   busy: boolean;
@@ -583,6 +675,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 export function UpgradeDatasetModal({
   runtime = false,
+  steps,
   open,
   busy,
   formFields,
@@ -591,6 +684,10 @@ export function UpgradeDatasetModal({
   onConfirm,
 }: UpgradeDatasetModalProps) {
   const { t } = useTranslation();
+  const range = useBatchRange(steps);
+  const selected = runtime ? formFields : range.items
+    .filter(item => item.parameter?.source === 'input')
+    .map(item => ({ stepId: item.id, label: item.label }));
   const [dataset, setDataset] = useState<AutomationDatasetMeta | null>(null);
   const [dynamic, setDynamic] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -613,9 +710,15 @@ export function UpgradeDatasetModal({
         content_base64: arrayBufferToBase64(buf),
         max_rows: Math.max(1, Math.min(20000, maxRows)),
       });
+      if (meta.truncated) {
+        setError(t('workbenchFlow.studio.datasetIncomplete'));
+        return;
+      }
       setDataset(meta);
       // G5-07: Only pre-select unique exact-name matches; never auto-map substring/positional or default first key column.
-      setMapping(suggestDatasetColumnMapping(formFields, meta));
+      setMapping(suggestDatasetColumnMapping(runtime ? formFields : steps
+        .filter(item => item.parameter?.source === 'input')
+        .map(item => ({ stepId: item.id, label: item.label })), meta));
       setKeyHeader('');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('workbenchFlow.studio.actionFailed'));
@@ -629,7 +732,11 @@ export function UpgradeDatasetModal({
     : [];
 
   const submit = async () => {
-    const check = validateDatasetMappingBeforeSubmit(formFields, mapping, keyHeader, dataset);
+    if (!runtime && !range.valid) return setError(t('workbenchFlow.studio.invalidRange'));
+    const scopedMapping = Object.fromEntries(selected
+      .filter(field => mapping[field.stepId])
+      .map(field => [field.stepId, mapping[field.stepId]]));
+    const check = validateDatasetMappingBeforeSubmit(selected, scopedMapping, keyHeader, dataset);
     if (!check.ok) {
       if (check.code === 'DATASET_REQUIRED') {
         setError(t('workbenchFlow.studio.datasetUploadRequired'));
@@ -646,7 +753,8 @@ export function UpgradeDatasetModal({
       await onConfirm({
         ...(!dynamic ? { dataset_id: dataset.dataset_id } : {}),
         dataset_filename: dataset.filename,
-        field_mapping: mapping,
+        ...(!runtime ? { step_ids: range.items.map(item => item.id) } : {}),
+        field_mapping: scopedMapping,
         key_header: keyHeader.trim(),
         max_rows: Math.max(1, Math.min(20000, Number(maxRows) || 5000)),
       }, dataset);
@@ -685,6 +793,7 @@ export function UpgradeDatasetModal({
             </div>
           )}
           <div className="wfs-field">
+            {!runtime && <BatchRange steps={steps} range={range} />}
             <label>{t('workbenchFlow.studio.datasetFileLabel')}</label>
             <input
               type="file"
@@ -713,11 +822,11 @@ export function UpgradeDatasetModal({
                 </span>
               </div>
 
-              {formFields.length > 0 && (
+              {selected.length > 0 && (
                 <div className="wfs-field">
                   <label>{t('workbenchFlow.studio.datasetMappingLabel')}</label>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {formFields.map((f) => (
+                    {selected.map((f) => (
                       <div key={f.stepId} className="wfs-field-row" style={{ alignItems: 'center' }}>
                         <span style={{ fontSize: '12px', flex: 1 }}>{f.label}</span>
                         <select
@@ -725,7 +834,7 @@ export function UpgradeDatasetModal({
                           value={mapping[f.stepId] ?? ''}
                           onChange={(e) => setMapping((prev) => ({ ...prev, [f.stepId]: e.target.value }))}
                         >
-                          <option value="">{t('workbenchFlow.studio.datasetSkipCol')}</option>
+                          <option value="">{t(runtime ? 'workbenchFlow.studio.datasetRequiredColumn' : 'workbenchFlow.studio.datasetSkipCol')}</option>
                           {columnOptions.map((opt) => (
                             <option key={opt.storage_key} value={opt.storage_key}>
                               {opt.display_label}
@@ -740,8 +849,8 @@ export function UpgradeDatasetModal({
 
               <div className="wfs-field-row">
                 <div className="wfs-field">
-                  <label>{t('workbenchFlow.studio.keyColumnLabel')}</label>
-                  <select value={keyHeader} onChange={(e) => setKeyHeader(e.target.value)}>
+                  <label>{t('workbenchFlow.studio.datasetKeyRequired')}</label>
+                  <select data-testid="workbench-dataset-key" value={keyHeader} onChange={(e) => setKeyHeader(e.target.value)}>
                     <option value="">{t('workbenchFlow.studio.datasetKeySelectPlaceholder')}</option>
                     {columnOptions.map((opt) => (
                       <option key={opt.storage_key} value={opt.storage_key}>
@@ -771,7 +880,8 @@ export function UpgradeDatasetModal({
             <button
               type="button"
               className="aw-btn aw-btn--primary"
-              disabled={busy || uploading || !dataset}
+              disabled={busy || uploading || !dataset || !keyHeader ||
+                (runtime ? selected.some(field => !mapping[field.stepId]) : !range.valid)}
               data-testid="workbench-upgrade-dataset-submit"
               onClick={() => void submit()}
             >
@@ -788,32 +898,44 @@ interface InsertExtractModalProps {
   open: boolean;
   busy: boolean;
   parentLoopId?: string;
+  withinRow?: boolean;
   onClose: () => void;
   onConfirm: (payload: Record<string, unknown>) => Promise<void>;
 }
 
-export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfirm }: InsertExtractModalProps) {
+export function InsertExtractModal({ open, busy, parentLoopId, withinRow, onClose, onConfirm }: InsertExtractModalProps) {
   const { t } = useTranslation();
   const [label, setLabel] = useState('受理编号');
   const [selector, setSelector] = useState('.detail-value');
   const [extractMode, setExtractMode] = useState<'text' | 'value'>('text');
   const [required, setRequired] = useState(false);
+  const [rowScoped, setRowScoped] = useState(false);
+  const [sourceRole, setSourceRole] = useState<'orders' | 'finance' | ''>('');
+  const [selectors, setSelectors] = useState<Record<string, string>>({});
+  const projection = sourceRole ? ['order_id', sourceRole === 'orders' ? 'order_amount' : 'posted_amount',
+    'currency', 'as_of', 'entity'] : [];
+  const mapped = projection.map(alias => selectors[alias]?.trim());
+  const validProjection = mapped.every(Boolean) && new Set(mapped).size === mapped.length;
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
   const submit = async () => {
     setError(null);
-    if (!label.trim()) return;
+    if (sourceRole ? !validProjection : !label.trim()) return;
     try {
       await onConfirm({
         ...(parentLoopId ? { parent_loop_id: parentLoopId } : {}),
-        fields: [
+        fields: sourceRole ? projection.map(alias => ({
+          alias, label: t(`workbenchFlow.studio.checkFields.${alias}`), within_row: true,
+          selector: selectors[alias].trim(), extract: 'text', required: true,
+        })) : [
           {
             label: label.trim(),
             selector: selector.trim(),
             extract: extractMode,
             required,
+            ...(withinRow || (!parentLoopId && rowScoped) ? { within_row: true } : {}),
           },
         ],
       });
@@ -851,6 +973,22 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
               <span>{error}</span>
             </div>
           )}
+          {!parentLoopId && !withinRow && <label className="wfs-field">
+            {t('workbenchFlow.studio.checkSource')}
+            <select value={sourceRole} onChange={e => setSourceRole(e.target.value as typeof sourceRole)}>
+              <option value="">{t('workbenchFlow.studio.extractFieldLabel')}</option>
+              <option value="orders">{t('workbenchFlow.studio.checkOrders')}</option>
+              <option value="finance">{t('workbenchFlow.studio.checkFinance')}</option>
+            </select>
+          </label>}
+          {sourceRole ? <>
+            <p className="aw-muted">{t('workbenchFlow.studio.checkAuthorHint')}</p>
+            {projection.map(alias => <label className="wfs-field" key={alias}>
+              {t(`workbenchFlow.studio.checkFields.${alias}`)}
+              <input type="text" className="aw-mono" maxLength={200} value={selectors[alias] ?? ''}
+                onChange={e => setSelectors({ ...selectors, [alias]: e.target.value })} />
+            </label>)}
+          </> : <>
           <div className="wfs-field">
             <label>{t('workbenchFlow.studio.extractFieldLabel')}</label>
             <input type="text" maxLength={48} value={label} onChange={(e) => setLabel(e.target.value)} />
@@ -876,6 +1014,12 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
           </div>
 
           <div className="wfs-field">
+            {!parentLoopId && (
+              <label className="wfs-checkbox-label">
+                <input type="checkbox" checked={rowScoped} onChange={event => setRowScoped(event.currentTarget.checked)} />
+                {t('workbenchFlow.studio.extractRowScope')}
+              </label>
+            )}
             <label className="wfs-checkbox-label">
               <input
                 type="checkbox"
@@ -887,6 +1031,7 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
             </label>
             <p className="aw-muted">{t('workbenchFlow.studio.extractRequiredHint')}</p>
           </div>
+          </>}
 
           <footer className="aw-modal__footer">
             <button type="button" className="aw-btn aw-btn--secondary" disabled={busy} onClick={onClose}>
@@ -895,7 +1040,7 @@ export function InsertExtractModal({ open, busy, parentLoopId, onClose, onConfir
             <button
               type="button"
               className="aw-btn aw-btn--primary"
-              disabled={busy || !label.trim()}
+              disabled={busy || (sourceRole ? !validProjection : !label.trim())}
               data-testid="workbench-insert-extract-submit"
               onClick={() => void submit()}
             >

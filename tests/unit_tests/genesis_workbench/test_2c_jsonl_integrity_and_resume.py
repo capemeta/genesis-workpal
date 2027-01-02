@@ -341,6 +341,7 @@ def test_g2_27_resume_admission_before_token_consume_and_replay_unchanged(tmp_pa
         "schema_version": 2,
         "app_ref": "local_app",
         "purpose": "automation",
+        "recording_contract": 2,
         "scope": {"filters": "explicit_only", "time_zone": "Asia/Shanghai"},
         "inputs": {"q": {"type": "string"}},
         "policy": {"risk_tier": "readonly", "max_pages": 1, "max_rows": 10, "enable_execution_mask": False},

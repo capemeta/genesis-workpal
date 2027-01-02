@@ -247,21 +247,18 @@ class LlmStrategy:
         if cid in tried_ids:
             log_nav_diag(self._diag_context, "nav_llm", status="discarded_repeat", ms=int(spent * 1000))
             return None, spent
-        expanded_keys = {squash_label(p) for p in expanded_parents if squash_label(p)}
-        cand_key = squash_label(cand.label)
         if (
             action == "open"
             and cand.kind == "toggle"
             and not cand.href_path
             and not cand.expanded
             and cand.visible
-            and cand_key not in expanded_keys
             and not is_exact(requested_leaf, cand.label)
         ):
             # Model asked to "open" a collapsed parent toggle; treat as expand so the loop reveals children.
             action = "expand"
         if action == "expand":
-            if not cand.visible or cand_key in expanded_keys:
+            if not cand.visible or cand.expanded:
                 log_nav_diag(self._diag_context, "nav_llm", status="discarded_expand", ms=int(spent * 1000))
                 return None, spent
             log_nav_diag(

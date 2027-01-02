@@ -1144,7 +1144,7 @@ class TaskIntent(StrictModel):
     def gaps(self, evidence: TurnEvidence) -> list[str]:
         if self.route == "multi_source":
             missing_ms: list[str] = []
-            if len(evidence.sources) < len(self.tab_plans):
+            if not evidence.covers_tabs(self.tab_plans):
                 missing_ms.append("scope")
             reconciled = (
                 self.fill_target is not None and len(self.tab_plans) == 2
@@ -3410,7 +3410,8 @@ async def repair_navigation_path(
         "Never invent IDs, selectors, URLs, or coordinates.\n"
         "2. NEVER cross opposite or distinct contrast qualifiers (e.g. 待审核 vs 已审核, 统计 vs 列表/明细, "
         "我的 vs 全部, 本月 vs 本年, or different numbers/years). Return `action: \"none\"` instead.\n"
-        "3. Do NOT pick any ID already in `tried_ids` or expand a label already in `already_expanded`.\n"
+        "3. Do NOT pick any ID in `tried_ids`. Treat `already_expanded` as context only. "
+        "Distinguish identical labels by their current path and ID.\n"
         "4. Return ONLY one JSON object: "
         "{\"action\": \"open|expand|none\", \"candidate_id\": \"<exact id or null>\", \"confidence\": \"high|medium|low\"}."
     )
@@ -3458,8 +3459,10 @@ def enforce_tab_source_scope(
     if needed_perm not in runtime_permissions:
         raise SourceContractError("SOURCE_PERMISSION_DENIED", "当前账号缺少读取该数据源的权限")
     if not required_full:
-        if source.all_pages or source.observed_page_ids:
-            return source.model_copy(update={"all_pages": False, "observed_page_ids": []})
+        if source.observed_page_ids:
+            raise SourceContractError("SOURCE_SCOPE_UNAVAILABLE", "当前范围不允许多页观察")
+        if source.all_pages:
+            return source.model_copy(update={"all_pages": False})
         return source
     if exec_mode != "guided_auto" or "fetch_paginated" not in runtime_permissions:
         raise SourceContractError("SOURCE_PERMISSION_DENIED", "全量跨页采集需要协同模式与分页读取权限")
@@ -3606,11 +3609,12 @@ def try_select_tab_source_deterministically(
         and str(item.get("source") or "").strip().lower() != "page_tap"
         and not (
             plan.full_scope
+            and not item.get("observed_page_ids")
             and (
                 item.get("observationOnly") is True
                 or item.get("observation_only") is True
                 or item.get("paginatable") is False
-                or (str(item.get("method") or "GET").upper() == "POST" and not item.get("observed_page_ids"))
+                or str(item.get("method") or "GET").upper() == "POST"
             )
         )
     ]
@@ -3645,7 +3649,9 @@ def try_select_tab_source_deterministically(
             kind="api",
             tab_id=tab_id,
             req_id=str(chosen_api["reqId"]).strip(),
-            all_pages=bool(plan.full_scope and allow_all_pages),
+            all_pages=bool(plan.full_scope and allow_all_pages and not chosen_api.get("observed_page_ids")),
+            observed_page_ids=chosen_api.get("observed_page_ids") or [],
+            scope_filters={} if chosen_api.get("observed_page_ids") else None,
             items_path=items_path,
         )
 
@@ -3774,8 +3780,10 @@ async def select_tab_source(
     src = parsed.source
     if src.tab_id != tab_id:
         return f"无法确认「{plan.app_hint}」当前标签页的数据源，请刷新后重试。"
-    if not plan.full_scope and (src.all_pages or src.observed_page_ids):
-        src = src.model_copy(update={"all_pages": False, "observed_page_ids": []})
+    if not plan.full_scope and src.observed_page_ids:
+        return f"「{plan.app_hint}」当前范围不允许多页观察。"
+    if not plan.full_scope and src.all_pages:
+        src = src.model_copy(update={"all_pages": False})
     elif plan.full_scope and not allow_all_pages:
         return f"当前会话权限受限，无法对「{plan.app_hint}」执行全量跨页采集，请确认授权或使用受控导出文件后重试。"
     elif plan.full_scope and allow_all_pages and not src.all_pages and not src.observed_page_ids:
@@ -3785,6 +3793,8 @@ async def select_tab_source(
         if len(matches) != 1:
             return f"未在「{plan.app_hint}」页面找到匹配的数据接口，请确认目标列表已加载后重试。"
         chosen = matches[0]
+        if chosen.get("observed_page_ids", []) != src.observed_page_ids:
+            return f"「{plan.app_hint}」页面的观察序列已变化，请重新查看列表。"
         if str(chosen.get("source") or "").strip().lower() == "page_tap":
             return f"「{plan.app_hint}」当前候选接口仅为页面自报响应，不可用于受控重放，请刷新列表或使用导出文件。"
         if plan.full_scope and str(chosen.get("method") or "GET").upper() == "POST" and not src.observed_page_ids:

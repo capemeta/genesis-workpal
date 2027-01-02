@@ -29,7 +29,7 @@ from jiuwenswarm.genesis_workbench.skills_recorder import RecordedControlHint, T
 
 def _make_batch_doc(ns: str = "b" * 64, *, with_human_pause: bool = False) -> dict[str, Any]:
     teaching = Teaching(
-        version=2,
+        version=3,
         page_path="/staging/proofApply",
         controls={
             "c_1_1": RecordedControlHint(
@@ -40,7 +40,7 @@ def _make_batch_doc(ns: str = "b" * 64, *, with_human_pause: bool = False) -> di
                 textExact="提交",
             ),
         },
-        steps=[TeachingStep(kind="click", frame=1, control=1, control_ref="c_1_1")],
+        steps=[TeachingStep(kind="click", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
         gaps=[],
     )
     _, doc = compile_teaching_note(
@@ -170,7 +170,7 @@ def test_execution_mask_lifecycle_abort_and_human_pause_resume(tmp_path: Path):
     assert drv_abort.mask_events[0] == "active"
     assert drv_abort.mask_events[-1] == "off"
 
-    # 2. human.pause step pauses with paused_human mask, then resume_from_human completes all rows and turns mask off
+    # 2. human.pause step pauses with paused_human mask, then the matching checkpoint completes all rows and turns mask off
     doc_hp = _make_batch_doc(ns, with_human_pause=True)
     drv_hp = MaskAwareDriver([{"id": "H-1", "status": "待提交"}, {"id": "H-2", "status": "待提交"}])
     runner_hp = UnifiedAutomationRunner(driver=drv_hp, run_store=run_store, sleep_fn=lambda _: None)
@@ -187,7 +187,7 @@ def test_execution_mask_lifecycle_abort_and_human_pause_resume(tmp_path: Path):
         tab_id="tab_1",
         execution_mode="execute",
         resume_run_id=paused["run_id"],
-        resume_from_human=True,
+        checkpoint_id=paused["checkpoint_id"],
     )
     assert resumed["status"] == "completed"
     assert drv_hp.submitted == ["H-1", "H-2"]
@@ -254,9 +254,9 @@ async def test_m4_http_preflight_single_use_token_resolve_row_and_xlsx_export(
                     "scope": scope_hash,
                     "name": "M4端到端安全测试",
                     "read_only": False,
-                    "version": 2,
+                    "version": 3,
                     "controls": {"c_1_1": {"tag": "button", "role": "button", "accessibleName": "提交", "testId": "btn-submit"}},
-                    "steps": [{"kind": "click", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                    "steps": [{"kind": "click", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"}],
                     "gaps": [],
                 },
             )

@@ -557,7 +557,7 @@ def build_observed_recipe_candidate(
     if intent.route != "data" or intent.comparisons or not intent.metrics or len(intent.sources) != 1:
         return None
     src = intent.sources[0]
-    if not isinstance(src, BrowserRead) or src.kind != "api":
+    if not isinstance(src, BrowserRead) or src.kind != "api" or src.observed_page_ids:
         return None
     api_url_path = _normalize_url_pathname(str(source_meta.get("source_url") or ""))
     if not api_url_path or api_url_path == "/":

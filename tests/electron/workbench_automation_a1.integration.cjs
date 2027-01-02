@@ -46,6 +46,11 @@ app.whenReady().then(async () => {
   const owner = await wb.beginAutomation(tabId, spec);
   assert.ok(owner.ok, owner.status);
   const auth = { runId: spec.runId, credential: owner.credential };
+  const restart = async () => {
+    const next = await wb.beginAutomation(tabId, spec);
+    assert.ok(next.ok, next.status);
+    auth.credential = next.credential;
+  };
   try {
     const snapshot = await wb.scanTablePage(tabId, { ...auth, ...scan });
     assert.ok(snapshot.ok, snapshot.status);
@@ -57,6 +62,35 @@ app.whenReady().then(async () => {
         recordVersion: first.recordVersion,
       },
     };
+    // A valid layout can change while the requested key and version stay identical.
+    await contents.executeJavaScript('document.querySelector("table").createTHead().innerHTML = "<tr><th>ID</th><th>Action</th></tr>"');
+    const changed = await wb.execAutomationStep(tabId, action);
+    assert.equal(changed.status, 'precondition_changed');
+    assert.deepEqual(dispatched, []);
+    await restart();
+    const fresh = await wb.scanTablePage(tabId, { ...auth, ...scan });
+    assert.ok(fresh.ok, fresh.status);
+    action.withinRow.tableInstance = fresh.tableInstance;
+    await contents.executeJavaScript('document.querySelector("td").rowSpan = 2');
+    const rejected = await wb.scanTablePage(tabId, { ...auth, ...scan });
+    assert.equal(rejected.status, 'scope_ambiguous');
+    assert.deepEqual(rejected.rows, []);
+    for (const flags of [{ dryRun: true }, { preflight: true }, {}]) {
+      const blocked = await wb.execAutomationStep(tabId, { ...action, ...auth, ...flags });
+      assert.equal(blocked.status, 'precondition_changed');
+      assert.equal(blocked.observed.dispatch, 'not_dispatched');
+      await restart();
+    }
+    const extract = await wb.execAutomationStep(tabId, {
+      ...auth, op: 'data.extract_fields', rowGuard: action.withinRow,
+      fields: [{ alias: 'id', strategies: css('td'), scope: { withinRow: action.withinRow } }],
+    });
+    assert.equal(extract.ok, false);
+    assert.deepEqual(dispatched, []);
+    await restart();
+    Object.assign(action, auth);
+    await contents.executeJavaScript('document.querySelector("td").removeAttribute("rowspan")');
+    action.withinRow.tableInstance = (await wb.scanTablePage(tabId, { ...auth, ...scan })).tableInstance;
     await contents.executeJavaScript('document.querySelector("tbody").prepend(document.querySelector("tbody").lastElementChild)');
     const applied = await wb.execAutomationStep(tabId, action);
     assert.equal(applied.ok, true, applied.status);

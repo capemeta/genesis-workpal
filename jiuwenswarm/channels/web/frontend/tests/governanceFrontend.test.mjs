@@ -111,4 +111,45 @@ test('auth triggers governance refresh and GovernanceNoticeGate stays event-driv
   assert.match(gateSrc, /BOOTSTRAP_RETRY_DELAYS_MS/);
   const orgModelsSrc = fs.readFileSync(path.join(frontendRoot, 'src/genesis/models/GenesisOrgModelsSection.tsx'), 'utf8');
   assert.match(orgModelsSrc, /notifyGovernanceRefreshNeeded\(\)/);
+  assert.match(orgModelsSrc, /GOVERNANCE_REAUTH_REQUIRED/);
+  assert.match(orgModelsSrc, /GOVERNANCE_HANDSHAKING/);
+  assert.match(orgModelsSrc, /GOVERNANCE_NOTICE_REQUIRED/);
+  const loginDialogSrc = fs.readFileSync(path.join(frontendRoot, 'src/genesis/auth/GenesisLoginDialog.tsx'), 'utf8');
+  assert.match(loginDialogSrc, /deriveEffectiveAccountState/);
+  assert.match(loginDialogSrc, /genesis-auth-governance-reauth-banner/);
+  assert.match(loginDialogSrc, /!authenticated \? \(/);
+  const dockSrc = fs.readFileSync(path.join(frontendRoot, 'src/genesis/auth/GenesisAccountDock.tsx'), 'utf8');
+  assert.match(dockSrc, /genesis-account-dock--expired/);
+  assert.match(dockSrc, /genesis-account-popover__cta-btn/);
+  assert.match(dockSrc, /genesis-account-popover__avatar--expired/);
+});
+
+test('genesis.zh.json and genesis.en.json define matching governance reauth and notice i18n keys', () => {
+  const zh = JSON.parse(fs.readFileSync(path.join(frontendRoot, 'src/i18n/overrides/genesis.zh.json'), 'utf8'));
+  const en = JSON.parse(fs.readFileSync(path.join(frontendRoot, 'src/i18n/overrides/genesis.en.json'), 'utf8'));
+  const authKeys = [
+    'statusReauthRequired',
+    'statusNoticeRequired',
+    'statusGovernanceBlocked',
+    'governanceReauthRequiredDesc',
+    'governanceNoticeRequiredDesc',
+    'governanceBlockedDesc',
+    'modelCardExpiredTitle',
+    'reauthDialogTitle',
+    'reauthDialogSubtitle',
+    'reauthFooterNote',
+  ];
+  for (const key of authKeys) {
+    assert.ok(zh.genesis?.auth?.[key], `Missing genesis.zh.json genesis.auth.${key}`);
+    assert.ok(en.genesis?.auth?.[key], `Missing genesis.en.json genesis.auth.${key}`);
+  }
+  const modelKeys = [
+    'reviewGovernanceNotice',
+    'managedCustomModelsReauthNotice',
+    'managedCustomModelsNoticeRequiredNotice',
+  ];
+  for (const key of modelKeys) {
+    assert.ok(zh.genesis?.models?.[key], `Missing genesis.zh.json genesis.models.${key}`);
+    assert.ok(en.genesis?.models?.[key], `Missing genesis.en.json genesis.models.${key}`);
+  }
 });

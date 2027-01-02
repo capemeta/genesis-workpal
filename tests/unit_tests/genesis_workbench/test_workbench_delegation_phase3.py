@@ -1138,6 +1138,22 @@ def test_p0_1_single_tab_preflight_and_p0_2_spoke_nav_card_and_specialist_loop(
     assert nav_receipt.pause_context.recovery_payload["action"] == "choose_menu"
     assert len(nav_receipt.pause_context.recovery_payload["options"]) == 2
 
+    # A rejected profile/list pair must not result in empty successful delegation.
+    async def rejected_pair(*args, **kwargs):
+        return {}, [], []
+
+    monkeypatch.setattr("jiuwenswarm.genesis_workbench.multi_source.probe_single_tab", rejected_pair)
+    failed, _ = asyncio.run(coord_ok.run_tab_delegate_engine(
+        target_tab_id="tab_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        goal="查询",
+        menu_path=[],
+        expected_outputs=["dataset"],
+        lookup_hints={},
+        resolution=hub_res,
+        model_binding=binding,
+    ))
+    assert failed.status == "failed" and not failed.dataset_ids
+
     # 4. P1-3: Signaled cancel_event immediately cancels delegation
     cancel_ev = Event()
     cancel_ev.set()
@@ -1213,6 +1229,13 @@ def test_p0_3_and_p1_1_multisource_compute_gate_single_page_cap_fill_provenance_
         sources={meta_a["dataset_id"]: meta_a, meta_b["dataset_id"]: meta_b},
         app_names={"app-a": "订单系统", "app-b": "发货系统"},
     )
+    from jiuwenswarm.genesis_workbench.collection_state import CollectionState
+
+    positions = CollectionState()
+    for plan, meta in zip(intent.tab_plans, (meta_a, meta_b)):
+        slot = positions.plan(plan.tab_id, meta["source_app_id"], plan.alias)
+        positions.bind(slot, [meta])
+        ev.planned_inputs.append(slot)
     # 1. P0-3a: Without any SQL/reconciliation/aggregation result, multi_source CANNOT pretend 'observed'!
     verdict_no_sql = ev.evaluate(session_dir, "关联汇总订单和发货", has_answer=True)
     assert verdict_no_sql["status"] == "incomplete"

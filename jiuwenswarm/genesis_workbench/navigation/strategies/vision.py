@@ -208,6 +208,7 @@ class VisionStrategy:
         rejected_labels: frozenset[str],
         rounds_used: int,
         remaining_deadline_s: float,
+        project_tried: Callable[[ScanResult], dict[str, str]] | None = None,
     ) -> VisionNavProposal | None:
         if rounds_used >= self.max_rounds or remaining_deadline_s <= 1.0:
             return None
@@ -315,24 +316,23 @@ class VisionStrategy:
         if candidate is None or candidate.unsafe:
             log_nav_diag(self._diag_context, "nav_vision", status="unmapped", ms=int((time.monotonic() - t0) * 1000))
             return None
+        if resolved_scan is not scan:
+            tried_ids = set(project_tried(resolved_scan)) if project_tried else set()
         if candidate.id in tried_ids:
             log_nav_diag(self._diag_context, "nav_vision", status="discarded_repeat", ms=int((time.monotonic() - t0) * 1000))
             return None
-        expanded_keys = {squash_label(p) for p in expanded_parents if squash_label(p)}
-        cand_key = squash_label(candidate.label)
         is_synthetic_toggle = candidate.id.endswith(":pt1") and candidate.kind == "toggle" and not candidate.href_path
         is_collapsed_parent = (
             candidate.kind == "toggle"
             and not candidate.href_path
             and not candidate.expanded
             and candidate.visible
-            and cand_key not in expanded_keys
             and not is_exact(requested_leaf, candidate.label)
         )
         if action == "open" and (is_synthetic_toggle or is_collapsed_parent):
             action = "expand"
         if action == "expand":
-            if not candidate.visible or cand_key in expanded_keys:
+            if not candidate.visible or candidate.expanded:
                 log_nav_diag(self._diag_context, "nav_vision", status="discarded_expand", ms=int(
                     (time.monotonic() - t0) * 1000,
                 ))

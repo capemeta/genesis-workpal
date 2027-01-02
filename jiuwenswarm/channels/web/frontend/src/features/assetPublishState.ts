@@ -4,6 +4,15 @@ export function canShowAssetPublish(installed: boolean | undefined, capability =
   return installed === true && capability;
 }
 
+/** Private Genesis Hub endpoints use the active Genesis account session rather than public Hub OAuth. */
+export function isPrivateHubUrl(hubUrl?: string): boolean {
+  return (
+    Boolean(hubUrl) &&
+    !hubUrl!.includes('swarmskills.openjiuwen.com') &&
+    !hubUrl!.includes('agentichub.openjiuwen.com')
+  );
+}
+
 export function publishOutcome(record: PublishRecord): string {
   if (record.execution_status === 'queued' || record.execution_status === 'uploading') return record.execution_status;
   if (record.execution_status === 'failed') return 'failed';

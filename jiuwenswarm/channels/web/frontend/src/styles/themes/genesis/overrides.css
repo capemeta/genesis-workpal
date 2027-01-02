@@ -540,12 +540,8 @@
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
 }
 
-/* Replace alarming red full-access text with a calm amber badge */
+/* Replace alarming red full-access text with a calm amber tone (no pill background) */
 :root[data-theme='genesis'] .chat-mode-select__trigger--danger {
-  padding: 3px 9px;
-  border-radius: 9999px;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
   color: #b45309;
 }
 
@@ -554,7 +550,6 @@
 }
 
 :root[data-theme='genesis'] .chat-mode-select__trigger--danger:hover {
-  background: #ffedd5;
   color: #9a3412;
 }
 

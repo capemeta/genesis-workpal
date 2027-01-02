@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -17,6 +18,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from jiuwenswarm.genesis_workbench.analysis import analyze_dataset
+from jiuwenswarm.genesis_workbench.source_binding import match_catalog
 from jiuwenswarm.genesis_workbench.batch_store import budget
 from jiuwenswarm.genesis_workbench.datasets import (
     FieldBindings,
@@ -39,6 +41,7 @@ from jiuwenswarm.genesis_workbench.task_planning import (
     validate_data_source_contract,
 )
 from jiuwenswarm.genesis_workbench.verification import group_preview
+from .collection_state import ReadTask
 from jiuwenswarm.genesis_workbench.workbench_toolset import WorkbenchTurnEventCollector, build_workbench_host_tools
 
 logger = logging.getLogger(__name__)
@@ -88,11 +91,20 @@ def validate_sources(
             if source.all_pages or source.observed_page_ids:
                 required.add("fetch_paginated")
             if source.kind == "api":
-                for request in [source.req_id, *source.observed_page_ids]:
+                proof = getattr(collector, "source_observations", {}).get(source.tab_id)
+                requests = [source.req_id] if proof else [source.req_id, *source.observed_page_ids]
+                for request in requests:
                     matches = [item for item in catalog if item["tab_id"] == source.tab_id and item["reqId"] == request]
                     if len(matches) != 1:
                         raise SourceContractError("SOURCE_MISSING", "Selected API source not found in observed catalog")
                     match = matches[0]
+                    if proof and not is_page_tap_only_entry(match):
+                        try:
+                            match_catalog(proof, source, match)
+                        except WorkbenchError as exc:
+                            raise SourceContractError("SOURCE_MISSING", "Selected source changed") from exc
+                        if source.observed_page_ids and (not intent.full_scope or collector.exec_mode != "guided_auto"):
+                            raise SourceContractError("SOURCE_SCOPE_UNAVAILABLE", "Observation sequence unavailable")
                     if (source.all_pages or source.observed_page_ids) and is_page_tap_only_entry(match):
                         needs_host_capture = True
                     if source.items_path and match["itemsPath"] and match["itemsPath"] != source.items_path:
@@ -281,6 +293,9 @@ _ABORT_COLLECTION_REASONS = frozenset({
 
 
 def _has_aborted_partial_capture(collector: WorkbenchTurnEventCollector, ids: list[str]) -> bool:
+    selected = collector.selection()
+    if selected is None or not selected.accepts(ids):
+        return True
     if not collector.fatal_full_capture or collector.can_deliver_observed_review:
         return False
     reason = str(getattr(collector, "collection_failure_reason", "") or "").strip()
@@ -422,14 +437,19 @@ async def collect_browser_source(
     count_only: bool = False,
     timeout: float | None = None,
     run_tool: Callable[..., Any] | None = None,
+    slot: ReadTask | None = None,
 ) -> dict[str, Any]:
     """Pure single-tab browser collection primitive shared by ``execute_data`` and ``multi_source``.
 
     Captures an API or DOM table into an immutable ``ds_*`` dataset without running
     single-table metrics, charts, or document delivery.
     """
+    if slot is None and run_tool is None:
+        slot = collector.collections.plan(source.tab_id, collector.read_target_tabs.get(source.tab_id) or "temporary")
+    if slot:
+        slot.source = source
     if run_tool is None:
-        tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector)}
+        tools = {tool.card.name: tool for tool in build_workbench_host_tools(collector, capture_slot=slot)}
 
         async def _default_run(name: str, **kwargs: Any) -> dict[str, Any]:
             args = {k: v for k, v in kwargs.items() if v is not None}
@@ -492,6 +512,9 @@ async def collect_browser_source(
         if len(matches) != 1:
             raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "Selected API source not found in observed catalog")
         entry = matches[0]
+        observation = getattr(collector, "source_observations", {}).get(source.tab_id)
+        if observation and not is_page_tap_only_entry(entry):
+            match_catalog(observation, source, entry)
         total = entry.get("totalCount")
         size = entry.get("itemCount")
         large = (
@@ -570,7 +593,7 @@ async def execute_data(
         if stage_callback is not None:
             stage_callback(stage_id, label, detail)
 
-    async def run(name: str, /, **args: Any) -> dict:
+    async def run(name: str, /, *, capture: ReadTask | None = None, **args: Any) -> dict:
         nonlocal tool_seq
         await collector.check_runtime_access()
         if (name not in tools or name == "workbench_export_excel" and "export_excel" not in collector.runtime_permissions
@@ -596,7 +619,11 @@ async def execute_data(
         try:
             try:
                 async with read_budget(timeout if name == "workbench_capture_api_dataset" else None):
-                    result = json.loads(await tools[name].invoke({k: v for k, v in args.items() if v is not None}))
+                    tool = tools[name]
+                    if capture is not None:
+                        tool = next(t for t in build_workbench_host_tools(collector, capture_slot=capture)
+                                    if t.card.name == name)
+                    result = json.loads(await tool.invoke({k: v for k, v in args.items() if v is not None}))
             except TimeoutError as exc:
                 result_preview = "读取超时"
                 session_label = getattr(collector, "session_dir", None)
@@ -609,7 +636,8 @@ async def execute_data(
                 )
                 raise WorkbenchError(409, "PLAN_READ_TIMEOUT", "Read budget exceeded") from exc
             if result.get("ok") is not True:
-                collector.evidence.failed_tools.add(name)
+                if not capture or not capture.hard:
+                    collector.evidence.failed_tools.add(name)
                 err_code = _SAFE_STEP_CODE_RE.sub("", str(result.get("code") or "STEP_FAILED"))[:64] or "STEP_FAILED"
                 result_preview = err_code
                 session_label = getattr(collector, "session_dir", None)
@@ -671,7 +699,8 @@ async def execute_data(
         _emit_stage("collecting", "采集目标数据", "正在从已授权数据源读取全量记录" if intent.full_scope else "正在从已授权数据源读取记录")
     ids = []
     collected_total = 0
-    for source in intent.sources:
+    slots = [collector.collections.plan() for _ in intent.sources]
+    for source, slot in zip(intent.sources, slots):
         if isinstance(source, ReuseRead):
             meta, _ = await asyncio.to_thread(load_dataset, collector.session_dir, source.dataset_id)
             meta_app = str(meta.get("source_app_id") or "").strip()
@@ -702,6 +731,7 @@ async def execute_data(
                     raise WorkbenchError(403, "WORKBENCH_PERMISSION_CHANGED", "数据集来源的应用权限已变化")
             await collector.require_dataset_sources([source.dataset_id])
             collector.evidence.sources[source.dataset_id] = meta
+            collector.collections.bind(slot, [meta])
             if isinstance(meta.get("total_records"), int):
                 collected_total += meta["total_records"]
             ids.append(source.dataset_id)
@@ -711,6 +741,7 @@ async def execute_data(
             meta, = collector.evidence.sources.values()
             if not collector.evidence.contract or meta.get("source_kind") != "mcp_snapshot":
                 raise WorkbenchError(409, "PLAN_SOURCE_CHANGED", "Missing authorized snapshot")
+            collector.collections.bind(slot, [meta])
             ids.append(meta["dataset_id"])
             continue
         count_only = (
@@ -720,13 +751,16 @@ async def execute_data(
             and len(intent.metrics) == 1
             and intent.metrics[0].model_dump(exclude_none=True) == {"metric": "count"}
         )
+        slot.tab = source.tab_id
+        slot.app = collector.read_target_tabs.get(source.tab_id) or "temporary"
         result = await collect_browser_source(
             source,
             collector,
             catalog,
             dataset_name="DOM" if source.kind == "dom" else "",
             count_only=count_only,
-            run_tool=run,
+            slot=slot,
+            run_tool=partial(run, capture=slot),
         )
         if isinstance(result.get("total_records"), int):
             collected_total += result["total_records"]

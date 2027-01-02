@@ -571,6 +571,18 @@ function classifyCandidateSet(observation) {
   return { status: 'ambiguous', allowDirectExecute: false, selected: null, reason: 'MULTIPLE_CANDIDATES' };
 }
 
+function testAttributes(el) {
+  const testId = el.getAttribute('data-testid');
+  const dataTest = el.getAttribute('data-test');
+  for (const [value, limit] of [[testId, 80], [dataTest, 64]]) {
+    if (value !== null && (!value || value.length > limit || value.replace(/\s+/g, ' ').trim() !== value ||
+        /[\x00-\x1f\u202a-\u202e\u2066-\u2069]|:\/\/|@|\d{7,}|[a-f0-9]{20}|password|passcode|secret|credential|captcha|token|otp|验证码|密码|口令|密钥/i.test(value))) {
+      return null;
+    }
+  }
+  return { testId, dataTest };
+}
+
 function intersectStrategyResults(strategySets, { scanTruncated = false } = {}) {
   if (scanTruncated) {
     return { status: 'scan_incomplete', ids: [], reason: 'SCAN_INCOMPLETE' };
@@ -716,6 +728,7 @@ module.exports = {
   observeElementEvidenceDom,
   classifyCandidateSet,
   intersectStrategyResults,
+  testAttributes,
   classifyHitOutcome,
   sanitizeCandidateForModel,
   extractSafeJsActionHint,

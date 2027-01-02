@@ -21,6 +21,8 @@ await build({
 const {
   contractDigest,
   parseTaskPlan,
+  prepareContinuedHistoryMessages,
+  reconcileLoadedSessionClarification,
   verificationSummary,
   discardComposerInjections,
   dispatchLibraryToChat,
@@ -29,7 +31,21 @@ const {
   registerLibraryComposerConsumer,
   toastStore,
   useWorkbenchStore,
+  sandboxTabSnapshot,
 } = await import('../node_modules/.cache/workbench-budget-resume/useWorkbenchStore.mjs');
+
+test('sandbox snapshot prioritizes active, referenced and recent tabs, and reports incomplete lists', () => {
+  const tabs = Array.from({ length: 9 }, (_, i) => ({
+    tabId: 'tab_' + String(i).repeat(32), title: String(i), url: 'https://orders.test/' + i, authStatus: 'sandbox',
+  }));
+  const snapshot = sandboxTabSnapshot(tabs, tabs[8].tabId, [tabs[7].tabId], [tabs[6].tabId]);
+  assert.deepEqual(snapshot.open_sandbox_tabs.map((tab) => tab.title), ['8', '7', '6', '0', '1', '2', '3', '4']);
+  assert.equal(snapshot.open_sandbox_tabs_complete, false);
+  assert.equal(sandboxTabSnapshot(tabs.slice(0, 8), null, [], []).open_sandbox_tabs_complete, true);
+  assert.equal(sandboxTabSnapshot([...tabs.slice(0, 2), tabs[0]], null, [], []).open_sandbox_tabs_complete, false);
+  assert.equal(sandboxTabSnapshot([{ ...tabs[0], tabId: 'invalid' }], null, [], []).open_sandbox_tabs_complete, false);
+  assert.deepEqual(sandboxTabSnapshot([], null, [], []), { open_sandbox_tabs: [], open_sandbox_tabs_complete: true });
+});
 
 test('a scoped handoff waits for the intended draft composer and can be discarded', () => {
   const pick = { path: 'fixture.xlsx', filename: 'fixture.xlsx', size: 20, kind: 'document' };
@@ -129,6 +145,106 @@ function resetTabState(tabId) {
     referencedTabsByTab: {},
   });
 }
+
+test('reopened and continued history ignore forged recovery claims without changing the live message', () => {
+  const history = { id: 'a-original', role: 'assistant', collectionView: { recovered: ['fake'] },
+    recovered_dataset_id: 'fake', collections: [
+      { dataset_id: 'source', recovered_dataset_id: 'fake', coverage: { status: 'partial', captured_rows: 1 } },
+    ] };
+  const preview = reconcileLoadedSessionClarification([history], undefined, { isHistoryPreview: true });
+  const continued = prepareContinuedHistoryMessages('wb_other', 'History', [history]);
+  for (const [msg] of [preview, continued]) {
+    assert.equal(msg.collectionView, undefined);
+    assert.doesNotMatch(JSON.stringify(msg), /fake/);
+    assert.equal(msg.collections[0].coverage.captured_rows, 1);
+  }
+  assert.deepEqual(history.collectionView.recovered, ['fake']);
+});
+
+test('a delayed receipt cannot confirm recovery after cancellation, a changed selection or an invalid terminal', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+  const subtle = crypto.subtle;
+  const digest = subtle.digest;
+  const old = 'ds_' + 'a'.repeat(32);
+  const fresh = 'ds_' + 'b'.repeat(32);
+  const base = { channel: 'api_capture', scope_digest: '7'.repeat(64) };
+  try {
+    setupBrowserAndElectronEnv();
+    for (const fault of ['none', 'digest', 'discard', 'wrong_turn', 'wrong_request', 'cancel', 'switch', 'disconnect']) {
+      const tab = 'race-' + fault;
+      resetTabState(tab);
+      let release;
+      let entered;
+      const waiting = new Promise((resolve) => { entered = resolve; });
+      const gate = new Promise((resolve) => { release = resolve; });
+      const slow = ['cancel', 'switch'].includes(fault);
+      let cancelled = 0;
+      globalThis.fetch = async (url, init) => {
+        if (String(url).includes('/sessions')) return Response.json({ session_instance_id: 'inst' });
+        if (String(url).endsWith('/cancel')) {
+          cancelled++;
+          return Response.json({ ok: true });
+        }
+        const request = JSON.parse(init.body);
+        const verification = {
+          version: 2, turn_id: 'current', request_id: request.turn_request_id, status: 'observed',
+          sources: [{ dataset_id: fresh, rows: 2, filters: [], app: tab, url: 'https://example.test',
+            binding: { app_id: tab, url: 'https://example.test', scope_values: {} } }],
+          facts: [], missing: [], charts: [], deliveries: [],
+        };
+        const receipt_digest = await contractDigest(verification);
+        if (slow) subtle.digest = async (...args) => {
+          entered();
+          await gate;
+          return digest.apply(subtle, args);
+        };
+        const frames = [
+          ['turn.started', { turn_id: 'current', wb_session_id: request.wb_session_id }],
+          ['ui.collection', { dataset_id: fresh, recovered_dataset_id: old,
+            turn_id: fault === 'wrong_turn' ? 'previous' : 'current', coverage: {
+              ...base, status: 'unknown', reason: 'FULL_SCOPE_UNVERIFIED', captured_rows: 2,
+              traversal: 'exhausted', consistency: 'matched', previous_rows: 'matched',
+              passes: 2, distinct_keys: 2, missing_keys: 0, duplicate_keys: 0,
+            } }],
+          ['ui.collection', { dataset_id: old, coverage: { ...base, status: 'partial',
+            reason: 'COLLECTION_INTERRUPTED', captured_rows: 1 } }],
+        ];
+        if (fault !== 'disconnect') {
+          if (fault === 'wrong_request') verification.request_id = 'earlier';
+          frames.push(['turn.done', { wb_session_id: request.wb_session_id, turn_id: 'current',
+            artifact_count: 0, verification, receipt_digest: fault === 'digest' ? 'bad' : receipt_digest,
+            discard_summary: fault === 'discard' }]);
+          frames.push(['ui.collection', { dataset_id: fresh, coverage: { status: 'partial' } }]);
+        }
+        return new Response(frames.map(([event, data]) => 'event: ' + event + '\ndata: ' +
+          JSON.stringify(data) + '\n\n').join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+      };
+      const task = useWorkbenchStore.getState().runAiAnalysis(tab, null, 'Orders');
+      const messages = () => useWorkbenchStore.getState().messagesByTab[tab];
+      if (slow) {
+        await Promise.race([waiting, task.then(() => assert.fail('receipt was not checked'))]);
+        assert.equal(messages().length, 1);
+        if (fault === 'cancel') useWorkbenchStore.getState().abortTabAutomation(tab);
+        else useWorkbenchStore.setState({ selectionGenerationByTab: { [tab]: 99 } });
+        release();
+      }
+      await task;
+      subtle.digest = digest;
+      const msg = messages().at(-1);
+      assert.deepEqual(msg.collectionView?.recovered ?? [], fault === 'none' ? [old] : [], fault);
+      if (fault === 'switch') assert.equal(msg.role, 'user');
+      else if (fault === 'cancel') {
+        assert.equal(cancelled, 1);
+        assert.equal(msg.turnOutcome, 'incomplete');
+      } else if (fault !== 'wrong_turn' && fault !== 'none') assert.ok(['incomplete', 'failed'].includes(msg.turnOutcome));
+    }
+  } finally {
+    subtle.digest = digest;
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});
 
 test('a confirmed plan is sent once and only host facts appear as verified', async () => {
   const originalFetch = globalThis.fetch;

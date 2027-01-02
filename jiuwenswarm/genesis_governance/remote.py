@@ -9,6 +9,7 @@ import atexit
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
+import time
 from typing import Any
 
 import httpx
@@ -27,6 +28,51 @@ _AUDIT_EXECUTOR_LOCK = threading.Lock()
 _AUDIT_EXECUTOR: ThreadPoolExecutor | None = None
 _MAX_PENDING_AUDIT_SUBMITS = 64
 _PENDING_AUDIT_SEMAPHORE = threading.BoundedSemaphore(_MAX_PENDING_AUDIT_SUBMITS)
+_UNREACHABLE_LOCK = threading.Lock()
+_UNREACHABLE_UNTIL: dict[str, float] = {}
+_UNREACHABLE_COOLDOWN_S = 0.8
+_LOOPBACK_CONNECT_TIMEOUT_S = 0.5
+
+
+def _is_unreachable_cooling(base: str) -> bool:
+    if not base:
+        return False
+    now = time.monotonic()
+    with _UNREACHABLE_LOCK:
+        until = _UNREACHABLE_UNTIL.get(base, 0.0)
+        if until <= now:
+            _UNREACHABLE_UNTIL.pop(base, None)
+            return False
+        return True
+
+
+def _record_unreachable(base: str) -> None:
+    if not base:
+        return
+    with _UNREACHABLE_LOCK:
+        _UNREACHABLE_UNTIL[base] = time.monotonic() + _UNREACHABLE_COOLDOWN_S
+
+
+def _clear_unreachable(base: str) -> None:
+    if not base:
+        return
+    with _UNREACHABLE_LOCK:
+        _UNREACHABLE_UNTIL.pop(base, None)
+
+
+def reset_remote_state() -> None:
+    """Clear loopback reachability cooldown state (primarily for tests)."""
+    with _UNREACHABLE_LOCK:
+        _UNREACHABLE_UNTIL.clear()
+
+
+def _loopback_timeout(timeout: float) -> httpx.Timeout:
+    return httpx.Timeout(
+        connect=min(_LOOPBACK_CONNECT_TIMEOUT_S, timeout),
+        read=timeout,
+        write=timeout,
+        pool=min(_LOOPBACK_CONNECT_TIMEOUT_S, timeout),
+    )
 
 
 def _get_audit_executor() -> ThreadPoolExecutor:
@@ -83,6 +129,7 @@ def _close_http_client() -> None:
             executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
+    reset_remote_state()
 
 
 atexit.register(_close_http_client)
@@ -101,9 +148,19 @@ def _headers() -> dict[str, str]:
     return {_SECRET_HEADER: read_or_create_internal_secret(), "Accept": "application/json"}
 
 
-def _request(method: str, path: str, payload: dict[str, Any] | None, *, timeout: float = 4.0) -> dict[str, Any] | None:
+def _request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None,
+    *,
+    timeout: float = 4.0,
+    use_cooldown: bool | None = None,
+) -> dict[str, Any] | None:
     base = _agent_base()
     if not base:
+        return None
+    apply_cooldown = (method.upper() == "GET") if use_cooldown is None else use_cooldown
+    if apply_cooldown and _is_unreachable_cooling(base):
         return None
     url = f"{base}{AGENT_GOVERNANCE_PREFIX}{path}"
     for attempt in range(2):
@@ -117,8 +174,9 @@ def _request(method: str, path: str, payload: dict[str, Any] | None, *, timeout:
                 url,
                 json=payload,
                 headers=headers,
-                timeout=timeout,
+                timeout=_loopback_timeout(timeout),
             )
+            _clear_unreachable(base)
             if resp.status_code != 200:
                 return None
             data = resp.json()
@@ -126,6 +184,9 @@ def _request(method: str, path: str, payload: dict[str, Any] | None, *, timeout:
         except httpx.RemoteProtocolError:
             if attempt == 0:
                 continue
+            return None
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            _record_unreachable(base)
             return None
         except Exception:  # noqa: BLE001
             return None
@@ -138,7 +199,7 @@ def notify_agent_session_changed(action: str = "changed") -> None:
         return
 
     def _send() -> None:
-        _request("POST", "/internal/session-changed", {"action": action[:32]}, timeout=2.0)
+        _request("POST", "/internal/session-changed", {"action": action[:32]}, timeout=2.0, use_cooldown=False)
 
     threading.Thread(target=_send, name="gov-notify", daemon=True).start()
 
@@ -173,6 +234,12 @@ def record_task_audit_async(
     duration_ms: int = 0,
     app_key: str | None = None,
     reason_code: str | None = None,
+    task_ref: str | None = None,
+    assistant_ref: str | None = None,
+    assistant_kind: str | None = None,
+    assets: list[dict[str, Any]] | None = None,
+    assets_truncated: bool | None = None,
+    assets_omitted_count: int | None = None,
 ) -> None:
     """Fire-and-forget asynchronous task audit report to the Front AgentServer.
 
@@ -192,10 +259,20 @@ def record_task_audit_async(
         payload["app_key"] = str(app_key)[:64]
     if reason_code:
         payload["reason_code"] = str(reason_code)[:64]
+    if task_ref:
+        payload["task_ref"] = str(task_ref)[:64]
+    if assistant_ref and assistant_kind:
+        payload["assistant_ref"] = str(assistant_ref)[:64]
+        payload["assistant_kind"] = str(assistant_kind)[:16]
+    if assets:
+        payload["assets"] = assets
+    if assets_truncated is True and assets_omitted_count and assets_omitted_count > 0:
+        payload["assets_truncated"] = True
+        payload["assets_omitted_count"] = int(assets_omitted_count)
 
     def _send() -> None:
         try:
-            _request("POST", "/internal/record-task-audit", payload, timeout=2.0)
+            _request("POST", "/internal/record-task-audit", payload, timeout=2.0, use_cooldown=True)
         except Exception:  # noqa: BLE001
             pass
         finally:
@@ -250,6 +327,9 @@ def forward_public(method: str, subpath: str, payload: dict[str, Any] | None, *,
     base = _agent_base()
     if not base:
         return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
+    is_read_only = method.upper() == "GET"
+    if is_read_only and _is_unreachable_cooling(base):
+        return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
     url = f"{base}{AGENT_GOVERNANCE_PREFIX}{subpath}"
     resp = None
     for attempt in range(2):
@@ -263,12 +343,16 @@ def forward_public(method: str, subpath: str, payload: dict[str, Any] | None, *,
                 url,
                 json=payload,
                 headers=headers,
-                timeout=timeout,
+                timeout=_loopback_timeout(timeout),
             )
+            _clear_unreachable(base)
             break
         except httpx.RemoteProtocolError:
             if attempt == 0:
                 continue
+            return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            _record_unreachable(base)
             return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}
         except Exception:  # noqa: BLE001
             return 503, {"error": {"code": "GOVERNANCE_UNAVAILABLE", "message": "受管治理服务暂不可用"}}

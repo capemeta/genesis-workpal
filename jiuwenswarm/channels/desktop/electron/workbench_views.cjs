@@ -23,6 +23,7 @@ const {
   setExecutionMaskDom,
   readMaskControlDom,
 } = require('./workbench_automation_dom.cjs');
+const { observe, interactionAvailability } = require('./workbench_handoff.cjs');
 const { createRecorder } = require('./workbench_recording.cjs');
 const os = require('node:os');
 const path = require('node:path');
@@ -763,6 +764,21 @@ function createWorkbenchViews({
       emitState(tabId, entry);
     });
     contents.on('did-finish-load', () => {
+      if (entry.handoffOrigin && contents.getURL().startsWith(entry.handoffOrigin + '/')) {
+        void observe(contents).then(proof => {
+          if (entry.view !== view || contents.isDestroyed()) return;
+          if (['sign_in', 'verification'].includes(proof.state)) {
+            void contents.executeJavaScript(`(() => {
+              window.__genesisApiPaused = true;
+              window.__genesisApiRing = [];
+              window.__genesisApiReplayTemplates?.clear();
+            })()`).catch(() => {});
+          }
+          if (entry.handoff) return;
+          if (proof.state === 'ready') entry.lastBusinessPage = proof;
+          else if (proof.state === 'not_ready') entry.lastBusinessPage = null;
+        }).catch(() => {});
+      }
       void injectNetworkTapIntoEntry(entry).catch(() => {});
       if (entry.recording) {
         void entry.recording.tick();
@@ -890,6 +906,8 @@ function createWorkbenchViews({
     }
     const view = new WebContentsView({ webPreferences });
     entry.view = view;
+    entry.handoff = null;
+    entry.lastBusinessPage = null;
     attachViewListeners(tabId, entry, view);
     syncBackgroundThrottling(entry);
     if (typeof view.webContents.getOrCreateDevToolsTargetId !== 'function') {
@@ -1133,6 +1151,7 @@ function createWorkbenchViews({
         loading: false,
         sandbox: Boolean(options.sandbox),
         pinnedOrigin: options.pinOrigin ? parsed.origin : null,
+        handoffOrigin: parsed.origin,
         source: options.source === 'org' ? 'org' : 'personal',
         lastActiveAt: Date.now(),
         undoStack: [],
@@ -1262,7 +1281,7 @@ function createWorkbenchViews({
 
   const captureThumbnail = async tabId => {
     const entry = entries.get(String(tabId || '').trim());
-    if (!entry || entry.recording || entry.picker || !entry.view || entry.view.webContents.isDestroyed()) return null;
+    if (!entry || entry.handoff || entry.recording || entry.picker || !entry.view || entry.view.webContents.isDestroyed()) return null;
     try {
       let captureBounds;
       if (entry.embedded && entry.visible && embeddedClipHost) {
@@ -1538,6 +1557,7 @@ function createWorkbenchViews({
     if (!entry) return false;
     const cleanLease = String(leaseId || '').trim();
     if (entry.automation?.id === cleanLease) return false;
+    if (entry.handoff?.leaseId === cleanLease) entry.handoff = null;
     const removed = Boolean(entry.leases?.delete(cleanLease));
     entry.leaseMeta?.delete(cleanLease);
     syncBackgroundThrottling(entry);
@@ -1575,6 +1595,7 @@ function createWorkbenchViews({
       if (prop === 'delete') {
         return key => {
           if (entry.automation?.id === key) return false;
+          if (entry.handoff?.leaseId === key) entry.handoff = null;
           const removed = target.delete(key);
           entry.leaseMeta?.delete(key);
           syncBackgroundThrottling(entry);
@@ -1659,6 +1680,60 @@ function createWorkbenchViews({
     };
   };
 
+  const authenticationHandoff = async ({ tabId, leaseId, targetId, action }) => {
+    const entry = entries.get(tabId);
+    const contents = entry?.view?.webContents;
+    const bound = () => entries.get(tabId) === entry && entry?.view?.webContents === contents
+      && contents && !contents.isDestroyed() && entry.leaseMeta?.get(leaseId)?.ownerType === 'mcp'
+      && typeof targetId === 'string' && targetId && getCachedDevToolsTargetId(contents) === targetId
+      && !entry.sandbox && !entry.automation
+      && !entry.recording && !entry.picker;
+    const unavailable = { state: 'unavailable' };
+    if (!bound() || !['begin', 'verify', 'finish'].includes(action)) return unavailable;
+    const availability = () => interactionAvailability(entry, getOwner(), embeddedClipHost);
+    if (availability() === 'unavailable' || !entry.handoffOrigin ||
+        new URL(contents.getURL()).origin !== entry.handoffOrigin) return unavailable;
+    if (action === 'begin') {
+      if (entry.handoff) return unavailable;
+      entry.handoff = { leaseId, baseline: entry.lastBusinessPage };
+      entry.lastBusinessPage = null;
+      entry.undoStack = [];
+      entry.fillGuards?.clear();
+      entry.clickApproval?.clear();
+      await contents.executeJavaScript(`(() => {
+        window.__genesisApiPaused = true;
+        window.__genesisTapGeneration = (window.__genesisTapGeneration || 0) + 1;
+        window.__genesisApiRing = [];
+        window.__genesisApiReplayTemplates?.clear();
+      })()`);
+    }
+    const pending = entry.handoff;
+    if (!pending || pending.leaseId !== leaseId) return unavailable;
+    if (action === 'finish' && !pending.verified) return unavailable;
+    pending.verified = false;
+    const proof = await observe(contents);
+    if (!bound() || entry.handoff !== pending || availability() === 'unavailable' ||
+        new URL(contents.getURL()).origin !== entry.handoffOrigin) return unavailable;
+    if (action === 'begin' && !['sign_in', 'verification'].includes(proof.state)) return unavailable;
+    if (proof.state !== 'ready') return { state: proof.state, availability: availability() };
+    if (!pending.baseline || pending.baseline.identity !== proof.identity) return { state: 'identity_unverified' };
+    if (pending.baseline.route !== proof.route || availability() !== 'visible') {
+      return { state: 'not_ready', availability: availability() };
+    }
+    if (action === 'finish') {
+      await contents.executeJavaScript('window.__genesisApiPaused = false');
+      if (!bound() || entry.handoff !== pending || availability() !== 'visible' || contents.isLoadingMainFrame()) {
+        return unavailable;
+      }
+      entry.handoff = null;
+      entry.lastBusinessPage = proof;
+      await injectNetworkTapIntoEntry(entry);
+      return bound() ? { state: 'closed' } : unavailable;
+    }
+    pending.verified = true;
+    return { state: 'ready', availability: 'visible' };
+  };
+
   const getMcpTarget = (tabId, leaseId) => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id) || (leaseId && [...entries.values()].find(
@@ -1674,7 +1749,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活或已休眠，请先打开对应页面');
     }
@@ -2158,7 +2233,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行自动填表');
     }
@@ -2444,7 +2519,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       return { restoredCount: 0, undoAvailable: false };
     }
@@ -2527,6 +2602,7 @@ function createWorkbenchViews({
   };
 
   const injectNetworkTapIntoEntry = async entry => {
+    if (entry?.handoff) return false;
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return false;
     const script = `((maxItems, maxSingleBytes) => {
       if (window.__genesisApiTapInstalled) return true;
@@ -2731,6 +2807,7 @@ function createWorkbenchViews({
       };
       const recordResponse = (method, rawUrl, status, rawText, reqBodyText, contentType, safeReqHeaders) => {
         try {
+          if (window.__genesisApiPaused || document.querySelector('input[type=password],input[autocomplete="one-time-code"],[data-login-qr],[data-captcha]')) return;
           if (status < 200 || status >= 300) return;
           if (!rawText || rawText.length > maxSingleBytes) return;
           const trimmed = rawText.trim();
@@ -2796,6 +2873,8 @@ function createWorkbenchViews({
       const origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = function (...args) {
+          if (window.__genesisApiPaused) return origFetch.apply(this, args);
+          const generation = window.__genesisTapGeneration;
           const input = args[0];
           const init = args[1] || {};
           const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
@@ -2803,10 +2882,15 @@ function createWorkbenchViews({
           const bodyText = typeof init?.body === 'string' ? init.body : '';
           const safeHeaders = extractSafeHeaders(init?.headers || (input && input.headers));
           return origFetch.apply(this, args).then(resp => {
+            if (window.__genesisApiPaused || generation !== window.__genesisTapGeneration) return resp;
             try {
               const ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
               if (resp.ok && (ct.toLowerCase().includes('json') || !ct)) {
-                resp.clone().text().then(txt => recordResponse(method, resp.url || reqUrl, resp.status, txt, bodyText, ct, safeHeaders)).catch(() => {});
+                resp.clone().text().then(txt => {
+                  if (generation === window.__genesisTapGeneration) {
+                    recordResponse(method, resp.url || reqUrl, resp.status, txt, bodyText, ct, safeHeaders);
+                  }
+                }).catch(() => {});
               }
             } catch {}
             return resp;
@@ -2834,9 +2918,12 @@ function createWorkbenchViews({
         return origSetHeader.call(this, name, value);
       };
       XMLHttpRequest.prototype.send = function (body) {
+        if (window.__genesisApiPaused) return origSend.call(this, body);
+        const generation = window.__genesisTapGeneration;
         const bodyText = typeof body === 'string' ? body : '';
         this.addEventListener('load', () => {
           try {
+            if (generation !== window.__genesisTapGeneration) return;
             if (!this.responseType || this.responseType === 'text') {
               const ct = this.getResponseHeader('content-type') || '';
               recordResponse(
@@ -2866,11 +2953,12 @@ function createWorkbenchViews({
   const listCapturedApis = async (tabId, keyword = '') => {
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
-    if (entry?.recording) return { apis: [] };
+    if (entry?.recording || entry?.handoff) return { apis: [] };
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       return { apis: [] };
     }
     await injectNetworkTapIntoEntry(entry);
+    if (entry.handoff) return { apis: [] };
     const kw = String(keyword || '').trim().toLowerCase().slice(0, 80);
     const script = `((kw) => {
       const ring = Array.isArray(window.__genesisApiRing) ? window.__genesisApiRing : [];
@@ -3115,7 +3203,7 @@ function createWorkbenchViews({
     const cleanReqId = String(reqId || '').trim().slice(0, 40);
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed() || !cleanReqId) {
       return null;
     }
@@ -3145,7 +3233,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行接口分页抓取');
     }
@@ -3419,7 +3507,7 @@ function createWorkbenchViews({
     const id = String(tabId || '').trim();
     const entry = entries.get(id);
     if (entry?.recording) throw Error('TAB_RECORDING_IN_PROGRESS');
-    if (entry?.picker || entry?.automation) throw Error('TAB_BUSY_WITH_AI');
+    if (entry?.picker || entry?.automation || entry?.handoff) throw Error('TAB_BUSY_WITH_AI');
     if (!entry || !entry.view || entry.view.webContents.isDestroyed()) {
       throw new Error('当前工作台页面尚未激活，无法执行浏览器操作');
     }
@@ -3959,7 +4047,9 @@ function createWorkbenchViews({
       return fail('PICKER_STALE');
     }
     const inspect = (action, index) => contents.executeJavaScriptInIsolatedWorld(1007, [{
-      code: '(' + inspectTargets.toString() + ')(' + JSON.stringify({ action, token, index, anchor: options.kind === 'anchor' }) + ')',
+      code: automationScript(inspectTargets, {
+        action, token, index, anchor: options.kind === 'anchor', automation: options.kind === 'control',
+      }),
     }], false);
     let menu, timer, cancel;
     const cancelled = new Promise(resolve => { cancel = resolve; });
@@ -4037,7 +4127,7 @@ function createWorkbenchViews({
           cardinality: options.cardinality === 'many' ? 'many' : 'one',
         };
         const verified = await contents.executeJavaScriptInIsolatedWorld(1007, [{
-          code: '(' + inspectTargets.toString() + ')(' + JSON.stringify(payload) + ')',
+          code: automationScript(inspectTargets, payload),
         }], false);
         return current() && verified?.ok ? { ...verified, documentKey } : fail('PICKER_STALE');
       }
@@ -4086,7 +4176,11 @@ function createWorkbenchViews({
       });
       if (index < 0) return { ok: false, cancelled: true };
       if (!current() || await inspect('verify', index) !== true || !current()) return fail('PICKER_STALE');
-      return { ok: true, picked: true, ...candidates[index], documentKey };
+      const picked = candidates[index];
+      if (options.kind === 'control') {
+        return { ok: true, picked: true, label: picked.label, strategies: picked.strategies, fieldKind: picked.fieldKind, documentKey };
+      }
+      return { ok: true, picked: true, ...picked, documentKey };
     };
     try {
       timer = setTimeout(() => cancel({ cancelled: true, timeout: true }),
@@ -4128,6 +4222,9 @@ function createWorkbenchViews({
     const baseline = snapshot();
     const root = document.documentElement;
     const tables = new WeakMap();
+    const turns = globalThis.__workpalReadTurns ??= new WeakMap();
+    // A lease-local table sequence cannot prove identity across preview and execution.
+    const pages = globalThis.__workpalReadPages ??= new WeakMap();
     const edits = new WeakSet();
     const trackEdit = event => {
       if (!event.isTrusted || event.target === globalThis.__workpalAutomationGuard?.activating) return;
@@ -4140,11 +4237,29 @@ function createWorkbenchViews({
     let invalid = false;
     globalThis.__workpalAutomationGuard = {
       generation,
+      sentTurns: new Set(),
+      pagerId(node, signature) {
+        const old = turns.get(node);
+        if (old?.signature === signature) return old.id;
+        const id = crypto.randomUUID();
+        turns.set(node, { id, signature });
+        return id;
+      },
       fields: new Map(),
       edited(node) { return edits.has(node); },
-      tableId(node) {
-        if (!tables.has(node)) tables.set(node, ++tableSequence);
-        return tables.get(node);
+      pageId(node, layout) {
+        const previous = pages.get(node);
+        if (previous?.layout === layout && previous.identity === baseline) return previous.id;
+        const id = crypto.randomUUID();
+        pages.set(node, { id, layout, identity: baseline });
+        return id;
+      },
+      tableId(node, layout) {
+        const previous = tables.get(node);
+        if (previous && previous.layout === layout) return previous.id;
+        const id = ++tableSequence;
+        tables.set(node, { id, layout });
+        return id;
       },
       valid() {
         if (invalid) return false;
@@ -4161,7 +4276,7 @@ function createWorkbenchViews({
         document.removeEventListener('input', trackEdit, true);
       },
     };
-    return { ok: true };
+    return { ok: true, contextKey: globalThis.__workpalAutomationGuard.pageId(root, 'manual-checkpoint') };
   }
 
   const busy = { ok: false, status: 'tab_busy' };
@@ -4284,7 +4399,10 @@ function createWorkbenchViews({
       owner.documentKey = ensureAutomationDocumentKey(entry, contents, url);
       owner.pending = false;
       renewAutomation(tabId, entry, owner);
-      return { ok: true, credential: owner.credential, fieldProtocol: 1, documentKey: owner.documentKey };
+      return {
+        ok: true, credential: owner.credential, fieldProtocol: 1, documentKey: owner.documentKey,
+        contextKey: result.contextKey,
+      };
     } catch {
       owner.pending = false;
       await releaseAutomation(tabId, entry, owner);
@@ -4435,6 +4553,7 @@ function createWorkbenchViews({
     getCdpTargetId,
     acquireMcpTarget,
     getMcpTarget,
+    authenticationHandoff,
     beginAutomation,
     endAutomation,
     acquireLease,

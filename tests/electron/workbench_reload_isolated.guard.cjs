@@ -9,7 +9,7 @@ const TAIL_MS = 400;
 const CLOSE_MS = 750;
 const MAX_REQUESTS = 12;
 
-function createListProbe(port, signal, budgetMs = 8000) {
+function createListProbe(port, signal, budgetMs = 8000, observer = null) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid fixture port');
   const origin = 'http://127.0.0.1:' + port;
   const url = origin + '/list';
@@ -19,6 +19,7 @@ function createListProbe(port, signal, budgetMs = 8000) {
   const unregister = [];
   const ready = Promise.withResolvers();
   const result = Promise.withResolvers();
+  const action = Promise.withResolvers();
   const deadline = performance.now() + budgetMs;
   const watchdog = setTimeout(() => stop('timeout'), budgetMs);
   let phase = 'initial';
@@ -97,6 +98,7 @@ function createListProbe(port, signal, budgetMs = 8000) {
     if (phase === 'closing') return;
     phase = 'closing';
     ready.resolve(false);
+    action.resolve(null);
     clearTimeout(watchdog);
     clearTimeout(tail);
     closing = setTimeout(settle, CLOSE_MS);
@@ -208,7 +210,7 @@ function createListProbe(port, signal, budgetMs = 8000) {
     loaded = true;
     try {
       // Only the synthetic application has this fixed readout. Network admission never depends on it.
-      const data = await page.executeJavaScript('window.fixtureReady');
+      const data = observer ? await observer.loaded(loading) : await page.executeJavaScript('window.fixtureReady');
       if (phase !== loading) return;
       if (data?.version !== 1) return stop('document_identity');
       if (loading === 'initial') {
@@ -218,6 +220,16 @@ function createListProbe(port, signal, budgetMs = 8000) {
         return;
       }
       tail = setTimeout(() => {
+        if (observer) {
+          const hasList = Boolean(listRequest?.done);
+          if (!current() || generation !== 2 || observer.hasList() !== hasList) {
+            return stop('incomplete');
+          }
+          // Seal before handoff. Even a permitted GET is forbidden from now on.
+          phase = 'sealed';
+          action.resolve({ generation, dispatch, blocked, pending, hasList });
+          return;
+        }
         if (!current() || generation !== 2 || !listRequest?.done || !Array.isArray(data.rows) ||
             data.rows.length > 1 || data.rows.some(row => row !== 'fresh')) return stop('incomplete');
         rows = Object.freeze(data.rows);
@@ -283,26 +295,49 @@ function createListProbe(port, signal, budgetMs = 8000) {
       for (const event of ['did-navigate-in-page', 'did-fail-load', 'render-process-gone', 'will-prevent-unload']) {
         page.on(event, () => stop(event));
       }
+      let booting = !!observer;
       page.on('did-start-navigation', event => {
+        if (booting && event.url === 'about:blank') return;
         if (started || !event.isMainFrame || event.isSameDocument || event.url !== url) return stop('navigation');
         started = true;
       });
       page.on('did-navigate', (_event, target, status) => {
+        if (booting && target === 'about:blank') return;
         if (!started || !documentRequest || commits || target !== url || status !== 200) return stop('commit');
         commits++;
         generation++;
       });
-      page.on('did-finish-load', didLoad);
+      page.on('did-finish-load', () => {
+        if (!booting) return didLoad();
+        if (page.getURL() !== 'about:blank') stop('unexpected_bootstrap');
+      });
       page.once('destroyed', () => {
         if (phase !== 'closing') stop('destroyed');
         drain();
       });
-      page.loadURL(url).catch(() => stop('load_failed'));
+      const load = () => {
+        if (phase === 'initial') page.loadURL(url).catch(() => stop('load_failed'));
+      };
+      // Start a renderer before enabling the read-only debugger domains.
+      if (observer) page.loadURL('about:blank').then(() => {
+        booting = false;
+        return observer.attach(page);
+      }).then(load, () => stop('observer'));
+      else load();
     }
   } catch {
     stop('setup');
   }
-  return { ready: ready.promise, execute, result: result.promise };
+  return {
+    ready: ready.promise, execute, result: result.promise,
+    action: action.promise,
+    prepared: () => phase === 'prepared' && current(),
+    sealed: () => phase === 'sealed' && current(),
+    close() {
+      stop(phase === 'sealed' && current() ? undefined : 'unconfirmed');
+      return result.promise;
+    },
+  };
 }
 
 module.exports = { createListProbe };

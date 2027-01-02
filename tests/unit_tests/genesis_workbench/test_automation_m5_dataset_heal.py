@@ -224,16 +224,16 @@ async def test_m5_http_dataset_batch_extract_download_and_localized_heal_e2e(
                     "scope": scope_hash,
                     "name": "Excel批量新建证明申请",
                     "read_only": False,
-                    "version": 2,
+                    "version": 3,
                     "controls": {
                         "c_1_1": {"tag": "input", "role": "textbox", "labelText": "申请人姓名", "testId": "input-name"},
                         "c_1_2": {"tag": "input", "role": "textbox", "labelText": "事项名称", "testId": "input-item"},
                         "c_1_3": {"tag": "button", "role": "button", "accessibleName": "提交申请", "testId": "btn-submit-v1"},
                     },
                     "steps": [
-                        {"kind": "input", "frame": 1, "control": 1, "control_ref": "c_1_1"},
-                        {"kind": "input", "frame": 1, "control": 2, "control_ref": "c_1_2"},
-                        {"kind": "click", "frame": 1, "control": 3, "control_ref": "c_1_3"},
+                        {"kind": "input", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"},
+                        {"kind": "input", "frame": 1, "frame_origin": "main", "control": 2, "control_ref": "c_1_2"},
+                        {"kind": "click", "frame": 1, "frame_origin": "main", "control": 3, "control_ref": "c_1_3"},
                     ],
                     "gaps": [],
                 },
@@ -369,15 +369,15 @@ def test_convert_pause_to_click_and_single_step_execution(tmp_path: Path):
 
     ns = "c" * 64
     teaching = Teaching(
-        version=2,
+        version=3,
         page_path="/staging/proofApply",
         controls={
             "c_1_1": RecordedControlHint(tag="li", accessibleName="证明申请", stableClasses=["el-menu-item"]),
             "c_1_2": RecordedControlHint(tag="button", role="button", accessibleName="提交", testId="btn-submit-v2"),
         },
         steps=[
-            TeachingStep(kind="manual", frame=1, control=1, control_ref="c_1_1"),
-            TeachingStep(kind="manual", frame=1, control=2, control_ref="c_1_2"),
+            TeachingStep(kind="manual", frame=1, frame_origin="main", control=1, control_ref="c_1_1"),
+            TeachingStep(kind="manual", frame=1, frame_origin="main", control=2, control_ref="c_1_2"),
         ],
         gaps=[],
     )
@@ -460,12 +460,12 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
 
     ns = "ns_dropdown_pair"
     teaching = Teaching.model_validate({
-        "version": 2,
+        "version": 3,
         "page_path": "/staging/proofApply",
         "steps": [
-            {"kind": "click", "frame": 1, "control": 1, "control_ref": "c_1_1"},
-            {"kind": "click", "frame": 1, "control": 2, "control_ref": "c_1_2"},
-            {"kind": "click", "frame": 1, "control": 3, "control_ref": "c_1_3"},
+            {"kind": "click", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"},
+            {"kind": "click", "frame": 1, "frame_origin": "main", "control": 2, "control_ref": "c_1_2"},
+            {"kind": "click", "frame": 1, "frame_origin": "main", "control": 3, "control_ref": "c_1_3"},
         ],
         "controls": {
             "c_1_1": {
@@ -503,13 +503,12 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         app_id="app_cert",
     )
     steps = doc["revision"]["definition"]["steps"]
-    # Steps 1+2 (el-select trigger + dropdown option li) MUST merge into a single browser.select step
-    assert len(steps) == 2
-    assert steps[0]["op"] == "browser.select"
-    assert steps[0]["mode"] == "custom"
-    assert steps[0]["option_binding"] == {"source": "constant", "value": "公共场所卫生许可"}
-    assert "公共场所卫生许可" in doc["catalog"]["step_labels"][steps[0]["id"]]
-    assert [r for r in doc["catalog"]["review_items"] if r["code"] == "MANUAL_STEP"] == []
+    # Neighboring observations are insufficient to prove ownership or selection.
+    assert [step["op"] for step in steps] == ["human.pause", "human.pause", "browser.click"]
+    assert [item["code"] for item in doc["catalog"]["review_items"] if item["code"].startswith("recording_")] == [
+        "recording_option_review", "recording_option_review",
+    ]
+    assert "公共场所卫生许可" not in str(doc["catalog"])
 
     # insert_picked_click before step_1 inserts a fresh browser.click at index 0
     inserted = apply_automation_revision(
@@ -529,9 +528,9 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         ns,
     )
     ins_steps = inserted["revision"]["definition"]["steps"]
-    assert len(ins_steps) == 3
+    assert len(ins_steps) == 4
     assert ins_steps[0]["op"] == "browser.click"
-    assert ins_steps[1]["op"] == "browser.select"
+    assert ins_steps[1]["op"] == "human.pause"
 
     # delete_step removes the newly inserted step cleanly; deleting down to 0 is rejected
     after_del = apply_automation_revision(
@@ -546,7 +545,15 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         ),
         ns,
     )
-    assert len(after_del["revision"]["definition"]["steps"]) == 2
+    assert len(after_del["revision"]["definition"]["steps"]) == 3
+    after_del = apply_automation_revision(
+        after_del,
+        AutomationRevisionRequest(
+            app_id="app_cert", agent_id="default-general", mode="guided_auto",
+            expected_edit_version="0" * 64, action="delete_step", payload={"step_id": "step_1"},
+        ),
+        ns,
+    )
     after_del2 = apply_automation_revision(
         after_del,
         AutomationRevisionRequest(
@@ -575,18 +582,19 @@ def test_custom_dropdown_pairing_insert_picked_click_delete_step_and_mask_cleanu
         )
     assert "cannot_delete_last_step" in str(last_exc.value)
 
-    # A field step cannot bypass the run's local-effect check and dependency context.
+    from jiuwenswarm.genesis_workbench.flow_contract import FlowError
+
+    # Unresolved selections cannot be bypassed by stepping into a leaf.
     drv = FormAndHealDriver()
     runner = UnifiedAutomationRunner(driver=drv, run_store=RunStateStore(tmp_path / "runs_mask"), sleep_fn=lambda _: None)
-    step_res = runner.execute_single_step(
-        document=after_del2,
-        namespace=ns,
-        tab_id="tab_cert",
-        step_id=after_del2["revision"]["definition"]["steps"][0]["id"],
-        expected_origin="https://cert.local",
-    )
-    assert step_res["status"] == "failed"
-    assert step_res["stop_reason"] == "FIELD_CONTEXT_MISSING"
+    with pytest.raises(FlowError, match="recording_review_required"):
+        runner.execute_single_step(
+            document=after_del2,
+            namespace=ns,
+            tab_id="tab_cert",
+            step_id=after_del2["revision"]["definition"]["steps"][0]["id"],
+            expected_origin="https://cert.local",
+        )
     assert drv.mask_events == []
 
 
@@ -632,9 +640,9 @@ async def test_m5_http_independent_readonly_extract_export_and_localized_heal(
         note = (await client.post(
             "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
             json={
-                **ctx, "scope": scope_hash, "name": "独立详情抽取", "read_only": False, "version": 2,
+                **ctx, "scope": scope_hash, "name": "独立详情抽取", "read_only": False, "version": 3,
                 "controls": {"c_1_1": {"tag": "span", "accessibleName": "回执号", "testId": "rcpt"}},
-                "steps": [{"kind": "manual", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                "steps": [{"kind": "manual", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"}],
                 "gaps": [],
             },
         )).json()
@@ -678,9 +686,9 @@ async def test_m5_http_independent_readonly_extract_export_and_localized_heal(
         heal_note = (await client.post(
             "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
             json={
-                **ctx, "scope": scope_hash, "name": "自愈定位流程", "read_only": False, "version": 2,
+                **ctx, "scope": scope_hash, "name": "自愈定位流程", "read_only": False, "version": 3,
                 "controls": {"c_1_1": {"tag": "button", "role": "button", "accessibleName": "提交申请", "testId": "btn-submit-v1"}},
-                "steps": [{"kind": "click", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                "steps": [{"kind": "click", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"}],
                 "gaps": [],
             },
         )).json()
@@ -744,9 +752,9 @@ async def test_m5_http_independent_readonly_extract_export_and_localized_heal(
     _, base_dl = compile_teaching_note(
         name="独立下载测试",
         teaching=Teaching(
-            version=2, page_path="/dl",
+            version=3, page_path="/dl",
             controls={"c_1_1": RecordedControlHint(tag="span", accessibleName="占位", testId="p")},
-            steps=[TeachingStep(kind="manual", frame=1, control=1, control_ref="c_1_1")],
+            steps=[TeachingStep(kind="manual", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
             gaps=[],
         ),
         source_draft_id="wbd_" + "9" * 64, namespace=ns_dl, app_id="app_cert",

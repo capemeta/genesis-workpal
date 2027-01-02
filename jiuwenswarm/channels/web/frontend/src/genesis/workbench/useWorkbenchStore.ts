@@ -20,10 +20,10 @@ import {
   isImageFilename,
   isPdfFilename,
   parseWorkbenchFieldClarification,
-  mergeCollectionCoverage,
   parseWorkbenchTurnRecovery,
   shouldAppendRecoveryExtraHint,
 } from './workbenchUxHelpers';
+import { CollectionStream } from './collectionPresentation';
 import type {
   ElectronWorkbenchAutomationInterrupt,
   ElectronWorkbenchCapturedApiSummary,
@@ -105,6 +105,7 @@ import {
 
 type RuntimeDelivery = Pick<WorkbenchAssistantMessage, 'artifacts' | 'analysisCharts' | 'excelArtifact' | 'screenshots' | 'runtimeRun' | 'collections' | 'flowProposals'>;
 type RuntimeStream = {
+  cancellationRequested?: boolean;
   controller: AbortController;
   wbSessionId: string;
   turnId?: string;
@@ -141,7 +142,7 @@ function sanitizeMessageForPersistence(
     fillPlanGuard: _fillGuard,
     clarification: _clarification,
     ...rest
-  } = message;
+  } = stripCollectionView(message);
   return rest;
 }
 const RUNTIME_SESSION_STORAGE_PREFIX = 'workpal.workbench.last-session.';
@@ -330,6 +331,34 @@ function fetchAppHistoryList(
 function generateWorkbenchTabId(): string {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   return 'tab_' + id;
+}
+
+const recentSandboxTabs = new Set<string>();
+
+export function sandboxTabSnapshot(
+  tabs: WorkbenchOpenTab[],
+  active: string | null,
+  referenced: readonly string[],
+  recent: readonly string[],
+) {
+  const sandbox = tabs.filter((tab) => tab.authStatus === 'sandbox');
+  const valid = sandbox.filter((tab) => /^tab_[a-f0-9]{32}$/.test(tab.tabId));
+  const byId = new Map(valid.map((tab) => [tab.tabId, tab]));
+  const order = new Set([active, ...referenced, ...recent, ...byId.keys()]);
+  const selected: WorkbenchOpenTab[] = [];
+  for (const id of order) {
+    const tab = id && byId.get(id);
+    if (tab) selected.push(tab);
+    if (selected.length === 8) break;
+  }
+  return {
+    open_sandbox_tabs: selected.map((tab) => ({
+      tab_id: tab.tabId,
+      title: (tab.title || tab.url || tab.tabId).slice(0, 120),
+      ...(tab.url ? { url: tab.url } : {}),
+    })),
+    open_sandbox_tabs_complete: selected.length === sandbox.length && selected.every((tab) => Boolean(tab.url)),
+  };
 }
 
 function historyAppId(openTabs: WorkbenchOpenTab[], tabId: string): string {
@@ -734,7 +763,8 @@ interface WorkbenchStoreState {
   abortTabAutomation: (tabId: string) => void;
   resolveTabApproval: (
     tabId: string,
-    decision: 'manual_done' | 'approve_once' | 'abort',
+    decision: 'manual_done' | 'approve_once' | 'abort' | 'verify',
+    expectedApprovalId?: string,
   ) => Promise<void>;
   handleAutomationInterrupt: (payload: ElectronWorkbenchAutomationInterrupt) => void;
   applyFillPlanToTab: (
@@ -902,12 +932,24 @@ function bindElectronListener(
   electronListenerBound = true;
 }
 
+function stripCollectionView(message: WorkbenchAssistantMessage): WorkbenchAssistantMessage {
+  const { collectionView: _view, recovered_dataset_id: _link, ...rest } =
+    message as WorkbenchAssistantMessage & { recovered_dataset_id?: unknown };
+  if (Array.isArray(rest.collections)) {
+    rest.collections = rest.collections.filter((card) => card?.coverage)
+      .map(({ dataset_id, name, coverage }) => ({ dataset_id, name, coverage }));
+  }
+  return rest;
+}
+
 export function reconcileLoadedSessionClarification(
   messages: WorkbenchAssistantMessage[],
   pendingClarification: unknown,
   options: { isHistoryPreview: boolean },
 ): WorkbenchAssistantMessage[] {
-  const stripped: WorkbenchAssistantMessage[] = messages.map(({ clarification: _stale, ...rest }) => rest);
+  const stripped: WorkbenchAssistantMessage[] = messages.map(({ clarification: _stale, ...rest }) =>
+    options.isHistoryPreview || rest.historyVerification ? stripCollectionView(rest) : rest,
+  );
   if (options.isHistoryPreview) return stripped;
   const parsed = parseWorkbenchFieldClarification(pendingClarification);
   if (!parsed) return stripped;
@@ -936,7 +978,7 @@ export function prepareContinuedHistoryMessages(
       clarification: _clarification,
       runtimeRun: _run,
       ...rest
-    } = msg;
+    } = stripCollectionView(msg);
     const artifacts = rest.artifacts?.map((art) =>
       art.historyArtifactRef
         ? { ...art, receiptSessionId: art.receiptSessionId || sourceSessionId }
@@ -3370,7 +3412,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                   [tabId]: saved.messages.map((message) => {
                     const original = messages.find((item) => item.id === message.id);
                     return {
-                      ...message,
+                      ...stripCollectionView(message),
+                      collectionView: original?.collectionView,
                       taskPlan: original?.taskPlan,
                       verifiedInput: original?.verifiedInput,
                       verificationCandidate: original?.verificationCandidate,
@@ -3805,7 +3848,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const streamShots: WorkbenchScreenshotDeliverable[] = [];
     const streamCharts = new Map<string, NonNullable<WorkbenchAssistantMessage['pageTrend']>>();
     let runtimeRun: WorkbenchAssistantMessage['runtimeRun'];
-    const collections: NonNullable<WorkbenchAssistantMessage['collections']> = [];
+    const collectionStream = new CollectionStream();
+    const collections = collectionStream.cards;
+    let ownsTerminal = false;
     const flowProposals: NonNullable<WorkbenchAssistantMessage['flowProposals']> = [];
     streamEntry.getDelivery = () => ({
       excelArtifact: streamExcel,
@@ -3818,6 +3863,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     });
 
     const turnSelectionGen = get().selectionGenerationByTab[tabId] || 0;
+    const ownsStream = () => activeRuntimeStreams.get(tabId) === streamEntry && !controller.signal.aborted &&
+      (get().selectionGenerationByTab[tabId] || 0) === turnSelectionGen;
 
     try {
       const currentTab = get().openTabs.find((tab) => tab.tabId === tabId);
@@ -3840,13 +3887,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       };
       const digest = options?.taskContract ? await contractDigest(options.taskContract) : undefined;
       const binding = await bindWorkbenchExecution(context, controller.signal);
-      if (
-        activeRuntimeStreams.get(tabId) !== streamEntry ||
-        controller.signal.aborted ||
-        (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen
-      ) {
-        return;
-      }
+      if (!ownsStream()) return;
       runtimeSessionByTab.set(tabId, {
         agentId,
         sessionId: wbSessionId,
@@ -3864,17 +3905,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           title: (t.title || t.appId).slice(0, 120),
           ...(t.url ? { url: t.url } : {}),
         }));
-      const openSandboxTabsPayload = get()
-        .openTabs
-        .filter((t) => t.authStatus === 'sandbox' && Boolean(t.tabId))
-        .sort((a, b) => Number(refIds.includes(b.tabId)) - Number(refIds.includes(a.tabId)))
-        .slice(0, 8)
-        .map((t) => ({
-          tab_id: t.tabId,
-          title: (t.title || t.url || t.tabId).slice(0, 120),
-          ...(t.url ? { url: t.url } : {}),
-        }));
-      const currentActiveTabId = get().activeTabId;
+      const { activeTabId: currentActiveTabId, openTabs } = get();
+      const sandboxSnapshot = sandboxTabSnapshot(openTabs, currentActiveTabId, refIds, [...recentSandboxTabs].reverse());
       const activeTabIdPayload =
         typeof currentActiveTabId === 'string' && /^tab_[a-f0-9]{32}$/.test(currentActiveTabId)
           ? currentActiveTabId
@@ -3904,21 +3936,14 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           referenced_tabs: referencedTabs,
           mentioned_apps: mentionedApps,
           ...(openTabsPayload.length > 0 ? { open_tabs: openTabsPayload } : {}),
-          ...(openSandboxTabsPayload.length > 0 ? { open_sandbox_tabs: openSandboxTabsPayload } : {}),
+          ...sandboxSnapshot,
           ...(activeTabIdPayload ? { active_tab_id: activeTabIdPayload } : {}),
           attachments,
         },
         (frame) => {
-          if (
-            controller.signal.aborted ||
-            streamDone ||
-            streamError ||
-            (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen
-          ) {
-            return;
-          }
+          if (!ownsStream() || streamDone || streamError) return;
           if (frame.event === 'turn.started') {
-            if (streamEntry.turnId) {
+            if (streamEntry.turnId || (frame.data.wb_session_id !== undefined && frame.data.wb_session_id !== wbSessionId)) {
               streamError = i18n.t('workbenchVerification.unmet');
               return;
             }
@@ -4036,25 +4061,12 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               streamError = i18n.t('workbenchPlan.draftInvalid');
             }
           } else if (frame.event === 'ui.collection') {
-            const coverage = frame.data.coverage as NonNullable<WorkbenchAssistantMessage['collections']>[number]['coverage'];
-            if (coverage && ['complete', 'partial', 'unknown'].includes(coverage.status)) {
-              const incomingId = typeof frame.data.dataset_id === 'string' ? frame.data.dataset_id : undefined;
-              const existingIdx = incomingId ? collections.findIndex((item) => item.dataset_id === incomingId) : -1;
-              if (existingIdx >= 0) {
-                const existing = collections[existingIdx];
-                collections.splice(existingIdx, 1, {
-                  ...existing,
-                  coverage: mergeCollectionCoverage(existing.coverage, coverage),
-                  ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
-                });
-              } else {
-                collections.push({
-                  coverage,
-                  ...(incomingId ? { dataset_id: incomingId } : {}),
-                  ...(typeof frame.data.name === 'string' ? { name: frame.data.name } : {}),
-                });
-                if (collections.length > 12) collections.shift();
-              }
+            if (streamEntry.turnId &&
+                (frame.data.turn_request_id === undefined || frame.data.turn_request_id === userMsg.id) &&
+                (frame.data.turn_id === undefined || frame.data.turn_id === streamEntry.turnId) &&
+                (frame.data.wb_session_id === undefined || frame.data.wb_session_id === wbSessionId) &&
+                (frame.data.request_id === undefined || frame.data.request_id === userMsg.id)) {
+              collectionStream.accept(frame.data);
             }
           } else if (frame.event === 'ui.flow_proposal') {
             const p = frame.data as unknown as NonNullable<WorkbenchAssistantMessage['flowProposals']>[number];
@@ -4691,8 +4703,27 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                 controller.signal.removeEventListener('abort', abortOpen);
               }
             })().catch(() => {});
+          } else if (frame.event === 'handoff.checking' || frame.event === 'handoff.verified') {
+            set((state) => {
+              const run = state.automationRunByTab[tabId];
+              const pending = run?.pendingApproval;
+              if (!pending?.handoff || run.status === 'stopping' || streamEntry.cancellationRequested ||
+                  pending.runtimeSessionId !== frame.data.wb_session_id || pending.runtimeTurnId !== frame.data.turn_id ||
+                  pending.runtimeApprovalId !== frame.data.approval_id) return state;
+              const verified = frame.event === 'handoff.verified';
+              return { automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+                ...run,
+                status: verified ? 'running' : 'waiting_approval',
+                phase: verified ? 'inspecting' : 'waiting_approval',
+                currentLabel: i18n.t(verified ? 'workbenchHandoff.verified' : 'workbenchHandoff.checking'),
+                pendingApproval: verified ? null : {
+                  ...pending, handoff: { ...pending.handoff, checking: true, uncertain: false },
+                },
+              } } };
+            });
           } else if (frame.event === 'approval.required') {
             streamStarted = true;
+            if (streamEntry.cancellationRequested) return;
             const approvalId = String(frame.data.approval_id || '');
             const label = String(frame.data.label || '高危操作');
             const reason = String(frame.data.reason || '命中高危提交护栏，请人工确认');
@@ -4706,12 +4737,23 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               typeof frame.data.page_url === 'string' && frame.data.page_url.trim()
                 ? frame.data.page_url.trim()
                 : (targetTabObj?.url || pageSnapshot?.url || '');
-            if (
-              actionType === 'human_handoff'
-              && targetTabForApproval !== get().activeTabId
-              && get().openTabs.some((item) => item.tabId === targetTabForApproval)
-            ) {
-              get().setActiveTabId(targetTabForApproval);
+            const isHandoff = frame.data.kind === 'auth_handoff';
+            const reasonCode = frame.data.reason_code;
+            const availability = frame.data.availability;
+            const expiresAt = frame.data.expires_at_ms;
+            if (!approvalId || frame.data.wb_session_id !== wbSessionId || frame.data.turn_id !== streamEntry.turnId ||
+                (isHandoff ? actionType !== 'human_handoff' || !targetTabObj || !Number.isSafeInteger(expiresAt) ||
+                  !['sign_in', 'verification', 'still_blocked', 'not_ready'].includes(String(reasonCode)) ||
+                  (availability !== 'visible' && availability !== 'switchable')
+                : actionType === 'human_handoff' || (frame.data.kind !== 'external_open' &&
+                  frame.data.kind !== 'skill_checkpoint'))) {
+              get().abortTabAutomation(tabId);
+              return;
+            }
+            if (isHandoff) {
+              if (get().automationRunByTab[tabId]?.pendingApproval?.runtimeApprovalId === approvalId) return;
+              get().exitFocusModeIfActive();
+              get().setAiDrawerOpen(true);
             }
             set((state) => {
               const cur = state.automationRunByTab[tabId];
@@ -4726,16 +4768,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
                     hasPageActivity: true,
                     activeTargetTabId: targetTabForApproval,
                     currentLabel:
-                      actionType === 'human_handoff'
-                        ? `等待人工协助：${label}`
+                      isHandoff
+                        ? i18n.t('workbenchHandoff.title')
                         : `等待人工确认：${label}`,
                     pendingApproval: {
                       tabId,
                       targetTabId: targetTabForApproval,
                       action: { type: actionType, label, high_risk: actionType !== 'human_handoff', reason },
-                      targetText: label,
-                      pageUrl: approvalPageUrl,
-                      reason,
+                      targetText: isHandoff ? i18n.t('workbenchHandoff.title') : label,
+                      pageUrl: isHandoff ? '' : approvalPageUrl,
+                      ...(isHandoff ? { handoff: {
+                        reason: reasonCode as 'sign_in' | 'verification' | 'still_blocked' | 'not_ready',
+                        availability: availability as 'visible' | 'switchable',
+                        expiresAt: Number(expiresAt), checking: false,
+                      } } : {}),
+                      reason: isHandoff ? '' : reason,
                       runtimeApprovalId: approvalId,
                       runtimeTurnId: String(frame.data.turn_id || streamEntry.turnId || ''),
                       runtimeSessionId: String(frame.data.wb_session_id || wbSessionId),
@@ -4750,7 +4797,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
               streamError = i18n.t('workbenchPlan.draftInvalid');
               return;
             }
-            const sameTurn = frame.data.turn_id === streamEntry.turnId && frame.data.wb_session_id === wbSessionId &&
+            const sameTurn = frame.data.discard_summary !== true && !!streamEntry.turnId &&
+              frame.data.turn_id === streamEntry.turnId && frame.data.wb_session_id === wbSessionId &&
               frame.data.artifact_count === artifactCount && !streamTimeline.some((span) => span.kind !== 'stage' && span.status === 'running');
             const receipt = frame.data.verification;
             const bound = sameTurn && receipt && typeof receipt === 'object' && 'request_id' in receipt &&
@@ -4855,19 +4903,21 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         streamError = err instanceof Error ? err.message : '应用中心协同执行中断';
       }
     } finally {
-      if (taskPlan && await contractDigest([taskPlan.original, taskPlan.intent]).catch(() => '') !== taskPlan.intent_digest) {
+      const planToCheck = options?.taskPlan ?? taskPlan;
+      if (planToCheck && await contractDigest([planToCheck.original, planToCheck.intent]).catch(() => '') !== planToCheck.intent_digest) {
         taskPlan = undefined;
         pendingReview = false;
         receiptCheck = Promise.resolve(false);
       }
-      if (receiptCheck && !(await receiptCheck)) {
+      if (receiptCheck && (!(await receiptCheck) || streamEntry.cancellationRequested)) {
         verdict = undefined;
         streamedText = '';
         incompleteNotice = i18n.t('workbenchVerification.unmet');
       }
-      if (activeRuntimeStreams.get(tabId)?.controller === controller) activeRuntimeStreams.delete(tabId);
+      ownsTerminal = ownsStream();
+      if (activeRuntimeStreams.get(tabId) === streamEntry) activeRuntimeStreams.delete(tabId);
     }
-    if (controller.signal.aborted || (get().selectionGenerationByTab[tabId] || 0) !== turnSelectionGen) return;
+    if (!ownsTerminal) return;
     const sessionUnavailable = !streamStarted && [
       'WORKBENCH_SESSION_UNAVAILABLE', 'WORKBENCH_SESSION_NOT_FOUND', 'WORKBENCH_SESSION_TARGET_CHANGED',
       'WORKBENCH_SESSION_INSTANCE_CHANGED', 'WORKBENCH_PERMISSION_CHANGED', 'WORKBENCH_LEGACY_SESSION',
@@ -4946,6 +4996,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       ...(openedTabsInTurn.length > 0 ? { openedTabs: openedTabsInTurn } : {}),
       canCompileSkill: terminalNotice ? false : canCompileSkill,
       ...streamEntry.getDelivery(),
+      collectionView: !terminalNotice && receiptCheck && verdict?.collections && collections.length
+        ? collectionStream.finish(verdict.collections) : undefined,
     };
     const { aiDrawerOpen, aiDrawerPeek, aiDrawerYieldedForRun, activeTabId } = get();
     const activeTabObj = get().openTabs.find((item) => item.tabId === activeTabId);
@@ -5036,14 +5088,25 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (!run || !stream || run.status === 'stopping') return;
 
     if (stream.turnId) {
+      stream.cancellationRequested = true;
       set((state) => ({
         automationRunByTab: {
           ...state.automationRunByTab,
           [tabId]: { ...run, status: 'stopping', currentLabel: '正在中止应用中心执行…' },
         },
       }));
-      void cancelWorkbenchRuntimeTurnApi(stream.wbSessionId, stream.turnId).catch((err) => {
+      void cancelWorkbenchRuntimeTurnApi(stream.wbSessionId, stream.turnId).then((result) => {
+        if (!result.cancelled) throw new Error(i18n.t('workbenchHandoff.uncertain'));
+      }).catch((err) => {
         if (activeRuntimeStreams.get(tabId) !== stream) return;
+        if (run.pendingApproval?.handoff) {
+          const card = run.pendingApproval;
+          set((state) => ({ automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+            ...run, pendingApproval: { ...card, handoff: { ...card.handoff!, stoppingUnconfirmed: true } },
+          } } }));
+          return;
+        }
+        stream.cancellationRequested = false;
         set((state) => ({
           automationRunByTab: { ...state.automationRunByTab, [tabId]: run },
         }));
@@ -5098,9 +5161,24 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (owner) get().abortTabAutomation(owner[0]);
   },
 
-  resolveTabApproval: async (tabId, decision) => {
+  resolveTabApproval: async (tabId, decision, expectedApprovalId) => {
     const pending = get().automationRunByTab[tabId]?.pendingApproval;
     if (!pending?.runtimeApprovalId || !pending.runtimeSessionId || !pending.runtimeTurnId) return;
+    const current = get().automationRunByTab[tabId];
+    if (pending.submitting || (expectedApprovalId && pending.runtimeApprovalId !== expectedApprovalId)) return;
+    if (current.status !== 'waiting_approval' || Boolean(pending.handoff) !== (decision === 'verify')) return;
+    if (pending.action?.type === 'open_external_tab' && decision === 'manual_done') return;
+    const submitting = { ...pending, submitting: true };
+    if (pending.handoff) {
+      if (pending.handoff.checking || pending.handoff.stoppingUnconfirmed) return;
+      set((state) => ({ automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+        ...current, pendingApproval: { ...pending, handoff: { ...pending.handoff!, checking: true } },
+      } } }));
+    } else {
+      set((state) => ({ automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+        ...current, pendingApproval: submitting,
+      } } }));
+    }
     try {
       await submitWorkbenchRuntimeApprovalApi({
         wb_session_id: pending.runtimeSessionId,
@@ -5109,15 +5187,32 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         decision,
       });
     } catch (err) {
+      if (pending.handoff) {
+        set((state) => {
+          const run = state.automationRunByTab[tabId];
+          const card = run?.pendingApproval;
+          if (!card?.handoff || card.runtimeApprovalId !== pending.runtimeApprovalId ||
+              card.runtimeTurnId !== pending.runtimeTurnId || run.status === 'stopping') return state;
+          return { automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+            ...run, pendingApproval: { ...card, handoff: { ...card.handoff, uncertain: true } },
+          } } };
+        });
+        return;
+      }
+      const run = get().automationRunByTab[tabId];
+      if (run?.pendingApproval !== submitting || run.status !== 'waiting_approval') return;
+      set((state) => ({ automationRunByTab: { ...state.automationRunByTab, [tabId]: {
+        ...run, pendingApproval: pending,
+      } } }));
       toast.open({
-        content: err instanceof Error ? err.message : '提交高危审批决定失败',
+        content: err instanceof Error ? err.message : i18n.t('workbenchReview.approval.failed'),
         variant: 'error',
       });
       return;
     }
     set((state) => {
       const run = state.automationRunByTab[tabId];
-      if (run?.pendingApproval !== pending || run.status === 'stopping') return state;
+      if (pending.handoff || run?.pendingApproval !== submitting || run.status === 'stopping') return state;
       return {
         automationRunByTab: {
           ...state.automationRunByTab,
@@ -5125,7 +5220,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
             ...run,
             status: 'running',
             phase: 'acting',
-            currentLabel: decision === 'abort' ? '已拒绝本次操作' : '已提交审批，继续协同执行…',
+            currentLabel: i18n.t(decision === 'abort' ? 'workbenchReview.approval.rejected' : 'workbenchReview.approval.submitted'),
             pendingApproval: null,
           },
         },
@@ -5638,7 +5733,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 // An abandoned reservation must not block other tabs indefinitely.
 let reservation: string | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
-useWorkbenchStore.subscribe(state => {
+useWorkbenchStore.subscribe((state, previous) => {
+  if (state.openTabs !== previous.openTabs || state.activeTabId !== previous.activeTabId) {
+    const live = new Set(state.openTabs.filter((tab) => tab.authStatus === 'sandbox').map((tab) => tab.tabId));
+    for (const id of recentSandboxTabs) if (!live.has(id)) recentSandboxTabs.delete(id);
+    if (state.activeTabId && live.has(state.activeTabId)) {
+      recentSandboxTabs.delete(state.activeTabId);
+      recentSandboxTabs.add(state.activeTabId);
+    }
+  }
   const first = state.desktopQueue[0];
   const next = first && !desktopOccupied(state, first) && !state.analyzingByTab[first] ? first : undefined;
   if (next === reservation) return;

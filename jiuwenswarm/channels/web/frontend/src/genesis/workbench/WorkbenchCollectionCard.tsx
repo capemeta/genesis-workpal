@@ -5,6 +5,7 @@ import type { WorkbenchAssistantMessage } from './types';
 interface Props {
   item: NonNullable<WorkbenchAssistantMessage['collections']>[number];
   history: boolean;
+  recovered?: boolean;
   t: TFunction;
   onPage?: () => void;
   onDraft?: (text: string) => void;
@@ -94,6 +95,7 @@ export function isCollectionItemCleanObserved(
 export function WorkbenchCollectionCard({
   item,
   history,
+  recovered = false,
   t,
   onDraft,
   onPage,
@@ -102,6 +104,7 @@ export function WorkbenchCollectionCard({
   diagCopyAction,
 }: Props) {
   const { name, coverage: c } = item;
+  const replaced = !history && recovered;
   const issues = Array.isArray(c.issues) ? c.issues.filter((v) => typeof v === 'string').slice(0, 12) : [];
   const reasons = [...new Set([c.reason || '', ...issues].filter((code) => /^[A-Z][A-Z_0-9]{0,63}$/.test(code)))];
   const countsAgree = Number.isSafeInteger(c.captured_rows) && (c.captured_rows ?? -1) >= 0 &&
@@ -146,7 +149,7 @@ export function WorkbenchCollectionCard({
   const retryId = item.dataset_id && /^ds_[a-f0-9]{32}$/.test(item.dataset_id) && c.scope_digest &&
     ['COLLECTION_INTERRUPTED', 'COLLECTION_TIMEOUT'].includes(c.reason || '') ? item.dataset_id : undefined;
   const draft = fieldsLost && complete ? 'compare' : action;
-  const canDraft = !history && !denied && !observed && c.reason !== 'CALCULATION_UNVERIFIED' &&
+  const canDraft = !history && !replaced && !denied && !observed && c.reason !== 'CALCULATION_UNVERIFIED' &&
     (!complete || fieldsLost) && onDraft &&
     ['retry', 'split', 'compare', 'export', 'file'].includes(draft);
   const describe = (code: string) => t(`workbenchCollection.reason.${code}`, {
@@ -169,12 +172,12 @@ export function WorkbenchCollectionCard({
     return dim.dict_translated ? t('workbenchCollection.provenanceWithDict', { base }) : base;
   };
   const tone = high ? 'high' : complete || observed ? 'complete' : history ? 'neutral' : 'caution';
-  const hasActions = Boolean(canDraft || (!history && (denied || action === 'manual') && onPage));
+  const hasActions = !replaced && Boolean(canDraft || (!history && (denied || action === 'manual') && onPage));
 
   return (
     <div
       className={`gwb-ai-risk-card gwb-collection-card gwb-collection-card--${tone}${high ? ' gwb-ai-risk-card--high' : complete || observed ? ' gwb-ai-risk-card--low' : ''}`}
-      role={high ? 'alert' : 'status'}
+      role={history || replaced ? undefined : high ? 'alert' : 'status'}
     >
       <div className="gwb-collection-card__head">
         <div className="gwb-collection-card__title-wrap">
@@ -182,6 +185,11 @@ export function WorkbenchCollectionCard({
           <strong className={`gwb-collection-card__badge gwb-collection-card__badge--${tone}`}>
             {t(`workbenchCollection.${title}`)}
           </strong>
+          {replaced && (
+            <span className="gwb-collection-card__note" data-testid="genesis-collection-recovered">
+              {t('workbenchCollection.recovered')}
+            </span>
+          )}
         </div>
         {headerAction ? <div className="gwb-collection-card__head-action">{headerAction}</div> : null}
       </div>
@@ -243,7 +251,7 @@ export function WorkbenchCollectionCard({
             {t('workbenchCollection.recordPosition', { page: issue.page, position: issue.position })}
           </div>
         )}
-        {!history && fieldsLost && !observed && c.fields && (
+        {!history && fieldsLost && c.fields && (
           <div className="gwb-collection-card__note">{t('workbenchCollection.fieldDetail', {
             observed: c.fields.observed_fields, removed: c.fields.removed_fields,
             masked: c.fields.masked_fields, missing: c.fields.missing_fields,

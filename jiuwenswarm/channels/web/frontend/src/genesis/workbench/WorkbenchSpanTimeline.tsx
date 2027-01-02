@@ -705,7 +705,7 @@ export function LiveSpanTimelineCard({
         </div>
       ) : null}
 
-      {run.status === 'waiting_approval' && run.pendingApproval ? (
+      {run.status === 'waiting_approval' && run.pendingApproval && !run.pendingApproval.handoff ? (
         <WorkbenchApprovalCard
           approval={run.pendingApproval}
           tabUrl={tabUrl}

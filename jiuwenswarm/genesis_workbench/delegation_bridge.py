@@ -440,6 +440,7 @@ class TurnDelegationCoordinator:
             allowed: set[str],
         ) -> TabDelegateRawOutput:
             nav_start_seq = 0
+            nav_meta_d: dict[str, Any] = {}
             guidance = build_specialist_guidance(req)
 
             # 1. Guided navigation with real NavTokenStore issuance for chooseMenu/confirmMenu (P0-2)
@@ -550,8 +551,10 @@ class TurnDelegationCoordinator:
             ):
                 ms_ctx = d.build_multi_source_ctx()
                 prof, tbls, tab_api_choices = await probe_single_tab(
-                    ms_ctx, req.tab_id, since_seq=nav_start_seq,
+                    ms_ctx, req.tab_id, since_seq=nav_start_seq, nav_meta=nav_meta_d,
                 )
+                if not prof or (not tbls and not tab_api_choices):
+                    return TabDelegateRawOutput(status="failed", steps_used=max(1, proxy.steps_used))
                 allow_all = bool(req.exec_mode == "guided_auto" and "fetch_paginated" in req.hub_permissions)
                 pseudo_plan = TabReadPlan(
                     alias=req.resolution.app_id,
@@ -599,6 +602,8 @@ class TurnDelegationCoordinator:
                     )
                     captured_ids.append(cap_res["dataset_id"])
                     summary_parts.append(f"已通过专用助理「{req.resolution.assistant_name}」完成数据采集")
+            if "dataset" in req.expected_outputs and not captured_ids:
+                return TabDelegateRawOutput(status="failed", steps_used=max(1, proxy.steps_used))
             if inspected_tab:
                 summary_parts.append("已完成目标表单只读探测")
             if loop_summary:

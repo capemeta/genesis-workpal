@@ -24,7 +24,6 @@ from jiuwenswarm.genesis_workbench.live_source_hydration import (
     has_target_business_api,
     hydrate_page_tap_api_sources,
     recover_current_page_cdp_apis,
-    safe_reload_current_page,
 )
 from jiuwenswarm.genesis_workbench.navigation.engine import NavigationEngine
 from jiuwenswarm.genesis_workbench.navigation.models import Candidate, ScanResult
@@ -226,15 +225,18 @@ class _FakeNavPrimitives:
         return {
             "ok": False,
             "error": "NAVIGATION_NO_EFFECT",
+            "action_id": "fixture-action",
             "url": f"{ORIGIN}/staging/proofApply",
             "effect": {"url_changed": False, "doc_replaced": False, "new_list_api_count": 0},
         }
 
-    async def verify(self, expected: dict[str, Any]) -> dict[str, Any]:
+    async def verify(self, expected: dict[str, Any], *, action_id: str) -> dict[str, Any]:
+        assert action_id == "fixture-action"
         self.verify_calls += 1
         return {
             "url": f"{ORIGIN}/staging/proofApply",
             "signals": self._signals,
+            "already_on_target": True,
             "contradictions": self._contradictions,
         }
 
@@ -315,7 +317,7 @@ def test_recover_current_page_cdp_apis_reuses_warm_cdp_without_reload() -> None:
         read_registered_browser=fake_read,
         browser_read_lock=asyncio.Lock(),
     )
-    _prof, _raw, tbls, choices, reloaded, unsafe = asyncio.run(
+    _prof, _raw, tbls, choices, recovery = asyncio.run(
         recover_current_page_cdp_apis(
             collector,
             context_tab_id=TAB_ID,
@@ -327,8 +329,7 @@ def test_recover_current_page_cdp_apis_reuses_warm_cdp_without_reload() -> None:
             merge_alignments=lambda a, _b: a,
         )
     )
-    assert reloaded is False
-    assert unsafe is False
+    assert recovery is None
     assert len(tbls) == 1
     assert [c["reqId"] for c in choices] == ["req_cdp_7"]
     assert all(name != "workbench_reload_current_page" for name, _ in calls)
@@ -358,7 +359,7 @@ def _protected_collector(read, *, secondary=False):
 
 
 @pytest.mark.parametrize("protected", [False, True])
-def test_recover_current_page_cdp_apis_requires_host_operation(protected: bool) -> None:
+def test_legacy_callback_cannot_authorize_recovery(protected: bool) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
     reloaded_flag = {"done": False}
 
@@ -390,7 +391,7 @@ def test_recover_current_page_cdp_apis_requires_host_operation(protected: bool) 
     collector = _protected_collector(fake_read)
     if not protected:
         collector.protected_reload = None
-    _prof, _raw, _tbls, choices, reloaded, unsafe = asyncio.run(
+    _prof, _raw, _tbls, choices, recovery = asyncio.run(
         recover_current_page_cdp_apis(
             collector,
             context_tab_id=TAB_ID,
@@ -400,77 +401,21 @@ def test_recover_current_page_cdp_apis_requires_host_operation(protected: bool) 
             trial_requested=False,
             allow_reload=True,
             merge_alignments=lambda a, _b: a,
-            settle_interval_s=0.0,
         )
     )
-    if not protected:
-        assert not reloaded and not unsafe and not choices
-        assert _tbls == [{"headers": ["状态"]}]
-        assert [name for name, _ in calls] == ["workbench_page_profile", "workbench_list_apis"]
-        return
-    assert reloaded is True
-    assert unsafe is False
-    assert [c["reqId"] for c in choices] == ["req_fresh_20"]
-    assert sum(1 for name, _ in calls if name == "workbench_reload_current_page") == 1
+    assert recovery is None and not choices and not reloaded_flag["done"]
+    assert _tbls == [{"headers": ["状态"]}]
+    assert [name for name, _ in calls] == ["workbench_page_profile", "workbench_list_apis"]
 
 
-@pytest.mark.parametrize(
-    "receipt,unsafe",
-    [
-        (TimeoutError(), True),
-        (ConnectionError(), True),
-        ((False, ""), True),
-        ((True, "{"), True),
-        pytest.param((True, "[" * 5000 + "]" * 5000), True, id="nested-invalid-receipt"),
-        ((False, '{"ok":false,"error":"READ_ONLY_POLICY_BLOCKED","reloaded":0}'), True),
-        ((True, '{"ok":true}'), True),
-        ((False, json.dumps({"ok": True, "nav_start_seq": 2, "url": ORIGIN})), True),
-        ((False, '{"ok":false,"error":"RELOAD_CANCELLED","unsafe_effect":false,"nav_start_seq":1}'), True),
-        ((True, json.dumps({"ok": True, "nav_start_seq": 2, "url": ORIGIN, "unsafe_effect": True})), True),
-        ((True, json.dumps({"ok": True, "nav_start_seq": 2, "url": ORIGIN.replace("//", "//user@")})), True),
-        ((False, '{"error":"RELOAD_TIMEOUT"}'), True),
-        ((True, '{"ok":true,"nav_start_seq":1,"url":"https://outside.test"}'), True),
-        ((True, json.dumps({"ok": True, "nav_start_seq": True, "url": ORIGIN})), True),
-        ((True, json.dumps({"ok": True, "nav_start_seq": "bad", "url": ORIGIN})), True),
-        ((True, '{"ok":true,"nav_start_seq":1}'), True),
-        ((False, '{"ok":false,"error":"READ_ONLY_POLICY_BLOCKED"}'), False),
-        ((False, '{"ok":false,"error":"RELOAD_OBSERVATION_UNAVAILABLE","unsafe_effect":false}'), False),
-    ],
-)
-async def test_secondary_reload_stops_on_lost_or_invalid_receipt(receipt, unsafe) -> None:
-    calls = []
-
-    async def read_secondary(tab_id, tool, args):
-        calls.append((tab_id, tool))
-        if tool == "workbench_reload_current_page":
-            if isinstance(receipt, Exception):
-                raise receipt
-            return receipt
-        return True, '{"apis":[],"tables":[]}'
-
-    collector = _protected_collector(read_secondary, secondary=True)
-    result = await recover_current_page_cdp_apis(
-        collector, context_tab_id=TAB_ID, target_tab_id="secondary", referenced_tabs=[],
-        allowed_origins={ORIGIN}, live_url=ORIGIN, trial_requested=False, allow_reload=True,
-        merge_alignments=lambda a, _b: a, settle_interval_s=0.0,
-    )
-    assert result[-1] is unsafe
-    assert calls == [
-        ("secondary", "workbench_page_profile"),
-        ("secondary", "workbench_list_apis"),
-        ("secondary", "workbench_reload_current_page"),
-    ]
-    assert not collector.browser_read_lock.locked()
-
-
-async def test_reload_cancellation_keeps_unknown_effect_on_actual_tab() -> None:
+async def test_secondary_probe_cancellation_never_creates_a_reload() -> None:
     started = asyncio.Event()
 
     async def read_secondary(tab_id, tool, args):
-        if tool == "workbench_reload_current_page":
-            started.set()
-            await asyncio.Event().wait()
-        return True, '{"apis":[],"tables":[]}'
+        assert tab_id == "secondary"
+        assert tool == "workbench_page_profile"
+        started.set()
+        await asyncio.Event().wait()
 
     collector = _protected_collector(read_secondary, secondary=True)
     task = asyncio.create_task(recover_current_page_cdp_apis(
@@ -482,10 +427,7 @@ async def test_reload_cancellation_keeps_unknown_effect_on_actual_tab() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not collector.browser_read_lock.locked()
-    assert len(collector.pending_effects) == 1
-    assert collector.pending_effects[0]["tab_id"] == "secondary"
-    assert collector.pending_effects[0]["tool"] == "workbench_reload_current_page"
+    assert not collector.browser_read_lock.locked() and not collector.pending_effects
 
 
 @pytest.mark.parametrize("mode", ["unavailable", "warm", "protected", "lost"])
@@ -549,7 +491,7 @@ def test_hydrate_page_tap_api_sources_rebinds_cold_page_tap_to_live_cdp(mode: st
     collector = _protected_collector(fake_read)
     if mode in {"unavailable", "warm"}:
         collector.protected_reload = None
-    updated, updated_choices, unsafe = asyncio.run(
+    updated, updated_choices, recovery = asyncio.run(
         hydrate_page_tap_api_sources(
             intent,
             api_choices,
@@ -559,11 +501,10 @@ def test_hydrate_page_tap_api_sources_rebinds_cold_page_tap_to_live_cdp(mode: st
             live_url=f"{ORIGIN}/staging/proofApply",
             trial_requested=False,
             allow_reload=True,
-            settle_interval_s=0.0,
         )
     )
-    if mode == "unavailable":
-        assert not state["reloaded"] and not unsafe
+    assert recovery is None and not state["reloaded"]
+    if mode != "warm":
         assert updated == intent and updated_choices == api_choices
         with pytest.raises(SourceContractError) as exc:
             validate_sources(updated, collector, [], updated_choices)
@@ -573,11 +514,6 @@ def test_hydrate_page_tap_api_sources_rebinds_cold_page_tap_to_live_cdp(mode: st
             validate_sources(updated, collector, [], updated_choices)
         assert exc.value.code == "SOURCE_PERMISSION_DENIED"
         return
-    assert state["reloaded"] is (mode != "warm")
-    if mode == "lost":
-        assert unsafe and updated == intent and updated_choices == api_choices
-        return
-    assert unsafe is False
     assert isinstance(updated.sources[0], BrowserRead)
     assert updated.sources[0].req_id == "req_cdp_99"
     assert any(item["reqId"] == "req_cdp_99" for item in updated_choices)
@@ -598,39 +534,18 @@ async def test_secondary_recovery_never_borrows_primary_or_stale_reference(url: 
         ]}
         for tab in (TAB_ID, "secondary")
     ]
-    _, _, tables, choices, reloaded, unsafe = await recover_current_page_cdp_apis(
+    _, _, tables, choices, recovery = await recover_current_page_cdp_apis(
         collector, context_tab_id=TAB_ID, target_tab_id="secondary", referenced_tabs=refs,
         allowed_origins={ORIGIN}, live_url=ORIGIN + "/orders", trial_requested=False, allow_reload=True,
         merge_alignments=lambda a, _b: a,
     )
-    assert not reloaded and not unsafe and not has_target_business_api(choices, "secondary")
+    assert recovery is None and not has_target_business_api(choices, "secondary")
     assert calls[0] == ("secondary", "workbench_page_profile")
     if url == ORIGIN + "/orders":
         assert len(calls) == 2 and calls[1] == ("secondary", "workbench_list_apis")
         assert has_target_business_api(choices, TAB_ID) and tables
     else:
         assert len(calls) == 1 and not tables and not choices
-
-
-async def test_reload_cancelled_before_dispatch_has_no_pending_effect() -> None:
-    calls = []
-    async def read(tool, args):
-        calls.append(tool)
-        return True, "{}"
-
-    collector = _protected_collector(read)
-    async with collector.browser_read_lock:
-        task = asyncio.create_task(safe_reload_current_page(
-            collector, context_tab_id=TAB_ID, allowed_origins={ORIGIN},
-        ))
-        await asyncio.sleep(0)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    assert not calls and not collector.pending_effects
-    collector.runtime_permissions.remove("navigate")
-    result = await safe_reload_current_page(collector, context_tab_id=TAB_ID, allowed_origins={ORIGIN})
-    assert not result.ok and not result.unsafe_effect and not calls
 
 
 def test_canonicalize_api_sources_eliminates_cosmetic_conflict_scope_but_keeps_real_conflicts() -> None:

@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const {
   observeCandidatesDom,
+  automationScript,
   execAutomationStepDom,
   setExecutionMaskDom,
 } = require('../../jiuwenswarm/channels/desktop/electron/workbench_automation_dom.cjs');
@@ -165,14 +166,14 @@ test('observeCandidatesDom ranks drifted button top-1, masks sensitive numbers, 
   vm.runInContext(`(${setExecutionMaskDom.toString()})({ mode: 'active', statusText: 'Running' })`, ctx);
 
   const res = vm.runInContext(
-    `(${observeCandidatesDom.toString()})(${JSON.stringify({
+    automationScript(observeCandidatesDom, {
       targetLabel: '提交申请',
       failedStrategies: [
         { by: 'test_id', value: 'submit-apply-v1' },
         { by: 'role', role: 'button', name: '提交申请', exact: true },
         { by: 'class_tokens', tag: 'button', tokens: ['btn-submit-v1', 'primary'] },
       ],
-    })})`,
+    }),
     ctx,
   );
   assert.equal(res.ok, true);
@@ -196,7 +197,7 @@ test('execAutomationStepDom browser.download enforces unique match, disabled che
   root.appendChild(okLink);
   root.appendChild(new FakeElement('button', { id: 'dl-disabled', text: '禁用下载', disabled: true }));
 
-  const runExec = (req) => vm.runInContext(`(${execAutomationStepDom.toString()})(${JSON.stringify(req)})`, ctx);
+  const runExec = (req) => vm.runInContext(automationScript(execAutomationStepDom, req), ctx);
 
   const dry = await runExec({
     op: 'browser.download',
@@ -269,7 +270,7 @@ test('local HTTP bridge routes POST /automation/observe-candidates with Bearer a
 
 test('active modal dialog isolates observeCandidatesDom and execAutomationStepDom from occluded background search inputs', async () => {
   const { ctx, FakeElement, root } = createDomContext();
-  const run = (fn, req) => vm.runInContext(`(${fn.toString()})(${JSON.stringify(req)})`, ctx);
+  const run = (fn, req) => vm.runInContext(automationScript(fn, req), ctx);
 
   // Background main-page search form (occluded behind open modal!)
   const bgFormItem = new FakeElement('div', { classes: ['el-form-item'] });
@@ -332,7 +333,7 @@ test('active modal dialog isolates observeCandidatesDom and execAutomationStepDo
 test('actionability auto-wait handles delayed SPA mount and filters leaving-transition ghost buttons', async () => {
   const { ctx, FakeElement, root } = createDomContext();
   ctx.setTimeout = setTimeout;
-  const run = (fn, req) => vm.runInContext(`(${fn.toString()})(${JSON.stringify(req)})`, ctx);
+  const run = (fn, req) => vm.runInContext(automationScript(fn, req), ctx);
 
   // Old Dashboard page in Vue <transition class="fade-transform-leave-active"> (still in DOM briefly!)
   const leavingView = new FakeElement('div', { classes: ['dashboard-container', 'fade-transform-leave-active'] });

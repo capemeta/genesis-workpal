@@ -377,6 +377,12 @@ def analyze_automation_dependencies(doc_or_view: dict[str, Any]) -> DependencyAn
         return avail
 
     walk_steps(steps, "top_level", set())
+    experience = (body.get("policy") or {}).get("experience")
+    if experience and experience.get("match_field"):
+        input_refs["match_text"] = [{
+            "step_id": steps[0]["id"], "usage": "experience_match", "scope": "top_level",
+            "target_ref": "t_" + experience["match_field"],
+        }]
 
     # Build ordered effective runtime inputs list (declaration order first, then any extra referenced/meta keys).
     ordered_keys: list[str] = []

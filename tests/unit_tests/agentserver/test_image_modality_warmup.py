@@ -383,3 +383,170 @@ def test_contradictory_declarations_fall_back_to_probing():
 
     assert cached == []
     assert len(models) == 1
+
+
+@pytest.mark.asyncio
+async def test_multimodal_understanding_vision_declaration_skips_probe_and_respects_explicit_false():
+    """``multimodal.models`` vision entries seed True unless models.defaults says False."""
+    explicit_false = _model_entry("model-disabled", api_base="https://api.example.invalid/v1")
+    explicit_false["model_client_config"]["supports_vision"] = False
+    config = {
+        "models": {
+            "defaults": [
+                _model_entry("model-vision", api_base="https://api.example.invalid/v1"),
+                _model_entry("model-gen", api_base="https://api.example.invalid/v1"),
+                explicit_false,
+            ]
+        },
+        "multimodal": {
+            "models": [
+                {
+                    "model_id": "mm-1",
+                    "purpose": "understanding",
+                    "capabilities": ["vision"],
+                    "connection": {
+                        "api_base": "https://api.example.invalid/v1/",
+                        "model_name": "model-vision",
+                    },
+                },
+                {
+                    "model_id": "mm-2",
+                    "purpose": "generation",
+                    "capabilities": ["vision", "visual_gen"],
+                    "connection": {
+                        "api_base": "https://api.example.invalid/v1",
+                        "model_name": "model-gen",
+                    },
+                },
+                {
+                    "model_id": "mm-3",
+                    "purpose": "understanding",
+                    "capabilities": ["vision"],
+                    "connection": {
+                        "api_base": "https://api.example.invalid/v1",
+                        "model_name": "model-disabled",
+                    },
+                },
+            ]
+        },
+    }
+    probed: list[tuple[str, str]] = []
+    cached: list[tuple[tuple[str, str], bool]] = []
+
+    async def _fake_probe(model):
+        probed.append(image_modality_warmup.probe_cache_key(model))
+        return True
+
+    with (
+        patch.object(image_modality_warmup, "probe_image_support", _fake_probe),
+        patch.object(
+            image_modality_warmup,
+            "set_cached_image_support",
+            lambda key, supported: cached.append((key, supported)),
+        ),
+    ):
+        assert await warm_image_modality_cache(config, reason="startup", report_status=True) is True
+
+    # Only generation model (not understanding) needed probing.
+    assert probed == [("https://api.example.invalid/v1", "model-gen")]
+    assert (("https://api.example.invalid/v1", "model-vision"), True) in cached
+    assert (("https://api.example.invalid/v1", "model-disabled"), False) in cached
+
+
+@pytest.mark.asyncio
+async def test_warmup_retries_inconclusive_probe_once_and_persists_disk_cache(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A transient 5s timeout recovers via one sequential retry and caches to disk."""
+    monkeypatch.setattr(image_modality_warmup, "_PROBE_RETRY_DELAY_SECONDS", 0.0)
+    config = {"models": {"defaults": [_model_entry("model-flaky")]}}
+    attempts = 0
+
+    async def _flaky_probe(_model):
+        nonlocal attempts
+        attempts += 1
+        return None if attempts == 1 else True
+
+    with patch.object(image_modality_warmup, "probe_image_support", _flaky_probe):
+        assert await warm_image_modality_cache(config, reason="startup", report_status=True) is True
+
+    assert attempts == 2
+    assert image_modality_warmup._disk_cache_path().exists()
+
+    # On a subsequent restart where both initial probe and retry time out (None),
+    # the persisted disk verdict restores image_input=True instead of disabling vision.
+    restored: list[tuple[tuple[str, str], bool]] = []
+
+    async def _always_timeout(_model):
+        return None
+
+    with (
+        patch.object(image_modality_warmup, "probe_image_support", _always_timeout),
+        patch.object(
+            image_modality_warmup,
+            "set_cached_image_support",
+            lambda key, supported: restored.append((key, supported)),
+        ),
+    ):
+        assert await warm_image_modality_cache(config, reason="startup", report_status=True) is True
+
+    assert restored == [(("https://api.example.invalid", "model-flaky"), True)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_clears_disk_cache_and_expired_disk_entries_are_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Model reconfiguration drops persisted verdicts; expired entries are ignored."""
+    monkeypatch.setattr(image_modality_warmup, "_PROBE_RETRY_DELAY_SECONDS", 0.0)
+    key = ("https://api.example.invalid", "model-stale")
+    image_modality_warmup._save_disk_probe_verdicts([key], now=1000.0)
+    assert image_modality_warmup._disk_cache_path().exists()
+
+    # Expired (> 7 days) entry is ignored.
+    loaded = image_modality_warmup._load_disk_probe_cache(
+        now=1000.0 + image_modality_warmup._DISK_CACHE_TTL_SECONDS + 10.0,
+    )
+    assert loaded == {}
+
+    # Refresh clears disk cache before probing so an inconclusive probe after
+    # config change does NOT resurrect the old verdict.
+    config = {"models": {"defaults": [_model_entry("model-stale")]}}
+    restored: list[tuple[tuple[str, str], bool]] = []
+
+    async def _always_timeout(_model):
+        return None
+
+    with (
+        patch.object(image_modality_warmup, "probe_image_support", _always_timeout),
+        patch.object(
+            image_modality_warmup,
+            "set_cached_image_support",
+            lambda k, s: restored.append((k, s)),
+        ),
+    ):
+        await refresh_image_modality_cache(config, reason="model config change")
+
+    assert restored == []
+    assert not image_modality_warmup._disk_cache_path().exists()
+
+
+@pytest.mark.asyncio
+async def test_conclusive_false_probe_evicts_stale_disk_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """If a previously vision-capable endpoint now probes False, evict its disk cache."""
+    monkeypatch.setattr(image_modality_warmup, "_PROBE_RETRY_DELAY_SECONDS", 0.0)
+    key = ("https://api.example.invalid", "model-downgraded")
+    image_modality_warmup._save_disk_probe_verdicts([key])
+    assert image_modality_warmup._encode_disk_key(key) in image_modality_warmup._load_disk_probe_cache()
+
+    config = {"models": {"defaults": [_model_entry("model-downgraded")]}}
+
+    async def _now_false(_model):
+        return False
+
+    with patch.object(image_modality_warmup, "probe_image_support", _now_false):
+        assert await warm_image_modality_cache(config, reason="startup", report_status=True) is True
+
+    assert image_modality_warmup._encode_disk_key(key) not in image_modality_warmup._load_disk_probe_cache()

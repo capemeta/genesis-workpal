@@ -17,7 +17,7 @@ export type AutomationWriteParams = {
   dataset_binding?: AutomationDatasetBinding;
   inputs: Record<string, string>;
   resume_run_id?: string;
-  resume_from_human?: boolean;
+  checkpoint_id?: string;
 };
 
 export type PendingWriteSubmission = {
@@ -77,7 +77,7 @@ export function buildPreflightPayload(params: AutomationWriteParams) {
     ...(params.dataset_binding ? { dataset_binding: params.dataset_binding } : {}),
     inputs: { ...params.inputs },
     ...(params.resume_run_id ? { resume_run_id: params.resume_run_id } : {}),
-    ...(params.resume_from_human ? { resume_from_human: true } : {}),
+    ...(params.checkpoint_id ? { checkpoint_id: params.checkpoint_id } : {}),
   };
 }
 
@@ -176,7 +176,11 @@ export function extractDatasetIdFromDraft(draft: Pick<TaskDraft, 'definition' | 
   return undefined;
 }
 
-export function isReadOnlyAutomationDraft(draft: Pick<TaskDraft, 'definition' | 'pending'> | null | undefined): boolean {
+export function isReadOnlyAutomationDraft(draft: Pick<TaskDraft, 'definition' | 'pending' | 'catalog'> | null | undefined): boolean {
+  if (draft?.catalog?.recording_blocked) return false;
+  if (!draft?.pending && draft?.catalog?.admission_category) {
+    return draft.catalog.admission_category === 'strict_readonly';
+  }
   const def = draft?.pending ?? draft?.definition;
   const rawSteps = Array.isArray(def?.steps) ? def.steps : [];
   if (rawSteps.length === 0) return false;
@@ -566,3 +570,38 @@ export function reviewOaReadback(
     })),
   };
 }
+export type RuntimeInput = { ref: string; label: string; required: boolean };
+
+export function runtimeInputs(draft?: TaskDraft | null): RuntimeInput[] {
+  if (!draft) return [];
+  const canonical = draft.catalog?.effective_inputs;
+  if (Array.isArray(canonical)) {
+    return canonical
+      .filter(item => item.referenced)
+      .map(item => ({ ref: item.ref, label: item.label || item.ref, required: item.required !== false }));
+  }
+  return Object.entries(draft.catalog?.input_meta ?? {}).map(([ref, spec]) => ({
+    ref, label: spec.label || ref, required: spec.required !== false,
+  }));
+}
+
+export function missingRuntimeInput(fields: RuntimeInput[], values: Record<string, string>) {
+  return fields.find(field => field.required && !values[field.ref]?.trim());
+}
+
+
+
+export function canPreviewTableRead(draft: TaskDraft, mode: string) {
+  return draft.catalog?.admission_category === 'guarded_paging' && draft.catalog.parameterized_page === true &&
+    (draft.catalog.read_paging === 'read_next' || draft.catalog.read_paging === 'read_append') && mode === 'guided_auto';
+}
+
+export function readReceiptKey(receipt: NonNullable<AutomationRunResult['read_page']>, preview: boolean) {
+  if (receipt.scope === 'current_page') {
+    return preview ? 'workbenchFlow.studio.pagePreviewReceipt' : 'workbenchFlow.studio.pageResult';
+  }
+  if (preview) return receipt.scope === 'read_append'
+    ? 'workbenchFlow.studio.appendPreview' : 'workbenchFlow.studio.nextPreview';
+  return 'workbenchFlow.studio.pagingResult';
+}
+

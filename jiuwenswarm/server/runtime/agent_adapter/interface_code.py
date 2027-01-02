@@ -1977,6 +1977,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_ssas_rail,
                 {"config_base": config_base},
             ),
+            _RailBuildInfo(
+                "_governance_asset_observer_rail",
+                self._build_governance_asset_observer_rail,
+            ),
             _RailBuildInfo("_heartbeat_rail", self._build_heartbeat_rail),
             _RailBuildInfo(
                 "_session_messaging_route_rail",

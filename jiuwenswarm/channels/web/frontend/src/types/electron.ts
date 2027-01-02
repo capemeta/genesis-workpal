@@ -154,9 +154,10 @@ export type RecordedControlHint = {
 };
 
 export type TeachingStep = {
-  kind: 'click' | 'input' | 'select' | 'check' | 'uncheck' | 'clear' | 'enter' | 'manual';
+  kind: 'click' | 'input' | 'select' | 'select_popup' | 'check' | 'uncheck' | 'clear' | 'enter' | 'manual';
   frame: number;
   control: number;
+  frame_origin?: 'main';
   control_ref?: string;
   controlRef?: string;
   mark?: 'result' | 'pagination';
@@ -170,7 +171,7 @@ export type TeachingGap = {
 };
 
 export type TeachingCapture = {
-  version: 2 | 3;
+  version: 3;
   recording: boolean;
   recordingId: string;
   paused: boolean;
@@ -274,6 +275,8 @@ export interface ElectronWorkbenchPickTargetResult {
   label?: string;
   reason?: string;
   locator?: WorkbenchSemanticLocator;
+  fieldKind?: 'text' | 'checkbox' | 'native' | 'custom';
+  strategies?: TargetLocatorStrategy[];
   matchCount?: number;
   status?: 'unique' | 'multiple' | 'none' | 'ambiguous';
   strategyUsed?: TargetLocatorStrategy | null;

@@ -18,6 +18,83 @@ const table = `<table class="orders"><thead><tr><th>ID</th><th>Revision</th><th>
   <tbody>${row('001')}${row('002')}</tbody></table>`;
 const playwright = loadPlaywright();
 
+test('BS-2a validates the entire grid before binding even a filtered row', { skip: !playwright }, async t => {
+  const browser = await launchBrowser(playwright);
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const scan = payload => page.evaluate(dom.automationScript(dom.scanTablePageDom, payload));
+  const input = {
+    ...binding, rowStrategies: css('tbody > tr:last-child'),
+    columns: { id: { by: 'header_match', header: 'ID' } },
+    expectedKeyParts: ['80'], expectedCells: { id: '80' },
+  };
+  const shifted = '<table class="orders"><thead><tr><th>Dept</th><th>ID</th><th>Amount</th></tr></thead>' +
+    '<tbody><tr><td rowspan="2">X</td><td>A</td><td>100</td></tr><tr><td>B</td><td>80</td></tr></tbody></table>';
+  for (const html of [
+    shifted, shifted.replace('rowspan="2"', 'hidden rowspan="2"'),
+    shifted.replace('<tr>', '<tr class="el-table__fixed">'),
+    table.replace('<th>Action', '<th>ID'),
+    table.replace('<th>ID', '<th colspan="0">ID'),
+    table.replace('<td>1', '<td rowspan="bad">1'),
+    table.replace('<td>1', '<td hidden>1'),
+    table.replace('<td>1', '<td><table></table>1'),
+    table.replace('</thead>', '<tr><th>ID</th><th>Revision</th><th>Action</th></tr></thead>'),
+    table.replace('<tbody>', '<tbody><tr class="summary-row"><td>A</td><td>1</td><td>0</td></tr>'),
+    table.replace('<td>1</td>', ''),
+    table.replace('<td>1', '<td aria-colindex="3">1'),
+    table.replace('<table', '<table aria-rowcount="100"'),
+    table.replace('<tr><td>001', '<tr aria-rowindex="50"><td>001'),
+    table.replace('<td>1', '<td aria-rowspan="2">1'),
+    table.replace('<td>1', '<td><input type="checkbox">1'),
+    table.replace('<td>1', '<td data-column-key="other">1'),
+  ]) {
+    await page.setContent(html);
+    const result = await scan(input);
+    assert.equal(result.status, 'scope_ambiguous', html);
+    assert.deepEqual(result.rows, []);
+  }
+  await page.setContent(shifted);
+  const action = { op: 'browser.click', strategies: css('td'), withinRow: input };
+  const result = await page.evaluate(dom.automationScript(dom.execAutomationStepDom, action));
+  assert.equal(result.observed.dispatch, 'not_dispatched');
+  assert.equal(result.status, 'precondition_changed');
+  const mixed = await page.evaluate(dom.automationScript(dom.execAutomationStepDom, {
+    op: 'data.extract_fields',
+    fields: [
+      { alias: 'global', strategies: css('table') },
+      { alias: 'id', strategies: css('td'), scope: { withinRow: input } },
+    ],
+  }));
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.status, 'precondition_changed');
+  assert.equal(mixed.extracted, undefined);
+  await page.setContent('<div class="el-table"><table><thead><tr><th>ID</th><th>Revision</th><th>Action</th></tr></thead></table>' +
+    table.replace(/<thead>.*?<\/thead>/, '') + '</div>');
+  assert.deepEqual((await scan(binding)).rows.map(r => r.rawKey), ['001', '002']);
+  await page.setContent('<div class="orders" role="grid" aria-colcount="1" aria-rowcount="2">' +
+    '<div role="row" aria-rowindex="1"><span role="columnheader">ID</span></div>' +
+    '<div role="row" aria-rowindex="2"><span role="gridcell" aria-colindex="1">B</span></div></div>');
+  await page.setContent(table + '<nav class="pager"><span aria-current="page">3</span>' +
+    '<span class="number">5</span><span class="el-pagination__total">Total 100 USD</span><button id="next">Next</button></nav>');
+  const pager = () => scan({ ...binding, nextStrategies: css('#next') });
+  const windowOnly = await pager();
+  assert.equal(windowOnly.pager.pageCount, null);
+  assert.equal(windowOnly.pager.totalRows, null);
+  await page.evaluate(() => document.querySelector('.el-pagination__total').textContent = '共 20 页，共 93 条');
+  const declared = await pager();
+  assert.equal(declared.pager.pageCount, 20);
+  assert.equal(declared.pager.totalRows, 93);
+  await page.evaluate(() => document.querySelector('nav').setAttribute('data-for-table', 'elsewhere'));
+  assert.equal((await pager()).pager.nextState, 'ambiguous');
+  await page.setContent('<div class="orders" role="grid" aria-colcount="1" aria-rowcount="2">' +
+    '<div role="row" aria-rowindex="1"><span role="columnheader">ID</span></div>' +
+    '<div role="row" aria-rowindex="2"><span role="gridcell" aria-colindex="1">B</span></div></div>');
+  const grid = { ...input, rowStrategies: css('[role="row"]:last-child') };
+  assert.equal((await scan(grid)).rows[0].rawKey, 'B');
+  await page.evaluate(() => document.querySelector('[role=gridcell]').setAttribute('aria-colindex', '2'));
+  assert.equal((await scan(grid)).status, 'scope_ambiguous');
+});
+
 test('A13-A16 A23 X01 X02 actual dispatch stays inside the approved record', { skip: !playwright }, async t => {
   const browser = await launchBrowser(playwright);
   t.after(() => browser.close());
@@ -41,6 +118,7 @@ test('A13-A16 A23 X01 X02 actual dispatch stays inside the approved record', { s
     ['A16 collision', () => document.querySelector('tbody tr:last-child td').textContent = '001', []],
     ['A16 duplicate header', () => document.querySelector('th:last-child').textContent = 'ID', []],
     ['X02 scroll', () => document.querySelector('button').scrollIntoView = () => document.querySelector('td').textContent = '003', []],
+    ['BS-2a span after scroll', () => document.querySelector('button').scrollIntoView = () => document.querySelector('td').rowSpan = 2, []],
   ]) {
     await t.test(name, async () => {
       await reset();

@@ -25,6 +25,7 @@ from openjiuwen.harness.rails.skills.skill_use_rail import (
 
 _SKILL_METADATA_CACHE_MAX_ENTRIES = 512
 _SKILL_METADATA_CACHE_TTL_SECONDS = 300.0
+_DEFAULT_SKILL_REFRESH_TTL_SECONDS = 10.0
 
 # Key: (resolved_skill_md_path, language, mtime_ns, size) -> (stored_at, name, description)
 _SKILL_METADATA_CACHE: OrderedDict[
@@ -92,6 +93,19 @@ class CachedSkillUseRail(SkillUseRail):
     using ``os.scandir``, so newly installed, edited, or deleted skills are
     picked up immediately without waiting for TTL expiry.
     """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Avoid rescanning the entire skill directory tree on every model turn
+        # when the operator has not explicitly set SKILL_REFRESH_TTL_SECONDS.
+        # Explicit install/uninstall/toggle flows still invalidate immediately
+        # via reload_skills() / clear_skills().
+        if (
+            self.enable_cache
+            and "SKILL_REFRESH_TTL_SECONDS" not in os.environ
+            and getattr(self, "_skill_refresh_ttl_s", 0.0) <= 0.0
+        ):
+            self._skill_refresh_ttl_s = _DEFAULT_SKILL_REFRESH_TTL_SECONDS
 
     def _can_use_local_metadata_cache(self) -> bool:
         if not self.enable_cache:

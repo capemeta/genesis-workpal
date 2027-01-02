@@ -217,15 +217,15 @@ async def test_t04_wide_table_truncated_schema_expands_once_and_delivers_exact_r
                     "path": ["采购管理"], "href_path": "/procurement/ledger", "frame": "main", "region": "sidebar",
                     "unsafe": False,
                 }],
-                "stats": {"candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
+                "stats": {"nav_binding_version": 1, "candidates": 1, "visible": 1, "collapsed": 0, "clusters": 1, "frames": 1},
             }, ensure_ascii=False)
         if tool_name == "workbench_nav_act":
             return True, json.dumps({
-                "ok": True, "via": "click", "url": ORIGIN + "/procurement/ledger", "nav_start_seq": 1,
+                "action_id": "fixture-action", "ok": True, "via": "click", "url": ORIGIN + "/procurement/ledger", "nav_start_seq": 1,
                 "effect": {"url_changed": True},
             })
         if tool_name == "workbench_nav_verify":
-            return True, json.dumps({"signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
+            return True, json.dumps({"action_id": "fixture-action", "signals": [{"name": "url_match", "strength": "strong"}], "contradictions": []})
         if tool_name == "workbench_page_profile":
             return True, json.dumps({
                 "url": ORIGIN + "/procurement/ledger",

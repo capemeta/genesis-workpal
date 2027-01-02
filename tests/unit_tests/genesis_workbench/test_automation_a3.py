@@ -137,6 +137,33 @@ def test_unknown_stops_other_rows_and_requires_evidence(tmp_path, fault):
     assert len(runner.preflight(**args)["approved_keys"]) == 3
 
 
+def test_reopen_batch_uses_original_upload_and_rejects_changed_mapping(tmp_path):
+    runner, args, saved = setup_batch(tmp_path, effect="unknown")
+    args["draft_id"] = "wbd_" + "a" * 64
+    meta = runner.dataset_store.get_meta(args["dataset_id"])
+    args["dataset_binding"] = {
+        "dataset_id": args["dataset_id"], "draft_id": args["draft_id"],
+        "columns_digest": meta["columns_digest"], "column_indices": {"ds_col_1": 1},
+        "key_column_index": 1,
+    }
+    runner.execute(**{**args, "execution_mode": "dry_run"})
+    paused = runner.execute(**approve(runner, args))
+    row = paused["ledger_preview"][0]
+    runner.resolve_unknown_row(
+        run_id=paused["run_id"], namespace=NAMESPACE, row_key_hash=row["row_key_hash"],
+        expected_seq=row["seq"], resolution="mark_succeeded", evidence_ref="receipt",
+    )
+    resume = {**args, "resume_run_id": paused["run_id"]}
+    with pytest.raises(WorkbenchError):
+        runner.preflight(**{**resume, "sample_limit": 3})
+    with pytest.raises(WorkbenchError):
+        runner.preflight(**{**resume, "dataset_binding": {**args["dataset_binding"], "key_column_index": 2}})
+    del resume["dataset_binding"], resume["dataset_id"]
+    plan = runner.preflight(**resume)
+    assert len(plan["approved_keys"]) == 3
+    assert saved == ["order-0"]
+
+
 def test_replay_after_dynamic_source_removed(tmp_path):
     runner, args, saved = setup_batch(tmp_path)
     args["draft_id"] = "wbd_" + "a" * 64
@@ -284,12 +311,9 @@ def test_a31_input_missing_mapping_truncation_duplicate_and_dataset_switch(tmp_p
     bad_map_doc["revision"]["definition"]["steps"][0]["body"][0]["value_binding"] = {
         "source": "row_field", "ref": "missing_col_ref",
     }
-    reseal(runner, args)
-    defn = args["document"]["revision"]["flow_ref"]["definition_digest"]
-    runner.write_contracts[("A", "app_orders", ORIGIN, defn)] = next(iter(runner.write_contracts.values()))
-    runner.execute(**{**args, "execution_mode": "dry_run"})
-    with pytest.raises(WorkbenchError):
-        runner.preflight(**args)
+    from jiuwenswarm.genesis_workbench.flow_contract import FlowError
+    with pytest.raises(FlowError, match="unbound_row_field"):
+        reseal(runner, args)
 
     # Restore valid binding and verify dataset swap after approval is blocked
     bad_map_doc["revision"]["definition"]["steps"][0]["body"][0]["value_binding"] = orig_binding
@@ -709,12 +733,12 @@ def test_a29_diagnostic_failure_and_checkpoint_failure(tmp_path, monkeypatch):
 def test_a07_a08_table_loop_scan_error_false_empty_assert_fail_and_no_failed_reselect(tmp_path):
     ns = NAMESPACE
     teaching = Teaching(
-        version=2,
+        version=3,
         page_path="/orders",
         controls={
             "c_1_1": RecordedControlHint(tag="button", role="button", accessibleName="提交", testId="btn-submit"),
         },
-        steps=[TeachingStep(kind="click", frame=1, control=1, control_ref="c_1_1")],
+        steps=[TeachingStep(kind="click", frame=1, frame_origin="main", control=1, control_ref="c_1_1")],
         gaps=[],
     )
     _, doc = compile_teaching_note(
@@ -754,6 +778,8 @@ def test_a07_a08_table_loop_scan_error_false_empty_assert_fail_and_no_failed_res
             # Distinguish post-assert verify scan (no nextStrategies key) from main loop scan
             is_verify = "nextStrategies" not in payload
             if is_verify and self.clicks:
+                if self.mode == "layout_changed":
+                    return {"ok": False, "status": "scope_ambiguous", "rows": []}
                 if self.mode == "scan_error":
                     return {"ok": False, "status": "table_missing"}
                 if self.mode == "false_empty":
@@ -814,7 +840,7 @@ def test_a07_a08_table_loop_scan_error_false_empty_assert_fail_and_no_failed_res
     assert drv.clicks == ["ORD-1", "ORD-2"]  # ORD-1 was NEVER re-selected!
 
     # 2. Scan error / false empty / post_assert fail without confirmed business proof -> unknown_outcome & paused
-    for fault_mode in ("scan_error", "false_empty", "assert_fail"):
+    for fault_mode in ("scan_error", "false_empty", "assert_fail", "layout_changed"):
         f_drv = TableFaultDriver(fault_mode)
         f_runner = UnifiedAutomationRunner(
             driver=f_drv,
@@ -892,6 +918,8 @@ async def test_a3_http_readonly_contract_permission_origin_and_readonly_single_s
                     "status": "applied",
                     "observed": {
                         "extracted": extracted_map,
+                        "effect": "read", "dispatch": "not_dispatched",
+                        "readTargets": {key: "target-" + key for key in extracted_map},
                         "missing": [],
                         "missingReasons": {},
                         **({"actionCorrelationId": payload["actionCorrelationId"]} if payload.get("actionCorrelationId") else {}),
@@ -930,14 +958,14 @@ async def test_a3_http_readonly_contract_permission_origin_and_readonly_single_s
         note = (await client.post(
             "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
             json={
-                **ctx, "scope": scope_hash, "name": "订单提交", "read_only": False, "version": 2,
+                **ctx, "scope": scope_hash, "name": "订单提交", "read_only": False, "version": 3,
                 "controls": {
                     "c_1_1": {"tag": "input", "role": "textbox", "labelText": "单号", "testId": "in-no"},
                     "c_1_2": {"tag": "button", "role": "button", "accessibleName": "提交", "testId": "btn-ok"},
                 },
                 "steps": [
-                    {"kind": "input", "frame": 1, "control": 1, "control_ref": "c_1_1"},
-                    {"kind": "click", "frame": 1, "control": 2, "control_ref": "c_1_2"},
+                    {"kind": "input", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"},
+                    {"kind": "click", "frame": 1, "frame_origin": "main", "control": 2, "control_ref": "c_1_2"},
                 ],
                 "gaps": [],
             },
@@ -1052,9 +1080,9 @@ async def test_a3_http_readonly_contract_permission_origin_and_readonly_single_s
         ro_note = (await client.post(
             "/api/v1/genesis/workbench/task-drafts/teaching", headers=headers,
             json={
-                **ctx, "scope": scope_hash, "name": "只读抽取", "read_only": False, "version": 2,
+                **ctx, "scope": scope_hash, "name": "只读抽取", "read_only": False, "version": 3,
                 "controls": {"c_1_1": {"tag": "span", "accessibleName": "订单号", "testId": "order-no"}},
-                "steps": [{"kind": "manual", "frame": 1, "control": 1, "control_ref": "c_1_1"}],
+                "steps": [{"kind": "manual", "frame": 1, "frame_origin": "main", "control": 1, "control_ref": "c_1_1"}],
                 "gaps": [],
             },
         )).json()
@@ -1116,6 +1144,78 @@ async def test_a3_http_readonly_contract_permission_origin_and_readonly_single_s
         )
         assert wait_res["status"] == "completed" and ev_store.get(wait_doc["revision"]["flow_ref"]["definition_digest"]) is None
 
+        # A parameterized page requires a completed preview bound to the current revision, tab and input.
+        current = ro_only
+        step_id = current["definition"]["steps"][0]["id"]
+        target = current["definition"]["steps"][0]["fields"][0]["target_ref"]
+        for action, payload in (
+            ("update_target", {"target_id": target, "within_ref": "$current_row"}),
+            ("upgrade_batch", {"step_ids": [step_id], "key_header": "Order", "filter_header": "Status",
+                               "filter_parameter": True}),
+        ):
+            edited = await client.post(
+                f"/api/v1/genesis/workbench/task-drafts/automation/{current['draft_id']}/revise", headers=headers,
+                json={**ctx, "expected_edit_version": current["edit_version"], "action": action, "payload": payload},
+            )
+            assert edited.status_code == 200, edited.text
+            current = edited.json()
+        assert current["catalog"]["parameterized_page"]
+        page_url = f"/api/v1/genesis/workbench/task-drafts/automation/{current['draft_id']}"
+        params = {**ctx, "tab_id": "tab_1", "expected_origin": allowed_origin, "inputs": {"arg_1": "Open"}}
+        rows = [{"domIndex": 0, "rawKey": "001", "cells": {"col_row_key": "001", "col_filter": "Open"},
+                 "tableInstance": 1, "cellMissing": []}]
+        scan = {"ok": True, "pageId": "page-1", "tableInstance": 1, "pageUrl": allowed_origin + "/orders",
+                "rowCount": 1, "rows": rows, "duplicateKeysDetected": False}
+        monkeypatch.setattr(drv, "scan_table", lambda _tab, _payload: scan)
+        for inputs in ({}, {"arg_1": " "}, {"arg_1": False}, {"arg_1": "Open", "extra": "x"}):
+            response = await client.post(page_url + "/run", headers=headers, json={**params, "inputs": inputs})
+            assert response.status_code == 400, response.text
+        preview = await client.post(page_url + "/run", headers=headers, json=params)
+        assert preview.status_code == 200 and preview.json()["status"] == "completed", preview.text
+        execute = {**params, "execution_mode": "execute", "preview_run_id": preview.json()["run_id"]}
+        for override in ({"tab_id": "tab_2"}, {"inputs": {"arg_1": "Closed"}}, {"preview_run_id": None}):
+            response = await client.post(page_url + "/run", headers=headers, json={**execute, **override})
+            assert response.status_code == 409, response.text
+        owner_state["design"] = False
+        denied = await client.post(page_url + "/run", headers=headers, json=execute)
+        assert denied.status_code == 403
+        owner_state["design"] = True
+        owner_state["origins"] = []
+        denied = await client.post(page_url + "/run", headers=headers, json=execute)
+        assert denied.status_code == 403
+        owner_state["origins"] = [allowed_origin]
+        scan["pageId"] = "page-2"
+        drift = await client.post(page_url + "/run", headers=headers, json=execute)
+        assert drift.json()["stop_reason"] == "READ_PAGE_CHANGED"
+        scan["pageId"] = "page-1"
+        result = await client.post(page_url + "/run", headers=headers, json=execute)
+        assert result.json()["status"] == "completed", result.text
+        history = await client.get(page_url + "/history", params=ctx)
+        assert [r["run_id"] for r in history.json()["read_runs"]] == [result.json()["run_id"]]
+        assert "Open" not in history.text
+        detail = await client.get(f"/api/v1/genesis/workbench/task-drafts/automation/runs/{result.json()['run_id']}",
+                                  params=ctx)
+        assert detail.json()["read_page"] == {"scope": "current_page", "rows": 1, "matched": 1}
+        run_id = result.json()["run_id"]
+        assert run_store.get_state(run_id)["params"] == {}
+        export_url = f"/api/v1/genesis/workbench/task-drafts/automation/runs/{run_id}/extracted/export"
+        assert (await client.get(export_url, params=ctx)).status_code == 200
+        path = run_store._resolve_run_dir(run_id) / "extracted.jsonl"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["values_by_alias"][next(iter(record["values_by_alias"]))] = "changed"
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        assert (await client.get(export_url, params=ctx)).status_code == 409
+        preview_export = export_url.replace(run_id, preview.json()["run_id"])
+        assert (await client.get(preview_export, params=ctx)).status_code == 409
+        stale = await client.post(
+            page_url + "/revise", headers=headers,
+            json={**ctx, "expected_edit_version": current["edit_version"], "action": "update_step",
+                  "payload": {"step_id": step_id, "label": "Orders"}},
+        )
+        assert stale.status_code == 200, stale.text
+        assert (await client.post(page_url + "/run", headers=headers, json=execute)).status_code == 409
+        changed = page_url.replace(current["draft_id"], stale.json()["draft_id"])
+        assert (await client.post(changed + "/run", headers=headers, json=execute)).status_code == 409
         # Unsafe single-step click is rejected with zero mask touch and zero extra dispatches
         mask_before = len(driver_state["mask_calls"])
         bad_step = await client.post(

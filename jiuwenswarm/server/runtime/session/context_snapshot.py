@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_KEY = "jiuwenswarm_context_snapshot_v1"
 MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 MAX_COVERED_REQUESTS = 8192
-_SNAPSHOT_REUSE_BYTES = 256 * 1024
+_SNAPSHOT_REUSE_BYTES = 2 * 1024 * 1024
 _NAME = re.compile(r"[0-9a-f]{16}-[0-9a-f]{32}\.json")
 
 
@@ -161,7 +161,7 @@ def _reusable_snapshot_bytes(previous: Any, owner: str) -> int | None:
 
 def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryReplayCursor,
                     covered: set[str], owner: str, voice_cursor: HistoryReplayCursor | None,
-                    voice_ids: set[str], previous: Any = None) -> dict[str, Any]:
+                    voice_ids: set[str], previous: Any = None, *, fsync: bool = True) -> dict[str, Any]:
     """Stage immutable bytes outside the Session fence, then validate and publish."""
     with lc.resource_lock("session", session_id):
         lc.write_guard(session_id)
@@ -174,7 +174,8 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
         if voice_cursor is not None:
             value["voice_source"] = _cursor_payload(voice_cursor)
 
-    reuse_bytes = _reusable_snapshot_bytes(previous, owner)
+    need_hint = not has_snapshot_hint(session_id)
+    reuse_bytes = None if need_hint else _reusable_snapshot_bytes(previous, owner)
     chunks = iter(json_chunks(value))
     if reuse_bytes is not None:
         # Buffer only up to the previous file's size. Changed or large windows
@@ -212,16 +213,26 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
                 stream.write(chunk)
                 digest.update(chunk)
             stream.flush()
-            os.fsync(stream.fileno())
-        # Stage even the small hint's fsync outside the Session fence.
-        lc.atomic_json(hint, {"version": 1})
+            if fsync:
+                os.fsync(stream.fileno())
+        if need_hint:
+            # Stage even the small hint's fsync outside the Session fence.
+            lc.atomic_json(hint, {"version": 1})
         with lc.resource_lock("session", session_id):
             _validate_snapshot_publication(session_id, value)
             directory = snapshot_directory(session_id)
             directory.mkdir(parents=True, exist_ok=True)
             os.replace(temporary, directory / name)
             # This is an optimization hint, never a commit pointer.
-            os.replace(hint, directory / "checkpoint-hint.json")
+            # Avoid rewriting and fsyncing the static hint file on every round
+            # once it already exists on disk.
+            if need_hint:
+                os.replace(hint, directory / "checkpoint-hint.json")
+            elif not has_snapshot_hint(session_id):
+                # Stage outside the Session tree even in the rare TOCTOU case
+                # where the hint was removed between pre-check and lock entry.
+                lc.atomic_json(hint, {"version": 1})
+                os.replace(hint, directory / "checkpoint-hint.json")
         return {"version": 1, "file": name, "sha256": digest.hexdigest(), "bytes": size}
     finally:
         temporary.unlink(missing_ok=True)
@@ -397,7 +408,8 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
 async def save_context_snapshot(*, context_engine: Any, session: Any,
                                  consumed_request_ids: set[str] | None = None,
                                  finish_agent_steps: bool = False,
-                                 prepare_commit: Callable[[], None] | None = None) -> bool:
+                                 prepare_commit: Callable[[], None] | None = None,
+                                 fsync: bool = True) -> bool:
     """Commit the actual window and its consumed boundary with native HITL state."""
     session_id = str(session.get_session_id())
     context = context_engine.get_context(session_id=session_id)
@@ -419,7 +431,12 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
             previous_context = session.get_state("context")
             try:
                 states = await context_engine.save_contexts(session)
-                states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
+                states = await prepare_context_snapshot(
+                    context_engine=context_engine,
+                    session=session,
+                    states=states,
+                    fsync=fsync,
+                )
                 session.update_state({"context": None})
                 session.update_state({"context": states})
                 if prepare_commit is not None:
@@ -456,7 +473,8 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
         return True
 
 
-async def prepare_context_snapshot(*, context_engine: Any, session: Any, states: dict[str, Any]) -> dict[str, Any]:
+async def prepare_context_snapshot(*, context_engine: Any, session: Any, states: dict[str, Any],
+                                   fsync: bool = True) -> dict[str, Any]:
     """Host preparation before delegating the native Checkpointer commit."""
     session_id = str(session.get_session_id())
     context = context_engine.get_context(session_id=session_id)
@@ -477,7 +495,7 @@ async def prepare_context_snapshot(*, context_engine: Any, session: Any, states:
     try:
         async with context_snapshot_lock(context):
             return await _prepare_context_snapshot_locked(context_engine=context_engine, session=session,
-                                                           context=context, states=states)
+                                                           context=context, states=states, fsync=fsync)
     except HistoryReplayError:
         raise
     except MemoryError as exc:
@@ -489,7 +507,7 @@ async def prepare_context_snapshot(*, context_engine: Any, session: Any, states:
 
 
 async def _prepare_context_snapshot_locked(*, context_engine: Any, session: Any, context: Any,
-                                           states: dict[str, Any]) -> dict[str, Any]:
+                                           states: dict[str, Any], fsync: bool = True) -> dict[str, Any]:
     if len(states) > 16:
         raise HistoryReplayError("Context count exceeds the snapshot budget", code="HISTORY_RESTORE_LIMIT")
     session_id = str(session.get_session_id())
@@ -539,7 +557,8 @@ async def _prepare_context_snapshot_locked(*, context_engine: Any, session: Any,
         if len(voice_ids) > 8192:
             raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
     reference = await run_history_io(_write_snapshot, session_id, states, next_cursor, covered,
-                                     owner, voice_cursor, voice_ids, session.get_state(SNAPSHOT_KEY))
+                                     owner, voice_cursor, voice_ids, session.get_state(SNAPSHOT_KEY),
+                                     fsync=fsync)
     session.update_state({SNAPSHOT_KEY: None})
     session.update_state({SNAPSHOT_KEY: reference})
     bind_recovery_boundary(context, next_cursor, covered)

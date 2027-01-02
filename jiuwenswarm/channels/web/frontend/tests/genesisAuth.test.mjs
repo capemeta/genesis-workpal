@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { useGenesisAuthStore } from '../node_modules/.cache/genesis-auth/auth/useGenesisAuthStore.mjs';
+import { deriveEffectiveAccountState } from '../node_modules/.cache/genesis-auth/auth/effectiveAuthState.mjs';
 import {
   broadcastGenesisAuthChange,
   GENESIS_AUTH_SYNC_STORAGE_KEY,
@@ -14,6 +15,7 @@ import {
 } from '../node_modules/.cache/genesis-auth/auth/genesisAuthConfigModel.mjs';
 import { useGenesisModelsStore } from '../node_modules/.cache/genesis-auth/models/useGenesisModelsStore.mjs';
 import {
+  getGovernanceStatusSnapshot,
   resetGovernanceModeForTest,
   setGovernanceStatusSnapshot,
   shouldHideLocalCustomModels,
@@ -622,4 +624,145 @@ test('governance status hides local custom models only in enforced managed state
 
   await useGenesisModelsStore.getState().fetchCatalog();
   assert.equal(wakeupCount, 1);
+
+  t.mock.method(globalThis, 'fetch', () =>
+    Promise.resolve(
+      Response.json({
+        authenticated: true,
+        gateway_ready: false,
+        tenant_name: '默认租户',
+        models: [],
+        quota: null,
+        synced_at: Date.now() / 1000,
+        error: {
+          code: 'GOVERNANCE_REAUTH_REQUIRED',
+          message: '组织受管登录态已过期，请重新登录',
+          hint: '请重新登录',
+          recoverable: true,
+        },
+      }),
+    ),
+  );
+  await useGenesisModelsStore.getState().syncCatalog();
+  assert.equal(wakeupCount, 2);
+});
+
+test('deriveEffectiveAccountState downgrades managed reauth_required and notice_required instead of showing green', () => {
+  const connectedSession = {
+    issuer: 'http://127.0.0.1:9100/genesis-auth',
+    client_id: 'genesis-workpal-native',
+    scope: 'openid',
+    expires_at: Date.now() / 1000 + 3600,
+    expires_in: 3600,
+    obtained_at: Date.now() / 1000,
+    has_refresh_token: true,
+    user: { sub: 'u1', display_name: 'Admin', username: 'admin', email: '', avatar_url: '', tenant_id: 't1', tenant_name: 'Default', roles: [] },
+    platform_connected: true,
+    platform_status_message: '启元平台连接正常',
+    platform_auth_degraded: false,
+    model_gateway_ready: false,
+  };
+
+  resetGovernanceModeForTest();
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'blocked',
+    action_required: 'reauth_required',
+    local_custom_models_blocked: true,
+  });
+  const snapReauth = getGovernanceStatusSnapshot();
+  assert.equal(snapReauth.actionRequired, 'reauth_required');
+  const effReauth = deriveEffectiveAccountState(
+    { authenticated: true, status: 'authenticated', session: connectedSession },
+    snapReauth,
+  );
+  assert.equal(effReauth.tone, 'error');
+  assert.equal(effReauth.governanceReauthRequired, true);
+  assert.equal(effReauth.reauthRequired, true);
+
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'notice_required',
+    action_required: 'notice_required',
+    local_custom_models_blocked: true,
+  });
+  const effNotice = deriveEffectiveAccountState(
+    { authenticated: true, status: 'authenticated', session: connectedSession },
+    getGovernanceStatusSnapshot(),
+  );
+  assert.equal(effNotice.tone, 'degraded');
+  assert.equal(effNotice.governanceNoticeRequired, true);
+
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'verifying',
+    action_required: '',
+    local_custom_models_blocked: false,
+  });
+  const effHandshake = deriveEffectiveAccountState(
+    { authenticated: true, status: 'authenticated', session: connectedSession },
+    getGovernanceStatusSnapshot(),
+  );
+  assert.equal(effHandshake.tone, 'online');
+  assert.equal(effHandshake.governanceHandshaking, true);
+
+  setGovernanceStatusSnapshot({
+    managed: true,
+    state: 'paused',
+    action_required: '',
+    local_custom_models_blocked: true,
+  });
+  const effPaused = deriveEffectiveAccountState(
+    { authenticated: true, status: 'authenticated', session: connectedSession },
+    getGovernanceStatusSnapshot(),
+  );
+  assert.equal(effPaused.tone, 'degraded');
+  assert.equal(effPaused.governanceBlocked, true);
+
+  setGovernanceStatusSnapshot({ managed: false, state: 'ordinary' });
+  assert.equal(getGovernanceStatusSnapshot().actionRequired, '');
+  const effOrdinary = deriveEffectiveAccountState(
+    { authenticated: true, status: 'authenticated', session: connectedSession },
+    getGovernanceStatusSnapshot(),
+  );
+  assert.equal(effOrdinary.tone, 'online');
+  resetGovernanceModeForTest();
+});
+
+test('openEcosystemApp still opens fallback URL on unsupported_target degraded handoff', async (t) => {
+  const openedLinks = [];
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:19199' },
+    jiuwenDesktop: {
+      openAppLink: async (url) => {
+        openedLinks.push(url);
+        return true;
+      },
+    },
+    dispatchEvent() {},
+    addEventListener() {},
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+
+  t.mock.method(globalThis, 'fetch', (url) => {
+    if (url === '/api/genesis/auth/sso/launch') {
+      return Promise.resolve(
+        Response.json({
+          supported: false,
+          mode: 'direct',
+          reason: 'unsupported_target',
+          reauth_required: false,
+          launch_url: 'http://127.0.0.1:8104/genesis-portal',
+          message: '目标应用未在跨端免登白名单中登记',
+        }),
+      );
+    }
+    return Promise.resolve(Response.json({ ok: true }));
+  });
+
+  useGenesisAuthStore.setState({ authenticated: true, status: 'authenticated', loggingOut: false });
+  await useGenesisAuthStore.getState().openEcosystemApp('genesis-portal', 'http://127.0.0.1:8104/genesis-portal');
+  assert.deepEqual(openedLinks, ['http://127.0.0.1:8104/genesis-portal']);
 });

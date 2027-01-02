@@ -62,6 +62,7 @@ import {
   isCollectionItemCleanObserved,
   isCollectionItemVerified,
 } from './WorkbenchCollectionCard';
+import { collectionPresentation } from './collectionPresentation';
 import { WorkbenchPageTrendCard } from './WorkbenchPageTrendCard';
 import { WorkbenchHistoryView } from './WorkbenchHistoryView';
 import { WorkbenchArtifactLightbox } from './WorkbenchArtifactLightbox';
@@ -74,6 +75,7 @@ import { WorkbenchReportHandoff } from './WorkbenchReportHandoff';
 import { WorkbenchMentionMenu, type WorkbenchMentionItem } from './WorkbenchMentionMenu';
 import { removeSlashQuery, WorkbenchSlashMenu, type WorkbenchSlashMenuItem } from './WorkbenchSlashMenu';
 import { CompletedSpanTimelineCard, LiveSpanTimelineCard, WorkbenchTurnStatus } from './WorkbenchSpanTimeline';
+import { WorkbenchHandoffSlot } from './WorkbenchHandoffSlot';
 import { WorkbenchApprovalCard } from './WorkbenchApprovalCard';
 import { WorkbenchNavChoiceCard, WorkbenchTabChoiceCard } from './WorkbenchNavChoiceCard';
 import { WorkbenchReviewNotice } from './WorkbenchReviewNotice';
@@ -597,7 +599,7 @@ function LiveAutomationCard({
       ) : null}
 
       {/* High-Risk Human Approval Card */}
-      {run.status === 'waiting_approval' && run.pendingApproval ? (
+      {run.status === 'waiting_approval' && run.pendingApproval && !run.pendingApproval.handoff ? (
         <WorkbenchApprovalCard
           approval={run.pendingApproval}
           tabUrl={tabUrl}
@@ -833,7 +835,9 @@ const EMPTY_ATTACHMENTS: WorkbenchParsedAttachment[] = [];
 const EMPTY_PENDING_ATTACHMENTS: WorkbenchPendingAttachment[] = [];
 const EMPTY_REFERENCED_TABS: string[] = [];
 
-export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawerProps) {
+export function WorkbenchAiDrawer({ tab, app, hidden = false, apps }: WorkbenchAiDrawerProps & {
+  apps: Map<string, WorkbenchApp>;
+}) {
   const { t } = useTranslation();
   const agents = useWorkbenchStore((s) => s.agents);
   const defaultExpertSkillIds = useWorkbenchStore((s) => s.defaultExpertSkillIds);
@@ -965,6 +969,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
     title: string;
     subtitle?: string;
     kind: 'trend' | 'collection' | 'file';
+    recovered?: boolean;
     payload: unknown;
     historical?: boolean;
     turnId?: string;
@@ -2651,20 +2656,20 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                     rawReviewNotice.reasons.every((reason) => reason === 'incomplete_turn')
                       ? null
                       : rawReviewNotice;
-                  const collections = msg.collections || [];
+                  const { cards: collections, pending, recovered, rows, view } = collectionPresentation(msg, isHistoricalMsg);
                   const evidenceSummary = collections.length
                     ? (() => {
-                        const rowEntry = collections.find((entry) => typeof entry.coverage?.captured_rows === 'number');
                         const isHistorical = isHistoricalMsg;
-                        const unverifiedCount = collections.filter(
+                        const unverifiedCount = pending.filter(
                           (entry) => !isCollectionItemVerified(entry, isHistorical),
                         ).length;
-                        const issueCount = collections.filter(
-                          (entry) => !isCollectionItemVerified(entry, isHistorical) && !isCollectionItemCleanObserved(entry, isHistorical),
+                        const issueCount = pending.filter(
+                          (entry) => !isCollectionItemVerified(entry, isHistorical) && (!isCollectionItemCleanObserved(entry, isHistorical) ||
+                            (entry.coverage.fields && entry.coverage.fields.status !== 'complete')),
                         ).length;
                         return {
                           count: collections.length,
-                          rows: rowEntry?.coverage?.captured_rows,
+                          rows,
                           isHistorical,
                           unverifiedCount,
                           issueCount,
@@ -3305,6 +3310,12 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             </span>
                           </span>
                           <span className="gwb-evidence-group__right">
+                            {recovered.size > 0 && (
+                              <span role="status" data-testid="genesis-collection-recovered-count"
+                                className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
+                                {t('workbenchCollection.recoveredCount', { count: recovered.size })}
+                              </span>
+                            )}
                             {evidenceSummary.rows !== undefined ? (
                               <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
                                 {t('workbenchCollection.evidenceRowsShort', { rows: evidenceSummary.rows })}
@@ -3317,6 +3328,10 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                             ) : evidenceSummary.issueCount > 0 ? (
                               <span className="gwb-evidence-group__pill gwb-evidence-group__pill--caution">
                                 {t('workbenchCollection.evidencePendingCount', { count: evidenceSummary.issueCount })}
+                              </span>
+                            ) : turnOutcome !== 'completed' && turnOutcome !== 'observed' ? (
+                              <span className="gwb-evidence-group__pill gwb-evidence-group__pill--neutral">
+                                {t('workbenchCollection.evidenceLiveSummary')}
                               </span>
                             ) : evidenceSummary.observed ? (
                               <span className="gwb-evidence-group__pill gwb-evidence-group__pill--verified">
@@ -3341,6 +3356,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                               item={item}
                               t={t}
                               history={isHistoricalMsg}
+                              recovered={!!item.dataset_id && recovered.has(item.dataset_id)}
                               turnId={index === 0 ? msg.runtimeTurnId : undefined}
                               diagCopyAction={
                                 index === 0 && diagCode ? (
@@ -3352,7 +3368,9 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                 ) : undefined
                               }
                               onPage={!analyzing ? () => setAiDrawerOpen(false) : undefined}
-                              onDraft={!analyzing && !inputText && displayedMessages[displayedMessages.length - 1] === msg
+                              onDraft={!analyzing && !inputText && displayedMessages[displayedMessages.length - 1] === msg &&
+                                (!view || item.coverage.recovery !== 'retry' ||
+                                  view.sources.some((source) => source.id === item.dataset_id))
                                 ? (draft) => {
                                     handleComposerChange(draft, draft.length);
                                     textareaRef.current?.focus();
@@ -3372,6 +3390,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                                       kind: 'collection',
                                       payload: item,
                                       historical: isHistoricalMsg,
+                                      recovered: !!item.dataset_id && recovered.has(item.dataset_id),
                                       turnId: index === 0 ? msg.runtimeTurnId : undefined,
                                       diagCode: index === 0 ? diagCode : undefined,
                                     })
@@ -3468,17 +3487,21 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                       </WorkbenchFileCard>
                     ) : null}
 
-                    {!isHistoricalMsg && msg.flowProposals && msg.flowProposals.length > 0 ? (
+                    {msg.flowProposals && msg.flowProposals.length > 0 ? (
                       msg.flowProposals.map((proposal) => {
                         let targetOrigin: string | undefined;
                         try {
                           const targetTab = openTabs.find((x) => x.tabId === proposal.tab_id);
                           const rawUrl = targetTab?.url || (proposal.tab_id === tab.tabId ? tab.url : '');
-                          if (rawUrl) targetOrigin = new URL(rawUrl).origin;
+                          if (rawUrl && (targetTab ?? tab).appId === proposal.app_id) {
+                            const url = new URL(rawUrl);
+                            if (['http:', 'https:'].includes(url.protocol)) targetOrigin = url.origin;
+                          }
                         } catch {}
                         return (
                           <FlowProposalCard
-                            key={proposal.proposal_id}
+                            key={JSON.stringify([effectiveSessionId, activeAgentId, execMode, targetOrigin, isHistoricalMsg, proposal])}
+                            historical={isHistoricalMsg}
                             proposal={proposal}
                             sessionId={effectiveSessionId || ''}
                             agentId={activeAgentId}
@@ -3876,14 +3899,14 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                           run={automationRun}
                           tabUrl={tab.url}
                           onAbort={() => abortTabAutomation(tab.tabId)}
-                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision)}
+                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision, automationRun.pendingApproval?.runtimeApprovalId)}
                         />
                       ) : (
                         <LiveAutomationCard
                           run={automationRun}
                           tabUrl={tab.url}
                           onAbort={() => abortTabAutomation(tab.tabId)}
-                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision)}
+                          onResolveApproval={(decision) => void resolveTabApproval(tab.tabId, decision, automationRun.pendingApproval?.runtimeApprovalId)}
                         />
                       )
                     ) : !(automationRun.streamingText || '').trim() ? (
@@ -3975,6 +3998,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 </button>
               </div>
             ) : null}
+            {!hidden && <WorkbenchHandoffSlot apps={apps} />}
             {drawerTabMode === 'chat' ? (
               <div className="gwb-ai-composer" data-gwb-mention-zone="true">
                     <WorkbenchSlashMenu
@@ -4293,6 +4317,7 @@ export function WorkbenchAiDrawer({ tab, app, hidden = false }: WorkbenchAiDrawe
                 item={lightboxContent.payload as Parameters<typeof WorkbenchCollectionCard>[0]['item']}
                 t={t}
                 history={Boolean(previewHistory || lightboxContent.historical)}
+                recovered={lightboxContent.recovered}
                 turnId={lightboxContent.turnId}
                 diagCopyAction={
                   lightboxContent.diagCode ? (

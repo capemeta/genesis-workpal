@@ -4,9 +4,12 @@ type: S
 title: 工作台双系统只读核对与办公交付契约
 author: caoshouling
 author_email: 1046757614@qq.com
-updated: 2026-12-31
+updated: 2027-01-02
 modules: [jiuwenswarm/genesis_workbench, jiuwenswarm/channels/desktop/electron, jiuwenswarm/channels/web/frontend/src/genesis/workbench]
 files:
+  - jiuwenswarm/genesis_workbench/order_check.py
+  - jiuwenswarm/genesis_workbench/automation_runner.py
+  - jiuwenswarm/channels/web/frontend/src/genesis/workbench/OrderCheckResult.tsx
   - jiuwenswarm/genesis_workbench/runtime_bridge.py
   - jiuwenswarm/genesis_workbench/workbench_toolset.py
   - jiuwenswarm/genesis_workbench/reconciliation.py
@@ -31,8 +34,18 @@ files:
 - 一对一可用 `value_fields` 逐值核对最多十组字段。文本按原值比较，十进制要求双侧实际单位相同。结果分别记录仅左、仅右、重复、无效、值不同和无法比较。字段差异保留截断后的可比较值。仅核对键时仍可导出观察报告。
 - 两份已核验快照须来自不同应用和业务地址，声明相同业务粒度，并通过含 UTC `as_of` 的实际筛选范围摘要比较。来源对相同筛选值、身份可见范围及时间点定义负责。同一时点和范围、值比较和完整性检查齐备时可返回 `verified`；确认差异为 `conflict`；口径、值或来源证据不足为 `unverified`。
 - Excel 与 Word 从同一份结果生成，并重读具名输入验证摘要和逐键结果。Excel 有原生可编辑图表、逐键明细和来源。Word 有同一指标、差异样例和来源。文件回读检查表格、来源或图表引用后原子发布至 `outputs/<dataset_id>/`。异常和证据不足的文件标为差异报告或复核件。已通过回读的文件可按原 ID 复用，失败格式可单独重试。
+- 仅在替换报告文件遇到 Windows 共享或锁冲突（32、33）时，依次等待 50、150 毫秒，最多再尝试两次。每次均重新回读核验、检查容量及当前发布资格。永久拒绝、授权变化或证据失效均停止。不重新采集或调用外部业务操作。
+- On Windows, only sharing and lock violations during atomic report replacement allow two further attempts after 50 and 150 ms. Each attempt revalidates the staged file, storage budget and current publication authority. Denied access or invalidated evidence stops publication. No business requests are repeated.
 - 追加 PPT、选择报告移交以及核对技能的保存与回放见 [S_04](S_04_report_handoff_and_skills.md)。
 - 工作台服务端把运行目录绑定到主应用及当前本机身份。已登录身份使用颁发方、租户和主体绑定。未登录使用本机个人身份。前端保存最近一次成功启动的会话 ID，重新打开同一应用和助手后提交给服务端校验。已绑定且存在的命名数据集与报告可再次引用。旧版没有归属记录的目录保留在磁盘。当前恢复范围覆盖数据和交付件，历史对话重建、活动回合续跑和整包移交仍属后续能力。
+
+## 工作台订单与财务核对
+
+在协同模式下，两个不同应用、不同来源和不同页签使用当前授权的分页读取草稿。左侧订单、右侧财务分别按业务月份等值筛选。表头使用「业务月」「业务月份」或「Business Month」。行内文本映射 `order_id`、`currency`、`entity`、`as_of` 及各侧的 `order_amount` 或 `posted_amount`。目录返回 `check_role`。两个来源须分别完成预演与确认。财务的预演和执行都须传 `order_run_id`，同一用户与助理，订单完成至财务完成最多 30 分钟。财务回执在 `read_page.check` 记录左侧位置。预演绑定订单摘要、应用、主体、截止时间、命中数和运行号。
+
+带角色的读取在运行目录保留每页新增行数和页面摘要。交付重验执行状态、分页范围、文件物理记录数、内容摘要、当前授权、版本和有序来源。只接受 CNY 元，最多 18 位整数与 2 位小数。按整数分计算，业务键逐侧唯一。按各侧命中行验证相同主体和 UTC 截止时间。双方非空且满足范围约束才能核对。只有单侧存在的订单和金额不同的订单均进入明细。净额按订单总计减财务总计，逐单差额只计算双方都有的订单。
+
+`GET /task-drafts/automation/runs/{finance_run_id}/order-check` 使用财务应用的当前作用域返回核对摘要，指定同一 `result_digest` 才返回 XLSX。报告包含汇总、逐键明细和来源。金额使用文本存储，保留前导零和精确小数。下载重新计算、回读并核验。历史按财务运行号重开，当前权限、版本或证据失效时停止交付。范围限定于本次页面查询的命中行。详见 [实施记录](../../../features/F_20270102_1151_workbench-order-check.md)。
 
 ## 实时采集结果与复核提示
 
@@ -48,6 +61,8 @@ files:
 - 无可信快照时，观察层可以说明“已采记录逐值相符”或“已采记录存在差异”。前者要求实际配对、逐值字段、有效键、无不可比值、记录守恒且无差异。两者均保留未核验状态。占位符不能证明键值或单位相同。
 
 ## English summary
+
+The Studio order check uses two independent, authorized paged reads. Finance preview and execution bind the same order run. The report checks business month, entity, UTC cutoff and unique keys, and compares exact CNY cents. Download requires the displayed result digest and validates both inputs again.
 
 A comparison of captured rows may show observed agreement or differences without establishing a common effective time or a complete source. Masked keys, units and values do not establish agreement. The host recomputes comparison digests from the complete filter set and checks the UTC instant. Each side must use its declared key. Text and integer keys remain distinct. Aggregation and reconciliation pin typed paths for dotted fields across records and confirmed runs. Ambiguous paths and colliding group labels block calculation.
 

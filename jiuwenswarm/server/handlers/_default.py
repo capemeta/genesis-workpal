@@ -102,14 +102,53 @@ async def handle_unary(ctx: RequestContext) -> None:
     finally:
         if request.req_method in (ReqMethod.CHAT_SEND, ReqMethod.CHAT_ANSWER):
             try:
+                from jiuwenswarm.genesis_governance.asset_observer_rail import (
+                    normalize_assistant_ref,
+                    pop_turn_assets,
+                    record_explicit_skills_from_params,
+                )
                 from jiuwenswarm.genesis_governance.gating import record_lightweight_task_audit
 
-                record_lightweight_task_audit(
+                sid = str(request.session_id or "")
+                req_params = request.params if isinstance(request.params, dict) else {}
+                record_explicit_skills_from_params(sid, req_params)
+                turn_assets, assets_trunc, assets_omitted = pop_turn_assets(sid)
+                raw_asst = str(
+                    req_params.get("assistant_id")
+                    or req_params.get("expert_id")
+                    or req_params.get("target_team_id")
+                    or ""
+                ).strip() or None
+                asst_ref, asst_kind = normalize_assistant_ref(raw_asst, "enterprise" if raw_asst else None)
+                task_ref = record_lightweight_task_audit(
                     surface="main_chat",
-                    local_key=f"main_chat:{request.session_id or ''}:{request.request_id}",
+                    local_key=f"main_chat:{sid}:{request.request_id}",
                     outcome=resume_outcome,
                     duration_ms=int(max(0.0, time.monotonic() - turn_started_mono) * 1000),
+                    assistant_ref=asst_ref,
+                    assistant_kind=asst_kind,
+                    assets=turn_assets,
+                    assets_truncated=assets_trunc,
+                    assets_omitted_count=assets_omitted,
                 )
+                from jiuwenswarm.genesis_chat_sync.spool import (
+                    enqueue_chat_turn_nowait,
+                    extract_main_chat_user_text,
+                    is_workpal_local_channel,
+                )
+
+                if is_workpal_local_channel(request.channel_id):
+                    enqueue_chat_turn_nowait(
+                        surface="main_chat",
+                        raw_session_id=sid,
+                        turn_id=str(request.request_id or ""),
+                        user_text=extract_main_chat_user_text(req_params),
+                        assistant_text=outcome_tracker.last_final_text,
+                        outcome=resume_outcome,
+                        model_name=str(req_params.get("model") or req_params.get("model_name") or "").strip() or None,
+                        task_ref=task_ref or None,
+                        surface_meta={"assistant_ref": asst_ref} if asst_ref else None,
+                    )
             except Exception:  # noqa: BLE001
                 pass
         try:
@@ -229,14 +268,52 @@ async def handle_stream(ctx: RequestContext) -> None:
     finally:
         if request.req_method in (ReqMethod.CHAT_SEND, ReqMethod.CHAT_ANSWER):
             try:
+                from jiuwenswarm.genesis_governance.asset_observer_rail import (
+                    normalize_assistant_ref,
+                    pop_turn_assets,
+                    record_explicit_skills_from_params,
+                )
                 from jiuwenswarm.genesis_governance.gating import record_lightweight_task_audit
 
-                record_lightweight_task_audit(
+                req_params = request.params if isinstance(request.params, dict) else {}
+                record_explicit_skills_from_params(session_id, req_params)
+                turn_assets, assets_trunc, assets_omitted = pop_turn_assets(session_id)
+                raw_asst = str(
+                    req_params.get("assistant_id")
+                    or req_params.get("expert_id")
+                    or req_params.get("target_team_id")
+                    or ""
+                ).strip() or None
+                asst_ref, asst_kind = normalize_assistant_ref(raw_asst, "enterprise" if raw_asst else None)
+                task_ref = record_lightweight_task_audit(
                     surface="main_chat",
                     local_key=f"main_chat:{session_id}:{request.request_id}",
                     outcome=resume_outcome,
                     duration_ms=int(max(0.0, time.monotonic() - turn_started_mono) * 1000),
+                    assistant_ref=asst_ref,
+                    assistant_kind=asst_kind,
+                    assets=turn_assets,
+                    assets_truncated=assets_trunc,
+                    assets_omitted_count=assets_omitted,
                 )
+                from jiuwenswarm.genesis_chat_sync.spool import (
+                    enqueue_chat_turn_nowait,
+                    extract_main_chat_user_text,
+                    is_workpal_local_channel,
+                )
+
+                if is_workpal_local_channel(request.channel_id):
+                    enqueue_chat_turn_nowait(
+                        surface="main_chat",
+                        raw_session_id=session_id,
+                        turn_id=str(request.request_id or ""),
+                        user_text=extract_main_chat_user_text(req_params),
+                        assistant_text=outcome_tracker.last_final_text,
+                        outcome=resume_outcome,
+                        model_name=str(req_params.get("model") or req_params.get("model_name") or "").strip() or None,
+                        task_ref=task_ref or None,
+                        surface_meta={"assistant_ref": asst_ref} if asst_ref else None,
+                    )
             except Exception:  # noqa: BLE001
                 pass
         try:

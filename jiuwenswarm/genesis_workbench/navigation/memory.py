@@ -33,7 +33,7 @@ from jiuwenswarm.genesis_workbench.datasets import sensitive_field
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.models import utc_now_iso
 from jiuwenswarm.genesis_workbench.navigation.matching import is_exact, path_matches, squash_label
-from jiuwenswarm.genesis_workbench.navigation.models import Candidate
+from jiuwenswarm.genesis_workbench.navigation.models import Candidate, ScanResult
 from jiuwenswarm.genesis_workbench.task_planning import digest
 
 _SAFE_APP_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -185,6 +185,42 @@ class NavFingerprint:
         if self.href_path:
             data["href_path"] = self.href_path
         return data
+
+
+class NavigationAttempts:
+    """Project successful expansions onto a scan without persisting transient identifiers."""
+
+    def __init__(self) -> None:
+        self._attempts: dict[tuple[NavFingerprint, str], str] = {}
+
+    @staticmethod
+    def _unique(scan: ScanResult) -> dict[tuple[NavFingerprint, str], str]:
+        if scan.stats.get("truncated") or scan.stats.get("frame_errors"):
+            return {}
+        unique = {}
+        duplicates = set()
+        for candidate in scan.candidates:
+            scope = candidate.frame_scope or ("main" if candidate.frame == "main" else "")
+            if not scope or not candidate.attempt_eligible or candidate.id.endswith(":pt1"):
+                continue
+            # Keep full values here. Persistent fingerprints deliberately shorten paths and strip queries.
+            fp = NavFingerprint(candidate.label, tuple(candidate.path), candidate.href_path, candidate.kind, scope)
+            key = (fp, candidate.target)
+            if key in unique:
+                duplicates.add(key)
+            unique[key] = candidate.id
+        for key in duplicates:
+            del unique[key]
+        return unique
+
+    def record(self, scan: ScanResult, candidate: Candidate, via: str) -> None:
+        for key, cid in self._unique(scan).items():
+            if cid == candidate.id:
+                self._attempts[key] = via
+                break
+
+    def project(self, scan: ScanResult) -> dict[str, str]:
+        return {cid: self._attempts[key] for key, cid in self._unique(scan).items() if key in self._attempts}
 
 
 def fingerprint_matches_candidate(fp: NavFingerprint, candidate: Candidate) -> bool:

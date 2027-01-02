@@ -24,7 +24,9 @@ from jiuwenswarm.genesis_workbench.datasets import load_dataset
 from jiuwenswarm.genesis_workbench.errors import WorkbenchError
 from jiuwenswarm.genesis_workbench.execution_contract import RunRequirements
 from jiuwenswarm.genesis_workbench.flow_contract import check_value
+from jiuwenswarm.genesis_workbench.purchase_target import PurchaseTarget
 from jiuwenswarm.genesis_workbench.read_sources import SnapshotAdapter
+from jiuwenswarm.genesis_workbench.reload_operations import ReloadOperations, require_available
 from jiuwenswarm.genesis_workbench.task_planning import digest
 from jiuwenswarm.genesis_workbench.history_store import (
     bind_runtime_session, claim_execution, claim_session_activity, read_owned_binding, read_runtime_session, snapshot_artifact_evidence,
@@ -100,11 +102,21 @@ class WorkbenchExecution:
         self.strict_origins_for = strict_origins_for or origins_for
         self.skills_dir = skills_dir
         self.authorize_sources = authorize_sources
+        self.reload_operations: ReloadOperations | None = None
         self.workers: set[asyncio.Task] = set()
         self.read_adapters: tuple[SnapshotAdapter, ...] = ()
         self.flow_entries: dict[tuple[str, str], dict] = {}
         self.automation_write_contracts: dict[tuple[str, str, str, str], Any] = {}
         self.automation_field_rules: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def register_purchase_pilot(
+        self, *, app_id: str, agent_id: str, draft_id: str, origin: str, organization: str, rule_version: str,
+        path: str, target: PurchaseTarget, workspace: Path,
+    ) -> None:
+        from .purchase_pilot import register
+
+        register(self, app_id=app_id, agent_id=agent_id, draft_id=draft_id, origin=origin,
+                 organization=organization, rule_version=rule_version, path=path, target=target, workspace=workspace)
 
     def register_automation_write_contract(
         self,
@@ -452,6 +464,11 @@ class WorkbenchExecution:
         except (ValueError, WorkbenchError) as exc:
             raise WorkbenchError(422, "WORKBENCH_RUN_INVALID", "Unmatched workflow parameters") from exc
 
+    def check_reload_access(self, session: ExecutionSession) -> None:
+        require_available(
+            session.directory.parent, self.reload_operations, session.binding["owner"], {session.binding["app_id"]},
+        )
+
     def _prepare(
         self, session: ExecutionSession, task_id: str, params: dict[str, Any], request_id: str,
         revision: str | None,
@@ -472,6 +489,7 @@ class WorkbenchExecution:
                 if previous.get("workbench_request_fingerprint") != fingerprint:
                     raise WorkbenchError(409, "WORKBENCH_REQUEST_CONFLICT", "同一运行请求的输入已改变")
                 return previous, False
+            self.check_reload_access(session)
             loaded = self._definition(session, task_id, for_dialogue=turn_id is not None)
             version = self._revision(loaded)
             if revision is not None and revision != version:
@@ -921,6 +939,7 @@ class WorkbenchExecution:
                 state = self._view(session, run_id)
                 if self._is_data(state) or state["status"] != "paused" or state["state_version"] != expected_version:
                     raise WorkbenchError(409, "WORKBENCH_STATE_CHANGED", "运行状态已变化")
+                self.check_reload_access(session)
                 self._stop_marker(session, state).unlink(missing_ok=True)
                 state.update(status="pending", error=None, attempt_start_version=state["state_version"] + 1)
                 session.store.save_state(run_id, state)
